@@ -1,0 +1,376 @@
+"""Card payments without a receipt: from a card statement sent by DM to one card per payment for whoever spent.
+
+A person sends the corporate card statement (CSV, UTF-8 or CP949, columns per aljal.toml [card_csv]) to
+the bot by DM. Plain code, no LLM:
+
+1. The file is kept in `cards/` of the records repo. `scripts/match.py --dry-run --json` matches it with
+   the expenses; the match results (match_state, match_ref only) are committed together with the file.
+2. Every card line no expense explains becomes an expense draft (needs_info, evidence none, matched to
+   that line) for its cardholder: the one person whose confirmed expenses used that card's last 4 digits
+   (`scripts/suggest.py --card`). For a card nobody or several people used, the uploader is asked once.
+   A line whose approval number and card are already recorded is skipped (the duplicate rule).
+   Category, attendees and purpose come from the owner's confirmed expenses at the same merchant
+   (`scripts/suggest.py`), else 기타 and a purpose marked (확인 필요).
+3. The owner gets one card per line: [이대로 확정] (only when nothing is missing), [사진 보낼게요] (their
+   next photo in the DM becomes that draft's receipt), [영수증 없음 + 사유] (a form). Those buttons go
+   through actions.py like every other, the owner only.
+
+Nothing here confirms anything or moves money: the owner's button is the only way to `recorded`.
+"""
+from __future__ import annotations
+
+import collections
+import concurrent.futures
+import datetime as dt
+import hashlib
+import json
+import logging
+import re
+import subprocess
+from typing import TYPE_CHECKING
+
+from . import cards
+from .messenger import FileRef
+from .router import Route
+from .store import Change, ScriptError
+
+if TYPE_CHECKING:
+    from .main import Secretary
+
+log = logging.getLogger(__name__)
+
+NO_RECEIPT = "영수증 없음:"                       # the 용도 line holding the owner's reason
+PURPOSE_UNKNOWN = "누구와, 무슨 일로 썼는지 아직 몰라요 (확인 필요)."
+SPREADSHEET = {"xlsx", "xls"}
+HANDLE = re.compile(r"@[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
+
+
+# --------------------------------------------------------------------------- record helpers
+
+def is_card_draft(doc: dict) -> bool:
+    """An expense drafted from a card statement line that still has no receipt and no confirm.
+    The same rule as scripts/report.py `waits_for_receipt` (소명 대기)."""
+    return (doc.get("type") == "expense" and doc.get("status") == "needs_info" and not doc.get("attachment")
+            and doc.get("match_state") == "matched" and bool(doc.get("match_ref")))
+
+
+def purpose_lines(body: str) -> list[str]:
+    return [line.strip() for line in cards.section(body, "용도", 100000).splitlines() if line.strip()]
+
+
+def missing(doc: dict, body: str) -> list[str]:
+    """What the owner still has to say before [이대로 확정] shows, in the card's words."""
+    out = []
+    if not doc.get("category"):
+        out.append("계정")
+    lines = [line for line in purpose_lines(body) if not line.startswith(NO_RECEIPT)]
+    if not lines or any("(확인 필요)" in line for line in lines):
+        out.append("용도")
+    return out
+
+
+def with_reason(body: str, reason: str) -> str:
+    """The body with `영수증 없음: <reason>` as the last line of '## 용도' (replacing an earlier one)."""
+    line = f"{NO_RECEIPT} {reason}"
+    head = re.search(r"^## 용도[ \t]*$", body, re.M)
+    if not head:
+        return body.rstrip("\n") + f"\n\n## 용도\n\n{line}\n"
+    start = head.end()
+    nxt = re.search(r"^## ", body[start:], re.M)
+    end = start + nxt.start() if nxt else len(body)
+    kept = "\n".join(x for x in body[start:end].split("\n") if not x.strip().startswith(NO_RECEIPT)).strip("\n")
+    return body[:start] + "\n\n" + (kept + "\n" if kept else "") + line + "\n" + ("\n" if nxt else "") + body[end:]
+
+
+def _approval(v) -> str:
+    return re.sub(r"\s", "", str(v or "")).lstrip("0")
+
+
+def parse_owners(answer: str | None, unknown: list, is_person) -> dict:
+    """{card: @handle} from an answer like '4821 @jun, 1234 @minji' (or just '@jun' for one card)."""
+    if not answer:
+        return {}
+    out = {}
+    for card, handle in re.findall(r"(\d{4})\D{0,5}?(" + HANDLE.pattern + ")", answer):
+        if card in unknown and is_person(handle):
+            out[card] = handle
+    if not out and len(unknown) == 1 and not re.search(r"\d{4}", answer):   # '@jun' alone, naming no card
+        handles = set(HANDLE.findall(answer))
+        if len(handles) == 1 and is_person(next(iter(handles))):
+            out[unknown[0]] = handles.pop()
+    return out
+
+
+# --------------------------------------------------------------------------- the flow
+
+class ExpenseChase:
+    def __init__(self, sec: "Secretary"):
+        self.sec = sec
+        self.store = sec.store
+        self.people = sec.people
+        self.messenger = sec.messenger
+        self.actions = sec.actions
+        self.ask = self._ask          # tests replace it
+
+    # ---------------------------------------------------------------- scripts
+
+    def _script_json(self, name: str, *args: str) -> dict | None:
+        try:
+            proc = self.store.run_script(name, *args, timeout=120)
+        except (ScriptError, subprocess.TimeoutExpired) as e:
+            log.warning("%s failed: %s", name, e)
+            return None
+        if proc.returncode != 0:
+            log.warning("%s failed: %s", name, (proc.stderr or proc.stdout).strip()[-500:])
+            return None
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return None
+
+    def _match(self, rel: str) -> dict | str:
+        """match.py's result for the statement, or the reason it could not read it."""
+        try:
+            proc = self.store.run_script("match.py", rel, "--json", "--dry-run", timeout=120)
+        except (ScriptError, subprocess.TimeoutExpired) as e:
+            return str(e)
+        if proc.returncode != 0:
+            return (proc.stderr or proc.stdout).strip().removeprefix("error: ")[-500:] or "match.py failed"
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return "match.py did not answer in JSON"
+
+    # ---------------------------------------------------------------- the statement file
+
+    def _save(self, data: bytes, today: dt.date) -> str:
+        """Keep the statement under cards/ (the same bytes sent again reuse their file)."""
+        sha = hashlib.sha256(data).hexdigest()
+        folder = self.store.root / "cards"
+        with self.store.lock:
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in sorted(folder.glob("*.csv")):
+                if hashlib.sha256(old.read_bytes()).hexdigest() == sha:
+                    return f"cards/{old.name}"
+            rel = f"cards/{today:%Y-%m-%d}-{sha[:8]}.csv"
+            (self.store.root / rel).write_bytes(data)
+        return rel
+
+    def statement(self, route: Route, person) -> None:
+        sec = self.sec
+        f = route.files[0]
+        ext = (f.filetype or f.name.rsplit(".", 1)[-1]).lower()
+        if ext in SPREADSHEET:
+            sec.say(route, "엑셀 파일은 읽지 못해요. 엑셀에서 '다른 이름으로 저장 > CSV'로 저장해서 보내 주세요.")
+            return
+        if not route.is_dm:
+            sec.say(route, "카드 내역은 저한테 DM으로 보내 주세요. 영수증이 없는 결제는 쓴 사람에게 따로 물어볼게요.")
+            return
+        try:
+            data = self.messenger.download(f)
+        except (OSError, ValueError, PermissionError) as e:
+            sec.say(route, f"파일을 받지 못했어요: {e}")
+            return
+        rel = self._save(data, sec.config().today())
+        result = self._match(rel)
+        if isinstance(result, str):
+            self.store.discard_attachment(rel)
+            sec.say(route, f"카드 내역을 읽지 못했어요: {result}")
+            return
+        changes = [Change(doc_id=c["id"], fields={"match_state": c["state"], "match_ref": c["ref"]})
+                   for c in result["changes"]]
+        res = self.store.write(changes, f"records: match card statement {rel} for {person.handle}", extra_paths=[rel])
+        if not res.ok:
+            self.store.discard_attachment(rel)
+            sec.say(route, "카드 내역을 맞추지 못했어요:\n" + "\n".join(f"• {e}" for e in res.errors[:5]))
+            return
+
+        known = {(_approval(e.get("approval_no")), str(e.get("card_last4")))
+                 for e in self.store.all_of("expense") if e.get("approval_no") and e.get("card_last4")}
+        rows, already = [], 0
+        for r in result["no_receipt"]:
+            if r.get("approval_no") and r.get("card_last4") and (_approval(r["approval_no"]), r["card_last4"]) in known:
+                already += 1     # recorded already (another statement, another payment method)
+            else:
+                rows.append(r)
+        owners = self._owners(route, rows) if rows else {}
+
+        made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
+        left, failed = [], []
+        for r in rows:
+            owner = owners.get(r.get("card_last4"))
+            if not owner:
+                left.append(r)
+                continue
+            doc_id, prefilled, errors = self._draft(r, owner, person.handle)
+            if doc_id:
+                made[owner].append((doc_id, prefilled))
+            else:
+                failed.append((r, errors))
+
+        unsent = []
+        for owner, items in made.items():
+            self._introduce(owner, items, person.handle)
+            for doc_id, _ in items:
+                if self.actions.send_card(doc_id).startswith("no_id:"):
+                    unsent.append(doc_id)
+        sec.say(route, self._summary(rel, result, len(rows) + already, made, already, left, failed, unsent))
+
+    # ---------------------------------------------------------------- owners
+
+    def _owners(self, route: Route, rows: list[dict]) -> dict:
+        """{card last 4 (None: no card column): @handle}. Unknown cards are asked about once."""
+        counts = collections.Counter(r.get("card_last4") for r in rows)
+        owners, unknown = {}, {}
+        for card in counts:
+            found = (self._script_json("suggest.py", "--card", card) or {}).get("card_owner") if card else None
+            value = (found or {}).get("value")
+            if value and self.people.by_handle(value):
+                owners[card] = value
+            else:
+                unknown[card] = list((found or {}).get("owners") or {})
+        if unknown:
+            parts = []
+            for card, seen in unknown.items():
+                label = f"끝 {card}" if card else "카드 번호가 없는 결제"
+                parts.append(f"{label} {counts[card]}건" + (f" (지난 기록: {', '.join(seen)})" if seen else ""))
+            how = "`4821 @jun`처럼 카드마다" if len(unknown) > 1 else "`@jun`처럼"
+            question = (f"카드 내역에서 누가 썼는지 확정된 지출로 찾지 못한 카드가 있어요: {', '.join(parts)}.\n"
+                        f"쓴 사람을 {how} 알려 주세요. 모르면 '모름'이라고 해 주세요. "
+                        "그 결제는 아침 브리핑의 '영수증 없는 카드 내역'에 남겨 둘게요.")
+            owners.update(parse_owners(self.ask(route, question), list(unknown),
+                                       lambda h: self.people.by_handle(h) is not None))
+        return owners
+
+    def _ask(self, route: Route, question: str) -> str | None:
+        """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
+        q = self.sec.questions
+        fut = q.ask(route.channel, route.thread, route.user)
+        self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        try:
+            answer = fut.result(timeout=self.sec.settings.ask_timeout)
+        except concurrent.futures.TimeoutError:
+            answer = None
+        if answer is None:
+            q.cancel(route.channel, route.thread)
+        return answer
+
+    # ---------------------------------------------------------------- drafts
+
+    def _draft(self, row: dict, owner: str, uploader: str) -> tuple[str | None, bool, list[str]]:
+        """(EXP id or None, filled from a confirmed expense, errors) for one card line."""
+        card = row.get("card_last4")
+        args = [row["merchant"]] + (["--card", card] if card else []) + ["--owner", owner]
+        found = self._script_json("suggest.py", *args) or {}
+        category = (found.get("category") or {}).get("value")
+        attendees = (found.get("attendees") or {}).get("value")
+        purpose = (found.get("purpose") or {}).get("value")
+        fields = {"amount": row["amount"], "merchant": row["merchant"], "payment_method": "corp_card",
+                  "evidence": "none", "category": category or "기타", "match_state": "matched",
+                  "match_ref": row["ref"]}
+        if card:
+            fields["card_last4"] = card
+        approval_no = re.sub(r"\s", "", str(row.get("approval_no") or ""))
+        if re.fullmatch(r"[0-9A-Za-z-]+", approval_no):
+            fields["approval_no"] = approval_no
+        if attendees:
+            fields["attendees"] = attendees
+        title = f"{row['merchant'] or '가맹점 미상'} · 카드 결제"
+        res = self.store.create("expense", title=title, owner=owner, date=row["date"], fields=fields,
+                                body=f"# {title}\n\n## 용도\n\n{purpose or PURPOSE_UNKNOWN}\n", by="agent",
+                                message=f"records: add {{ids}} (expense) from card line {row['ref']} for {owner}, "
+                                        f"statement from {uploader}")
+        if not res.ok:
+            log.warning("draft for %s failed: %s", row["ref"], res.errors)
+            return None, False, res.errors
+        return res.id, bool(category or purpose), []
+
+    def _introduce(self, owner: str, items: list[tuple[str, bool]], uploader: str) -> None:
+        reused = sum(1 for _, p in items if p)
+        who = "올리신" if owner == uploader else f"{uploader}님이 올린"
+        text = (f"{who} 카드 내역에서 영수증이 없는 결제 {len(items)}건을 찾았어요. 카드마다 맞으면 [이대로 확정], "
+                "영수증이 있으면 [사진 보낼게요], 없으면 [영수증 없음 + 사유]를 눌러 주세요.")
+        if reused:
+            text += f" {reused}건은 지난번 같은 가맹점의 확정 기록으로 계정·용도를 채웠어요. 다르면 사진이나 사유로 알려 주세요."
+        self.actions.notify(owner, text)
+
+    def _summary(self, rel, result, found, made, already, left, failed, unsent) -> str:
+        changes = result["changes"]
+        matched = sum(1 for c in changes if c["state"] == "matched")
+        candidate = sum(1 for c in changes if c["state"] == "candidate")
+        lines = [f"카드 내역을 맞춰 봤어요 (`{rel}`).",
+                 f"• 이번에 영수증과 맞춘 결제 {matched}건" + (f", 맞는지 확인할 후보 {candidate}건" if candidate else ""),
+                 f"• 영수증 없는 결제 {found}건"]
+        if made:
+            lines.append("  - 쓴 사람에게 소명 카드를 보냈어요: "
+                         + ", ".join(f"{o} {len(v)}건" for o, v in sorted(made.items())))
+        if already:
+            lines.append(f"  - 같은 승인번호로 이미 기록된 결제 {already}건은 건너뛰었어요")
+        if left:
+            cards_left = sorted({r.get("card_last4") or "번호 없음" for r in left})
+            lines.append(f"  - 쓴 사람을 몰라 남긴 결제 {len(left)}건 (카드 {', '.join(cards_left)}): "
+                         "아침 브리핑의 '영수증 없는 카드 내역'에 남아요")
+        if failed:
+            lines.append(f"  - 기록하지 못한 결제 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
+        if unsent:
+            lines.append(f"  - {self.messenger.id_column}가 INV-PEOPLE에 없어 카드를 보내지 못했어요: "
+                         + ", ".join(f"`{i}`" for i in unsent))
+        if result.get("cancelled"):
+            lines.append(f"• 취소된 승인 {result['cancelled']}행은 뺐어요.")
+        lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
+        return "\n".join(lines)
+
+    # ---------------------------------------------------------------- the receipt photo, later
+
+    def photo_target(self, user: str) -> str | None:
+        return self.actions.state.photo_wait(user)
+
+    def attach_photo(self, route: Route, person, doc_id: str, f: FileRef) -> bool:
+        """The owner pressed [사진 보낼게요]: this photo is that draft's receipt. False: not for it after all."""
+        sec, store = self.sec, self.store
+        self.actions.state.clear_photo_wait(route.user)
+        loaded = store.read(doc_id)
+        if not loaded:
+            return False
+        doc, body = loaded
+        if (doc.get("type") != "expense" or doc.get("status") != "needs_info" or doc.get("owner") != person.handle
+                or doc.get("attachment")):
+            return False
+        try:
+            data = self.messenger.download(f)
+        except (OSError, ValueError, PermissionError) as e:
+            sec.say(route, f"파일을 받지 못했어요: {e}")
+            return True
+        sha = hashlib.sha256(data).hexdigest()
+        dup = sec.find_expense_by_sha(sha)
+        if dup:
+            sec.say(route, f"이미 등록된 영수증이에요 (`{dup}`). `{doc_id}`에는 다른 사진을 보내 주세요.")
+            return True
+        try:
+            day = dt.date.fromisoformat(str(doc.get("date")))
+        except ValueError:
+            day = sec.config().today()
+        ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
+        rel, _ = store.save_attachment(data, ext, "receipts", day)
+        res = store.write([Change(doc_id=doc_id, fields={"attachment": rel, "sha256": sha})],
+                          f"records: receipt for {doc_id} from {person.handle}", extra_paths=[rel])
+        if not res.ok:
+            store.discard_attachment(rel)
+            sec.say(route, "사진을 붙이지 못했어요:\n" + "\n".join(f"• {e}" for e in res.errors[:5]))
+            return True
+        known = self.actions.state.card(doc_id)
+        if known:
+            stamp = sec.config().now().strftime("%Y-%m-%d %H:%M")
+            try:
+                self.messenger.update(known[0], known[1], cards.chase_card(doc, body, buttons=False)
+                                      .closed(f"사진 받음 — {stamp}"))
+            except Exception:  # an old card that cannot be edited is cosmetic
+                log.debug("could not close the card of %s", doc_id, exc_info=True)
+        ctx = sec._ctx(route, person, "receipt_attach")
+        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id, path=store.path_of(doc_id),
+                             attachment=store.root / rel, text=sec._handles(route.text) or "(없음)")
+        outcome = sec.agent.run(prompt, ctx, model=sec.settings.receipt_model)
+        sent = self.actions.send_card(doc_id, new=True)
+        note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
+        sec.say(route, outcome.text + note)
+        return True

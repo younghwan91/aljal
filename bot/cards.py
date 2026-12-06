@@ -83,6 +83,50 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True) -> Card:
     return Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines), row)
 
 
+# --------------------------------------------------------------------------- card payment without a receipt
+
+# a card statement line no receipt explains: the bot drafted it and asks the cardholder (expense_chase.py)
+EXPENSE_PHOTO = "expense_photo"
+EXPENSE_NO_RECEIPT = "expense_no_receipt"
+VIEW_NO_RECEIPT = "no_receipt_reason"
+ACTION_IDS += (EXPENSE_PHOTO, EXPENSE_NO_RECEIPT)
+FORM_ACTIONS += (EXPENSE_NO_RECEIPT,)
+
+
+def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), buttons: bool = True) -> Card:
+    """[이대로 확정] only when nothing is missing; [사진 보낼게요]; [영수증 없음 + 사유]."""
+    i = doc.get("id", "")
+    card = f"법인카드 ({doc['card_last4']})" if doc.get("card_last4") else PAYMENT.get(doc.get("payment_method"), "-")
+    title = f"**영수증이 없는 카드 결제예요** `{i}`"
+    lines = [
+        f"가맹점: **{doc.get('merchant', '-')}**   금액: **{won(doc.get('amount'))}**",
+        f"결제일: {doc.get('date', '-')}   결제: {card}",
+        f"계정: {doc.get('category', '-')}",
+    ]
+    if doc.get("attendees"):
+        lines.append("함께한 사람: " + ", ".join(str(a) for a in doc["attendees"]))
+    purpose = section(body, "용도", 200)
+    if purpose:
+        lines.append(f"용도: {purpose}")
+    if missing:
+        lines.append(f"채울 것: {', '.join(missing)}. 영수증이 있으면 [사진 보낼게요], 없으면 [영수증 없음 + 사유]에 "
+                     "함께 적어 주세요.")
+    else:
+        lines.append("맞으면 [이대로 확정], 영수증이 있으면 [사진 보낼게요]를 눌러 주세요.")
+    row: tuple = ()
+    if buttons:
+        row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, i, "primary"),))
+               + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i)))
+    return Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
+                row)
+
+
+def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tuple = ()) -> Form:
+    label = f"{doc_id} 영수증이 없는 이유" + (f" (그리고 {', '.join(missing)})" if missing else "")
+    return Form(VIEW_NO_RECEIPT, "영수증이 없나요?", label, "예: 분실했어요. 한빛정밀 박상훈 팀장과 점심",
+                {"id": doc_id, "channel": channel, "ts": ts})
+
+
 # --------------------------------------------------------------------------- approval
 
 def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "") -> Card:

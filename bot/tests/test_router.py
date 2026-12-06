@@ -35,6 +35,7 @@ TXT = {"id": "F3", "name": "weekly.txt", "mimetype": "text/plain", "filetype": "
 VTT = {"id": "F4", "name": "meet.vtt", "mimetype": "text/vtt", "filetype": "vtt"}
 M4A = {"id": "F5", "name": "meet.m4a", "mimetype": "audio/x-m4a", "filetype": "m4a"}
 ZIP = {"id": "F6", "name": "a.zip", "mimetype": "application/zip", "filetype": "zip"}
+CSV = {"id": "F7", "name": "card-2026-12.csv", "mimetype": "text/csv", "filetype": "csv"}
 
 
 class RouterTests(unittest.TestCase):
@@ -51,6 +52,13 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.kind(dm(files=[ZIP])), "unsupported")
         self.assertEqual(self.kind(mention("영수증", files=[IMG])), "receipt")
         self.assertEqual(file_kind(FileRef(name="x.srt")), "transcript")
+
+    def test_card_statements(self):
+        self.assertEqual(self.kind(dm(files=[CSV])), "card_statement")       # text/csv is not a transcript
+        self.assertEqual(self.kind(mention("카드 내역", files=[CSV])), "card_statement")
+        self.assertEqual(file_kind(FileRef(name="신한.xlsx")), "card_statement")   # the flow asks for CSV
+        self.assertEqual(file_kind(FileRef(name="x", mimetype="text/csv")), "card_statement")   # Discord: type only
+        self.assertEqual(self.kind(dm(files=[CSV, IMG])), "receipt")
 
     def test_receipt_wins_and_only_its_files_are_kept(self):
         r = classify(dm(files=[TXT, IMG]), bot_user_id=BOT)

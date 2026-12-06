@@ -18,7 +18,7 @@ import datetime as dt
 import logging
 from typing import Callable
 
-from . import cards
+from . import cards, expense_chase
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
@@ -55,6 +55,8 @@ class Actions:
         """(recipient handle, card) for a record that waits on a person, else None."""
         t, status = doc.get("type"), doc.get("status")
         if t == "expense" and status == "needs_info":
+            if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
+                return doc.get("owner"), cards.chase_card(doc, body, expense_chase.missing(doc, body))
             return doc.get("owner"), cards.expense_card(doc, body)
         if t == "approval" and status == "requested":
             return doc.get("approver"), cards.approval_card(doc, body)
@@ -141,6 +143,8 @@ class Actions:
             cards.TASK_DONE: self.task_done,
             cards.TASK_BLOCKED: self.task_blocked,
             cards.TASK_RESUME: self.task_resume,
+            cards.EXPENSE_PHOTO: self.expense_photo,
+            cards.EXPENSE_NO_RECEIPT: self.expense_no_receipt,
         }.get(aid)
         if handler is None:
             return "invalid"
@@ -159,6 +163,8 @@ class Actions:
                 return self.task_blocked_submit(sub, text)
         if sub.form == cards.VIEW_EXPENSE_FIX:
             return self.expense_fix_submit(sub, text)
+        if sub.form == cards.VIEW_NO_RECEIPT:
+            return self.expense_no_receipt_submit(sub, text)
         sub.accept()
         return "invalid"
 
@@ -186,7 +192,8 @@ class Actions:
         res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
         if not res.ok:
             return self._invalid(click, res.errors)
-        card = cards.expense_card({**doc, "status": "recorded"}, body, buttons=False)
+        build = cards.chase_card if expense_chase.is_card_draft(doc) else cards.expense_card
+        card = build({**doc, "status": "recorded"}, body, buttons=False)
         self._close_card(click.channel, click.message, card, f"확인됨 — {owner}, {self._stamp()}")
         return "ok"
 
@@ -221,6 +228,77 @@ class Actions:
         self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}")
         if self.on_fix:
             self.on_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""))
+        return "ok"
+
+    # ------------------------------------------------------------------ expense: card payment without a receipt
+
+    def _own_draft(self, doc_id: str, click: Click):
+        loaded = self._load(doc_id, "expense", click)
+        if not loaded:
+            return "missing", None
+        doc, body = loaded
+        if not self.people.is_person(click.user, doc.get("owner")):
+            return self._deny(click, doc.get("owner"), "쓴 사람"), None
+        if doc.get("status") != "needs_info":
+            return self._stale(click, doc), None
+        return None, (doc, body)
+
+    def expense_photo(self, doc_id: str, click: Click) -> str:
+        """[사진 보낼게요]: the owner's next photo in the DM becomes this draft's receipt (main.flow_receipt)."""
+        outcome, loaded = self._own_draft(doc_id, click)
+        if outcome:
+            return outcome
+        doc, body = loaded
+        self.state.wait_photo(click.user, doc_id)
+        found = self.card_for(doc, body)
+        if found and click.channel and click.message:
+            self.messenger.update(click.channel, click.message,
+                                  found[1].noted(f"사진을 기다려요 — 이 대화에 영수증 사진을 보내 주세요 ({self._stamp()})"))
+        return "ok"
+
+    def expense_no_receipt(self, doc_id: str, click: Click) -> str:
+        outcome, loaded = self._own_draft(doc_id, click)
+        if outcome:
+            return outcome
+        doc, body = loaded
+        self.messenger.open_form(click, cards.no_receipt_form(doc_id, click.channel, click.message,
+                                                              expense_chase.missing(doc, body)))
+        return "modal"
+
+    def expense_no_receipt_submit(self, sub: Submission, text: str) -> str:
+        """The reason goes into '## 용도' and evidence stays none. Still missing something: the agent fills it in
+        from the same words (the [고칠게요] path); otherwise the card offers [이대로 확정]."""
+        meta = sub.meta
+        doc_id, channel, ts = meta.get("id", ""), meta.get("channel", ""), meta.get("ts", "")
+        with self.store.lock:
+            loaded = self.store.read(doc_id)
+            if not loaded or loaded[0].get("type") != "expense":
+                sub.reject("기록을 찾을 수 없어요.")
+                return "missing"
+            doc, body = loaded
+            owner = doc.get("owner")
+            if not self.people.is_person(sub.user, owner):
+                sub.reject(f"{owner}만 적을 수 있어요.")
+                return "denied"
+            if doc.get("status") != "needs_info":
+                sub.reject("이미 확정된 기록이에요.")
+                return "stale"
+            sub.accept()
+            reason = " ".join(text.split())[:300]
+            body = expense_chase.with_reason(body, reason)
+            res = self.store.update(doc_id, {"evidence": "none"}, body=body,
+                                    message=f"records: {doc_id} has no receipt, reason from {owner}")
+            if not res.ok:
+                return self._invalid(Click("", doc_id, sub.user, channel, ts, sub.handle), res.errors)
+        doc = {**doc, "evidence": "none"}
+        left = expense_chase.missing(doc, body)
+        if left and self.on_fix:
+            self._close_card(channel, ts, cards.chase_card(doc, body, left, buttons=False),
+                             f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
+            self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
+                        f"{', '.join(left)}을(를) 채워 주세요.", channel)
+        elif channel and ts:
+            self.messenger.update(channel, ts, cards.chase_card(doc, body, left).noted(f"사유를 적었어요 — {self._stamp()}"))
         return "ok"
 
     # ------------------------------------------------------------------ approval

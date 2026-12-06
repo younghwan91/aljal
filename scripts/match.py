@@ -124,6 +124,11 @@ def card_last4(cell: str) -> str | None:
     return m.group(1) if m else None
 
 
+def full_card_number(cell: str) -> bool:
+    """True when a card cell shows more than the last digits ('1234-5678-9012-4821')."""
+    return len(re.sub(r"\D", "", cell)) >= 12
+
+
 def _norm_approval(v) -> str:
     # Excel drops leading zeros when it reads an approval number as a number
     return re.sub(r"\s", "", str(v)).lstrip("0")
@@ -169,6 +174,10 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str) -> li
         date, amount = parse_date(cell("date")), parse_amount(cell("amount"))
         if date is None or amount is None:
             continue
+        if "card" in cols and full_card_number(cell("card")):
+            # card numbers are kept to the last 4 digits only (policy.yaml: secrets)
+            raise CardFileError(f"{path.name} row {line}: the card number is not masked. Mask it to the last "
+                                f"4 digits (****-****-****-1234) and send the file again (카드번호 가리기)")
         out.append(CardRow(ref=f"{ref_name}#{line}", row=line, date=date, amount=amount,
                            merchant=cell("merchant"), approval_no=cell("approval_no") or None,
                            card_last4=card_last4(cell("card")) if "card" in cols else None))

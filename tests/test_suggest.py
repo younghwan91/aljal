@@ -118,6 +118,19 @@ class SuggestTests(Base):
         self.assertEqual(self.suggest(card="1111")["payment_method"]["value"], "personal_card")
         self.assertIsNone(self.suggest(card="9999")["payment_method"])
 
+    def test_card_owner(self):
+        self.add("EXP-20261201-01", "2026-12-01", "택시", card="4821", owner="@jun")
+        self.add("EXP-20261202-01", "2026-12-02", "카페", card="4821", owner="@jun")
+        self.add("EXP-20261203-01", "2026-12-03", "카페", card="1111", owner="@jun")
+        self.add("EXP-20261204-01", "2026-12-04", "카페", card="1111", owner="@minji")
+        self.add("EXP-20261205-01", "2026-12-05", "카페", card="2222", owner="@minji", status="needs_info")
+        self.assertEqual(self.suggest(card="4821")["card_owner"], {"value": "@jun", "owners": {"@jun": 2}, "of": 2})
+        shared = self.suggest(card="1111")["card_owner"]
+        self.assertIsNone(shared["value"])                       # a shared card: nobody to pick
+        self.assertEqual(set(shared["owners"]), {"@jun", "@minji"})
+        self.assertIsNone(self.suggest(card="2222")["card_owner"])   # only a draft: not known yet
+        self.assertIsNone(self.suggest("카페")["card_owner"])
+
     def test_no_attendees_or_purpose_is_null(self):
         self.add("EXP-20261201-01", "2026-12-01", "주차장", category="차량유지비", purpose="")
         s = self.suggest("주차장")

@@ -7,7 +7,7 @@
 
 ```
 Slack ──(Socket Mode)──▶ bot/ (Python 프로세스 1개)
-                           ├─ router: 코드로 분기 (이미지→영수증, 녹취→회의록, 버튼→승인/상태, 멘션→에이전트)
+                           ├─ router: 코드로 분기 (이미지→영수증, 카드 내역 CSV→소명, 녹취→회의록, 버튼→승인/상태, 멘션→에이전트)
                            ├─ agent: Claude Agent SDK, cwd=기록 레포, 레포 skills 사용, Bash 금지
                            ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
                            └─ scheduler: 아침 브리핑, 마감 리마인드 (할 일이 있을 때만 LLM 호출)
@@ -100,6 +100,17 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 확정된 지출이 곧 기억이다(따로 저장소 없음). 에이전트는 먼저 `scripts/suggest.py`로 쓴 사람이 같은 가맹점에서 확정한 가장 최근 지출의 계정·함께한 사람·용도와 같은 카드의 결제 방법을 보고, 있으면 묻지 않고 채운 뒤 답에 "지난번처럼 적었어요"를 적는다. 확인 카드에서 고치면 그 값이 다음 제안이 된다. 제안은 초안만 채우고, 확정은 여전히 쓴 사람의 버튼으로만 한다.
 중복: sha256 또는 (approval_no + card_last4)가 같으면 거부, 날짜·금액·가맹점이 같으면 경고만.
 
+카드 내역에서 출발하는 흐름(영수증 없는 결제 소명): 누구든 법인카드 이용내역 CSV(UTF-8 또는 CP949, 열 이름은 `[card_csv]`)를 봇에게 DM으로 보내면 코드가(LLM 없이) 처리한다.
+1. 파일을 `cards/`에 두고 `match.py --dry-run --json`으로 대조한다. 기존 지출의 `match_state`/`match_ref` 변경을 파일과 함께 커밋한다.
+2. 영수증 없는 행마다 카드 주인을 찾는다: 확정된 지출에서 그 카드 끝 4자리를 쓴 사람이 한 명이면 그 사람(`suggest.py --card`). 없거나 여럿이면 올린 사람에게 한 번 묻고, 답이 없으면 그 행은 남긴다(브리핑의 '영수증 없는 카드 내역'). 승인번호 + 카드 끝 4자리가 이미 기록된 행은 건너뛴다.
+3. 주인이 정해진 행은 지출 초안이 된다: needs_info, created_by agent, evidence none, payment_method corp_card, 카드 내역의 금액·가맹점·이용일·끝 4자리·승인번호, match_state matched(그 행). 계정·함께한 사람·용도는 주인이 같은 가맹점에서 확정한 지출에서(`suggest.py`), 없으면 `기타`와 "(확인 필요)" 용도.
+4. 주인에게 행마다 소명 카드를 DM으로 보낸다. 버튼은 주인만 누를 수 있다.
+   - [이대로 확정]: 빠진 것(계정, 용도의 "(확인 필요)")이 없을 때만. 누르면 recorded(reviewed_by=주인).
+   - [사진 보낼게요]: 주인의 다음 DM 사진(24시간 안)이 이 지출의 영수증이 된다(attachment, sha256). 에이전트가 사진을 읽어 증빙 등을 고치고(금액·날짜는 카드 내역 그대로), 보통 확인 카드가 다시 간다. 기다리는 사진은 state.db에 둔다.
+   - [영수증 없음 + 사유]: 폼. 사유를 `## 용도`에 "영수증 없음: …" 한 줄로 적고 evidence none. 빠진 것이 남으면 [고칠게요]처럼 에이전트가 그 말로 채운 뒤 카드를 다시 보낸다.
+5. 아침 브리핑은 이 초안(needs_info, 첨부 없음, 카드 내역과 matched)을 '소명 대기'로 사람마다 센다. 결제일로부터 7일이 지난 것은 브리핑 맨 위 섹션으로 올린다.
+돈은 움직이지 않는다. 확정은 주인의 버튼으로만 한다.
+
 ### meeting 변경
 
 frontmatter에 `tasks: [TASK-…]` 추가. 회의록 `## 액션아이템` 줄은 사람이 읽는 사본이고, 추적은 TASK 문서로 한다.
@@ -141,9 +152,9 @@ card = ["카드번호", "이용카드"]
 | `scripts/validate.py` | 형식·ID·참조·확정 규칙 검사 (기존 + 정수 타입, approval의 decided_by=approver 규칙) |
 | `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
 | `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json` |
-| `scripts/suggest.py "가맹점"` | 확정된(`recorded`) 지출에서 같은 가맹점(사업자번호, 또는 이름)의 가장 최근 계정·함께한 사람·용도 한 줄, 같은 카드(`--card`)의 결제 방법을 JSON으로. 값마다 같은 값인 확정 지출 수(`count`/`of`). `--owner @x`면 그 사람 것만. 읽기 전용 |
-| `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력 |
-| `scripts/report.py` | 아침 브리핑(`--format markdown\|slack\|discord\|json`): 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
+| `scripts/suggest.py "가맹점"` | 확정된(`recorded`) 지출에서 같은 가맹점(사업자번호, 또는 이름)의 가장 최근 계정·함께한 사람·용도 한 줄, 같은 카드(`--card`)의 결제 방법과 카드 주인(`card_owner`, 한 명일 때만)을 JSON으로. 값마다 같은 값인 확정 지출 수(`count`/`of`). `--owner @x`면 그 사람 것만. 읽기 전용 |
+| `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력. 카드번호 열이 가려지지 않았으면 읽지 않음 |
+| `scripts/report.py` | 아침 브리핑(`--format markdown\|slack\|discord\|json`): 결제 7일 넘은 소명 대기(맨 위), 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 소명 대기(사람별 N건), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
 
 ## 5. 스킬 (`skills/<name>/SKILL.md`)
 
@@ -158,11 +169,12 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/messenger.py` | 코어가 메신저에 바라는 것: 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[반려]는 누른 사람에게만 보이는 확인을 한 번 더 받는다. 설정은 `docs/discord.md` |
-| `bot/router.py` | 메시지 분류 (LLM 없음) |
+| `bot/router.py` | 메시지 분류 (LLM 없음). .csv(또는 엑셀) → 카드 내역 |
+| `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
 | `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
-| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료). 그리기는 어댑터가 한다 |
+| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 영수증 없는 카드 결제 소명, 업무 수락·완료). 그리기는 어댑터가 한다 |
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
 | `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |

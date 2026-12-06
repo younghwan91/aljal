@@ -1,6 +1,7 @@
 """Classify incoming messages into flows with plain code (no LLM).
 
     receipt     image or PDF in a DM, a mention, or a RECEIPT_CHANNELS channel
+    card_statement  card statement .csv (or a spreadsheet, which the flow asks to save as CSV)
     transcript  .txt / .vtt / .srt file
     audio       audio file (transcribed only if faster-whisper is installed)
     answer      reply to a question the agent is waiting on (ask_user)
@@ -22,6 +23,9 @@ from .messenger import MENTION, FileRef, Incoming
 
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "pdf"}
 TRANSCRIPT_EXT = {"txt", "vtt", "srt"}
+STATEMENT_EXT = {"csv", "xlsx", "xls"}
+STATEMENT_MIME = {"text/csv", "application/csv", "text/comma-separated-values", "application/vnd.ms-excel",
+                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 AUDIO_EXT = {"m4a", "mp3", "wav", "aac", "ogg", "oga", "opus", "flac", "webm", "mp4", "amr", "3gp"}
 APPROVAL_WORDS = re.compile(r"품의|구매\s*(요청|승인|품의)|결제\s*요청|승인\s*(요청|해\s*주|부탁)|사도\s*(될까|돼|되나|괜찮)|"
                             r"구입\s*(요청|해도)")
@@ -51,6 +55,8 @@ def file_kind(f: FileRef) -> str:
     mime = (f.mimetype or "").lower()
     if mime.startswith("image/") or ext in IMAGE_EXT or mime == "application/pdf":
         return "receipt"
+    if ext in STATEMENT_EXT or mime in STATEMENT_MIME:
+        return "card_statement"
     if ext in TRANSCRIPT_EXT or mime in ("text/vtt", "application/x-subrip"):
         return "transcript"
     if mime.startswith("audio/") or ext in AUDIO_EXT or mime.startswith("video/"):
@@ -78,7 +84,7 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
 
     if route.files:
         kinds = [file_kind(f) for f in route.files]
-        for kind in ("receipt", "transcript", "audio"):
+        for kind in ("receipt", "card_statement", "transcript", "audio"):
             if kind in kinds:
                 route.kind = kind
                 route.files = [f for f, k in zip(route.files, kinds) if k == kind]

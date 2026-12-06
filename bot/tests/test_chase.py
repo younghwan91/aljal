@@ -1,0 +1,340 @@
+"""Card statement by DM -> drafts for card payments without a receipt -> one card each for whoever spent.
+
+Runs against this repository's real scripts (match.py, suggest.py, new.py, validate.py, report.py),
+through the Slack adapter and the Discord adapter, into the same core.
+"""
+import json
+import threading
+import time
+import unittest
+
+from bot import cards, expense_chase
+from bot.actions import Actions
+from bot.agent import PendingQuestions
+from bot.config import Settings, load_app_config
+from bot.main import Secretary
+from bot.people import People
+from bot.slack_adapter import SlackMessenger
+from bot.store import RecordStore, State
+from bot.tests import fake_discord as fd
+from bot.tests import fakes
+from bot.tests.fakes import D_JUN
+from bot.tests.test_actions import Ack, press, submit
+from bot.tests.test_main import IMAGE, FakeAgent
+
+JUN, MINJI, SEO = "U0JUN", "U0MINJI", "U0SEO"
+STATEMENT = ("예시랩 법인카드 이용내역\n"
+             "이용일자,이용카드,가맹점명,이용금액,승인번호\n"
+             '2026.12.03,****-****-****-4821,정담한식,"54,000",30000001\n'      # @jun's card, known shop
+             '2026.12.05,****-****-****-4821,새가게,"12,000",30000002\n'        # @jun's card, new shop
+             '2026.12.04,****-****-****-4821,모두싸인,"33,000",30099999\n'      # already recorded (personal_card)
+             '2026.12.06,****-****-****-1111,카카오T택시,"18,700",30000003\n'   # shared card: ask
+             '2026.12.07,****-****-****-9999,어딘가,"5,000",30000004\n'         # nobody knows
+             '2026.12.02,****-****-****-1111,택시,"8,000",30000005\n')          # explains a receipt
+
+
+def expense(id_, owner, merchant, card, *, amount=10000, method="corp_card", category="여비교통비", approval_no=None,
+            attendees=None, purpose="택시"):
+    f = {"type": "expense", "id": id_, "title": f"{merchant} · 지출", "date": f"2026-{id_[8:10]}-{id_[10:12]}",
+         "owner": owner, "status": "recorded", "created_by": "human", "reviewed_by": owner, "amount": amount,
+         "merchant": merchant, "payment_method": method, "card_last4": card, "evidence": "card_slip",
+         "category": category, "match_state": "unmatched", "match_ref": ""}
+    if approval_no:
+        f["approval_no"] = approval_no
+    if attendees:
+        f["attendees"] = attendees
+    return f, f"# {merchant} · 지출\n\n## 용도\n\n{purpose}\n"
+
+
+def seed(root):
+    for f, body in (
+        expense("EXP-20261201-01", "@jun", "정담 한식", "4821", category="회의비", attendees=["@jun", "@minji"],
+                purpose="주간 회의 점심"),
+        expense("EXP-20261204-01", "@jun", "모두싸인", "4821", amount=33000, method="personal_card",
+                category="지급수수료", approval_no="30099999", purpose="전자계약"),
+        expense("EXP-20261202-01", "@minji", "택시", "1111", amount=8000, approval_no="30000005"),
+        expense("EXP-20261130-01", "@jun", "택시", "1111", amount=9000),
+    ):
+        fakes.write_record(root, "expenses", f, body)
+
+
+def fix_behaviour(tb):
+    """The agent of the [고칠게요] path: fills the purpose from the person's words."""
+    if tb.ctx.flow == "receipt_fix":
+        _, body = tb.store.read("EXP-20261205-01")
+        tb.update_record({"id": "EXP-20261205-01", "fields": {"category": "회의비", "attendees": ["@jun"]},
+                          "body": body.replace(expense_chase.PURPOSE_UNKNOWN, "거래처 미팅 커피")})
+    elif tb.ctx.flow == "receipt_attach":
+        tb.update_record({"id": "EXP-20261206-01", "fields": {"evidence": "card_slip"}})
+
+
+class SlackChaseTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.real_repo()
+        seed(self.root)
+        self.store = RecordStore(self.root)
+        self.people = People(self.root)
+        self.slack = fakes.FakeSlack()
+        self.questions = PendingQuestions()
+        config = lambda: load_app_config(self.root)
+        self.agent = FakeAgent(self.store, self.people, config, self.questions, fix_behaviour)
+        self.files = {}
+        self.messenger = SlackMessenger(self.slack, "UBOT", fetch=lambda url: self.files.get(url, IMAGE))
+        self.state = State(self.root / ".aljal/state.db")
+        self.actions = Actions(self.store, self.people, self.messenger, self.state, config,
+                               clock=fakes.fixed_clock(hour=14, minute=30))
+        self.sec = Secretary(Settings("x", "y", self.root, receipt_model="claude-haiku-5-5"), self.store,
+                             self.people, self.messenger, self.agent, self.actions, self.questions, config)
+        self.asked = []
+        self.answer = "1111 @minji, 9999는 모름"
+        self.sec.chase.ask = lambda route, q: self.asked.append(q) or self.answer
+
+    def upload(self, data: bytes, name="card-2026-12.csv", user=SEO, ts="1796605200.000100", channel="D1"):
+        url = f"https://files.example/{ts}"
+        self.files[url] = data
+        event = {"type": "message", "subtype": "file_share", "channel": channel, "channel_type": "im", "user": user,
+                 "text": "", "ts": ts, "files": [{"id": "F" + ts, "name": name, "mimetype": "text/csv",
+                                                  "filetype": name.rsplit(".", 1)[-1], "url_private": url}]}
+        return self.sec.on_message(self.messenger.incoming(event))
+
+    def doc(self, doc_id):
+        return self.store.read(doc_id)[0]
+
+    def cards_to(self, channel):
+        return [p for p in self.slack.posts_to(channel) if p.get("blocks")]
+
+    @staticmethod
+    def buttons(post):
+        return [e["action_id"] for b in post["blocks"] if b["type"] == "actions" for e in b["elements"]]
+
+    def test_statement_to_one_card_per_payment(self):
+        self.assertEqual(self.upload(STATEMENT.encode("cp949")), "card_statement")
+        csv = sorted((self.root / "cards").glob("*.csv"))
+        self.assertEqual(len(csv), 1)
+        ref = f"cards/{csv[0].name}"
+        # the known receipt is matched (row 8), and only match_state/match_ref changed on it
+        self.assertEqual((self.doc("EXP-20261202-01")["match_state"], self.doc("EXP-20261202-01")["match_ref"]),
+                         ("matched", f"{ref}#8"))
+        # asked once about the cards nobody (or several people) used
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("끝 1111 1건 (지난 기록:", self.asked[0])
+        self.assertIn("끝 9999 1건", self.asked[0])
+        known = self.doc("EXP-20261203-01")
+        self.assertEqual((known["owner"], known["status"], known["created_by"], known["evidence"]),
+                         ("@jun", "needs_info", "agent", "none"))
+        self.assertEqual((known["category"], known["attendees"], known["card_last4"], known["approval_no"]),
+                         ("회의비", ["@jun", "@minji"], "4821", "30000001"))
+        self.assertEqual((known["match_state"], known["match_ref"]), ("matched", f"{ref}#3"))
+        self.assertIn("주간 회의 점심", self.store.read("EXP-20261203-01")[1])
+        new_shop = self.doc("EXP-20261205-01")
+        self.assertEqual(new_shop["category"], "기타")
+        self.assertIn("(확인 필요)", self.store.read("EXP-20261205-01")[1])
+        self.assertEqual(self.doc("EXP-20261206-01")["owner"], "@minji")      # from the uploader's answer
+        self.assertIsNone(self.store.read("EXP-20261204-02"))                  # the recorded approval: skipped
+        self.assertIsNone(self.store.read("EXP-20261207-01"))                  # unknown card: left for the brief
+        # one card per payment, to whoever spent; [이대로 확정] only when nothing is missing
+        jun = self.cards_to("DU0JUN")
+        self.assertEqual([self.buttons(c) for c in jun],
+                         [[cards.EXPENSE_CONFIRM, cards.EXPENSE_PHOTO, cards.EXPENSE_NO_RECEIPT],
+                          [cards.EXPENSE_PHOTO, cards.EXPENSE_NO_RECEIPT]])
+        self.assertIn("영수증이 없는 카드 결제예요", jun[0]["text"] + jun[0]["blocks"][0]["text"]["text"])
+        intro = [p for p in self.slack.posts_to("DU0JUN") if not p.get("blocks")][0]["text"]
+        self.assertIn("@seoyeon님이 올린 카드 내역에서 영수증이 없는 결제 2건", intro)
+        self.assertIn("1건은 지난번 같은 가맹점의 확정 기록으로", intro)
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 1)
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("영수증과 맞춘 결제 1건", summary)
+        self.assertIn("@jun 2건, @minji 1건", summary)
+        self.assertIn("이미 기록된 결제 1건", summary)
+        self.assertIn("쓴 사람을 몰라 남긴 결제 1건 (카드 9999)", summary)
+        # everything is committed and valid; the statement file went in with it
+        self.assertEqual(fakes.git_status(self.root), "")
+        self.assertEqual(self.store.run_script("validate.py", "records").returncode, 0)
+        # the brief: 소명 대기 per person; paid more than 7 days ago goes to the top
+        brief = json.loads(self.store.run_script("report.py", "--format", "json", "--today", "2026-12-13").stdout)
+        self.assertEqual([x["doc"] for x in brief["explain_overdue"]], ["EXP-20261203-01", "EXP-20261205-01"])
+        self.assertEqual([x["doc"] for x in brief["expenses_to_explain"]], ["EXP-20261206-01"])
+        # left for a person: the unknown card, and the approval recorded as a personal card on a corporate statement
+        self.assertEqual([r["merchant"] for r in brief["cards_without_receipt"]], ["모두싸인", "어딘가"])
+        # the same file again finds nothing new
+        self.asked.clear()
+        self.upload(STATEMENT.encode("cp949"), ts="1796605999.000100")
+        self.assertEqual(len(list((self.root / "cards").glob("*.csv"))), 1)
+        again = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("영수증 없는 결제 2건", again)          # the recorded approval and the unknown card
+        self.assertNotIn("소명 카드를 보냈어요", again)
+        self.assertEqual(len(self.cards_to("DU0JUN")), 2)
+
+    def test_confirm_as_is_records_it(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261203-01", MINJI)), "denied")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261203-01", JUN)), "ok")
+        d = self.doc("EXP-20261203-01")
+        self.assertEqual((d["status"], d["reviewed_by"]), ("recorded", "@jun"))
+        closed = self.slack.named("chat_update")[-1]
+        self.assertIn("영수증이 없는 카드 결제예요", closed["blocks"][0]["text"]["text"])
+        self.assertIn("확인됨 — @jun", closed["blocks"][-1]["elements"][0]["text"])
+
+    def test_no_receipt_reason_then_the_agent_fills_what_is_missing(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_NO_RECEIPT, "EXP-20261205-01", MINJI)), "denied")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_NO_RECEIPT, "EXP-20261205-01", JUN)), "modal")
+        view = self.slack.named("views_open")[-1]["view"]
+        self.assertEqual(view["callback_id"], cards.VIEW_NO_RECEIPT)
+        self.assertIn("용도", view["blocks"][0]["label"]["text"])
+        forged = Ack()
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_NO_RECEIPT, "EXP-20261205-01", MINJI, "x", forged)),
+                         "denied")
+        self.assertEqual(forged.calls[0]["response_action"], "errors")
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_NO_RECEIPT, "EXP-20261205-01", JUN,
+                                                     "분실했어요. 거래처 미팅 커피")), "ok")
+        doc, body = self.store.read("EXP-20261205-01")
+        self.assertIn("영수증 없음: 분실했어요. 거래처 미팅 커피", body)
+        self.assertEqual((doc["status"], doc["evidence"], doc["category"]), ("needs_info", "none", "회의비"))
+        flow, prompt, _ = self.agent.runs[-1]
+        self.assertEqual(flow, "receipt_fix")
+        self.assertIn("분실했어요", prompt)
+        fresh = self.cards_to("DU0JUN")[-1]       # the fixed draft's new card offers the confirm
+        self.assertEqual(self.buttons(fresh)[0], cards.EXPENSE_CONFIRM)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261205-01", JUN)), "ok")
+        self.assertEqual(self.store.run_script("validate.py", "records").returncode, 0)
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_reason_without_anything_missing_needs_no_agent(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        runs = len(self.agent.runs)
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_NO_RECEIPT, "EXP-20261203-01", JUN, "분실")), "ok")
+        self.assertEqual(len(self.agent.runs), runs)
+        update = self.slack.named("chat_update")[-1]
+        self.assertIn(cards.EXPENSE_CONFIRM, [e["action_id"] for b in update["blocks"] if b["type"] == "actions"
+                                              for e in b["elements"]])
+        self.assertIn("영수증 없음: 분실", self.store.read("EXP-20261203-01")[1])
+
+    def test_photo_button_attaches_the_next_photo(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", JUN)), "denied")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI)), "ok")
+        self.assertIn("사진을 기다려요", self.slack.named("chat_update")[-1]["blocks"][-1]["elements"][0]["text"])
+        photo = {"type": "message", "subtype": "file_share", "channel": "DU0MINJI", "channel_type": "im",
+                 "user": MINJI, "text": "", "ts": "1796609999.000100",
+                 "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                            "url_private": "https://files.example/photo"}]}
+        self.assertEqual(self.sec.on_message(self.messenger.incoming(photo)), "receipt")
+        doc = self.doc("EXP-20261206-01")
+        self.assertTrue(doc["attachment"].startswith("attachments/receipts/2026/12/"))
+        self.assertEqual(doc["evidence"], "card_slip")
+        self.assertEqual([r[0] for r in self.agent.runs], ["receipt_attach"])   # no second expense
+        self.assertEqual(len(self.store.all_of("expense")), 7)
+        fresh = self.cards_to("DU0MINJI")[-1]          # now the ordinary receipt card
+        self.assertEqual(self.buttons(fresh), [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX])
+        self.assertIsNone(self.state.photo_wait(MINJI))
+        self.assertEqual(fakes.git_status(self.root), "")
+        # the next photo is an ordinary receipt again
+        self.files["https://files.example/other"] = b"another receipt"
+        other = dict(photo, ts="1796610999.000100", files=[dict(photo["files"][0], id="F10",
+                                                                url_private="https://files.example/other")])
+        self.sec.on_message(self.messenger.incoming(other))
+        self.assertEqual(self.agent.runs[-1][0], "receipt")
+
+    def test_refusals(self):
+        full = STATEMENT.replace("****-****-****-4821", "1234-5678-9012-4821")
+        self.upload(full.encode("utf-8"))
+        self.assertIn("card number is not masked", self.slack.posts_to("D1")[-1]["text"])
+        self.assertFalse(list((self.root / "cards").glob("*.csv")))       # not kept, not committed
+        self.upload(b"x", name="card.xlsx", ts="2.2")
+        self.assertIn("다른 이름으로 저장 > CSV", self.slack.posts_to("D1")[-1]["text"])
+        self.assertEqual(fakes.git_status(self.root), "")
+        self.assertEqual(self.agent.runs, [])
+
+    def test_the_question_waits_for_the_uploaders_next_message(self):
+        self.sec.chase.ask = self.sec.chase._ask
+        worker = threading.Thread(target=self.upload, args=(STATEMENT.encode("utf-8"),))
+        worker.start()
+        for _ in range(1000):
+            if self.questions.waiting("D1", None, SEO):
+                break
+            time.sleep(0.01)
+        self.assertIn("<@U0SEO> 카드 내역에서 누가 썼는지", self.slack.posts_to("D1")[-1]["text"])
+        reply = {"type": "message", "channel": "D1", "channel_type": "im", "user": SEO, "text": "1111 <@U0MINJI>",
+                 "ts": "1796605300.000100"}
+        self.assertEqual(self.sec.on_message(self.messenger.incoming(reply)), "answer")
+        worker.join(60)
+        self.assertEqual(self.doc("EXP-20261206-01")["owner"], "@minji")
+
+    def test_unanswered_question_leaves_the_unknown_cards(self):
+        self.answer = None
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertIsNone(self.store.read("EXP-20261206-01"))
+        self.assertIn("쓴 사람을 몰라 남긴 결제 2건 (카드 1111, 9999)", self.slack.posts_to("D1")[-1]["text"])
+
+
+class HelperTests(unittest.TestCase):
+    def test_parse_owners(self):
+        ok = lambda h: h in ("@jun", "@minji")
+        self.assertEqual(expense_chase.parse_owners("1111 @minji, 9999 @kim", ["1111", "9999"], ok), {"1111": "@minji"})
+        self.assertEqual(expense_chase.parse_owners("@jun 이에요.", ["4821"], ok), {"4821": "@jun"})
+        self.assertEqual(expense_chase.parse_owners("@jun @minji", ["4821"], ok), {})
+        self.assertEqual(expense_chase.parse_owners("모름", ["4821"], ok), {})
+        self.assertEqual(expense_chase.parse_owners("1111 @minji, 9999는 모름", ["9999"], ok), {})   # names another card
+        self.assertEqual(expense_chase.parse_owners(None, ["4821"], ok), {})
+
+    def test_with_reason_replaces_an_earlier_one(self):
+        body = "\n# t\n\n## 용도\n\n점심\n영수증 없음: 처음\n\n## 메모\n\nx\n"
+        out = expense_chase.with_reason(body, "분실")
+        self.assertIn("## 용도\n\n점심\n영수증 없음: 분실\n\n## 메모", out)
+        self.assertNotIn("처음", out)
+        self.assertIn("## 용도\n\n영수증 없음: 분실\n", expense_chase.with_reason("# t\n", "분실"))
+
+    def test_missing(self):
+        doc = {"category": "회의비"}
+        self.assertEqual(expense_chase.missing(doc, "## 용도\n\n주간 회의\n"), [])
+        self.assertEqual(expense_chase.missing(doc, f"## 용도\n\n{expense_chase.PURPOSE_UNKNOWN}\n"), ["용도"])
+        self.assertEqual(expense_chase.missing({}, "## 용도\n\n영수증 없음: 분실\n"), ["계정", "용도"])
+
+
+class DiscordChaseTests(unittest.TestCase):
+    def setUp(self):
+        from bot import discord_adapter
+        import concurrent.futures
+        self.root = fakes.real_repo()
+        seed(self.root)
+        self.store = RecordStore(self.root)
+        self.people = People(self.root, platform="discord")
+        config = lambda: load_app_config(self.root)
+        self.loop = fd.LoopThread()
+        self.addCleanup(self.loop.stop)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        self.addCleanup(pool.shutdown, wait=False)
+        self.client = fd.FakeClient()
+        self.messenger = discord_adapter.DiscordMessenger(self.client, lib=fd.LIB, pool=pool,
+                                                          fetch=lambda url: STATEMENT.encode("cp949"), timeout=10)
+        self.messenger.bind(self.loop.loop, "700000000000000001")
+        self.actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state-discord.db"),
+                               config, clock=fakes.fixed_clock(hour=14, minute=30))
+        self.messenger.confirm_for = self.actions.confirm_for
+        questions = PendingQuestions()
+        self.agent = FakeAgent(self.store, self.people, config, questions, fix_behaviour)
+        self.sec = Secretary(Settings("", "", self.root, messenger="discord"), self.store, self.people,
+                             self.messenger, self.agent, self.actions, questions, config)
+        self.sec.chase.ask = lambda route, q: "1111 @minji"
+
+    def test_csv_dm_cards_and_the_reason_form(self):
+        msg = fd.message(D_JUN, "", attachments=[fd.attachment("card.csv", "text/csv; charset=utf-8")])
+        self.assertEqual(self.sec.on_message(self.messenger.incoming(msg)), "card_statement")
+        posts = [p for p in self.client.posts_to(fd.dm_of(D_JUN)) if p.view]
+        self.assertEqual([b.custom_id for b in posts[1].view.children],
+                         ["aljal:expense_photo:EXP-20261205-01", "aljal:expense_no_receipt:EXP-20261205-01"])
+        channel, message = self.actions.state.card("EXP-20261205-01")
+        opened = fd.FakeInteraction("aljal:expense_no_receipt:EXP-20261205-01", D_JUN, channel, message)
+        self.loop.run(self.messenger.on_interaction(opened, self.actions))
+        modal = opened.named("send_modal")[0]["modal"]           # a form: answered with the modal, not deferred
+        self.assertEqual(modal.custom_id, f"aljal-form:no_receipt_reason:EXP-20261205-01:{channel}:{message}")
+        self.assertLessEqual(len(modal.custom_id), 100)
+        done = fd.modal_submit(modal.custom_id, D_JUN, channel, "분실했어요. 거래처 미팅 커피", message)
+        self.loop.run(self.messenger.on_interaction(done, self.actions))
+        self.assertIn("영수증 없음: 분실했어요", self.store.read("EXP-20261205-01")[1])
+        self.assertEqual(self.agent.runs[-1][0], "receipt_fix")
+
+
+if __name__ == "__main__":
+    unittest.main()

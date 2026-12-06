@@ -141,6 +141,15 @@ class CardFileTests(Base):
         with self.assertRaisesRegex(match.CardFileError, "CSV"):
             match.read_card_file(self.dir / "cards" / "card.xlsx", NAMES, "x")
 
+    def test_full_card_number_is_refused(self):
+        p = self.card(['2026.12.05,1234-5678-9012-4821,하늘전자,"3,780,000",30012345'])
+        with self.assertRaisesRegex(match.CardFileError, "row 2: the card number is not masked"):
+            match.read_card_file(p, NAMES, "x")
+        for masked in ("****-****-****-4821", "1234-56**-****-4821", "신한(4821)", "4821"):
+            with self.subTest(card=masked):
+                p = self.card([f'2026.12.05,{masked},하늘전자,"3,780,000",30012345'], name="ok.csv")
+                self.assertEqual(match.read_card_file(p, NAMES, "x")[0].card_last4, "4821")
+
     def test_cancellation_removes_both_rows(self):
         p = self.card(['2026-12-13,4821,하늘전자,"25,000",30140001', '2026-12-13,4821,하늘전자,"-25,000",30140001',
                        '2026-12-14,4821,하늘전자,"25,000",30150002'])

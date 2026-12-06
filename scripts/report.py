@@ -8,6 +8,8 @@ Reads the records and lists, person by person:
   - approvals waiting for their approver, and approvals whose spending passed
     110% of the approved amount (재승인 필요)
   - expenses waiting for the person who spent (needs_info, or a card match to confirm)
+  - card payments drafted from a statement without a receipt (소명 대기), by person;
+    those paid more than 7 days ago go to the top of the brief
   - card statement rows that no expense explains (scripts/match.py, read-only here)
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
@@ -25,6 +27,7 @@ Read-only. Standard library only.
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import json
 import re
@@ -39,6 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ACTION = re.compile(r"^- \[ \] (?P<what>.+) \((?P<who>@[A-Za-z0-9_.-]+), ~(?P<due>\d{4}-\d{2}-\d{2})\)$")
 OPEN_TASK = {"proposed", "open", "doing", "blocked"}
 OVER_BUDGET = 1.10
+EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
 ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID"}   # INV-PEOPLE column per chat format
@@ -94,6 +98,12 @@ def chat_ids(docs: list[dict], column: str = "Slack ID") -> dict[str, str]:
 
 def slack_ids(docs: list[dict]) -> dict[str, str]:
     return chat_ids(docs, "Slack ID")
+
+
+def waits_for_receipt(data: dict) -> bool:
+    """A card payment drafted from a statement line that still has no receipt and no confirm (소명 대기)."""
+    return (data.get("type") == "expense" and data.get("status") == "needs_info" and not data.get("attachment")
+            and data.get("match_state") == "matched" and bool(data.get("match_ref")))
 
 
 def _final_statuses() -> dict[str, set]:
@@ -168,7 +178,13 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                                               "owner": data.get("owner"), "approved_amount": approved,
                                               "spent": spent[doc_id]})
 
-        if typ == "expense" and mine(data.get("owner")):
+        if typ == "expense" and mine(data.get("owner")) and waits_for_receipt(data):
+            paid = _date(data.get("date"))
+            days = (today - paid).days if paid else 0
+            out["explain_overdue" if days > EXPLAIN_WITHIN else "expenses_to_explain"].append(
+                {"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
+                 "date": _str(data.get("date")), "days": days, "ref": data.get("match_ref")})
+        elif typ == "expense" and mine(data.get("owner")):
             reasons = []
             if status == "needs_info":
                 reasons.append("내용 확인")
@@ -201,6 +217,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         out[k].sort(key=lambda x: (x["owner"] or "", x["due"], x["doc"] or ""))
     out["approvals_pending"].sort(key=lambda x: (x["approver"] or "", x["doc"]))
     out["expenses_to_confirm"].sort(key=lambda x: (x["owner"] or "", x["date"] or "", x["doc"]))
+    for k in ("explain_overdue", "expenses_to_explain"):
+        out[k].sort(key=lambda x: (x["owner"] or "", x["date"] or "", x["doc"]))
     out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
     out["renewals"].sort(key=lambda x: x["renews"])
     return out
@@ -228,12 +246,14 @@ def _task_line(x: dict) -> str:
 
 
 TITLES = {
+    "explain_overdue": f"소명 대기, 결제 {EXPLAIN_WITHIN}일 넘음 (영수증 없는 카드 결제)",
     "tasks_overdue": "기한 지난 업무",
     "tasks_today": "오늘 마감 업무",
     "tasks_week": "이번 주 업무",
     "approvals_pending": "승인 대기 품의",
     "approvals_over": "재승인 필요 품의 (지출이 승인 금액의 110% 초과)",
     "expenses_to_confirm": "확인 대기 지출",
+    "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
     "cards_without_receipt": "영수증 없는 카드 내역",
     "review": "검토 대기 초안",
     "renewals": "30일 안에 갱신되는 서비스",
@@ -247,10 +267,15 @@ LINES = {
                                    + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")",
     "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: 지출 {_won(x['spent'])} / 승인 {_won(x['approved_amount'])}",
     "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {x['check']}",
+    "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, {x['days']}일 지남)",
+    "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})",
     "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
     "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']})",
 }
+
+
+PER_PERSON = {"explain_overdue", "expenses_to_explain"}
 
 
 def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
@@ -259,7 +284,11 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
     for key, title in TITLES.items():
         if rep.get(key):
             empty = False
-            lines += [f"## {title} ({len(rep[key])})", ""] + [LINES[key](x) for x in rep[key]] + [""]
+            head = f"## {title} ({len(rep[key])})"
+            if key in PER_PERSON:   # "소명 대기 N건" for each person
+                counts = collections.Counter(x["owner"] for x in rep[key])
+                head += ": " + ", ".join(f"{who} {n}건" for who, n in sorted(counts.items()))
+            lines += [head, ""] + [LINES[key](x) for x in rep[key]] + [""]
     if empty:
         lines.append("챙길 것이 없습니다.")
     return "\n".join(lines).rstrip() + "\n"

@@ -226,6 +226,10 @@ def register(app, bot, messenger: SlackMessenger) -> None:
     def on_fix(ack, body):
         bot.actions.on_form(submission(body, ack))
 
+    @app.view(cards.VIEW_NO_RECEIPT)
+    def on_no_receipt(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
 
 def run(settings) -> None:
     from slack_bolt import App
