@@ -88,6 +88,40 @@ class RealWritePathTests(unittest.TestCase):
         self.assertEqual((apr["status"], apr["approver"], apr["decided_by"]), ("approved", "@jun", "@jun"))
         self.validate_all()
 
+    def test_after_the_fact_approval_passes_the_real_validator(self):
+        rel = f"attachments/receipts/2026/12/{SHA}.jpg"
+        (self.root / rel).parent.mkdir(parents=True)
+        (self.root / rel).write_bytes(b"jpeg")
+        self.ok(self.box(attachment=rel, sha256=SHA, extra_paths=[rel]).create_record({
+            "type": "expense", "title": "하늘전자 · 모니터", "owner": "@seoyeon", "date": "2026-12-07",
+            "body": "## 용도\n\n디자인 검수용 모니터", "fields": {"amount": 450000, "merchant": "하늘전자",
+                                                         "payment_method": "corp_card", "evidence": "card_slip",
+                                                         "category": "소모품비"}}))
+        self.assertEqual(self.actions.send_card("EXP-20261207-01"), "sent")
+        buttons = [e["action_id"] for b in self.slack.posts_to("DU0SEO")[0]["blocks"] if b["type"] == "actions"
+                   for e in b["elements"]]
+        self.assertIn(cards.EXPENSE_LATE_APPROVAL, buttons)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-01", "U0SEO")), "ok")
+        apr = self.store.read("APR-0001")[0]
+        self.assertEqual((apr["status"], apr["approver"], apr["expenses"]), ("requested", "@minji", ["EXP-20261207-01"]))
+        self.validate_all()
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261207-01", "U0SEO")), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", "U0MINJI")), "ok")
+        self.assertEqual(self.store.read("APR-0001")[0]["status"], "purchased")
+        self.validate_all()
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_reject_with_a_reason_passes_the_real_validator(self):
+        self.ok(self.box().create_record({"type": "approval", "title": "노트북 교체", "owner": "@seoyeon",
+                                          "date": "2026-12-07", "body": APPROVAL_BODY,
+                                          "fields": {"amount": 1500000, "payment_method": "corp_card",
+                                                     "status": "requested"}}))
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_REJECT, "APR-0001", "U0MINJI")), "modal")
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0001", "U0MINJI",
+                                                     "다음 분기 예산으로")), "ok")
+        self.assertEqual(self.store.read("APR-0001")[0]["status"], "rejected")
+        self.validate_all()
+
     def test_task_lifecycle(self):
         self.ok(self.box(requester="@minji", slack="U0MINJI").create_record({
             "type": "task", "title": "견적서를 고객사에 보내기", "owner": "@seoyeon", "date": "2026-12-07",

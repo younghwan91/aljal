@@ -17,13 +17,35 @@ TASK_ACCEPT = "task_accept"
 TASK_DONE = "task_done"
 TASK_BLOCKED = "task_blocked"
 TASK_RESUME = "task_resume"
+# task follow-through (task_followups.py): the owner's card, then the requester's late/stuck card
+TASK_POSTPONE = "task_postpone"
+TASK_DUE = "task_due"
+TASK_HANDOFF = "task_handoff"
+TASK_EXTEND = "task_extend"
+TASK_REASSIGN = "task_reassign"
+TASK_DROP = "task_drop"
+TASK_FOLLOWUP_IDS = (TASK_POSTPONE, TASK_DUE, TASK_HANDOFF, TASK_EXTEND, TASK_REASSIGN, TASK_DROP)
+EXPENSE_LATE_APPROVAL = "expense_late_approval"
+# meeting triage (triage.py): value "MTG-…|<item>" plus "|@owner" or "|YYYY-MM-DD" for a pick
+TRIAGE_OWNER = "triage_owner"
+TRIAGE_DUE = "triage_due"
+TRIAGE_DUE_ASK = "triage_due_ask"
+TRIAGE_DROP = "triage_drop"
+TRIAGE_IDS = (TRIAGE_OWNER, TRIAGE_DUE, TRIAGE_DUE_ASK, TRIAGE_DROP)
 ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
-              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME)
-FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED)   # these answer the click with a form, not a write
+              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME, EXPENSE_LATE_APPROVAL) + TASK_FOLLOWUP_IDS + TRIAGE_IDS
+FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, APPROVAL_REJECT,   # these answer the click with a form, not a write
+                TASK_DUE, TASK_HANDOFF, TASK_REASSIGN, TRIAGE_DUE_ASK)
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
 VIEW_EXPENSE_FIX = "expense_fix_text"
+VIEW_APPROVAL_REJECT = "approval_reject_reason"
+VIEW_TASK_DUE = "task_due_date"
+VIEW_TASK_HANDOFF = "task_handoff_to"
+VIEW_TASK_REASSIGN = "task_reassign_to"
+TASK_FOLLOWUP_FORMS = (VIEW_TASK_DUE, VIEW_TASK_HANDOFF, VIEW_TASK_REASSIGN)
+VIEW_TRIAGE_DUE = "triage_due_text"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
@@ -67,8 +89,9 @@ def rule_line(warnings) -> str:
 
 
 def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),
-                 missing: tuple | list = ()) -> Card:
-    """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always."""
+                 missing: tuple | list = (), late_approval: str = "") -> Card:
+    """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always.
+    `late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
     i = doc.get("id", "")
     pay = PAYMENT.get(doc.get("payment_method"), doc.get("payment_method") or "-")
     if doc.get("card_last4"):
@@ -91,8 +114,16 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
         lines.append(f"확정하려면 필요: {', '.join(missing)}. [고칠게요]로 알려 주세요.")
     if warnings:
         lines.append(rule_line(warnings))
+    late = buttons and bool(late_approval)
+    if late:
+        lines.append("품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요.")
     row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, i, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
            if buttons else ())
+    if late:
+        row += (Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, i, None,
+                       Confirm("사후 품의를 올릴까요?",
+                               f"`{i}` {won(doc.get('amount'))}을 품의로 올려 {late_approval}에게 승인 카드를 보냅니다.",
+                               "올리기")),)
     return Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines), row)
 
 
@@ -147,7 +178,9 @@ def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tup
 
 # --------------------------------------------------------------------------- approval
 
-def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "") -> Card:
+def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",
+                  spend: str = "") -> Card:
+    """`spend`: "승인 64만 / 집행 42만 / 잔액 22만" (bot.approvals.spend_line) once the approval is decided."""
     i = doc.get("id", "")
     title = f"**품의 승인 요청** `{i}` {doc.get('title', '')}"
     lines = [
@@ -169,10 +202,12 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
         lines += items[:8]
     if first_approval:
         lines.append(first_approval)
+    if spend:
+        lines.append(f"집행 현황: {spend}")
     row = (
         Button("승인", APPROVAL_APPROVE, i, "primary",
                 Confirm("승인할까요?", f"`{i}` {won(doc.get('amount'))}을 승인합니다.", "승인")),
-        Button("반려", APPROVAL_REJECT, i, "danger", Confirm("반려할까요?", f"`{i}`를 반려합니다.", "반려")),
+        Button("반려", APPROVAL_REJECT, i, "danger"),   # opens the reason form, which is its confirmation
     ) if buttons else ()
     return Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row)
 
@@ -181,13 +216,16 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
 
 def task_buttons(status: str, i: str) -> list[Button]:
     if status == "proposed":
-        return [Button("수락", TASK_ACCEPT, i, "primary"), Button("완료", TASK_DONE, i),
-                Button("막힘", TASK_BLOCKED, i, "danger")]
-    if status in ("open", "doing"):
-        return [Button("완료", TASK_DONE, i, "primary"), Button("막힘", TASK_BLOCKED, i, "danger")]
-    if status == "blocked":
-        return [Button("다시 시작", TASK_RESUME, i, "primary"), Button("완료", TASK_DONE, i)]
-    return []
+        row = [Button("수락", TASK_ACCEPT, i, "primary"), Button("완료", TASK_DONE, i),
+               Button("막힘", TASK_BLOCKED, i, "danger")]
+    elif status in ("open", "doing"):
+        row = [Button("완료", TASK_DONE, i, "primary"), Button("막힘", TASK_BLOCKED, i, "danger")]
+    elif status == "blocked":
+        row = [Button("다시 시작", TASK_RESUME, i, "primary"), Button("완료", TASK_DONE, i)]
+    else:
+        return []
+    return row + [Button("하루 미루기", TASK_POSTPONE, i), Button("기한 변경", TASK_DUE, i),
+                  Button("넘기기", TASK_HANDOFF, i)]
 
 
 def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
@@ -217,6 +255,11 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
 def blocked_form(doc_id: str, channel: str, ts: str) -> Form:
     return Form(VIEW_TASK_BLOCKED, "무엇이 막혔나요?", f"{doc_id} 막힌 이유", "예: 고객사 답변을 기다리는 중",
                 {"id": doc_id, "channel": channel, "ts": ts})
+
+
+def reject_form(doc_id: str, channel: str, ts: str) -> Form:
+    return Form(VIEW_APPROVAL_REJECT, "왜 반려하나요?", f"{doc_id} 반려 사유 (요청자에게 전해요)",
+                "예: 다음 분기 예산으로 미뤄 주세요", {"id": doc_id, "channel": channel, "ts": ts})
 
 
 def fix_form(doc_id: str, channel: str, ts: str) -> Form:

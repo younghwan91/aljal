@@ -99,6 +99,8 @@ TYPES = {
     "expense": ("expenses", "EXP-{date}-{seq:02d}", ["needs_info", "recorded"], ["recorded"],
                 ["amount", "merchant", "payment_method", "evidence", "category", "match_state"]),
     "meeting": ("meetings", "MTG-{date}-{seq:02d}", ["draft", "final"], ["final"], ["attendees"]),
+    "external-meeting": ("external-meetings", "EXT-{date}-{seq:02d}", ["draft", "final"], ["final"],
+                         ["company", "attendees"]),
     "decision": ("decisions", "DEC-{seq:04d}", ["proposed", "accepted", "rejected", "superseded"],
                  ["accepted", "rejected"], ["deciders"]),
 }
