@@ -3,6 +3,7 @@ import unittest
 from bot.config import load_app_config
 from bot.people import People
 from bot.scheduler import Scheduler, has_items
+from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State
 from bot.tests import fakes
 
@@ -25,7 +26,7 @@ class SchedulerTests(unittest.TestCase):
         self.state = State(self.root / ".aljal/state.db")
 
     def scheduler(self, **clock):
-        return Scheduler(RecordStore(self.root), People(self.root), self.slack, self.state,
+        return Scheduler(RecordStore(self.root), People(self.root), SlackMessenger(self.slack), self.state,
                          lambda: load_app_config(self.root), clock=fakes.fixed_clock(**clock))
 
     def test_due_reminders_are_sent_once(self):

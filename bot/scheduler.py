@@ -1,7 +1,7 @@
 """Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
-- Weekday brief at [brief].time: `scripts/report.py --format slack` to [brief].channel when one is set,
-  then each person's own part (`--owner @x`) by DM, only when they have something.
+- Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
+  is set, then each person's own part (`--owner @x`) by DM, only when they have something.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
 
@@ -16,6 +16,7 @@ from typing import Callable
 
 from . import cards
 from .config import AppConfig
+from .messenger import Card, Messenger
 from .people import People
 from .store import RecordStore, ScriptError, State
 
@@ -35,11 +36,11 @@ def has_items(data) -> bool:
 
 
 class Scheduler:
-    def __init__(self, store: RecordStore, people: People, slack, state: State,
+    def __init__(self, store: RecordStore, people: People, messenger: Messenger, state: State,
                  config: Callable[[], AppConfig], clock: Callable[[], dt.datetime] | None = None):
         self.store = store
         self.people = people
-        self.slack = slack
+        self.messenger = messenger
         self.state = state
         self.config = config
         self.clock = clock or (lambda: self.config().now())
@@ -53,10 +54,8 @@ class Scheduler:
             raise ScriptError(f"report.py failed: {(proc.stderr or proc.stdout).strip()[-500:]}")
         return proc.stdout.strip()
 
-    def _dm(self, slack_id: str, text: str, blocks: list[dict] | None = None) -> None:
-        channel = self.slack.conversations_open(users=slack_id)["channel"]["id"]
-        kwargs = {"blocks": blocks} if blocks else {}
-        self.slack.chat_postMessage(channel=channel, text=text, **kwargs)
+    def _dm(self, user: str, content: str | Card) -> None:
+        self.messenger.send_dm(user, content)
 
     def morning_brief(self) -> int:
         """Post the team brief and personal DMs. Returns the number of messages sent."""
@@ -66,9 +65,10 @@ class Scheduler:
             return 0
         sent = 0
         cfg = self.config()
-        team = self._report("--format", "slack") if cfg.brief.channel else ""
+        fmt = self.messenger.name
+        team = self._report("--format", fmt) if cfg.brief.channel else ""
         if team:
-            self.slack.chat_postMessage(channel=cfg.brief.channel, text=team)
+            self.messenger.post(cfg.brief.channel, team)
             sent += 1
         for person in self.people.reachable():
             try:
@@ -78,9 +78,9 @@ class Scheduler:
                 continue
             if not has_items(data):
                 continue
-            mine = self._report("--format", "slack", "--owner", person.handle)
+            mine = self._report("--format", fmt, "--owner", person.handle)
             if mine:
-                self._dm(person.slack_id, mine)
+                self._dm(person.user_id(self.people.platform), mine)
                 sent += 1
         self.state.mark_sent(key)
         return sent
@@ -100,14 +100,13 @@ class Scheduler:
             key = f"due:{task.get('id')}:{due}:{when[due]}"
             if self.state.was_sent(key):
                 continue
-            slack_id = self.people.slack_for(task.get("owner"))
-            if not slack_id:
+            user = self.people.user_for(task.get("owner"))
+            if not user:
                 continue
             loaded = self.store.read(task["id"])
             body = loaded[1] if loaded else ""
             header = "오늘 마감" if when[due] == "today" else "내일 마감"
-            text, blocks = cards.task_card(task, body, header=header)
-            self._dm(slack_id, text, blocks)
+            self._dm(user, cards.task_card(task, body, header=header))
             self.state.mark_sent(key)
             sent.append(key)
         return sent

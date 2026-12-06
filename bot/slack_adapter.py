@@ -1,0 +1,243 @@
+"""Slack: Bolt over Socket Mode (an outbound WebSocket, no public URL).
+
+Turns Slack events, button payloads and modal submissions into the neutral types of
+`messenger.py`, and the core's cards, forms and messages into Block Kit and Web API calls.
+Nothing here decides anything: flows run in `main.Secretary`, permission checks and
+record writes in `actions.Actions`.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+
+from . import cards
+from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Sent,
+                        Submission, fetch_url)
+
+log = logging.getLogger(__name__)
+
+IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted", "channel_join", "channel_leave",
+                    "channel_topic", "channel_purpose", "channel_name", "pinned_item", "unpinned_item",
+                    "group_join", "group_leave", "ekm_access_denied", "tombstone"}
+SLACK_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def mrkdwn(text: str) -> str:
+    """Neutral markup to Slack mrkdwn: **bold** becomes *bold*; `code`, > quotes and bullets stay."""
+    return BOLD.sub(r"*\1*", text)
+
+
+# --------------------------------------------------------------------------- Block Kit
+
+def _md(text: str) -> dict:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
+
+
+def context(text: str) -> dict:
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": text[:2900]}]}
+
+
+def _confirm(c: Confirm) -> dict:
+    return {"title": {"type": "plain_text", "text": c.title}, "text": {"type": "mrkdwn", "text": mrkdwn(c.text)},
+            "confirm": {"type": "plain_text", "text": c.yes}, "deny": {"type": "plain_text", "text": "취소"}}
+
+
+def _button(b: Button) -> dict:
+    out = {"type": "button", "text": {"type": "plain_text", "text": b.label}, "action_id": b.action_id,
+           "value": b.value}
+    if b.style:
+        out["style"] = b.style
+    if b.confirm:
+        out["confirm"] = _confirm(b.confirm)
+    return out
+
+
+def blocks(card: Card) -> list[dict]:
+    out = [_md(mrkdwn("\n".join((card.title, *card.lines))))]
+    if card.buttons:
+        out.append({"type": "actions", "elements": [_button(b) for b in card.buttons]})
+    if card.footer:
+        out.append(context(card.footer))
+    return out
+
+
+def modal_view(form: Form) -> dict:
+    return {
+        "type": "modal",
+        "callback_id": form.kind,
+        "private_metadata": json.dumps(form.meta),
+        "title": {"type": "plain_text", "text": form.title},
+        "submit": {"type": "plain_text", "text": "보내기"},
+        "close": {"type": "plain_text", "text": "취소"},
+        "blocks": [{
+            "type": "input",
+            "block_id": "text",
+            "label": {"type": "plain_text", "text": form.label},
+            "element": {"type": "plain_text_input", "action_id": "value", "multiline": True,
+                        "placeholder": {"type": "plain_text", "text": form.placeholder}},
+        }],
+    }
+
+
+def modal_text(view: dict) -> str:
+    return (view.get("state", {}).get("values", {}).get("text", {}).get("value", {}).get("value") or "").strip()
+
+
+# --------------------------------------------------------------------------- Slack -> neutral
+
+def file_ref(f: dict) -> FileRef:
+    return FileRef(id=f.get("id", ""), name=f.get("name", ""), mimetype=f.get("mimetype") or "",
+                   filetype=f.get("filetype") or "", url=f.get("url_private_download") or f.get("url_private") or "",
+                   size=f.get("size"))
+
+
+def incoming(event: dict, bot_user_id: str) -> Incoming | None:
+    """A Slack `message` or `app_mention` event as a neutral message, or None to ignore it."""
+    if event.get("bot_id") or event.get("subtype") in IGNORED_SUBTYPES:
+        return None
+    user = event.get("user")
+    if not user or user == bot_user_id:
+        return None
+    channel = event.get("channel", "")
+    text = event.get("text") or ""
+    is_mention_event = event.get("type") == "app_mention"
+    is_dm = event.get("channel_type") == "im" or channel.startswith("D")
+    mentions_bot = f"<@{bot_user_id}>" in text or f"<@{bot_user_id}|" in text
+    if not is_dm and not is_mention_event and mentions_bot:
+        return None  # the app_mention event for the same message handles it
+
+    thread = event.get("thread_ts")
+    reply_ts = thread or (None if is_dm else event.get("ts"))   # channels: answer in the message's thread
+    clean = SLACK_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>", text).strip()
+    others = [u for u in SLACK_MENTION.findall(text) if u != bot_user_id]
+    ts = event.get("ts", "")
+    try:
+        sent_at = float(ts) if ts else None
+    except ValueError:
+        sent_at = None
+    return Incoming(user=user, channel=channel, id=ts, text=clean, is_dm=is_dm, addressed=is_mention_event,
+                    in_thread=thread, thread=reply_ts, reply_to=reply_ts, mentions=list(dict.fromkeys(others)),
+                    files=[file_ref(f) for f in event.get("files") or []], time=sent_at)
+
+
+def click(body: dict) -> Click:
+    """A `block_actions` payload as a neutral click."""
+    action = body["actions"][0]
+    channel = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id", "")
+    ts = (body.get("message") or {}).get("ts") or (body.get("container") or {}).get("message_ts", "")
+    return Click(action_id=action["action_id"], value=action.get("value", ""), user=body["user"]["id"],
+                 channel=channel, message=ts, handle=body.get("trigger_id", ""))
+
+
+def submission(body: dict, ack) -> Submission:
+    """A `view_submission` payload as a neutral form submission; answering it is Bolt's ack()."""
+    view = body["view"]
+    return Submission(form=view.get("callback_id", ""), user=body["user"]["id"], text=modal_text(view),
+                      meta=json.loads(view.get("private_metadata") or "{}"), accept=lambda: ack(),
+                      reject=lambda message: ack(response_action="errors", errors={"text": message}))
+
+
+def download(url: str, token: str, limit: int = MAX_FILE_BYTES) -> bytes:
+    """Fetch a Slack url_private with the bot token (needs the files:read scope)."""
+    data, ctype = fetch_url(url, {"Authorization": f"Bearer {token}"}, limit)
+    if "text/html" in ctype:
+        raise PermissionError("Slack returned a web page instead of the file (is files:read granted?)")
+    return data
+
+
+# --------------------------------------------------------------------------- neutral -> Slack
+
+class SlackMessenger(Messenger):
+    name = "slack"
+    label = "Slack"
+    id_column = "Slack ID"
+    card_field = "slack_ts"
+
+    def __init__(self, client, bot_user_id: str = "", token: str = "", fetch=None):
+        self.client = client
+        self.bot_user_id = bot_user_id
+        self.fetch = fetch or (lambda url: download(url, token))
+
+    def incoming(self, event: dict) -> Incoming | None:
+        return incoming(event, self.bot_user_id)
+
+    def _post(self, channel: str, content: str | Card, thread_ts: str | None = None) -> Sent:
+        kwargs = {"thread_ts": thread_ts} if thread_ts else {}
+        if isinstance(content, Card):
+            kwargs["blocks"] = blocks(content)
+            content = content.text
+        resp = self.client.chat_postMessage(channel=channel, text=content, **kwargs)
+        return Sent(channel, resp["ts"])
+
+    def send_dm(self, user: str, content: str | Card) -> Sent:
+        channel = self.client.conversations_open(users=user)["channel"]["id"]
+        return self._post(channel, content)
+
+    def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
+        return self._post(channel, content, reply_to)
+
+    def update(self, channel: str, message: str, card: Card) -> None:
+        self.client.chat_update(channel=channel, ts=message, text=card.text, blocks=blocks(card))
+
+    def reply_private(self, click: Click, text: str) -> None:
+        self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=text)
+
+    def open_form(self, click: Click, form: Form) -> None:
+        self.client.views_open(trigger_id=click.handle, view=modal_view(form))
+
+    def react(self, channel: str, message: str, name: str = "eyes") -> None:
+        self.client.reactions_add(channel=channel, timestamp=message, name=name)
+
+    def download(self, file: FileRef) -> bytes:
+        url = file.url
+        if not url and file.id:
+            info = self.client.files_info(file=file.id)["file"]
+            url = info.get("url_private_download") or info.get("url_private")
+        if not url:
+            raise ValueError("Slack did not give a download URL for this file")
+        return self.fetch(url)
+
+
+# --------------------------------------------------------------------------- Bolt
+
+def register(app, bot, messenger: SlackMessenger) -> None:
+    """Bolt listeners. Events and buttons run in Bolt's worker threads; agent runs block only their own thread."""
+
+    @app.event("app_mention")
+    def on_mention(event):
+        bot.secretary.on_message(messenger.incoming(event))
+
+    @app.event("message")
+    def on_message(event):
+        bot.secretary.on_message(messenger.incoming(event))
+
+    @app.action(re.compile("^(" + "|".join(cards.ACTION_IDS) + ")$"))
+    def on_button(ack, body):
+        ack()
+        bot.actions.on_click(click(body))
+
+    @app.view(cards.VIEW_TASK_BLOCKED)
+    def on_blocked(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
+    @app.view(cards.VIEW_EXPENSE_FIX)
+    def on_fix(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
+
+def run(settings) -> None:
+    from slack_bolt import App
+    from slack_bolt.adapter.socket_mode import SocketModeHandler
+
+    from .main import build
+
+    app = App(token=settings.slack_bot_token)
+    messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
+    bot = build(settings, messenger)
+    register(app, bot, messenger)
+    bot.scheduler.start()
+    log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+             settings.git_push)
+    SocketModeHandler(app, settings.slack_app_token).start()

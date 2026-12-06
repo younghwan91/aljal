@@ -28,7 +28,7 @@ class ToolboxTests(unittest.TestCase):
         self.said = []
 
     def box(self, flow="receipt", requester="@jun", slack="U0JUN", **kw) -> Toolbox:
-        ctx = RunContext(flow=flow, requester=requester, requester_slack=slack, channel="D1", thread_ts=None,
+        ctx = RunContext(flow=flow, requester=requester, requester_user=slack, channel="D1", thread=None,
                          today=dt.date(2026, 12, 7), say=self.said.append, **kw)
         return Toolbox(self.store, self.people, self.config, ctx, PendingQuestions(), ask_timeout=1)
 
@@ -184,7 +184,7 @@ class SdkWiringTests(unittest.TestCase):
     def setUp(self):
         root = fakes.make_repo()
         self.settings = Settings("xoxb-test", "xapp-test", root, model="claude-sonnet-5-5")
-        ctx = RunContext(flow="ask", requester="@jun", requester_slack="U0JUN", channel="D1", thread_ts=None,
+        ctx = RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
                          today=dt.date(2026, 12, 7))
         self.tb = Toolbox(RecordStore(root), People(root), load_app_config(root), ctx)
 
