@@ -275,6 +275,8 @@ class ExpenseChase:
             fields["approval_no"] = approval_no
         if attendees:
             fields["attendees"] = attendees
+        if row.get("time"):
+            fields["time"] = row["time"]
         title = f"{row['merchant'] or '가맹점 미상'} · 카드 결제"
         res = self.store.create("expense", title=title, owner=owner, date=row["date"], fields=fields,
                                 body=f"# {title}\n\n## 용도\n\n{purpose or PURPOSE_UNKNOWN}\n", by="agent",

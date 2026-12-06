@@ -28,13 +28,14 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
-| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names |
+| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only) |
 | `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
 | `scripts/index.py` | Rebuilds `.aljal/index.db` (SQLite, gitignored, safe to delete) from the records |
 | `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
 | `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
+| `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
@@ -53,7 +54,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
   `approver` comes from `scripts/config.py approver <amount>`, never from your judgment.
   Below the threshold, record only an `expense`.
 - `expense`: one payment, `owner` is who spent, `date` the payment day. Amounts are whole
-  won (`54000`, not `"54,000원"`); quote `card_last4` and `approval_no`. Card numbers: last 4 only.
+  won (`54000`, not `"54,000원"`); quote `card_last4`, `approval_no` and `time`. Card numbers: last 4 only.
+  `회의비` needs `attendees` and `기업업무추진비` needs `counterparty` before it can be `recorded`.
 
 Use INV-PEOPLE to turn names of internal people in transcripts ("민지:") into handles,
 and its `Slack ID` / `Discord ID` columns to turn a chat user into a handle;

@@ -34,10 +34,10 @@ metadata:
    - 승인번호와 카드 끝 4자리가 같은 지출이 이미 있으면 그 행은 건너뛴다(중복 규칙).
 6. **소명 초안 만들기**: 주인이 정해진 행마다 지출 하나를 `needs_info`로 만든다.
    `python3 scripts/new.py expense --title "<가맹점> · 카드 결제" --owner @<주인> --date <이용일>`
-   - 카드 내역에서: `amount`, `merchant`, `payment_method: corp_card`, `card_last4`, `approval_no`, `evidence: none`, `match_state: matched`, `match_ref: <파일>#<행>`.
+   - 카드 내역에서: `amount`, `merchant`, `payment_method: corp_card`, `card_last4`, `approval_no`, 승인 시각이 있으면 `time`, `evidence: none`, `match_state: matched`, `match_ref: <파일>#<행>`.
    - 미리 채우기: `python3 scripts/suggest.py "<가맹점>" --card <끝4자리> --owner @<주인>`의 `category`, `attendees`, `purpose`(→ `## 용도`). 없으면 `category: 기타`, 용도는 "누구와, 무슨 일로 썼는지 아직 몰라요 (확인 필요)."
 7. **소명 요청**: 봇은 주인에게 행마다 카드 하나를 DM으로 보낸다. 주인만 누를 수 있다.
-   - [이대로 확정]: 빠진 것(계정, 용도의 확인 필요)이 없을 때만 보인다. 누르면 `recorded`.
+   - [이대로 확정]: 빠진 것(계정, 용도의 확인 필요, 회의비의 함께한 사람, 기업업무추진비의 거래처)이 없을 때만 보인다. 누르면 `recorded`. 회사 규칙 경고가 있으면 카드에 사유를 묻는 줄이 붙지만 확정을 막지는 않는다.
    - [사진 보낼게요]: 그 사람이 DM으로 보내는 다음 사진(24시간 안)이 이 지출의 영수증이 된다. 에이전트가 사진을 읽어 증빙을 채우고 보통 확인 카드 [맞아요][고칠게요]를 다시 보낸다.
    - [영수증 없음 + 사유]: 입력한 사유를 `## 용도`에 "영수증 없음: …"으로 적고 `evidence: none`을 둔다. 빠진 것이 있으면 에이전트가 그 말로 채운 뒤 카드를 다시 보낸다.
 

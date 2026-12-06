@@ -122,6 +122,19 @@ class MoneyTests(unittest.TestCase):
         mine = run(docs=docs, owner="@minji")
         self.assertEqual((ids(mine["explain_overdue"]), ids(mine["expenses_to_explain"])), ([], ["EXP-20261210-03"]))
 
+    def test_company_rules_are_marked(self):
+        x = {"type": "expense", "id": "EXP-20261212-01", "title": "정담한식 · 저녁", "owner": "@jun",
+             "status": "needs_info", "amount": 120000, "date": "2026-12-12", "time": "23:10", "category": "회의비",
+             "attendees": ["@jun", "@minji"], "match_state": "unmatched"}
+        rules = {"weekend": True, "late_night": [22, 6], "per_person": {"회의비": 30000}}
+        item = run(docs=[doc(x)])["expenses_to_confirm"][0]
+        self.assertEqual(item["rules"], [])                                   # no rules given: nothing marked
+        item = report.build([doc(x)], MONDAY, 7, None, None, rules)["expenses_to_confirm"][0]
+        self.assertEqual(item["rules"], ["주말(토) 사용", "심야(23:10) 사용",
+                                         "회의비 1인당 60,000원 (2명 기준, 회사 기준 30,000원)"])
+        md = report.to_markdown(report.build([doc(x)], MONDAY, 7, None, None, rules), MONDAY, None)
+        self.assertIn("내용 확인 · 회사 규칙: 주말(토) 사용, 심야(23:10) 사용", md)
+
     def test_cards_only_in_the_team_brief(self):
         rows = [{"ref": "cards/x.csv#3", "date": "2026-12-03", "amount": 120000, "merchant": "AI업무도구"}]
         self.assertEqual(run(cards=rows)["cards_without_receipt"], rows)

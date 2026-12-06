@@ -158,6 +158,34 @@ class RealWritePathTests(unittest.TestCase):
         self.assertIn("APR-0001", self.ok(self.box().search({"query": "노트북"})))
         self.assertIn("APR-0001", self.ok(self.box().search({"sql": "SELECT id FROM docs WHERE type = 'approval'"})))
 
+    def test_company_rules_warn_and_required_fields_hold_the_confirm(self):
+        with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:
+            f.write('\n[expense_rules]\nweekend = true\nper_person = { "회의비" = 30000 }\n')
+        tb = self.box()
+        self.ok(tb.create_record({"type": "expense", "title": "카페 오후 · 회의", "owner": "@seoyeon",
+                                  "date": "2026-12-12", "body": "## 용도\n\n토요일 회의",
+                                  "fields": {"amount": 90000, "merchant": "카페 오후", "payment_method": "corp_card",
+                                             "card_last4": "4821", "evidence": "card_slip", "category": "회의비"}}))
+        self.assertEqual(self.actions.send_card("EXP-20261212-01"), "sent")
+        card = self.slack.posts_to("DU0SEO")[-1]
+        text = card["blocks"][0]["text"]["text"]
+        self.assertIn("확정하려면 필요: 함께한 사람", text)
+        self.assertIn("회사 규칙 확인: 주말(토) 사용, 회의비 1인당 90,000원 (1명 기준, 회사 기준 30,000원)", text)
+        self.assertEqual([e["action_id"] for e in card["blocks"][1]["elements"]], [cards.EXPENSE_FIX])
+        # a forged [맞아요] still cannot record it: the schema needs the attendees at confirm
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261212-01", "U0SEO")), "invalid")
+        self.assertEqual(self.store.read("EXP-20261212-01")[0]["status"], "needs_info")
+        self.ok(tb.update_record({"id": "EXP-20261212-01", "fields": {"attendees": ["@seoyeon", "@jun"]}}))
+        self.assertEqual(self.actions.send_card("EXP-20261212-01"), "updated")
+        update = self.slack.named("chat_update")[-1]
+        self.assertIn("1인당 45,000원 (2명 기준", update["blocks"][0]["text"]["text"])
+        self.assertEqual([e["action_id"] for e in update["blocks"][1]["elements"]],
+                         [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX])
+        # a warning asks for a reason; it never blocks the person's confirm
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261212-01", "U0SEO")), "ok")
+        self.assertEqual(self.store.read("EXP-20261212-01")[0]["status"], "recorded")
+        self.validate_all()
+
     def test_suggest_tool_learns_from_the_confirmed_expense_only(self):
         tb = self.box()
         receipt = {"type": "expense", "title": "카페 오후 · 회의 커피", "owner": "@seoyeon", "date": "2026-12-07",

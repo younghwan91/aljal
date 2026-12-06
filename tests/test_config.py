@@ -75,6 +75,17 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(config.ConfigError):
                     config.load(start=self.dir)
 
+    def test_expense_rules(self):
+        self.write('[expense_rules]\nweekend = true\nlate_night = [22, 6]\nper_person = { "회의비" = 30000 }\n')
+        rules = config.load(start=self.dir)["expense_rules"]
+        self.assertEqual(rules, {"weekend": True, "late_night": [22, 6], "per_person": {"회의비": 30000}})
+        for text in ('weekend = "yes"', "late_night = [22]", "late_night = [6, 6]", "late_night = [22, 24]",
+                     'per_person = { "회의비" = "3만" }', 'per_person = { "회의비" = 0 }'):
+            with self.subTest(text=text):
+                self.write(f"[expense_rules]\n{text}\n")
+                with self.assertRaises(config.ConfigError):
+                    config.load(start=self.dir)
+
     def test_single_column_name_becomes_a_list(self):
         self.write('[card_csv]\ndate = "거래일"\n')
         self.assertEqual(config.load(start=self.dir)["card_csv"]["date"], ["거래일"])

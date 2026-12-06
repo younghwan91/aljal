@@ -11,7 +11,7 @@
 | Slack 한마디 → 업무 지시 | TASK-0006 (blocked, 노트북 도착 전) |
 | 품의 → 지출 → 카드 대조 | APR-0001 노트북 2대 (@minji 승인, purchased) → EXP-20261205-01 → `cards/card-2026-12.csv` 4행 |
 | 승인 대기 품의 | APR-0002 (requested, @minji 승인 대기) |
-| 영수증 → 지출 | EXP-20261209-01 (recorded, 카드 대조됨), EXP-20261211-01 (needs_info, 쓴 사람 확인 대기) |
+| 영수증 → 지출 | EXP-20261209-01 (recorded, 카드 대조됨), EXP-20261211-01 (needs_info, 쓴 사람 확인 대기), EXP-20261203-01 (기업업무추진비, 거래처·결제 시각, 개인카드) |
 | 고객 미팅 → 결정 초안 | EXT-20261203-01 → DEC-0003 (proposed, 검토 전) |
 | 사람·계정 | ONB-20270104-dohyun, OFF-20261231-hana, INV-SAAS, INV-PEOPLE |
 

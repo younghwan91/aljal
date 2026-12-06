@@ -84,8 +84,14 @@ def table_lines(text: str) -> list[str]:
 
 # --------------------------------------------------------------------------- expense
 
-def expense_card(doc: dict, body: str = "", buttons: bool = True, late_approval: str = "") -> Card:
-    """`late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
+def rule_line(warnings) -> str:
+    return f"회사 규칙 확인: {', '.join(warnings)}. 사유를 함께 적어 주세요. 확인은 그대로 할 수 있어요."
+
+
+def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),
+                 missing: tuple | list = (), late_approval: str = "") -> Card:
+    """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always.
+    `late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
     i = doc.get("id", "")
     pay = PAYMENT.get(doc.get("payment_method"), doc.get("payment_method") or "-")
     if doc.get("card_last4"):
@@ -99,13 +105,20 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, late_approval:
     ]
     if doc.get("attendees"):
         lines.append("함께한 사람: " + ", ".join(str(a) for a in doc["attendees"]))
+    if doc.get("counterparty"):
+        lines.append(f"거래처: {doc['counterparty']}")
     purpose = section(body, "용도", 200)
     if purpose:
         lines.append(f"용도: {purpose}")
+    if missing:
+        lines.append(f"확정하려면 필요: {', '.join(missing)}. [고칠게요]로 알려 주세요.")
+    if warnings:
+        lines.append(rule_line(warnings))
     late = buttons and bool(late_approval)
     if late:
         lines.append("품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요.")
-    row = (Button("맞아요", EXPENSE_CONFIRM, i, "primary"), Button("고칠게요", EXPENSE_FIX, i)) if buttons else ()
+    row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, i, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
+           if buttons else ())
     if late:
         row += (Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, i, None,
                        Confirm("사후 품의를 올릴까요?",
@@ -124,7 +137,8 @@ ACTION_IDS += (EXPENSE_PHOTO, EXPENSE_NO_RECEIPT)
 FORM_ACTIONS += (EXPENSE_NO_RECEIPT,)
 
 
-def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), buttons: bool = True) -> Card:
+def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), buttons: bool = True,
+               warnings: list[str] | tuple = ()) -> Card:
     """[이대로 확정] only when nothing is missing; [사진 보낼게요]; [영수증 없음 + 사유]."""
     i = doc.get("id", "")
     card = f"법인카드 ({doc['card_last4']})" if doc.get("card_last4") else PAYMENT.get(doc.get("payment_method"), "-")
@@ -136,9 +150,13 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
     ]
     if doc.get("attendees"):
         lines.append("함께한 사람: " + ", ".join(str(a) for a in doc["attendees"]))
+    if doc.get("counterparty"):
+        lines.append(f"거래처: {doc['counterparty']}")
     purpose = section(body, "용도", 200)
     if purpose:
         lines.append(f"용도: {purpose}")
+    if warnings:
+        lines.append(rule_line(warnings))
     if missing:
         lines.append(f"채울 것: {', '.join(missing)}. 영수증이 있으면 [사진 보낼게요], 없으면 [영수증 없음 + 사유]에 "
                      "함께 적어 주세요.")

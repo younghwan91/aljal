@@ -34,12 +34,15 @@ DEFAULTS: dict = {
     "approval": {"threshold": 300000, "approver": "@minji", "second_approver": "", "second_over": 3000000},
     "brief": {"time": "08:30", "channel": ""},
     "card_csv": {
-        "date": ["승인일자", "이용일자", "거래일자"],
+        "date": ["승인일자", "이용일자", "거래일자", "승인일시", "이용일시"],
         "amount": ["승인금액", "이용금액", "금액"],
         "merchant": ["가맹점명", "이용가맹점", "가맹점"],
         "approval_no": ["승인번호"],
         "card": ["카드번호", "이용카드"],
+        "time": ["승인시간", "이용시간", "승인시각"],
     },
+    # company rules: matching expenses get a warning on the confirm card and in the brief, never a block
+    "expense_rules": {"weekend": False, "late_night": [], "per_person": {}},
 }
 
 
@@ -82,6 +85,17 @@ def _check(cfg: dict) -> dict:
         raise ConfigError(f"approval.second_approver: must be @handle or empty, got {a['second_approver']!r}")
     if not re.match(r"^\d{2}:\d{2}$", str(cfg["brief"]["time"])):
         raise ConfigError(f"brief.time: must be HH:MM, got {cfg['brief']['time']!r}")
+    r = cfg["expense_rules"]
+    if not isinstance(r["weekend"], bool):
+        raise ConfigError(f"expense_rules.weekend: must be true or false, got {r['weekend']!r}")
+    night = r["late_night"]
+    if night != [] and not (isinstance(night, list) and len(night) == 2
+                            and all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23 for h in night)
+                            and night[0] != night[1]):
+        raise ConfigError(f"expense_rules.late_night: must be [from hour, to hour] like [22, 6], got {night!r}")
+    for category, limit in r["per_person"].items():
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ConfigError(f"expense_rules.per_person.{category}: must be a whole number of won, got {limit!r}")
     for key, names in cfg["card_csv"].items():
         if isinstance(names, str):
             cfg["card_csv"][key] = names = [names]

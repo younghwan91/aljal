@@ -121,6 +121,17 @@ class CardFileTests(Base):
         self.assertEqual((r.row, r.ref, r.amount, r.card_last4, r.approval_no),
                          (4, "cards/card.csv#4", 3780000, "4821", "30012345"))
 
+    def test_payment_time(self):
+        p = self.dir / "cards" / "time.csv"
+        p.write_text("승인일시,가맹점명,승인금액,카드번호\n2026.12.05 23:14:02,하늘전자,1000,4821\n"
+                     "2026-12-06,하늘전자,2000,4821\n", encoding="utf-8")
+        self.assertEqual([r.time for r in match.read_card_file(p, NAMES, "x")], ["23:14", None])
+        p.write_text("이용일자,승인시간,가맹점명,이용금액\n2026-12-05,9:05,하늘전자,1000\n", encoding="utf-8")
+        row = match.read_card_file(p, NAMES, "x")[0]
+        self.assertEqual((row.time, row.as_dict()["time"]), ("09:05", "09:05"))
+        self.assertIsNone(match.parse_time("2026.12.05"))
+        self.assertIsNone(match.parse_time("25:00"))
+
     def test_cp949_and_bom(self):
         for enc in ("cp949", "utf-8-sig"):
             with self.subTest(encoding=enc):
