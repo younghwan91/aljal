@@ -8,8 +8,8 @@ second_approver = ""        # 비우면 1단계
 second_over = 3000000       # 이 금액 이상이면 second_approver도
 
 [brief]
-time = "08:30"              # 평일
-channel = "#ops"
+time = "08:30"              # 평일. 각자 챙길 일이 있으면 DM으로 받습니다
+channel = ""                # 팀 전체 브리핑도 채널에 올리려면 "#ops"처럼 적습니다
 
 [card_csv]                  # 카드사 엑셀/CSV 열 이름 (여러 후보 중 처음 맞는 것)
 date = ["승인일자", "이용일자", "거래일자"]

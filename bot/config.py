@@ -112,7 +112,7 @@ class ApprovalRules:
 @dataclass(frozen=True)
 class Brief:
     time: str = "08:30"
-    channel: str = "#ops"
+    channel: str = ""   # empty: no team post, each person gets their part by DM
 
     @property
     def hour_minute(self) -> tuple[int, int]:
@@ -157,5 +157,5 @@ def load_app_config(records_dir: Path) -> AppConfig:
             second_approver=a.get("second_approver", defaults.second_approver) or "",
             second_over=int(a.get("second_over", defaults.second_over)),
         ),
-        brief=Brief(time=b.get("time", "08:30"), channel=b.get("channel", "#ops")),
+        brief=Brief(time=b.get("time", "08:30"), channel=b.get("channel", "") or ""),
     )
