@@ -3,11 +3,12 @@
 Built-in tools: Read, Glob, Grep only (no Bash, Write, Edit, Web). Writes go through
 in-process MCP tools defined here, and those go through `store.py`:
 
-  create_record  new record via scripts/new.py, validated, committed
-  update_record  change a draft the agent made
-  search         scripts/search.py (full text or read-only SQL over the index)
-  suggest        scripts/suggest.py (fields from confirmed expenses at the same merchant)
-  ask_user       ask the person in chat and wait for the answer
+  create_record    new record via scripts/new.py, validated, committed
+  update_record    change a draft the agent made
+  search           scripts/search.py (full text or read-only SQL over the index)
+  suggest          scripts/suggest.py (fields from confirmed expenses at the same merchant)
+  ask_user         ask the person in chat and wait for the answer
+  list_open_items  a meeting's action items without owner or deadline, for the triage card
 
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
@@ -30,11 +31,12 @@ from typing import Callable
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
 from .store import RecordStore, ScriptError
+from .triage import clean_open_items
 
 log = logging.getLogger(__name__)
 
 SERVER = "aljal"
-TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user")
+TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user", "list_open_items")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
@@ -84,6 +86,8 @@ scripts/index.py and scripts/search.py; it refreshes the index first. The bot se
 - suggest: what this person's confirmed expenses at the same merchant used (category, attendees, purpose) and \
 the payment method of the card. Use it wherever a skill runs scripts/suggest.py.
 - ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
+- list_open_items: after writing meeting minutes, list the action items you left in 논의 because the owner or \
+the deadline was missing; the bot then asks the person to pick them with buttons.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
 
@@ -112,7 +116,9 @@ Their message: «{text}»
 Follow skills/meeting-notes/SKILL.md. Create the meeting record as a draft, decisions as proposed decision
 records, and for every action item that has an owner and a due date a task record (status proposed,
 requested_by the meeting owner, source the meeting id, quote the sentence it came from). Put the task ids in
-the meeting's `tasks` field with update_record.""",
+the meeting's `tasks` field with update_record. Action items missing the owner or the due date get no task: leave
+them in 논의 marked (담당 미정) or (기한 미정), then call list_open_items once with the meeting id and those items
+(owner: whoever volunteered or was named, if anyone). The bot asks {who} to pick owner and deadline with buttons.""",
     "task": """{who} wrote in {platform} on {today} ({weekday}, KST): «{text}»
 Follow skills/task/SKILL.md. Create one task record per person and deadline (status proposed,
 requested_by {who}, source {source}, quote the original message, due_text the original deadline words).
@@ -198,6 +204,7 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
 
 
 def _result(text: str, error: bool = False) -> dict:
@@ -385,6 +392,20 @@ class Toolbox:
         notes += [f"warning: {w}" for w in warnings]
         return _result("\n".join(notes))
 
+    # ---------------------------------------------------------------- list_open_items
+
+    def list_open_items(self, args: dict) -> dict:
+        try:
+            meeting, items = clean_open_items(args, self.store, self.people, self.ctx.created + self.ctx.updated)
+        except ValueError as e:
+            return _result(str(e), True)
+        self.ctx.open_items[meeting] = items
+        if not items:
+            return _result(f"no open items noted for {meeting}.")
+        return _result(f"noted {len(items)} open item(s) of {meeting}. After you finish, the bot sends "
+                       f"{self.ctx.requester} one card to pick the owner and the deadline of each; do not create "
+                       "tasks for them yourself.")
+
     # ---------------------------------------------------------------- search
 
     def search(self, args: dict) -> dict:
@@ -496,6 +517,23 @@ SUGGEST_SCHEMA = {
         "owner": {"type": "string", "description": "@handle of who spent (default: the person you work for)"},
     },
 }
+OPEN_ITEMS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "meeting": {"type": "string", "description": "id of the meeting record you created (MTG-…)"},
+        "items": {"type": "array", "description": "the action items left without owner or due date (max 10)",
+                  "items": {"type": "object", "properties": {
+                      "title": {"type": "string", "description": "the action item in one line, ending in '~하기'"},
+                      "detail": {"type": "string", "description": "what to do, from the transcript (optional)"},
+                      "owner": {"type": "string", "description": "@handle of who volunteered or was named, if any"},
+                      "due": {"type": "string", "description": "YYYY-MM-DD when the deadline is known but the owner "
+                              "is not"},
+                      "due_text": {"type": "string", "description": "the original deadline words"},
+                      "quote": {"type": "string", "description": "the sentence it came from"},
+                  }, "required": ["title"]}},
+    },
+    "required": ["meeting", "items"],
+}
 ASK_SCHEMA = {
     "type": "object",
     "properties": {"question": {"type": "string", "description": "one short question in Korean (해요체)"}},
@@ -532,7 +570,12 @@ def build_tools(toolbox: Toolbox) -> list:
     async def ask_user(args):
         return await toolbox.ask_user(args)
 
-    return [create_record, update_record, search, suggest, ask_user]
+    @tool("list_open_items", "List a meeting's action items you left without owner or deadline; the bot asks the "
+          "person to complete them with buttons.", OPEN_ITEMS_SCHEMA)
+    async def list_open_items(args):
+        return await asyncio.to_thread(toolbox.list_open_items, args)
+
+    return [create_record, update_record, search, suggest, ask_user, list_open_items]
 
 
 def build_server(toolbox: Toolbox):

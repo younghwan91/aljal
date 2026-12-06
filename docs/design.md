@@ -127,6 +127,11 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 frontmatter에 `tasks: [TASK-…]` 추가. 회의록 `## 액션아이템` 줄은 사람이 읽는 사본이고, 추적은 TASK 문서로 한다.
 브리핑은 `tasks`가 있는 회의의 액션아이템 줄을 따로 세지 않는다.
 
+회의 할 일 정리 카드: 에이전트는 담당과 기한이 둘 다 녹취에 있을 때만 TASK를 만든다. 하나라도 빠진 할 일은 '논의'에 `(담당 미정)`·`(기한 미정)`으로 남기고 `list_open_items` 도구로 봇에 알린다(제목, 근거 발화, 자원한 사람, 아는 기한).
+회의록이 저장되면 녹취를 올린 사람이 DM으로 카드 한 장을 받는다. 카드는 항목을 하나씩 보여 주고 버튼을 단다: 담당(INV-PEOPLE 재직자, 자원한 사람은 미리 선택), 기한(이번 주 금 / 다음 주 금 / 직접 입력 폼), [버림].
+담당과 기한이 모두 정해지는 순간 봇 코드가 TASK(proposed, `source`=회의 ID, `requested_by`=누른 사람)를 만들고 회의록 `tasks`와 '액션아이템' 줄에 잇는다. 새 담당자는 평소의 업무 카드를 받는다.
+누를 수 있는 사람은 녹취를 올린 사람과 회의 진행자(owner)뿐이다. 항목과 고른 값은 봇의 state db(`triage_*` 표)에 둔다. 기록이 아니라 장부라 지워도 회의록은 남는다.
+
 ### people 변경
 
 INV-PEOPLE 표에 `Slack ID` 열(`U…`, 비어도 됨)과 `Discord ID` 열(17~20자리 숫자, 비어도 됨)을 추가한다. 봇은 띄운 메신저의 열로 핸들과 사용자를 잇는다.
@@ -182,13 +187,14 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음) |
-| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user). Bash·Write·Edit·Web 금지 |
+| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
-| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료·미루기·넘기기). 그리기는 어댑터가 한다 |
+| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료·미루기·넘기기, 회의 할 일 정리). 그리기는 어댑터가 한다 |
 | `bot/approvals.py` | 품의 후속: 승인·집행·잔액(`scripts/spend.py`), 승인 대기 리마인드, 사후 품의 초안 |
-| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
+| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자, 회의 정리 카드는 녹취 올린 사람·회의 진행자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
 | `bot/task_followups.py` | 업무 후속: 담당자의 미루기·기한 변경·넘기기, 요청자 카드(기한 지남·막힘)의 연장·담당 변경·취소, `## 변경 기록` |
+| `bot/triage.py` | 회의 할 일 정리 카드: 담당·기한이 빠진 항목을 하나씩 버튼으로 정하고, 다 정해지면 TASK를 만들어 회의록에 잇는다 |
 | `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮). 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
@@ -199,6 +205,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - 승인 버튼은 approver의 Slack ID(Discord면 Discord ID)만 누를 수 있다. 다른 사람이 누르면 거절 메시지. 두 메신저 모두 같은 `actions.py` 처리기를 지난다.
 - [사후 품의 올리기]는 지출을 쓴 사람만 누를 수 있다. 품의를 만드는 것도, `requested`로 올리는 것도 그 클릭을 받은 코드가 하고, 승인은 여전히 승인자의 버튼으로만 한다.
 - 업무 카드 버튼은 owner만, 요청자 카드 버튼([3일 연장] [담당 변경] [취소])은 requested_by만 누를 수 있다. 폼 제출도 다시 확인한다.
+- 회의 할 일 정리 카드의 버튼은 녹취를 올린 사람과 회의 진행자만 누를 수 있고, TASK는 버튼으로 담당과 기한이 다 정해졌을 때만 생긴다.
 - 에이전트 도구 목록에 결제·발송·삭제가 없다.
 - 모든 쓰기는 validate.py 통과 후에만 커밋한다.
 - 비밀값은 .env에만. 기록에 카드 전체 번호·주민번호를 쓰지 않는다(카드는 끝 4자리).

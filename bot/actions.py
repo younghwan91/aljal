@@ -3,7 +3,8 @@
 Each handler first checks, against INV-PEOPLE's user id column of the running platform
 (`Slack ID`), that the person who pressed is the one allowed to: the spender for an
 expense, the approver for an approval, the owner for a task (its requester for the
-late/stuck card, task_followups.py). Anyone else gets a
+late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
+items (triage.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -19,7 +20,7 @@ import datetime as dt
 import logging
 from typing import Callable
 
-from . import approvals, cards
+from . import approvals, cards, triage
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
@@ -43,6 +44,7 @@ class Actions:
         self.on_fix = on_fix
         self.clock = clock or (lambda: self.config().now())
         self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
+        self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.send_card)
 
     # ------------------------------------------------------------------ sending
 
@@ -145,6 +147,7 @@ class Actions:
             cards.TASK_BLOCKED: self.task_blocked,
             cards.TASK_RESUME: self.task_resume,
             cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
+            **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
         }.get(aid) or self.followups.clicks().get(aid)
         if handler is None:
             return "invalid"
@@ -169,6 +172,9 @@ class Actions:
         if followup := self.followups.forms().get(sub.form):
             with self.store.lock:
                 return followup(sub, text)
+        if sub.form == cards.VIEW_TRIAGE_DUE:
+            with self.store.lock:
+                return self.triage_due_submit(sub, text)
         sub.accept()
         return "invalid"
 
@@ -448,3 +454,53 @@ class Actions:
         doc, body = loaded
         fields = {"status": "doing", "blocked_reason": None, "reviewed_by": doc["owner"]}
         return self._task_write(doc, body, fields, "resumed", click, f"다시 시작 — {self._stamp()}")
+
+    # ------------------------------------------------------------------ meeting triage
+
+    def _triage_item(self, value: str, user: str, refuse: Callable[[str], None]):
+        """(outcome, item): the open item behind a button, if `user` is its uploader or the meeting owner."""
+        item = self.triage.find(value)
+        if item is None:
+            refuse("이 항목을 찾을 수 없어요 (오래된 카드일 수 있어요).")
+            return "missing", None
+        allowed = self.triage.allowed(item)
+        if not any(self.people.is_person(user, h) for h in allowed):
+            refuse(f"이 버튼은 {' 또는 '.join(allowed) or '녹취를 올린 사람'}만 누를 수 있어요 (녹취를 올린 사람, 회의 진행자).")
+            return "denied", None
+        if item.state != "open":
+            refuse(f"{item.n}번 항목은 이미 정리됐어요 ({item.task or '버림'}).")
+            return "stale", None
+        return None, item
+
+    def triage_click(self, value: str, click: Click) -> str:
+        outcome, item = self._triage_item(value, click.user, lambda text: self.messenger.reply_private(click, text))
+        if outcome:
+            return outcome
+        if click.action_id == cards.TRIAGE_DUE_ASK:
+            self.messenger.open_form(click, triage.due_form(item, click.channel, click.message))
+            return "modal"
+        choice = triage.parse_value(value)[2]
+        outcome, errors = self.triage.apply(item, click.action_id, choice, self.people.handle_for(click.user),
+                                            click.channel, click.message)
+        return self._invalid(click, errors) if outcome == "invalid" else outcome
+
+    def triage_due_submit(self, sub: Submission, text: str) -> str:
+        meta = sub.meta
+        outcome, item = self._triage_item(meta.get("id", ""), sub.user, sub.reject)
+        if outcome:
+            return outcome
+        today = self.clock().date()
+        due = triage.parse_due(text, today)
+        if due is None:
+            sub.reject("날짜로 적어 주세요. 예: 2026-12-24, 12/24, 다음 주 수요일")
+            return "invalid"
+        if due < today:
+            sub.reject(f"{due.isoformat()}는 지난 날짜예요.")
+            return "invalid"
+        sub.accept()
+        card_click = Click("", item.value, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
+        words = " ".join(text.split())[:100]
+        outcome, errors = self.triage.apply(item, cards.TRIAGE_DUE, due.isoformat(), self.people.handle_for(sub.user),
+                                            card_click.channel, card_click.message,
+                                            due_text="" if words == due.isoformat() else words)
+        return self._invalid(card_click, errors) if outcome == "invalid" else outcome

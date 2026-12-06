@@ -26,10 +26,16 @@ TASK_REASSIGN = "task_reassign"
 TASK_DROP = "task_drop"
 TASK_FOLLOWUP_IDS = (TASK_POSTPONE, TASK_DUE, TASK_HANDOFF, TASK_EXTEND, TASK_REASSIGN, TASK_DROP)
 EXPENSE_LATE_APPROVAL = "expense_late_approval"
+# meeting triage (triage.py): value "MTG-…|<item>" plus "|@owner" or "|YYYY-MM-DD" for a pick
+TRIAGE_OWNER = "triage_owner"
+TRIAGE_DUE = "triage_due"
+TRIAGE_DUE_ASK = "triage_due_ask"
+TRIAGE_DROP = "triage_drop"
+TRIAGE_IDS = (TRIAGE_OWNER, TRIAGE_DUE, TRIAGE_DUE_ASK, TRIAGE_DROP)
 ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
-              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME, EXPENSE_LATE_APPROVAL) + TASK_FOLLOWUP_IDS
+              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME, EXPENSE_LATE_APPROVAL) + TASK_FOLLOWUP_IDS + TRIAGE_IDS
 FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, APPROVAL_REJECT,   # these answer the click with a form, not a write
-                TASK_DUE, TASK_HANDOFF, TASK_REASSIGN)
+                TASK_DUE, TASK_HANDOFF, TASK_REASSIGN, TRIAGE_DUE_ASK)
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
@@ -39,6 +45,7 @@ VIEW_TASK_DUE = "task_due_date"
 VIEW_TASK_HANDOFF = "task_handoff_to"
 VIEW_TASK_REASSIGN = "task_reassign_to"
 TASK_FOLLOWUP_FORMS = (VIEW_TASK_DUE, VIEW_TASK_HANDOFF, VIEW_TASK_REASSIGN)
+VIEW_TRIAGE_DUE = "triage_due_text"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",

@@ -22,6 +22,7 @@ IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted", "channe
                     "group_join", "group_leave", "ekm_access_denied", "tombstone"}
 SLACK_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
 BOLD = re.compile(r"\*\*(.+?)\*\*")
+REPEAT = re.compile(r"\.\d+$")   # Slack wants unique action_ids in a block: repeats get ".1", ".2"
 
 
 def mrkdwn(text: str) -> str:
@@ -54,10 +55,21 @@ def _button(b: Button) -> dict:
     return out
 
 
+def _elements(buttons) -> list[dict]:
+    out, seen = [], {}
+    for b in buttons:
+        el = _button(b)
+        n = seen[b.action_id] = seen.get(b.action_id, -1) + 1
+        if n:
+            el["action_id"] = f"{b.action_id}.{n}"
+        out.append(el)
+    return out
+
+
 def blocks(card: Card) -> list[dict]:
     out = [_md(mrkdwn("\n".join((card.title, *card.lines))))]
     if card.buttons:
-        out.append({"type": "actions", "elements": [_button(b) for b in card.buttons]})
+        out.append({"type": "actions", "elements": _elements(card.buttons)})
     if card.footer:
         out.append(context(card.footer))
     return out
@@ -127,7 +139,7 @@ def click(body: dict) -> Click:
     action = body["actions"][0]
     channel = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id", "")
     ts = (body.get("message") or {}).get("ts") or (body.get("container") or {}).get("message_ts", "")
-    return Click(action_id=action["action_id"], value=action.get("value", ""), user=body["user"]["id"],
+    return Click(action_id=REPEAT.sub("", action["action_id"]), value=action.get("value", ""), user=body["user"]["id"],
                  channel=channel, message=ts, handle=body.get("trigger_id", ""))
 
 
@@ -213,7 +225,7 @@ def register(app, bot, messenger: SlackMessenger) -> None:
     def on_message(event):
         bot.secretary.on_message(messenger.incoming(event))
 
-    @app.action(re.compile("^(" + "|".join(cards.ACTION_IDS) + ")$"))
+    @app.action(re.compile("^(" + "|".join(cards.ACTION_IDS) + r")(\.\d+)?$"))
     def on_button(ack, body):
         ack()
         bot.actions.on_click(click(body))
@@ -232,6 +244,10 @@ def register(app, bot, messenger: SlackMessenger) -> None:
 
     @app.view(re.compile("^(" + "|".join(cards.TASK_FOLLOWUP_FORMS) + ")$"))
     def on_task_followup(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
+    @app.view(cards.VIEW_TRIAGE_DUE)
+    def on_triage_due(ack, body):
         bot.actions.on_form(submission(body, ack))
 
 
