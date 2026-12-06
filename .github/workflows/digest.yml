@@ -1,0 +1,49 @@
+name: daily-digest
+# Posts scripts/report.py to the team every weekday morning (policy.yaml: internal-notify).
+# Runs only in a company copy that has records; does nothing in the public template.
+# Optional secret SLACK_WEBHOOK_URL: post to that Slack channel (an internal channel only).
+# Without it, the digest goes into one pinned GitHub issue that is edited each day.
+on:
+  schedule:
+    - cron: "0 23 * * 0-4"   # 08:00 KST, Monday to Friday
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  digest:
+    # the public template has no records; company copies get their own repository name
+    if: github.repository != 'younghwan91/aljalttak'
+    runs-on: ubuntu-latest
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - id: build
+        run: |
+          if ! find records -name '*.md' ! -name README.md | grep -q .; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "no records yet"; exit 0
+          fi
+          today=$(TZ=Asia/Seoul date +%F)
+          python3 scripts/validate.py records/ > validate.txt 2>&1 && note="" || note="기록 검증 오류: $(tail -1 validate.txt)"
+          { [ -n "$note" ] && echo "> $note"; python3 scripts/report.py records/ --today "$today"; } > digest.md
+          { [ -n "$note" ] && echo "$note"; python3 scripts/report.py records/ --today "$today" --format slack; } > digest.slack
+          cat digest.md
+      - if: steps.build.outputs.skip != 'true' && env.SLACK_WEBHOOK_URL != ''
+        run: |
+          python3 -c 'import json,sys; print(json.dumps({"text": open("digest.slack", encoding="utf-8").read()}))' > payload.json
+          curl -fsS -X POST -H 'Content-Type: application/json' --data @payload.json "$SLACK_WEBHOOK_URL"
+      - if: steps.build.outputs.skip != 'true' && env.SLACK_WEBHOOK_URL == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh issue list --label digest --state open --json number --jq '.[0].number')
+          if [ -z "$n" ]; then
+            gh label create digest --color 0E8A16 --description "daily operations digest" 2>/dev/null || true
+            gh issue create --title "운영 현황 (매일 갱신)" --label digest --body-file digest.md
+          else
+            gh issue edit "$n" --body-file digest.md
+          fi

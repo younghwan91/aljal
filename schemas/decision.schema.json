@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "decision",
+  "description": "결정 기록. 기술·사업·인사·비용 결정 모두.",
+  "type": "object",
+  "required": [
+    "deciders"
+  ],
+  "properties": {
+    "type": {
+      "const": "decision"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "proposed",
+        "accepted",
+        "rejected",
+        "superseded"
+      ]
+    },
+    "deciders": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^@[A-Za-z0-9_.-]+$"
+      },
+      "description": "결정한 사람."
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^(MTG-\\d{8}-\\d{2}|EXT-\\d{8}-\\d{2})$",
+      "description": "이 결정이 나온 문서 ID."
+    },
+    "supersedes": {
+      "type": "string",
+      "pattern": "^DEC-\\d{4}$"
+    },
+    "superseded_by": {
+      "type": "string",
+      "pattern": "^DEC-\\d{4}$"
+    },
+    "amends": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^DEC-\\d{4}$"
+      },
+      "description": "일부만 바꾸는 기존 결정. 기존 결정은 accepted로 남고 바뀐 부분만 이 결정이 대신한다."
+    },
+    "review_by": {
+      "type": "string",
+      "format": "date",
+      "description": "다시 검토할 날짜."
+    }
+  },
+  "x-id-prefix": "DEC",
+  "x-id-format": "DEC-{seq:04d}",
+  "x-id-pattern": "^DEC-\\d{4}$",
+  "x-dir": "decisions",
+  "x-final-statuses": [
+    "accepted",
+    "rejected"
+  ],
+  "x-sections": [
+    "배경",
+    "선택지",
+    "결정",
+    "영향"
+  ],
+  "x-section-rules": {},
+  "x-distinct": []
+}

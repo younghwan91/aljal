@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "meeting",
+  "description": "내부 회의록.",
+  "type": "object",
+  "required": [
+    "attendees"
+  ],
+  "properties": {
+    "type": {
+      "const": "meeting"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "final"
+      ]
+    },
+    "attendees": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^@[A-Za-z0-9_.-]+$"
+      },
+      "description": "참석자 핸들 목록."
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^DEC-\\d{4}$"
+      },
+      "description": "이 회의에서 나온 결정 기록 ID."
+    }
+  },
+  "x-id-prefix": "MTG",
+  "x-id-format": "MTG-{date}-{seq:02d}",
+  "x-id-pattern": "^MTG-\\d{8}-\\d{2}$",
+  "x-dir": "meetings",
+  "x-final-statuses": [
+    "final"
+  ],
+  "x-sections": [
+    "목적",
+    "안건",
+    "논의",
+    "결정사항",
+    "액션아이템"
+  ],
+  "x-section-rules": {
+    "액션아이템": {
+      "item_pattern": "^- \\[[ xX]\\] .+ \\(@[A-Za-z0-9_.-]+, ~\\d{4}-\\d{2}-\\d{2}\\)$"
+    }
+  },
+  "x-distinct": []
+}

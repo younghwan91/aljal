@@ -1,0 +1,52 @@
+# Ledger
+
+## Goal (v2, user 2026-12-07)
+
+An AI secretary for a 3–5 person startup that takes practitioner chores off
+people's hands. People post a photo or say one line in Slack and press approve;
+the secretary files, tracks and reminds. Chores: receipts -> expense records,
+품의서 purchase approvals (linked to the later receipt), meeting minutes ->
+decisions and tasks, task assignment with reminders, email and SMS/알림톡 drafts,
+Q&A over past records, a morning brief. Records stay Markdown + YAML in git
+(searchable, DB-friendly); a SQLite index is generated from them.
+
+Out of scope (user): legal/tax/labor compliance, statutory deadlines,
+tax-accountant handoff, management rituals (1:1, retro, RFC, postmortem).
+
+## Done criteria (v2)
+
+- Document types: meeting, external-meeting, decision, task, approval, expense,
+  onboarding, offboarding, saas-inventory, people — schema, template, example each.
+- Generated SQLite index + search CLI over all records.
+- Skills for every chore above, usable from Claude Code without the bot.
+- Slack bot (Agent SDK + Bolt): receipt photo, one-line task, recording/transcript,
+  approval request with approve/reject buttons, question, morning brief.
+- Guardrails hold in code: the bot never pays, never sends mail/SMS, approvals only
+  by the approver's button.
+- Verified by: CI green, and a fresh agent (no context) handling one receipt, one
+  approval, one meeting transcript and one task end to end where a person only
+  presses buttons and answers the bot's questions.
+- README a first-time reader can follow; architecture diagram published.
+
+## v1 (2026-12-06, superseded)
+
+Template kit for meetings, decisions and admin with guardrails; done criteria met.
+Legal/compliance layer and management rituals removed on 2026-12-07 at the
+user's request ("난 비서가 필요했던거야").
+
+## Sources borrowed (see NOTICE.md)
+
+- clef/handbook (CC0) — meetings, 1:1, communication, onboarding principles
+- adr/madr (MIT/CC0) — decision record structure
+- dastergon/postmortem-templates (CC0) — postmortem structure
+- decision-records, VGraupera/1on1-questions (MIT) — structure only, text rewritten
+
+## Log
+
+- 2026-12-06: v1 template kit (PR1–PR10): schemas, validator, examples, skills, plugin, digest.
+- 2026-12-07: redirected to an AI secretary; legal/compliance layer and management rituals
+  removed (PR11–PR12); repo renamed to aljalttak.
+
+## Open
+
+- Release v0.1.0 of aljalttak (2026-12-07): see Done criteria (v2).

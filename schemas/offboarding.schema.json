@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "offboarding",
+  "description": "퇴사자 오프보딩 체크리스트.",
+  "type": "object",
+  "required": [
+    "person",
+    "last_day"
+  ],
+  "properties": {
+    "type": {
+      "const": "offboarding"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "done"
+      ]
+    },
+    "person": {
+      "type": "string",
+      "pattern": "^@[A-Za-z0-9_.-]+$"
+    },
+    "last_day": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "x-id-prefix": "OFF",
+  "x-id-format": "OFF-{date}-{handle}",
+  "x-id-pattern": "^OFF-\\d{8}-[A-Za-z0-9_.-]+$",
+  "x-dir": "offboarding",
+  "x-final-statuses": [
+    "done"
+  ],
+  "x-sections": [
+    "인수인계",
+    "계정 회수",
+    "권한과 자산 이전",
+    "장비와 자료 반납"
+  ],
+  "x-section-rules": {
+    "인수인계": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "계정 회수": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "권한과 자산 이전": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "장비와 자료 반납": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    }
+  },
+  "x-distinct": []
+}

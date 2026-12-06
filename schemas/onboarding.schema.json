@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "onboarding",
+  "description": "입사자 온보딩 체크리스트.",
+  "type": "object",
+  "required": [
+    "person",
+    "start_date"
+  ],
+  "properties": {
+    "type": {
+      "const": "onboarding"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "done"
+      ]
+    },
+    "person": {
+      "type": "string",
+      "pattern": "^@[A-Za-z0-9_.-]+$"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "buddy": {
+      "type": "string",
+      "pattern": "^@[A-Za-z0-9_.-]+$",
+      "description": "첫 달 질문을 받아 줄 동료."
+    }
+  },
+  "x-id-prefix": "ONB",
+  "x-id-format": "ONB-{date}-{handle}",
+  "x-id-pattern": "^ONB-\\d{8}-[A-Za-z0-9_.-]+$",
+  "x-dir": "onboarding",
+  "x-final-statuses": [
+    "done"
+  ],
+  "x-sections": [
+    "입사 전",
+    "첫날",
+    "첫 주",
+    "첫 달"
+  ],
+  "x-section-rules": {
+    "입사 전": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "첫날": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "첫 주": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    },
+    "첫 달": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    }
+  },
+  "x-distinct": []
+}

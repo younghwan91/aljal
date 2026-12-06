@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "external-meeting",
+  "description": "고객·파트너·투자자 등 외부 미팅 노트.",
+  "type": "object",
+  "required": [
+    "company",
+    "attendees"
+  ],
+  "properties": {
+    "type": {
+      "const": "external-meeting"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "final"
+      ]
+    },
+    "company": {
+      "type": "string",
+      "description": "상대 회사나 기관 이름."
+    },
+    "counterparts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "상대 쪽 참석자 (이름·직함)."
+    },
+    "attendees": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^@[A-Za-z0-9_.-]+$"
+      },
+      "description": "우리 쪽 참석자 핸들."
+    },
+    "followup_due": {
+      "type": "string",
+      "format": "date",
+      "description": "다음 연락 기한."
+    }
+  },
+  "x-id-prefix": "EXT",
+  "x-id-format": "EXT-{date}-{seq:02d}",
+  "x-id-pattern": "^EXT-\\d{8}-\\d{2}$",
+  "x-dir": "external-meetings",
+  "x-final-statuses": [
+    "final"
+  ],
+  "x-sections": [
+    "목적",
+    "상대가 원하는 것",
+    "우리가 약속한 것",
+    "다음 단계"
+  ],
+  "x-section-rules": {
+    "우리가 약속한 것": {
+      "item_pattern": "^- \\[[ xX]\\] .+ \\(@[A-Za-z0-9_.-]+, ~\\d{4}-\\d{2}-\\d{2}\\)$"
+    },
+    "다음 단계": {
+      "item_pattern": "^- \\[[ xX]\\] .+ \\(@[A-Za-z0-9_.-]+, ~\\d{4}-\\d{2}-\\d{2}\\)$"
+    }
+  },
+  "x-distinct": []
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "saas-inventory",
+  "description": "회사가 쓰는 서비스·계정 목록. 회사에 하나만 둔다.",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "type": {
+      "const": "saas-inventory"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active"
+      ]
+    }
+  },
+  "x-id-prefix": "INV",
+  "x-id-format": "INV-SAAS",
+  "x-id-pattern": "^INV-SAAS$",
+  "x-dir": "inventory",
+  "x-final-statuses": [],
+  "x-sections": [
+    "목록",
+    "정기 점검"
+  ],
+  "x-section-rules": {
+    "목록": {
+      "table_header": [
+        "서비스",
+        "용도",
+        "관리자",
+        "로그인 방식",
+        "결제수단",
+        "월 비용",
+        "갱신일",
+        "사용자"
+      ],
+      "column_patterns": {
+        "관리자": "^@[A-Za-z0-9_.-]+(, ?@[A-Za-z0-9_.-]+)*( .*)?$",
+        "갱신일": "^(\\d{4}-\\d{2}-\\d{2}|매월 \\d{1,2}일|-)( .*)?$",
+        "사용자": "^@[A-Za-z0-9_.-]+(, ?@[A-Za-z0-9_.-]+)*( .*)?$"
+      }
+    },
+    "정기 점검": {
+      "item_pattern": "^- \\[[ xX]\\] .+$"
+    }
+  },
+  "x-distinct": []
+}

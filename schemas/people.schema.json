@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "people",
+  "description": "구성원 목록. 핸들과 실제 이름을 잇는다. 녹취의 이름을 핸들로 바꿀 때와 온보딩·오프보딩, 주간 업데이트 점검에 쓴다. 회사에 하나만 둔다.",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "type": {
+      "const": "people"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active"
+      ]
+    }
+  },
+  "x-id-prefix": "INV",
+  "x-id-format": "INV-PEOPLE",
+  "x-id-pattern": "^INV-PEOPLE$",
+  "x-dir": "inventory",
+  "x-final-statuses": [],
+  "x-sections": [
+    "목록"
+  ],
+  "x-section-rules": {
+    "목록": {
+      "table_header": [
+        "핸들",
+        "이름",
+        "부르는 이름",
+        "역할",
+        "입사일",
+        "상태"
+      ],
+      "column_patterns": {
+        "핸들": "^@[A-Za-z0-9_.-]+$",
+        "입사일": "^\\d{4}-\\d{2}-\\d{2}( .*)?$",
+        "상태": "^(재직|입사 예정|휴직|퇴사 \\d{4}-\\d{2}-\\d{2})$"
+      }
+    }
+  },
+  "x-distinct": []
+}

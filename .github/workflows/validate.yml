@@ -1,0 +1,19 @@
+name: validate
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # PyYAML is only used by the tests, to prove our stdlib parser reads files the way real YAML does
+      - run: pip install pyyaml==6.0.3
+      - run: python3 scripts/validate.py
+      - run: python3 -m unittest discover -s tests -v

@@ -1,0 +1,18 @@
+{
+  "name": "aljalttak",
+  "version": "0.4.0",
+  "description": "작은 스타트업의 회의록, 결정 기록, 온보딩·오프보딩, 서비스 목록을 가드레일 안에서 에이전트가 정리하는 스킬 모음",
+  "author": {
+    "name": "younghwan91"
+  },
+  "homepage": "https://github.com/younghwan91/aljalttak",
+  "repository": "https://github.com/younghwan91/aljalttak",
+  "license": "CC0-1.0",
+  "keywords": [
+    "startup",
+    "operations",
+    "meeting-notes",
+    "decision-records",
+    "korean"
+  ]
+}

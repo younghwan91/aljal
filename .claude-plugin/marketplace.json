@@ -1,0 +1,12 @@
+{
+  "name": "aljalttak",
+  "owner": { "name": "younghwan91" },
+  "description": "작은 스타트업 운영 문서를 에이전트가 쓰는 스킬",
+  "plugins": [
+    {
+      "name": "aljalttak",
+      "source": "./",
+      "description": "회의록, 결정 기록, 온보딩·오프보딩, 서비스 목록, 운영 다이제스트"
+    }
+  ]
+}
