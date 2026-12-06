@@ -15,6 +15,8 @@ jobs:
           python-version: "3.11"
       # PyYAML is only used by the tests, to prove our stdlib parser reads files the way real YAML does
       - run: pip install pyyaml==6.0.3
+      # ruff.toml: files must be opened with an explicit encoding (pinned so new releases do not change the rule)
+      - run: pip install ruff==0.14.0 && ruff check .
       - run: python3 scripts/validate.py
       - run: python3 -m unittest discover -s tests -v
   bot:
