@@ -350,6 +350,12 @@ class IntegerTests(unittest.TestCase):
                 self.assertTrue(validate._check_value("amount", bad, spec, False))
         self.assertIn("at least 0", validate._check_value("amount", -1, spec, False)[0])
 
+    def test_time_must_be_quoted(self):
+        # YAML 1.1 reads 23:14 as the base-60 number 1394
+        with self.assertRaisesRegex(validate.FrontmatterError, "quoted"):
+            validate.parse_frontmatter("---\ntime: 23:14\n---\n")
+        self.assertEqual(validate.parse_frontmatter('---\ntime: "23:14"\n---\n')[0], {"time": "23:14"})
+
     def test_number_where_string_expected_says_quote_it(self):
         errs = validate._check_value("card_last4", 4821, {"type": "string"}, False)
         self.assertIn("quote it", errs[0])
@@ -409,6 +415,26 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state: unmatched", "match_state: matched"))
         self.assertIn("match_ref: required when match_state is matched",
                       self.errors()["expenses/EXP-20261205-01.md"])
+
+    def test_required_at_confirm_by_category(self):
+        meeting = EXPENSE.replace("category: 소모품비", "category: 회의비")
+        self.write("expenses/EXP-20261205-01.md", meeting)                     # a draft may still miss it
+        self.assertNotIn("expenses/EXP-20261205-01.md", self.errors())
+        recorded = meeting.replace("status: needs_info", "status: recorded").replace('reviewed_by: ""', 'reviewed_by: "@jun"')
+        self.write("expenses/EXP-20261205-01.md", recorded)
+        self.assertIn("attendees: required when category is 회의비 and status is recorded",
+                      self.errors()["expenses/EXP-20261205-01.md"])
+        self.write("expenses/EXP-20261205-01.md", recorded.replace("match_state:", 'attendees: ["@jun"]\nmatch_state:'))
+        self.assertNotIn("expenses/EXP-20261205-01.md", self.errors())
+        client = recorded.replace("category: 회의비", "category: 기업업무추진비")
+        self.write("expenses/EXP-20261205-01.md", client)
+        self.assertIn("counterparty: required when category is 기업업무추진비 and status is recorded",
+                      self.errors()["expenses/EXP-20261205-01.md"])
+        self.write("expenses/EXP-20261205-01.md", client.replace(
+            "match_state:", 'counterparty: "한빛정밀 (박상훈 팀장)"\ntime: "20:40"\nmatch_state:'))
+        self.assertNotIn("expenses/EXP-20261205-01.md", self.errors())
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'time: "25:00"\nmatch_state:'))
+        self.assertTrue(any(e.startswith("time:") for e in self.errors()["expenses/EXP-20261205-01.md"]))
 
     def test_expense_date_must_match_id(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))

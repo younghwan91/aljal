@@ -41,6 +41,10 @@
       "pattern": "^\\d{3}-\\d{2}-\\d{5}$",
       "description": "사업자번호."
     },
+    "counterparty": {
+      "type": "string",
+      "description": "거래처: 기업업무추진비를 쓴 상대 회사와 사람, 예: 한빛정밀 (박상훈 팀장). 기업업무추진비를 확정하려면 필요."
+    },
     "payment_method": {
       "type": "string",
       "enum": [
@@ -59,6 +63,11 @@
       "type": "string",
       "pattern": "^[0-9A-Za-z-]+$",
       "description": "카드 승인번호. 따옴표로 감싼다."
+    },
+    "time": {
+      "type": "string",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "description": "결제 시각 HH:MM (영수증의 거래일시, 카드 내역의 승인시간). 따옴표로 감싼다."
     },
     "evidence": {
       "type": "string",
@@ -101,7 +110,7 @@
         "type": "string",
         "pattern": "^@[A-Za-z0-9_.-]+$"
       },
-      "description": "함께한 사람 (식대·회의비)."
+      "description": "함께한 사람 (식대·회의비). 회의비를 확정하려면 필요."
     },
     "attachment": {
       "type": "string",
@@ -152,6 +161,30 @@
       ],
       "require": [
         "match_ref"
+      ]
+    },
+    {
+      "field": "category",
+      "in": [
+        "회의비"
+      ],
+      "require": [
+        "attendees"
+      ],
+      "when_status": [
+        "recorded"
+      ]
+    },
+    {
+      "field": "category",
+      "in": [
+        "기업업무추진비"
+      ],
+      "require": [
+        "counterparty"
+      ],
+      "when_status": [
+        "recorded"
       ]
     }
   ]

@@ -10,6 +10,7 @@ Reads the records and lists, person by person:
   - expenses waiting for the person who spent (needs_info, or a card match to confirm)
   - card payments drafted from a statement without a receipt (소명 대기), by person;
     those paid more than 7 days ago go to the top of the brief
+  - expenses in those lists that touch a company rule (aljal.toml [expense_rules]) are marked
   - card statement rows that no expense explains (scripts/match.py, read-only here)
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
@@ -36,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
+import expense_rules  # noqa: E402
 import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,8 +116,9 @@ def _final_statuses() -> dict[str, set]:
 
 
 def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
-          cards: list[dict] | None = None) -> dict:
-    """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"])."""
+          cards: list[dict] | None = None, rules: dict | None = None) -> dict:
+    """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]).
+    `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings."""
     soon = today + dt.timedelta(days=horizon)
     finals = _final_statuses()
     out = {k: [] for k in TITLES}
@@ -183,7 +186,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             days = (today - paid).days if paid else 0
             out["explain_overdue" if days > EXPLAIN_WITHIN else "expenses_to_explain"].append(
                 {"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
-                 "date": _str(data.get("date")), "days": days, "ref": data.get("match_ref")})
+                 "date": _str(data.get("date")), "days": days, "ref": data.get("match_ref"),
+                 "rules": _rule_texts(data, rules)})
         elif typ == "expense" and mine(data.get("owner")):
             reasons = []
             if status == "needs_info":
@@ -193,7 +197,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             if reasons:
                 out["expenses_to_confirm"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
                                                    "amount": data.get("amount"), "date": _str(data.get("date")),
-                                                   "check": ", ".join(reasons)})
+                                                   "check": ", ".join(reasons), "rules": _rule_texts(data, rules)})
 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
@@ -222,6 +226,14 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
     out["renewals"].sort(key=lambda x: x["renews"])
     return out
+
+
+def _rule_texts(data: dict, rules: dict | None) -> list[str]:
+    return [w["text"] for w in expense_rules.warnings(data, rules)] if rules else []
+
+
+def _marks(x: dict) -> str:
+    return f" · 회사 규칙: {', '.join(x['rules'])}" if x.get("rules") else ""
 
 
 def _str(v):
@@ -266,9 +278,12 @@ LINES = {
     "approvals_pending": lambda x: f"- {x['approver']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['owner']} 요청"
                                    + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")",
     "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: 지출 {_won(x['spent'])} / 승인 {_won(x['approved_amount'])}",
-    "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {x['check']}",
-    "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, {x['days']}일 지남)",
-    "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})",
+    "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
+                                     f"{x['check']}{_marks(x)}",
+    "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, "
+                                 f"{x['days']}일 지남){_marks(x)}",
+    "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})"
+                                     f"{_marks(x)}",
     "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
     "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']})",
@@ -364,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
     docs = load(root)
     cards = [] if args.no_cards or args.owner else unreceipted_cards(root, card_files(root, args.cards), cfg)
-    rep = build(docs, today, args.days, args.owner, cards)
+    rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"])
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
     elif args.format in ID_COLUMNS:

@@ -11,9 +11,11 @@ amount: "{{합계, 원, 정수}}"
 vat: "{{부가세, 정수, 없으면 줄 삭제}}"
 merchant: "{{가맹점}}"
 merchant_biz_no: "{{NNN-NN-NNNNN, 없으면 줄 삭제}}"
+counterparty: "{{거래처 회사 (이름 직함), 기업업무추진비가 아니면 줄 삭제}}"
 payment_method: "{{corp_card|personal_card|transfer|cash}}"
 card_last4: "{{카드 끝 4자리, 없으면 줄 삭제}}"
 approval_no: "{{카드 승인번호, 없으면 줄 삭제}}"
+time: "{{HH:MM 결제 시각, 없으면 줄 삭제}}"
 evidence: "{{card_slip|tax_invoice|cash_receipt|simple|none}}"
 category: "{{계정 13개 중 하나}}"
 approval: "{{APR-NNNN 연결된 품의, 없으면 줄 삭제}}"
@@ -32,7 +34,9 @@ match_ref: ""
 - 카드 번호는 끝 4자리만. 전체 번호, 주민번호는 어디에도 적지 않는다 (policy.yaml: secrets).
 - category는 복리후생비, 여비교통비, 기업업무추진비, 회의비, 통신비, 소모품비, 지급수수료, 광고선전비,
   도서인쇄비, 교육훈련비, 차량유지비, 외주용역비, 기타 중 하나. 애매하면 가장 가까운 것을 고르고 '용도'에 (확인 필요).
-- 식대·회의비는 attendees에 함께한 사람을 적는다.
+- 식대·회의비는 attendees에 함께한 사람을 적는다. 회의비는 attendees가 있어야 확정(recorded)할 수 있다.
+- 기업업무추진비는 counterparty에 상대 회사와 사람을 적는다 ("한빛정밀 (박상훈 팀장)"). 있어야 확정할 수 있다.
+- time은 영수증의 거래일시나 카드 내역의 승인시간(HH:MM, 따옴표). 회사 규칙(aljal.toml [expense_rules])의 심야 사용 경고에 쓴다.
 - 품의(APR)를 거친 구매면 approval에 그 ID를 적고, 품의서의 expenses에도 이 ID를 넣는다.
 - 에이전트는 needs_info로만 만든다. 쓴 사람이 [맞아요]를 누르면 봇이 recorded로 바꾸고 reviewed_by를 채운다.
 - match_state, match_ref는 scripts/match.py가 카드 내역과 대조해 쓴다. 손으로 고치지 않는다.

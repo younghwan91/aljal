@@ -56,11 +56,13 @@ class CardRow:
     merchant: str
     approval_no: str | None = None
     card_last4: str | None = None
+    time: str | None = None   # "HH:MM" when the statement has it
     used_by: str | None = None
 
     def as_dict(self) -> dict:
         return {"ref": self.ref, "row": self.row, "date": self.date.isoformat(), "amount": self.amount,
-                "merchant": self.merchant, "approval_no": self.approval_no, "card_last4": self.card_last4}
+                "merchant": self.merchant, "approval_no": self.approval_no, "card_last4": self.card_last4,
+                "time": self.time}
 
 
 @dataclass(eq=False)
@@ -116,6 +118,14 @@ def parse_date(cell: str) -> dt.date | None:
         return dt.date(y, mo, d)
     except ValueError:
         return None
+
+
+def parse_time(cell: str) -> str | None:
+    """'23:14', '23:14:02', '2026.12.05 23:14' -> '23:14' (the time after a date, or the cell itself)."""
+    m = re.search(r"(?:^|\s)(\d{1,2}):(\d{2})(?::\d{2})?\s*$", cell.strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
 
 
 def card_last4(cell: str) -> str | None:
@@ -180,7 +190,8 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str) -> li
                                 f"4 digits (****-****-****-1234) and send the file again (카드번호 가리기)")
         out.append(CardRow(ref=f"{ref_name}#{line}", row=line, date=date, amount=amount,
                            merchant=cell("merchant"), approval_no=cell("approval_no") or None,
-                           card_last4=card_last4(cell("card")) if "card" in cols else None))
+                           card_last4=card_last4(cell("card")) if "card" in cols else None,
+                           time=parse_time(cell("time")) or parse_time(cell("date"))))
     return out
 
 

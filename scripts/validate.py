@@ -65,6 +65,9 @@ def _scalar(raw: str):
         return None
     if INTEGER.match(raw):
         return int(raw)  # real YAML reads unquoted digits as a number too
+    if re.match(r"^\d{1,2}:\d{2}(:\d{2})?$", raw):
+        # YAML 1.1 reads 23:14 as the base-60 number 1394
+        raise FrontmatterError(f"value {raw!r} must be quoted (YAML reads an unquoted time as a number)")
     if re.match(r"^-?0[0-9]+$", raw):
         # YAML 1.1 reads 0123 as octal 83: a card's last 4 digits would silently change
         raise FrontmatterError(f"value {raw!r} must be quoted (a leading zero makes it an octal number in YAML)")
@@ -382,15 +385,19 @@ def check_conditional(schema: Schema, data: dict) -> list[str]:
     """Schema rules that depend on other fields.
 
     x-required-when: [{"field": "status", "in": ["blocked"], "require": ["blocked_reason"]}]
+        optional "when_status": ["recorded"] -- only then (a draft may still be missing it)
     x-require-equal: [["decided_by", "approver"]]   # when decided_by is set it must equal approver
     """
     errs = []
     for rule in schema.raw.get("x-required-when", []):
         value = data.get(rule["field"])
+        if "when_status" in rule and data.get("status") not in rule["when_status"]:
+            continue
         if value in rule["in"]:
+            also = f" and status is {data.get('status')}" if "when_status" in rule else ""
             for f in rule["require"]:
                 if data.get(f) in (None, "", []):
-                    errs.append(f"{f}: required when {rule['field']} is {value}")
+                    errs.append(f"{f}: required when {rule['field']} is {value}{also}")
     for a, b in schema.raw.get("x-require-equal", []):
         if data.get(a) and data.get(b) and data[a] != data[b]:
             errs.append(f"{a}: must be {b} ({data[b]}), got {data[a]}")

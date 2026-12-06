@@ -261,6 +261,16 @@ class SlackChaseTests(unittest.TestCase):
         worker.join(60)
         self.assertEqual(self.doc("EXP-20261206-01")["owner"], "@minji")
 
+    def test_card_line_shows_company_rules_and_its_time(self):
+        with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:
+            f.write("\n[expense_rules]\nweekend = true\nlate_night = [22, 6]\n")
+        timed = STATEMENT.replace("이용일자,", "이용일시,").replace("2026.12.05,", "2026.12.05 23:40,")
+        self.upload(timed.encode("utf-8"))
+        self.assertEqual(self.doc("EXP-20261205-01")["time"], "23:40")
+        text = self.cards_to("DU0JUN")[1]["blocks"][0]["text"]["text"]
+        self.assertIn("회사 규칙 확인: 주말(토) 사용, 심야(23:40) 사용", text)
+        self.assertNotIn("회사 규칙", self.cards_to("DU0JUN")[0]["blocks"][0]["text"]["text"])   # a Thursday lunch
+
     def test_unanswered_question_leaves_the_unknown_cards(self):
         self.answer = None
         self.upload(STATEMENT.encode("utf-8"))

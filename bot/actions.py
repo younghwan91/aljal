@@ -18,7 +18,7 @@ import datetime as dt
 import logging
 from typing import Callable
 
-from . import cards, expense_chase
+from . import cards, expense_chase, expense_checks
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
@@ -55,9 +55,7 @@ class Actions:
         """(recipient handle, card) for a record that waits on a person, else None."""
         t, status = doc.get("type"), doc.get("status")
         if t == "expense" and status == "needs_info":
-            if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
-                return doc.get("owner"), cards.chase_card(doc, body, expense_chase.missing(doc, body))
-            return doc.get("owner"), cards.expense_card(doc, body)
+            return doc.get("owner"), self.expense_view(doc, body)[0]
         if t == "approval" and status == "requested":
             return doc.get("approver"), cards.approval_card(doc, body)
         if t == "task" and status in ("proposed", "open", "doing", "blocked"):
@@ -230,6 +228,14 @@ class Actions:
             self.on_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""))
         return "ok"
 
+    def expense_view(self, doc: dict, body: str, buttons: bool = True) -> tuple[Card, list[str]]:
+        """The card of an expense waiting for its owner, with company-rule warnings, and what it still misses."""
+        checks = expense_checks.check(self.store, doc.get("id", ""))
+        if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
+            left = expense_chase.missing(doc, body) + list(checks.missing)
+            return cards.chase_card(doc, body, left, buttons, checks.warnings), left
+        return cards.expense_card(doc, body, buttons, checks.warnings, checks.missing), list(checks.missing)
+
     # ------------------------------------------------------------------ expense: card payment without a receipt
 
     def _own_draft(self, doc_id: str, click: Click):
@@ -262,7 +268,7 @@ class Actions:
             return outcome
         doc, body = loaded
         self.messenger.open_form(click, cards.no_receipt_form(doc_id, click.channel, click.message,
-                                                              expense_chase.missing(doc, body)))
+                                                              self.expense_view(doc, body)[1]))
         return "modal"
 
     def expense_no_receipt_submit(self, sub: Submission, text: str) -> str:
@@ -291,14 +297,13 @@ class Actions:
             if not res.ok:
                 return self._invalid(Click("", doc_id, sub.user, channel, ts, sub.handle), res.errors)
         doc = {**doc, "evidence": "none"}
-        left = expense_chase.missing(doc, body)
+        card, left = self.expense_view(doc, body)
         if left and self.on_fix:
-            self._close_card(channel, ts, cards.chase_card(doc, body, left, buttons=False),
-                             f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
+            self._close_card(channel, ts, card, f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
             self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
                         f"{', '.join(left)}을(를) 채워 주세요.", channel)
         elif channel and ts:
-            self.messenger.update(channel, ts, cards.chase_card(doc, body, left).noted(f"사유를 적었어요 — {self._stamp()}"))
+            self.messenger.update(channel, ts, card.noted(f"사유를 적었어요 — {self._stamp()}"))
         return "ok"
 
     # ------------------------------------------------------------------ approval
