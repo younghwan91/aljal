@@ -22,7 +22,7 @@ expenses: []
 - 금액이 aljal.toml의 approval.threshold 이상일 때만 품의서를 쓴다. 미만이면 지출(expense)만 기록한다.
 - approver는 `python3 scripts/config.py approver <금액>`이 알려 주는 사람. 마음대로 정하지 않는다.
 - amount는 원 단위 정수, VAT 포함: 3780000 (O), "3,780,000원" (X).
-- 에이전트는 draft로만 만든다. 요청자가 [요청]을 누르면 requested가 되고 승인자에게 카드가 간다.
+- 에이전트는 draft로 만든다. 필수 칸이 다 찼고 요청자가 올려 달라고 하면 에이전트가 requested로 바꾸고, 봇이 승인자에게 카드를 보낸다 (skills/approval-request 7단계).
 - decided_by, decided_at, reviewed_by는 봇의 버튼 처리기가 [승인]·[반려]를 누른 사람으로 채운다.
   approved/rejected면 decided_by가 필수이고 approver와 같아야 한다 (validate.py). 에이전트는 채우지 않는다.
 - approved_amount는 승인자가 금액을 바꿔 승인했을 때만 추가한다. 없으면 amount가 승인 금액이다.

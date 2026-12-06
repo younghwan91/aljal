@@ -140,6 +140,9 @@
   ],
   "x-section-rules": {},
   "x-distinct": [],
+  "x-title-excludes": [
+    "amount"
+  ],
   "x-required-when": [
     {
       "field": "match_state",
