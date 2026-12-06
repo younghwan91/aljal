@@ -8,6 +8,7 @@ in-process MCP tools defined here, and those go through `store.py`:
   search           scripts/search.py (full text or read-only SQL over the index)
   ask_user         ask the person in chat and wait for the answer
   list_open_items  a meeting's action items without owner or deadline, for the triage card
+  write_draft      a mail or SMS draft under drafts/ (the code picks the path; nothing is sent)
 
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
@@ -29,13 +30,14 @@ from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
+from . import drafts
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
 log = logging.getLogger(__name__)
 
 SERVER = "aljal"
-TOOL_NAMES = ("create_record", "update_record", "search", "ask_user", "list_open_items")
+TOOL_NAMES = ("create_record", "update_record", "search", "ask_user", "list_open_items", "write_draft")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
@@ -85,6 +87,8 @@ scripts/index.py and scripts/search.py; it refreshes the index first. The bot se
 - ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
 - list_open_items: after writing meeting minutes, list the action items you left in 논의 because the owner or \
 the deadline was missing; the bot then asks the person to pick them with buttons.
+- write_draft: writes a mail or SMS draft under drafts/ (the bot picks the file name). Use it wherever a skill \
+says to write drafts/…; pass the whole file, frontmatter and body, as the skill shows it.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
 
@@ -115,7 +119,14 @@ records, and for every action item that has an owner and a due date a task recor
 requested_by the meeting owner, source the meeting id, quote the sentence it came from). Put the task ids in
 the meeting's `tasks` field with update_record. Action items missing the owner or the due date get no task: leave
 them in 논의 marked (담당 미정) or (기한 미정), then call list_open_items once with the meeting id and those items
-(owner: whoever volunteered or was named, if anyone). The bot asks {who} to pick owner and deadline with buttons.""",
+(owner: whoever volunteered or was named, if anyone). The bot asks {who} to pick owner and deadline with buttons.
+If you created an external-meeting record, also write the reply mail to the other side: follow
+skills/mail-draft/SKILL.md (외부 미팅 회신) and call write_draft with source the EXT id and kind mail.""",
+    "reply_draft": """{who} recorded an external meeting, {doc_id} (`{path}`), on {today} ({weekday}, KST).
+Write the reply mail to the other side as a draft: follow skills/mail-draft/SKILL.md (외부 미팅 회신) and call
+write_draft once with source {doc_id} and kind mail. Use only what the record and its transcript ({attachment}) say:
+a short summary, what we promised with dates, their next steps, and what was agreed. Do not create or change
+records. Nothing is sent: a person reads, fixes and sends it.""",
     "task": """{who} wrote in {platform} on {today} ({weekday}, KST): «{text}»
 Follow skills/task/SKILL.md. Create one task record per person and deadline (status proposed,
 requested_by {who}, source {source}, quote the original message, due_text the original deadline words).
@@ -202,6 +213,7 @@ class RunContext:
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
+    drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
 
 
 def _result(text: str, error: bool = False) -> dict:
@@ -403,6 +415,35 @@ class Toolbox:
                        f"{self.ctx.requester} one card to pick the owner and the deadline of each; do not create "
                        "tasks for them yourself.")
 
+    # ---------------------------------------------------------------- write_draft
+
+    def write_draft(self, args: dict) -> dict:
+        kind = str(args.get("kind") or "mail").strip()
+        source = str(args.get("source", "")).strip()
+        if kind not in drafts.KINDS:
+            return _result(f"kind must be one of {', '.join(drafts.KINDS)}", True)
+        platform = self.ctx.platform
+        if source == platform:   # a request with no record behind it
+            name = str(args.get("name") or "").strip()
+            if not drafts.NAME.match(name):
+                return _result(f"with source {platform}, give name: a few lowercase English words joined by "
+                               "hyphens, e.g. year-end-thanks", True)
+            stem = f"{platform}-{self.ctx.today:%Y%m%d}-{name}"
+        elif self.store.read(source):
+            stem = source
+        else:
+            return _result(f"source must be the id of the record the {kind} is based on (or {platform} when there "
+                           f"is none); {source or 'nothing'} is not a record", True)
+        text, errors = drafts.prepare(str(args.get("text") or ""), source, kind)
+        if errors:
+            return _result("not written:\n- " + "\n- ".join(errors), True)
+        rel, committed = drafts.write(self.store, stem, kind, text,
+                                      f"drafts: {kind} for {source} via {PLATFORM_LABELS[platform]} "
+                                      f"for {self.ctx.requester}")
+        self.ctx.drafts.append(rel)
+        return _result(f"wrote {rel}" + (" and committed" if committed else "") + ". It is a draft: nothing was "
+                       "sent. Tell the person to read it, fix it and send it themselves.")
+
     # ---------------------------------------------------------------- search
 
     def search(self, args: dict) -> dict:
@@ -498,6 +539,18 @@ OPEN_ITEMS_SCHEMA = {
     },
     "required": ["meeting", "items"],
 }
+DRAFT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "source": {"type": "string", "description": "id of the record the draft is based on (EXT-…, TASK-…), or "
+                   "the chat platform name (slack, discord) when there is none"},
+        "kind": {"type": "string", "enum": list(drafts.KINDS)},
+        "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
+        "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "
+                 "(--- to: … subject: … ---), then the body"},
+    },
+    "required": ["source", "kind", "text"],
+}
 ASK_SCHEMA = {
     "type": "object",
     "properties": {"question": {"type": "string", "description": "one short question in Korean (해요체)"}},
@@ -534,7 +587,11 @@ def build_tools(toolbox: Toolbox) -> list:
     async def list_open_items(args):
         return await asyncio.to_thread(toolbox.list_open_items, args)
 
-    return [create_record, update_record, search, ask_user, list_open_items]
+    @tool("write_draft", "Write a mail or SMS draft file under drafts/ (never sent).", DRAFT_SCHEMA)
+    async def write_draft(args):
+        return await asyncio.to_thread(toolbox.write_draft, args)
+
+    return [create_record, update_record, search, ask_user, list_open_items, write_draft]
 
 
 def build_server(toolbox: Toolbox):
