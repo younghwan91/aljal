@@ -1,9 +1,9 @@
 ---
 name: decision-record
-description: 회의·메신저에서 나온 결정을 aljalttak 결정 기록(DEC)으로 남기고, 결정을 바꿀 때는 기존 기록을 고치지 않고 새 기록으로 잇는다. "결정 기록 남겨줘", "이거 결정으로 남겨", "ADR 써줘", "예전 결정 바꾸자" 같은 요청에 쓴다.
+description: 회의·메신저에서 나온 결정을 aljal 결정 기록(DEC)으로 남기고, 결정을 바꿀 때는 기존 기록을 고치지 않고 새 기록으로 잇는다. "결정 기록 남겨줘", "이거 결정으로 남겨", "ADR 써줘", "예전 결정 바꾸자" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), review-before-final (approve)
 ---
 

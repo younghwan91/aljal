@@ -1,9 +1,9 @@
 ---
 name: card-match
-description: 카드사에서 받은 카드 이용내역(CSV)을 aljalttak 지출(EXP)과 대조해 맞은 것, 사람이 확인할 후보, 영수증이 없는 카드 결제를 정리하고 카드 쓴 사람에게 보낼 영수증 리마인드 문구를 만든다. "카드 내역 맞춰줘", "법카 내역 대조", "영수증 빠진 거 찾아줘", "이번 달 카드 정리", "카드 명세서 올려요", "card statement" 같은 요청에 쓴다.
+description: 카드사에서 받은 카드 이용내역(CSV)을 aljal 지출(EXP)과 대조해 맞은 것, 사람이 확인할 후보, 영수증이 없는 카드 결제를 정리하고 카드 쓴 사람에게 보낼 영수증 리마인드 문구를 만든다. "카드 내역 맞춰줘", "법카 내역 대조", "영수증 빠진 거 찾아줘", "이번 달 카드 정리", "카드 명세서 올려요", "card statement" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), internal-notify (auto), secrets (forbid)
 ---
 
@@ -20,7 +20,7 @@ metadata:
 1. **파일 받기**: CSV만 읽는다. 엑셀(.xlsx)이면 엑셀에서 "CSV UTF-8"로 저장해 달라고 한다. 파일은 레포 안에 둔다(예: `records/cards/2026-12-신한.csv`). `match_ref`가 이 경로를 가리킨다.
 2. **열 확인**: 첫 줄(열 이름)과 앞 세 줄만 본다.
    - 카드번호 열이 가려져 있는지(`****`) 확인한다. 전체 번호면 멈추고 가린 파일을 달라고 한다.
-   - match.py가 열을 찾지 못하면 실제 열 이름을 `aljalttak.toml`의 `[card_csv]` 후보에 넣는 수정을 사람에게 제안한다. 설정 파일은 직접 고치지 않는다.
+   - match.py가 열을 찾지 못하면 실제 열 이름을 `aljal.toml`의 `[card_csv]` 후보에 넣는 수정을 사람에게 제안한다. 설정 파일은 직접 고치지 않는다.
 3. **대조**: `python3 scripts/match.py records/cards/2026-12-신한.csv`
    - 규칙은 1) 승인번호 + 카드 끝 4자리 2) 같은 금액·±3일·가맹점 비슷 3) 같은 금액·±7일은 후보. 한 행은 한 지출에만 쓴다.
    - 스크립트가 지출 frontmatter에 `match_state`, `match_ref`를 쓰고 영수증 없는 카드 행을 출력한다.

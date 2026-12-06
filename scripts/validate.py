@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate aljalttak documents.
+"""Validate aljal documents.
 
 Checks, for every Markdown file under the given paths:
   - frontmatter against schemas/<type>.schema.json (+ schemas/_common.schema.json)
@@ -98,7 +98,7 @@ def _split_flow(inner: str) -> list[str]:
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str, int]:
-    """Parse the flat YAML subset aljalttak uses. Returns (data, body, body_start_line)."""
+    """Parse the flat YAML subset aljal uses. Returns (data, body, body_start_line)."""
     lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
         raise FrontmatterError("file must start with a '---' frontmatter block")
@@ -174,7 +174,7 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
 
 
 def id_regex(schemas: dict[str, Schema]) -> re.Pattern:
-    """One unanchored regex that finds any aljalttak id inside text."""
+    """One unanchored regex that finds any aljal id inside text."""
     parts = [s.id_pattern.pattern.strip("^$") for s in schemas.values()]
     return re.compile(r"(?<![A-Za-z0-9-])(?:" + "|".join(parts) + r")(?![A-Za-z0-9_-])")
 

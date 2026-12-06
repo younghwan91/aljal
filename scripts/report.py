@@ -303,7 +303,7 @@ def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> list[dict]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Morning brief from the records.")
     ap.add_argument("root", nargs="?", default=str(ROOT / "records"))
-    ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljalttak.toml's timezone)")
+    ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljal.toml's timezone)")
     ap.add_argument("--days", type=int, default=7, help="how far ahead counts as this week (default 7)")
     ap.add_argument("--owner", help="only items for this @handle")
     ap.add_argument("--cards", action="append", help="card statement CSV or folder (default: <records>/../cards/)")

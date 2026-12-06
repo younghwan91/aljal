@@ -17,7 +17,7 @@ explains are printed: someone has to record what they were.
     python3 scripts/match.py examples/cards/card-2026-12.csv --root examples/records --dry-run
     python3 scripts/match.py cards/*.csv --json
 
-Column names come from aljalttak.toml [card_csv]. The CSV may be UTF-8 or
+Column names come from aljal.toml [card_csv]. The CSV may be UTF-8 or
 CP949 (what Korean card sites and Excel usually produce). Save .xlsx as CSV first.
 Standard library only.
 """
@@ -159,7 +159,7 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str) -> li
     else:
         wanted = ", ".join(f"{k}: {'/'.join(v)}" for k, v in names.items() if k in ("date", "amount", "merchant"))
         raise CardFileError(f"{path.name}: no header row with the date, amount and merchant columns ({wanted}). "
-                            f"Add this card company's column names to aljalttak.toml [card_csv].")
+                            f"Add this card company's column names to aljal.toml [card_csv].")
     header_at, cols = found
     out = []
     for r, line in zip(rows[header_at + 1:], line_numbers[header_at + 1:]):
@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=str(ROOT / "records"), help="records folder (default: records/)")
     ap.add_argument("--dry-run", action="store_true", help="print what would change; write nothing")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--config", help="aljalttak.toml (default: search from the records folder)")
+    ap.add_argument("--config", help="aljal.toml (default: search from the records folder)")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.is_dir():

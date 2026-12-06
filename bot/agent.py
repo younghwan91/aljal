@@ -9,7 +9,7 @@ four in-process MCP tools defined here, and those go through `store.py`:
   ask_user       ask the person in Slack and wait for the answer
 
 The tools enforce in code what the agent may do: only draft statuses, never
-`reviewed_by` or decision fields, the approver comes from aljalttak.toml, one
+`reviewed_by` or decision fields, the approver comes from aljal.toml, one
 expense per receipt image, duplicate receipts refused. Buttons (actions.py) do
 the rest.
 """
@@ -32,7 +32,7 @@ from .store import RecordStore, ScriptError
 
 log = logging.getLogger(__name__)
 
-SERVER = "aljalttak"
+SERVER = "aljal"
 TOOL_NAMES = ("create_record", "update_record", "search", "ask_user")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
@@ -40,7 +40,7 @@ FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFet
 # Read is the agent's only window on the machine: keep it off process environments and secrets
 DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run/secrets/**)",
               "Read(~/.claude/**)", "Read(~/.ssh/**)", "Read(~/.config/**)", "Read(./.env)", "Read(./**/.env)",
-              "Read(./.aljalttak/state.db)", "Read(./.git/config)"]
+              "Read(./.aljal/state.db)", "Read(./.git/config)"]
 
 # statuses the agent may create or keep; anything else is a person's decision (buttons)
 AGENT_STATUSES = {
@@ -61,7 +61,7 @@ INT_FIELDS = {"amount", "vat", "approved_amount"}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEEKDAYS = "월화수목금토일"
 
-SYSTEM_PROMPT = """You are aljalttak (알잘딱), the AI secretary of a small Korean startup. The current \
+SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. The current \
 directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
 
 You run inside a Slack bot and cannot run commands or write files yourself. Change records only with these tools:

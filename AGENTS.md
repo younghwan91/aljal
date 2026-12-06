@@ -28,11 +28,11 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
-| `aljalttak.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names |
-| `scripts/config.py` | Reads `aljalttak.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
+| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names |
+| `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
-| `scripts/index.py` | Rebuilds `.aljalttak/index.db` (SQLite, gitignored, safe to delete) from the records |
+| `scripts/index.py` | Rebuilds `.aljal/index.db` (SQLite, gitignored, safe to delete) from the records |
 | `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |

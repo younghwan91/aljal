@@ -70,7 +70,7 @@ def fill(template: str, values: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Create a new aljalttak record from a template.")
+    ap = argparse.ArgumentParser(description="Create a new aljal record from a template.")
     ap.add_argument("type")
     ap.add_argument("--title", required=True)
     ap.add_argument("--owner", required=True, help="@handle of the person responsible")

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Load aljalttak.toml (repo root) with defaults for every key.
+"""Load aljal.toml (repo root) with defaults for every key.
 
     python3 scripts/config.py                    # merged settings as JSON
     python3 scripts/config.py approver 450000    # does this amount need a 품의서, and who approves it
 
 The file is optional: a missing file, table or key falls back to DEFAULTS.
-Search order: an explicit path, $ALJALTTAK_CONFIG, then aljalttak.toml in the
+Search order: an explicit path, $ALJALTTAK_CONFIG, then aljal.toml in the
 given directory or any parent, then the repo that holds this script.
 Standard library only (tomllib, Python 3.11+).
 """
@@ -26,7 +26,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
-FILENAME = "aljalttak.toml"
+FILENAME = "aljal.toml"
 HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
 
 DEFAULTS: dict = {
@@ -48,7 +48,7 @@ class ConfigError(ValueError):
 
 
 def find(start: Path | None = None) -> Path | None:
-    """The aljalttak.toml that applies to `start` (a records folder or the cwd), or None."""
+    """The aljal.toml that applies to `start` (a records folder or the cwd), or None."""
     env = os.environ.get("ALJALTTAK_CONFIG")
     if env:
         return Path(env)
@@ -139,8 +139,8 @@ def today(cfg: dict) -> dt.date:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Show aljalttak settings.")
-    ap.add_argument("--config", help="path to aljalttak.toml (default: search from the current folder)")
+    ap = argparse.ArgumentParser(description="Show aljal settings.")
+    ap.add_argument("--config", help="path to aljal.toml (default: search from the current folder)")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("approver", help="who approves a purchase of this amount")
     p.add_argument("amount", type=int, help="won, VAT included")

@@ -3,7 +3,7 @@ name: sms-draft
 description: 고객·거래처에 보낼 문자(SMS·LMS)나 카카오 알림톡 문안 초안을 근거 기록을 바탕으로 drafts/<근거 ID>-sms.md 에 쓰고 글자 수와 바이트 수를 적는다. 보내지 않는다. "문자 초안 써줘", "고객한테 문자 보낼 거 써줘", "알림톡 문구", "안내 문자", "SMS draft" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: external-send (draft), commitments (approve), records-search (auto)
 ---
 

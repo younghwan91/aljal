@@ -194,14 +194,14 @@ class SdkWiringTests(unittest.TestCase):
         self.assertEqual(opts.setting_sources, ["project"])
         self.assertEqual(opts.tools, BUILTIN_TOOLS)
         self.assertEqual(set(opts.allowed_tools), set(BUILTIN_TOOLS) | {
-            "mcp__aljalttak__create_record", "mcp__aljalttak__update_record", "mcp__aljalttak__search",
-            "mcp__aljalttak__ask_user"})
+            "mcp__aljal__create_record", "mcp__aljal__update_record", "mcp__aljal__search",
+            "mcp__aljal__ask_user"})
         for t in ("Bash", "Write", "Edit", "WebFetch", "WebSearch"):
             self.assertIn(t, FORBIDDEN_TOOLS)
             self.assertNotIn(t, opts.allowed_tools)
         self.assertEqual(opts.model, "claude-haiku-5-5")
         self.assertEqual(str(opts.cwd), str(self.settings.records_dir))
-        self.assertEqual(opts.mcp_servers["aljalttak"]["type"], "sdk")
+        self.assertEqual(opts.mcp_servers["aljal"]["type"], "sdk")
 
     def test_cli_command(self):
         from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
@@ -233,8 +233,8 @@ class SdkWiringTests(unittest.TestCase):
         self.assertEqual(self.tb.ctx.created, ["TASK-0001"])
 
     def test_tools_are_registered(self):
-        server = build_options(self.settings, self.tb, "m").mcp_servers["aljalttak"]
-        self.assertEqual(server["name"], "aljalttak")
+        server = build_options(self.settings, self.tb, "m").mcp_servers["aljal"]
+        self.assertEqual(server["name"], "aljal")
         self.assertIsNotNone(server["instance"])
 
 

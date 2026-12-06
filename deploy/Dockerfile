@@ -1,4 +1,4 @@
-# aljalttak Slack bot. Build and run from the repository root:
+# aljal Slack bot. Build and run from the repository root:
 #   cp deploy/.env.example deploy/.env   # fill it in
 #   docker compose -f deploy/compose.yaml up -d --build
 #

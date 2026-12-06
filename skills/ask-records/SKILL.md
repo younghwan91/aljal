@@ -3,7 +3,7 @@ name: ask-records
 description: 회사 기록(회의록, 결정, 업무 지시, 품의, 지출, 입퇴사, 서비스·구성원 목록)을 검색해 질문에 답하고 근거 문서 ID를 붙인다. 기록에 없으면 없다고 말한다. "그거 왜 그렇게 정했지?", "이번 달 식대 얼마 썼어?", "준이 맡은 일 뭐 있어?", "한빛정밀이랑 언제 미팅했지?", "노션 누가 관리해?", "기록 찾아줘" 같은 질문에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: records-search (auto), internal-records (auto)
 ---
 
@@ -17,7 +17,7 @@ metadata:
 
 ## 순서
 
-1. **인덱스**: `python3 scripts/index.py`. 기록에서 `.aljalttak/index.db`를 다시 만든다. 금방 끝난다.
+1. **인덱스**: `python3 scripts/index.py`. 기록에서 `.aljal/index.db`를 다시 만든다. 금방 끝난다.
 2. **말 바꾸기**: 질문의 말을 기록의 말로 바꾼다.
 
    | 질문 | 기록 |

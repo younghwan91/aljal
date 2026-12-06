@@ -13,7 +13,7 @@ permissions:
 jobs:
   digest:
     # the public template has no records; company copies get their own repository name
-    if: github.repository != 'younghwan91/aljalttak'
+    if: github.repository != 'younghwan91/aljal'
     runs-on: ubuntu-latest
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

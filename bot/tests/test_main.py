@@ -50,7 +50,7 @@ class SecretaryTests(unittest.TestCase):
         config = lambda: load_app_config(self.root)
         self.settings = Settings("xoxb-test", "xapp-test", self.root, receipt_model="claude-haiku-5-5")
         self.agent = FakeAgent(self.store, self.people, config, self.questions)
-        self.actions = Actions(self.store, self.people, self.slack, State(self.root / ".aljalttak/state.db"), config)
+        self.actions = Actions(self.store, self.people, self.slack, State(self.root / ".aljal/state.db"), config)
         self.downloads = []
 
         def fetch(url):

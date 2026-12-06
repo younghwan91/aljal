@@ -53,7 +53,7 @@ class SkillTests(unittest.TestCase):
                 self.assertTrue(0 < len(desc) <= 1024, len(desc))
                 self.assertRegex(desc, r'"[^"]+"', "description needs Korean trigger phrases in quotes")
                 self.assertRegex(fm, r"(?m)^license: CC0-1\.0$")
-                self.assertRegex(fm, r"(?m)^  repo: https://github\.com/younghwan91/aljalttak$")
+                self.assertRegex(fm, r"(?m)^  repo: https://github\.com/younghwan91/aljal$")
                 self.assertRegex(fm, r"(?m)^  policy: .+$")
 
     def test_frontmatter_is_real_yaml(self):

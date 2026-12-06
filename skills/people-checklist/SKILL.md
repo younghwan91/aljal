@@ -3,7 +3,7 @@ name: people-checklist
 description: 입사자 온보딩(ONB)과 퇴사자 오프보딩(OFF) 체크리스트를 회사 서비스 목록(INV-SAAS) 기준으로 만들고 진행 상황을 갱신한다. "온보딩 체크리스트", "신규 입사자 준비", "퇴사 처리", "오프보딩", "계정 회수 목록" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), account-change (approve), secrets (forbid)
 ---
 
@@ -29,7 +29,7 @@ metadata:
 3. 이 사람이 맡은 열린 일을 찾아 '인수인계'에 적는다. `python3 scripts/report.py --owner @<핸들>`과 아래 조회를 쓴다(먼저 `python3 scripts/index.py`).
    `python3 scripts/search.py --sql "SELECT id, type, title, status FROM docs WHERE owner = '@<핸들>' AND status IN ('draft', 'proposed', 'open', 'doing', 'blocked', 'requested', 'needs_info')"`
    - 업무 지시(TASK)는 넘겨받을 사람을, 확인 대기 지출(needs_info)은 마지막 근무일 전에 [맞아요]를 누르도록 적는다.
-   - 같은 핸들이 품의 승인자(`aljalttak.toml`의 `approver`, `second_approver`)면 보고에 "승인자 설정을 바꿔야 함"을 적는다. 설정은 직접 고치지 않는다.
+   - 같은 핸들이 품의 승인자(`aljal.toml`의 `approver`, `second_approver`)면 보고에 "승인자 설정을 바꿔야 함"을 적는다. 설정은 직접 고치지 않는다.
    - 이 사람이 쓰던 법인카드(그 사람이 owner인 corp_card 지출의 `card_last4`)가 있으면 '계정 회수'에 카드 반납·정지 항목을 넣는다.
 4. 실행 순서를 보고에 제안한다: 인수인계 → 권한 이전 → 계정 정지 → 데이터 보관 확인 → 삭제.
 

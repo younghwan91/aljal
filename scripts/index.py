@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the SQLite index of every record: .aljalttak/index.db.
+"""Build the SQLite index of every record: .aljal/index.db.
 
 The Markdown records in git are the source of truth; this index is a cache that
 can be deleted and rebuilt at any time. Each run builds a fresh database in a
@@ -16,7 +16,7 @@ Tables and views:
              has no trigram tokenizer, and search.py then uses LIKE)
   meta       key/value: fts tokenizer, records root
 
-    python3 scripts/index.py                    # records/ -> .aljalttak/index.db
+    python3 scripts/index.py                    # records/ -> .aljal/index.db
     python3 scripts/index.py examples/records
     python3 scripts/index.py records --db /tmp/index.db
 
@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB = ROOT / ".aljalttak" / "index.db"
+DEFAULT_DB = ROOT / ".aljal" / "index.db"
 SCHEMA_VERSION = "1"
 
 SCHEMA = """
@@ -182,9 +182,9 @@ def _str(v):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build .aljalttak/index.db from the records.")
+    ap = argparse.ArgumentParser(description="Build .aljal/index.db from the records.")
     ap.add_argument("root", nargs="?", default=str(ROOT / "records"), help="records folder (default: records/)")
-    ap.add_argument("--db", default=str(DEFAULT_DB), help="index file (default: .aljalttak/index.db)")
+    ap.add_argument("--db", default=str(DEFAULT_DB), help="index file (default: .aljal/index.db)")
     ap.add_argument("--format", choices=["text", "json"], default="text")
     args = ap.parse_args(argv)
     try:

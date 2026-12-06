@@ -23,7 +23,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db = Path(self.tmp.name) / ".aljalttak" / "index.db"
+        self.db = Path(self.tmp.name) / ".aljal" / "index.db"
         self.result = index.build(EXAMPLES, self.db, tokenizer=self.tokenizer)
         self.con = search.connect(self.db)
 

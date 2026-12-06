@@ -28,7 +28,7 @@ class RealWritePathTests(unittest.TestCase):
         self.people = People(self.root)
         self.slack = fakes.FakeSlack()
         self.config = lambda: load_app_config(self.root)
-        self.actions = Actions(self.store, self.people, self.slack, State(self.root / ".aljalttak/state.db"),
+        self.actions = Actions(self.store, self.people, self.slack, State(self.root / ".aljal/state.db"),
                                self.config, clock=fakes.fixed_clock(hour=9, minute=5))
 
     def box(self, requester="@seoyeon", slack="U0SEO", **kw) -> Toolbox:
@@ -76,7 +76,7 @@ class RealWritePathTests(unittest.TestCase):
 
     def test_two_step_approval(self):
         body = APPROVAL_BODY.replace("1,500,000", "5,000,000")
-        (self.root / "aljalttak.toml").write_text(fakes.TOML, encoding="utf-8")
+        (self.root / "aljal.toml").write_text(fakes.TOML, encoding="utf-8")
         self.ok(self.box().create_record({"type": "approval", "title": "서버 구매", "owner": "@seoyeon",
                                           "date": "2026-12-07", "body": body,
                                           "fields": {"amount": 5000000, "payment_method": "transfer"}}))
@@ -108,7 +108,7 @@ class RealWritePathTests(unittest.TestCase):
         self.ok(self.box(requester="@minji", slack="U0MINJI").create_record({
             "type": "task", "title": "견적서를 고객사에 보내기", "owner": "@seoyeon", "date": "2026-12-07",
             "fields": {"due": "2026-12-08"}, "body": "## 할 일\n\n견적서\n\n## 완료 기준\n\n발송"}))
-        sched = Scheduler(self.store, self.people, self.slack, State(self.root / ".aljalttak/state.db"),
+        sched = Scheduler(self.store, self.people, self.slack, State(self.root / ".aljal/state.db"),
                           self.config, clock=fakes.fixed_clock(day=8, hour=8, minute=30))
         self.assertGreaterEqual(sched.morning_brief(), 2)
         self.assertIn("TASK-0001", self.slack.posts_to("#ops")[0]["text"])

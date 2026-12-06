@@ -1,9 +1,9 @@
 ---
 name: meeting-notes
-description: 회의 녹취·메모·채팅 기록을 aljalttak 회의록(MTG/EXT)으로 정리하고, 결정은 결정 기록 초안(DEC)으로, 담당·기한이 있는 할 일은 업무 지시(TASK)로 만들어 회의록에 잇는다. "회의록 만들어줘", "이 녹취 정리해줘", "미팅 노트", "고객 미팅 정리", "회의에서 나온 할 일 등록해줘", "meeting notes" 같은 요청에 쓴다. policy.yaml과 scripts/validate.py가 있는 aljalttak 레포 안에서 동작한다.
+description: 회의 녹취·메모·채팅 기록을 aljal 회의록(MTG/EXT)으로 정리하고, 결정은 결정 기록 초안(DEC)으로, 담당·기한이 있는 할 일은 업무 지시(TASK)로 만들어 회의록에 잇는다. "회의록 만들어줘", "이 녹취 정리해줘", "미팅 노트", "고객 미팅 정리", "회의에서 나온 할 일 등록해줘", "meeting notes" 같은 요청에 쓴다. policy.yaml과 scripts/validate.py가 있는 aljal 레포 안에서 동작한다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), review-before-final (approve), external-send (draft)
 ---
 
@@ -18,7 +18,7 @@ metadata:
 
 ## 순서
 
-1. **레포 확인**: 현재 디렉터리나 상위에 `policy.yaml`과 `scripts/validate.py`가 있는지 본다. 없으면 멈추고 사람에게 aljalttak 레포에서 실행해 달라고 한다.
+1. **레포 확인**: 현재 디렉터리나 상위에 `policy.yaml`과 `scripts/validate.py`가 있는지 본다. 없으면 멈추고 사람에게 aljal 레포에서 실행해 달라고 한다.
 2. **종류 고르기**: 참석자가 모두 내부면 `meeting`, 고객·파트너·투자자가 있으면 `external-meeting`.
 3. **화자 매핑**: 녹취의 이름(예: `민지:`, "준 님")을 `records/inventory/INV-PEOPLE.md`의 '부르는 이름' 칸으로 핸들에 잇는다. 목록에 없는 이름은 사람에게 묻는다. 로마자 표기로 추측하지 않는다.
    - INV-PEOPLE은 내부 사람만 담는다. 고객사 직원 같은 외부 사람은 핸들로 바꾸지 않고 녹취에 나온 대로 "이름 (직함)"으로 적는다 (external-meeting은 `counterparts`, 본문도 같은 표기). INV-PEOPLE에 없다는 이유로 묻지 않는다.

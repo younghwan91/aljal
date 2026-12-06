@@ -1,12 +1,12 @@
 {
-  "name": "aljalttak",
+  "name": "aljal",
   "owner": {
     "name": "younghwan91"
   },
   "description": "알잘딱깔센 스타트업 AI 비서 스킬",
   "plugins": [
     {
-      "name": "aljalttak",
+      "name": "aljal",
       "source": "./",
       "description": "영수증·품의서·카드 대조·업무 지시·회의록·결정 기록·메일과 문자 초안·기록 검색·아침 브리핑·입퇴사·서비스 목록"
     }

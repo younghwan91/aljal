@@ -1,9 +1,9 @@
 ---
 name: receipt
-description: 영수증·카드전표·세금계산서·현금영수증 사진을 읽어 aljalttak 지출(EXP)을 확인 대기(needs_info)로 기록한다. 금액·가맹점·결제일·카드 끝 4자리·승인번호를 뽑고, 계정을 고르고, 같은 영수증이 이미 있는지 보고, 맞는 품의(APR)가 있으면 잇는다. 영수증 사진이 올라왔을 때나 "영수증 처리해줘", "영수증 올려요", "법카 썼어요", "비용 처리", "지출 기록해줘" 같은 요청에 쓴다.
+description: 영수증·카드전표·세금계산서·현금영수증 사진을 읽어 aljal 지출(EXP)을 확인 대기(needs_info)로 기록한다. 금액·가맹점·결제일·카드 끝 4자리·승인번호를 뽑고, 계정을 고르고, 같은 영수증이 이미 있는지 보고, 맞는 품의(APR)가 있으면 잇는다. 영수증 사진이 올라왔을 때나 "영수증 처리해줘", "영수증 올려요", "법카 썼어요", "비용 처리", "지출 기록해줘" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), secrets (forbid), review-before-final (approve)
 ---
 
@@ -61,7 +61,7 @@ metadata:
    `python3 scripts/search.py --sql "SELECT id FROM docs WHERE type = 'expense' AND (json_extract(frontmatter, '$.sha256') = '<해시>' OR (json_extract(frontmatter, '$.approval_no') = '<승인번호>' AND json_extract(frontmatter, '$.card_last4') = '<끝4자리>'))"`
    - 나오면 만들지 않는다. "이미 EXP-…로 기록된 영수증이에요."라고 답하고 끝낸다.
    - 날짜·금액·가맹점이 같은 지출만 있으면 만들되 보고에 "같은 날 같은 금액 EXP-… 있음, 중복인지 확인"을 적는다.
-5. **품의 잇기**: `amount`가 `aljalttak.toml`의 `[approval] threshold` 이상이거나 쓴 사람이 품의를 말했으면 `python3 scripts/search.py "<가맹점이나 품명>" --type approval`로 찾는다. owner가 같고 status가 approved 또는 purchased인 것 중 구매처·품목이 맞는 것이다.
+5. **품의 잇기**: `amount`가 `aljal.toml`의 `[approval] threshold` 이상이거나 쓴 사람이 품의를 말했으면 `python3 scripts/search.py "<가맹점이나 품명>" --type approval`로 찾는다. owner가 같고 status가 approved 또는 purchased인 것 중 구매처·품목이 맞는 것이다.
    - 딱 하나면 `approval: APR-…`를 적는다. 둘 이상이면 묻는다.
    - 기준 이상인데 맞는 품의가 없으면 보고에 "품의 없이 기준 이상 지출"을 적는다.
    - 이 지출까지 더한 합계가 승인 금액(`approved_amount`, 없으면 `amount`)의 110%를 넘으면 보고에 "재승인 필요"를 적는다.

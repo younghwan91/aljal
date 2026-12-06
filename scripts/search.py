@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Search the records index (.aljalttak/index.db, built by scripts/index.py).
+"""Search the records index (.aljal/index.db, built by scripts/index.py).
 
 Each word must appear somewhere in a document (id, title, frontmatter values or
 body). Words of three or more characters use the FTS5 trigram index; shorter
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB = ROOT / ".aljalttak" / "index.db"
+DEFAULT_DB = ROOT / ".aljal" / "index.db"
 COLUMNS = ("id", "type", "title", "date", "owner", "status", "path")
 
 
@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sql", help="run one read-only SELECT against the index instead")
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    ap.add_argument("--db", default=str(DEFAULT_DB), help="index file (default: .aljalttak/index.db)")
+    ap.add_argument("--db", default=str(DEFAULT_DB), help="index file (default: .aljal/index.db)")
     args = ap.parse_args(argv)
     try:
         con = connect(args.db)

@@ -1,4 +1,4 @@
-"""Tests for scripts/config.py (aljalttak.toml loader)."""
+"""Tests for scripts/config.py (aljal.toml loader)."""
 import datetime as dt
 import io
 import json
@@ -20,7 +20,7 @@ class ConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        # no stray $ALJALTTAK_CONFIG, and no fallback to this repo's own aljalttak.toml
+        # no stray $ALJALTTAK_CONFIG, and no fallback to this repo's own aljal.toml
         self.env = mock.patch.dict(os.environ, {}, clear=False)
         self.env.start()
         os.environ.pop("ALJALTTAK_CONFIG", None)
@@ -33,7 +33,7 @@ class ConfigTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def write(self, text):
-        (self.dir / "aljalttak.toml").write_text(text, encoding="utf-8")
+        (self.dir / "aljal.toml").write_text(text, encoding="utf-8")
 
     def test_defaults_when_file_missing(self):
         self.assertIsNone(config.find(self.dir))
@@ -41,7 +41,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_shipped_file_equals_defaults(self):
         # the documented file and the built-in defaults must not drift apart
-        self.assertEqual(config.load(ROOT / "aljalttak.toml"), config.DEFAULTS)
+        self.assertEqual(config.load(ROOT / "aljal.toml"), config.DEFAULTS)
 
     def test_partial_file_keeps_other_defaults(self):
         self.write("[approval]\nthreshold = 500000\n")
@@ -99,7 +99,7 @@ class ConfigTests(unittest.TestCase):
     def test_cli_approver(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            config.main(["--config", str(ROOT / "aljalttak.toml"), "approver", "450000"])
+            config.main(["--config", str(ROOT / "aljal.toml"), "approver", "450000"])
         self.assertEqual(json.loads(buf.getvalue())["approvers"], ["@minji"])
 
 
