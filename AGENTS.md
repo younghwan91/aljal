@@ -1,7 +1,8 @@
 # AGENTS.md
 
 This repo is a template kit for running a small company's operating documents
-(meetings, decisions, onboarding, service and people registers) with AI agents.
+(meetings, decisions, tasks, purchase approvals, expenses, onboarding, service and
+people registers) with AI agents.
 Documents are Korean Markdown with a small YAML frontmatter. Field names are English.
 
 ## Before you do anything
@@ -10,8 +11,12 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
    An action not listed there is `approve`: ask a person first.
 2. Never send, publish, sign, pay, or change accounts. Those are `draft` or
    `approve` tiers: you prepare, a person executes.
-3. Never set `reviewed_by` and never move an agent-written document to a final
-   status (`final`, `accepted`, `posted`, `done`). `scripts/validate.py` rejects it.
+3. Never set `reviewed_by` or `decided_by`, and never move an agent-written document
+   to a final status (each schema's `x-final-statuses`: `final`, `accepted`, `done`,
+   `approved`, `purchased`, `recorded`, ...). `scripts/validate.py` rejects it.
+   Only a person sets them: by hand, or through the Slack bot's button handler, which
+   is code acting on that person's click and writes the clicker's handle. The LLM
+   never writes them, not even when someone asks in chat.
 
 ## Layout
 
@@ -23,20 +28,38 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
+| `aljalttak.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names |
+| `scripts/config.py` | Reads `aljalttak.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
-| `scripts/report.py` | Read-only digest of what needs a person today (`--owner @x` for one person) |
+| `scripts/index.py` | Rebuilds `.aljalttak/index.db` (SQLite, gitignored, safe to delete) from the records |
+| `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
+| `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
+| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
 
 ## Document types
 
-`meeting`, `external-meeting`, `decision`, `onboarding`, `offboarding`, and two
-one-per-company registers in `records/inventory/`: `saas-inventory` (INV-SAAS)
-and `people` (INV-PEOPLE).
-Use INV-PEOPLE to turn names of internal people in transcripts ("민지:") into handles;
+`meeting`, `external-meeting`, `decision`, `task`, `approval`, `expense`,
+`onboarding`, `offboarding`, and two one-per-company registers in
+`records/inventory/`: `saas-inventory` (INV-SAAS) and `people` (INV-PEOPLE).
+
+- `task`: one assignment, `owner` is the one person doing it, `requested_by` who asked,
+  `due` a date. A meeting lists its tasks in `tasks: [TASK-…]`; its action-item lines are
+  a readable copy and the brief tracks the TASK documents instead.
+- `approval` (품의서): a purchase that needs approval before money is spent. `owner` asks,
+  `approver` comes from `scripts/config.py approver <amount>`, never from your judgment.
+  Below the threshold, record only an `expense`.
+- `expense`: one payment, `owner` is who spent, `date` the payment day. Amounts are whole
+  won (`54000`, not `"54,000원"`); quote `card_last4` and `approval_no`. Card numbers: last 4 only.
+
+Use INV-PEOPLE to turn names of internal people in transcripts ("민지:") into handles,
+and its `Slack ID` column to turn a Slack user into a handle;
 if an internal name is not there, ask instead of guessing. External people (a
 customer's staff, partners, investors) are not in INV-PEOPLE: write them as the
 source does, `이름 (직함)`, and never turn them into handles.
-Ids look like `MTG-20261207-01`, `EXT-20261203-01`, `DEC-0007`, `ONB-20270104-dohyun`.
+Ids look like `MTG-20261207-01`, `EXT-20261203-01`, `DEC-0007`, `TASK-0012`, `APR-0003`,
+`EXP-20261205-01`, `ONB-20270104-dohyun`.
 
 ## How to write a document
 
@@ -48,13 +71,15 @@ python3 scripts/validate.py records/        # or the single file
 
 - Do not invent ids. Use `new.py`, and refer to other documents by id.
 - `--date` (and the `date` field) is the day the thing happened: meeting day,
-  the day a decision was first recorded, first or last work day.
+  the day a decision was first recorded, the day a task was given or a purchase requested,
+  the payment day of an expense, first or last work day.
   It also goes into date-based ids, so pass the meeting day for minutes, not today.
 - Delete the `<!-- 작성 규칙 -->` comments once the document is filled.
 - In inventory tables, renewal columns hold `YYYY-MM-DD` for yearly or fixed-date
   renewals (a note may follow, e.g. `2027-03-15 (연 결제)`), or `매월 N일` for monthly billing.
 - Action items use exactly `- [ ] 할 일 (@담당, ~YYYY-MM-DD)`.
-- Quote frontmatter values that start with `@` or `{`.
+- Quote frontmatter values that start with `@` or `{`, and digit strings that are not
+  amounts (`card_last4: "0482"`).
 - Write only what the source material says. Mark guesses with `(확인 필요)`.
 - A decision gets its own `decision` document; the meeting lists its id.
 - To change a decision, write a new one: `supersedes` replaces it whole, `amends` changes a

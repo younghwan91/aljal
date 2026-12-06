@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Operations digest: what needs a person's attention today.
+"""Morning brief: what needs a person's attention today.
 
-Reads records/ and lists
-  - overdue and upcoming action items (unchecked `- [ ] ... (@who, ~date)` lines)
+Reads the records and lists, person by person:
+  - tasks overdue, due today and due this week (TASK documents, plus unchecked
+    `- [ ] ... (@who, ~date)` lines in documents that have no TASK documents;
+    a meeting that lists `tasks` is tracked through those, not its lines)
+  - approvals waiting for their approver, and approvals whose spending passed
+    110% of the approved amount (재승인 필요)
+  - expenses waiting for the person who spent (needs_info, or a card match to confirm)
+  - card statement rows that no expense explains (scripts/match.py, read-only here)
   - agent-written drafts waiting for a person's review
-  - decisions whose review_by date has come
-  - external follow-ups coming due
-  - open onboarding / offboarding checklists
-  - services renewing soon and services with a single admin (inventory)
+  - services renewing in the next 30 days (INV-SAAS)
 
-    python3 scripts/report.py                       # markdown, all owners
-    python3 scripts/report.py --owner @jun          # one person's digest
-    python3 scripts/report.py --format json --today 2026-12-14
+    python3 scripts/report.py                          # records/, markdown
+    python3 scripts/report.py examples/records --today 2026-12-14
+    python3 scripts/report.py --owner @jun --format slack
+    python3 scripts/report.py --format json --cards cards/card-2026-12.csv
 
+Card statements: every CSV in `<records>/../cards/` unless --cards is given.
+Slack format turns @handles into mentions using INV-PEOPLE's Slack ID column.
 Read-only. Standard library only.
 """
 from __future__ import annotations
@@ -25,12 +31,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config  # noqa: E402
 import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ACTION = re.compile(r"^- \[ \] (?P<what>.+) \((?P<who>@[A-Za-z0-9_.-]+), ~(?P<due>\d{4}-\d{2}-\d{2})\)$")
-KST = dt.timezone(dt.timedelta(hours=9))  # records are written in KST; CI runners are on UTC
-FINAL = {"final", "accepted", "rejected", "posted", "done", "active"}
+OPEN_TASK = {"proposed", "open", "doing", "blocked"}
+OVER_BUDGET = 1.10
+# types with their own section: their drafts are not repeated under "review"
+OWN_SECTION = {"task", "expense", "approval"}
 
 
 def _date(v) -> dt.date | None:
@@ -45,14 +54,14 @@ def _date(v) -> dt.date | None:
 def table(body: str, section: str) -> list[dict]:
     """Rows of the first table in `## section`, keyed by that table's own header row.
 
-    Reading cells by column name keeps the digest working when a register gains a
-    column, and on a company copy that has not added the new column yet.
+    Reading cells by column name keeps the brief working when a register gains a
+    column (INV-PEOPLE's Slack ID), and on a company copy that has not added it yet.
     """
     content = validate.sections_of(body).get(section, [])
     head = next((line.strip() for line in content if line.strip().startswith("|")), None)
     if head is None:
         return []
-    header = [c.strip() for c in head.strip("|").split("|")]
+    header = [c.strip() for c in validate._row_cells(head)]
     return validate.table_rows(content, header) or []
 
 
@@ -70,132 +79,252 @@ def load(root: Path) -> list[dict]:
     return docs
 
 
-def build(docs: list[dict], today: dt.date, horizon: int, owner: str | None,
-          weekly: bool = False) -> dict:
+def slack_ids(docs: list[dict]) -> dict[str, str]:
+    """@handle -> Slack member id, from INV-PEOPLE (rows with an empty Slack ID are left out)."""
+    out = {}
+    for d in docs:
+        if d["data"].get("type") == "people":
+            for r in table(d["body"], "목록"):
+                if r.get("핸들", "").startswith("@") and r.get("Slack ID"):
+                    out[r["핸들"]] = r["Slack ID"]
+    return out
+
+
+def _final_statuses() -> dict[str, set]:
+    try:
+        return {name: set(s.final_statuses) for name, s in validate.load_schemas().items()}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
+          cards: list[dict] | None = None) -> dict:
+    """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"])."""
     soon = today + dt.timedelta(days=horizon)
-    out = {k: [] for k in ("overdue", "upcoming", "review", "decisions_to_revisit",
-                           "external_followups", "open_checklists", "renewals", "single_admin")}
+    finals = _final_statuses()
+    out = {k: [] for k in TITLES}
 
     def mine(*who) -> bool:
         return owner is None or owner in who
 
+    def add_task(item: dict) -> None:
+        due = _date(item["due"])
+        if not due or due > soon:
+            return
+        if due < today:
+            item["late_days"] = (today - due).days
+            out["tasks_overdue"].append(item)
+        elif due == today:
+            out["tasks_today"].append(item)
+        else:
+            out["tasks_week"].append(item)
+
+    # an expense counts toward an approval when either side names the other
+    listed: dict[str, set] = {}
+    for d in docs:
+        if d["data"].get("type") == "approval":
+            for e in d["data"].get("expenses") or []:
+                listed.setdefault(e, set()).add(d["data"].get("id"))
+    spent: dict[str, int] = {}
+    for d in docs:
+        x = d["data"]
+        if x.get("type") == "expense" and isinstance(x.get("amount"), int):
+            for a in ({x.get("approval")} | listed.get(x.get("id"), set())) - {None}:
+                spent[a] = spent.get(a, 0) + x["amount"]
+
     for d in docs:
         data, body = d["data"], d["body"]
         doc_id, typ, status = data.get("id"), data.get("type"), data.get("status")
-        for line in validate._strip_html_comments(body).split("\n"):
-            m = ACTION.match(line.strip())
-            if not m or not mine(m["who"]):
-                continue
-            due = _date(m["due"])
-            item = {"doc": doc_id, "what": m["what"], "owner": m["who"], "due": m["due"]}
-            if due and due < today:
-                out["overdue"].append(item)
-            elif due and due <= soon:
-                out["upcoming"].append(item)
 
-        if (data.get("created_by") == "agent" and not data.get("reviewed_by")
-                and status not in FINAL and mine(data.get("owner"))):
+        if typ == "task":
+            if status in OPEN_TASK and mine(data.get("owner")):
+                add_task({"doc": doc_id, "what": data.get("title"), "owner": data.get("owner"),
+                          "due": str(data.get("due")), "status": status,
+                          "blocked_reason": data.get("blocked_reason")})
+        elif not (typ == "meeting" and data.get("tasks")):
+            # documents without TASK documents: their unchecked action lines are the tasks
+            for line in validate._strip_html_comments(body).split("\n"):
+                m = ACTION.match(line.strip())
+                if m and mine(m["who"]):
+                    add_task({"doc": doc_id, "what": m["what"], "owner": m["who"], "due": m["due"],
+                              "status": "open", "blocked_reason": None})
+
+        if typ == "approval":
+            amount = data.get("amount")
+            if status == "requested" and mine(data.get("approver")):
+                out["approvals_pending"].append({"doc": doc_id, "title": data.get("title"),
+                                                 "approver": data.get("approver"), "owner": data.get("owner"),
+                                                 "amount": amount, "needed_by": _str(data.get("needed_by"))})
+            approved = data.get("approved_amount") or amount
+            if (status in ("approved", "purchased") and isinstance(approved, int)
+                    and spent.get(doc_id, 0) > approved * OVER_BUDGET and mine(data.get("approver"), data.get("owner"))):
+                out["approvals_over"].append({"doc": doc_id, "title": data.get("title"), "approver": data.get("approver"),
+                                              "owner": data.get("owner"), "approved_amount": approved,
+                                              "spent": spent[doc_id]})
+
+        if typ == "expense" and mine(data.get("owner")):
+            reasons = []
+            if status == "needs_info":
+                reasons.append("내용 확인")
+            if data.get("match_state") == "candidate":
+                reasons.append(f"카드 내역 {data.get('match_ref')} 이 맞는지")
+            if reasons:
+                out["expenses_to_confirm"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
+                                                   "amount": data.get("amount"), "date": _str(data.get("date")),
+                                                   "check": ", ".join(reasons)})
+
+        final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
+        if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
+                and (typ not in OWN_SECTION or (typ == "approval" and status == "draft"))
+                and mine(data.get("owner"))):
             out["review"].append({"doc": doc_id, "type": typ, "title": data.get("title"),
                                   "owner": data.get("owner"), "status": status})
 
-        if typ == "decision" and status == "accepted":
-            rb = _date(data.get("review_by", ""))
-            if rb and rb <= soon and mine(data.get("owner")):
-                out["decisions_to_revisit"].append({"doc": doc_id, "title": data.get("title"),
-                                                    "review_by": str(rb)})
-
-        if typ == "external-meeting":
-            fd = _date(data.get("followup_due", ""))
-            if fd and fd <= soon and mine(data.get("owner")):
-                out["external_followups"].append({"doc": doc_id, "company": data.get("company"),
-                                                  "followup_due": str(fd), "overdue": fd < today})
-
-        if typ in ("onboarding", "offboarding") and status == "open" and mine(data.get("owner"), data.get("person")):
-            boxes = re.findall(r"^- \[([ xX])\]", body, flags=re.M)
-            out["open_checklists"].append({"doc": doc_id, "person": data.get("person"),
-                                           "done": sum(b != " " for b in boxes), "total": len(boxes)})
-
         if typ == "saas-inventory":
             for r in table(body, "목록"):
-                service, admin = r.get("서비스", ""), r.get("관리자", "")
-                admins = re.findall(r"@[A-Za-z0-9_.-]+", admin)
-                # structural, not urgent: list it in the Monday digest only, so the daily one stays short
-                if len(admins) == 1 and owner is None and (today.weekday() == 0 or weekly):
-                    out["single_admin"].append({"service": service, "admin": admins[0]})
+                admins = re.findall(r"@[A-Za-z0-9_.-]+", r.get("관리자", ""))
                 renew = _date(r.get("갱신일", ""))
                 if renew and today <= renew <= today + dt.timedelta(days=30) and mine(*admins):
-                    out["renewals"].append({"service": service, "renews": str(renew), "admin": admin,
-                                            "monthly": r.get("월 비용", "")})
+                    out["renewals"].append({"service": r.get("서비스", ""), "renews": str(renew),
+                                            "admin": r.get("관리자", ""), "monthly": r.get("월 비용", "")})
 
-    for k in ("overdue", "upcoming"):
-        out[k].sort(key=lambda x: x["due"])
+    if owner is None:
+        out["cards_without_receipt"] = list(cards or [])
+
+    for k in ("tasks_overdue", "tasks_today", "tasks_week"):
+        out[k].sort(key=lambda x: (x["owner"] or "", x["due"], x["doc"] or ""))
+    out["approvals_pending"].sort(key=lambda x: (x["approver"] or "", x["doc"]))
+    out["expenses_to_confirm"].sort(key=lambda x: (x["owner"] or "", x["date"] or "", x["doc"]))
+    out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
+    out["renewals"].sort(key=lambda x: x["renews"])
     return out
 
 
+def _str(v):
+    return None if v is None else str(v)
+
+
+def _won(n) -> str:
+    return f"{n:,}원" if isinstance(n, int) else "금액 미상"
+
+
+def _task_line(x: dict) -> str:
+    notes = []
+    if x.get("late_days"):
+        notes.append(f"{x['late_days']}일 지남")
+    if x["status"] == "proposed":
+        notes.append("수락 전")
+    elif x["status"] == "doing":
+        notes.append("진행 중")
+    elif x["status"] == "blocked":
+        notes.append(f"막힘: {x.get('blocked_reason') or '사유 없음'}")
+    return f"- {x['owner']} {x['doc']} {x['what']} (~{x['due']}" + "".join(f", {n}" for n in notes) + ")"
+
+
 TITLES = {
-    "overdue": "기한 지난 액션아이템",
-    "upcoming": "다가오는 액션아이템",
-    "review": "사람 검토를 기다리는 에이전트 초안",
-    "decisions_to_revisit": "다시 볼 결정",
-    "external_followups": "외부 후속 연락",
-    "open_checklists": "진행 중인 온보딩·오프보딩",
+    "tasks_overdue": "기한 지난 업무",
+    "tasks_today": "오늘 마감 업무",
+    "tasks_week": "이번 주 업무",
+    "approvals_pending": "승인 대기 품의",
+    "approvals_over": "재승인 필요 품의 (지출이 승인 금액의 110% 초과)",
+    "expenses_to_confirm": "확인 대기 지출",
+    "cards_without_receipt": "영수증 없는 카드 내역",
+    "review": "검토 대기 초안",
     "renewals": "30일 안에 갱신되는 서비스",
-    "single_admin": "관리자가 한 명뿐인 서비스",
+}
+
+LINES = {
+    "tasks_overdue": _task_line,
+    "tasks_today": _task_line,
+    "tasks_week": _task_line,
+    "approvals_pending": lambda x: f"- {x['approver']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['owner']} 요청"
+                                   + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")",
+    "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: 지출 {_won(x['spent'])} / 승인 {_won(x['approved_amount'])}",
+    "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {x['check']}",
+    "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
+    "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
+    "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']})",
 }
 
 
 def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
-    lines = [f"# 운영 현황 {today.isoformat()}" + (f" · {owner}" if owner else ""), ""]
-    fmt = {
-        "overdue": lambda x: f"- {x['due']} {x['owner']} {x['what']} ({x['doc']})",
-        "upcoming": lambda x: f"- {x['due']} {x['owner']} {x['what']} ({x['doc']})",
-        "review": lambda x: f"- {x['doc']} {x['title']} — {x['owner']} 검토 필요",
-        "decisions_to_revisit": lambda x: f"- {x['doc']} {x['title']} (검토일 {x['review_by']})",
-        "external_followups": lambda x: f"- {x['followup_due']} {x['company']} ({x['doc']})"
-                                        + (" — 기한 지남" if x["overdue"] else ""),
-        "open_checklists": lambda x: f"- {x['doc']} {x['person']} {x['done']}/{x['total']}",
-        "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']})",
-        "single_admin": lambda x: f"- {x['service']}: {x['admin']}만 관리자. 그 사람이 없으면 아무도 못 고칩니다",
-    }
+    lines = [f"# 아침 브리핑 {today.isoformat()}" + (f" · {owner}" if owner else ""), ""]
     empty = True
     for key, title in TITLES.items():
-        if rep[key]:
+        if rep.get(key):
             empty = False
-            lines += [f"## {title} ({len(rep[key])})", ""] + [fmt[key](x) for x in rep[key]] + [""]
+            lines += [f"## {title} ({len(rep[key])})", ""] + [LINES[key](x) for x in rep[key]] + [""]
     if empty:
         lines.append("챙길 것이 없습니다.")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def to_slack(markdown: str) -> str:
-    """Slack mrkdwn has no headings: turn `#`/`##` lines into bold lines."""
+def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
+    """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions."""
+    def mention(m: re.Match) -> str:
+        handle = m.group(0)
+        uid = (mentions or {}).get(handle) or (mentions or {}).get(handle.rstrip("."))
+        return f"<@{uid}>" + handle[len(handle.rstrip(".")):] if uid else handle
+
     out = []
     for line in markdown.split("\n"):
-        if line.startswith("#"):
-            out.append("*" + line.lstrip("#").strip() + "*")
-        else:
-            out.append(line)
+        if mentions:
+            line = re.sub(r"(?<![\w<@])@[A-Za-z0-9_.-]+", mention, line)
+        out.append("*" + line.lstrip("#").strip() + "*" if line.startswith("#") else line)
     return "\n".join(out)
 
 
+def card_files(root: Path, given: list[str] | None) -> list[Path]:
+    paths = [Path(p) for p in given] if given else [root.resolve().parent / "cards"]
+    files = []
+    for p in paths:
+        if p.is_dir():
+            files += sorted(p.glob("*.csv"))
+        elif p.is_file():
+            files.append(p)
+        elif given:
+            print(f"warning: {p} does not exist", file=sys.stderr)
+    return files
+
+
+def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> list[dict]:
+    """Card rows no expense explains, matching in memory only (nothing is written)."""
+    if not files:
+        return []
+    import match  # only needed when there are statements
+    try:
+        return match.run(files, root, cfg, write=False)["no_receipt"]
+    except (match.CardFileError, OSError) as e:
+        # a broken statement must not stop the morning brief
+        print(f"warning: card statements skipped: {e}", file=sys.stderr)
+        return []
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Operations digest from records/.")
+    ap = argparse.ArgumentParser(description="Morning brief from the records.")
     ap.add_argument("root", nargs="?", default=str(ROOT / "records"))
-    ap.add_argument("--today", default=dt.datetime.now(KST).date().isoformat(), help="YYYY-MM-DD (default: today in KST)")
-    ap.add_argument("--days", type=int, default=7, help="how far ahead counts as upcoming (default 7)")
+    ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljalttak.toml's timezone)")
+    ap.add_argument("--days", type=int, default=7, help="how far ahead counts as this week (default 7)")
     ap.add_argument("--owner", help="only items for this @handle")
-    ap.add_argument("--weekly", action="store_true", help="include the Monday-only structural checks")
+    ap.add_argument("--cards", action="append", help="card statement CSV or folder (default: <records>/../cards/)")
+    ap.add_argument("--no-cards", action="store_true", help="skip card statements")
     ap.add_argument("--format", choices=["markdown", "slack", "json"], default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():
         sys.exit(f"{root} does not exist")
-    today = dt.date.fromisoformat(args.today)
-    rep = build(load(root), today, args.days, args.owner, args.weekly)
+    try:
+        cfg = config.load(start=root)
+    except config.ConfigError as e:
+        sys.exit(f"config error: {e}")
+    today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
+    docs = load(root)
+    cards = [] if args.no_cards or args.owner else unreceipted_cards(root, card_files(root, args.cards), cfg)
+    rep = build(docs, today, args.days, args.owner, cards)
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
     elif args.format == "slack":
-        print(to_slack(to_markdown(rep, today, args.owner)), end="")
+        print(to_slack(to_markdown(rep, today, args.owner), slack_ids(docs)), end="")
     else:
         print(to_markdown(rep, today, args.owner), end="")
     return 0
