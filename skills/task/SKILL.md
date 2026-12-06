@@ -42,7 +42,7 @@ metadata:
    - 표에 없는 말("빨리", "ASAP", "다음에", "주말")이거나 기한이 없으면 시킨 사람에게 묻는다. 결과가 기준일보다 앞이어도 묻는다.
 5. **중복 확인**: `python3 scripts/index.py` 다음 `python3 scripts/search.py "<핵심 단어>" --type task`. 같은 담당의 열린 TASK(proposed, open, doing, blocked)가 같은 일이면 새로 만들지 않고 그 ID를 알린다.
 6. **만들기**: `python3 scripts/new.py task --title "<할 일, '~하기'로 끝나게>" --owner @<담당> --date <기준일>`
-   - `requested_by`, `due`, `due_text`, `source`(회의에서 나왔으면 회의 ID, 아니면 `slack`), `quote`(근거 발화 원문 한 줄)를 채운다. `slack_ts`는 봇이 채운다.
+   - `requested_by`, `due`, `due_text`, `source`(회의에서 나왔으면 회의 ID, 메신저 한마디면 `slack` 또는 `discord`), `quote`(근거 발화 원문 한 줄)를 채운다. `slack_ts`는 봇이 채운다.
    - `## 할 일`: 무엇을, 누구에게, 어디에. 원문에 있는 것만 쓴다.
    - `## 완료 기준`: 원문에 있으면 그대로. 없으면 할 일에서 바로 나오는 결과 한 줄 끝에 `(확인 필요)`를 붙인다. 예: "한빛정밀에 견적서 메일 발송 (확인 필요)".
 7. **검증**: `python3 scripts/validate.py records/`. 오류가 없을 때까지 고친다.
@@ -51,7 +51,7 @@ metadata:
 
 - 담당자가 막혔다고 하면 `status: blocked`와 `blocked_reason`을 쓴다. 풀렸다고 하면 전 상태(open 또는 doing)로 돌린다.
 - 기한은 시킨 사람이 동의했을 때만 `due`와 `due_text`를 고친다.
-- "끝났어", "없던 일로 하자"는 상태를 바꾸지 않는다. Slack 카드의 [완료]·[취소] 버튼을 누르게 안내한다. 봇 없이 쓰면 사람이 `reviewed_by`에 자기 핸들을 적고 status를 바꾼다.
+- "끝났어", "없던 일로 하자"는 상태를 바꾸지 않는다. Slack·Discord 카드의 [완료]·[취소] 버튼을 누르게 안내한다. 봇 없이 쓰면 사람이 `reviewed_by`에 자기 핸들을 적고 status를 바꾼다.
 - 바꾼 뒤에도 `python3 scripts/validate.py records/`.
 
 ## 끝나면 보고

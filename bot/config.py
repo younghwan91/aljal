@@ -1,8 +1,10 @@
 """Settings from the environment (.env) and company rules from `aljal.toml`.
 
-Secrets live only in the environment. `load_settings` takes the Slack tokens out of
+Secrets live only in the environment. `load_settings` takes the chat tokens out of
 `os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
 and git never inherit them.
+
+`MESSENGER` picks the one chat platform this process serves: `slack` (default) or `discord`.
 """
 from __future__ import annotations
 
@@ -16,7 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
-SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
+SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN")
+MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",)}
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class Settings:
     receipt_channels: frozenset[str] = frozenset()
     whisper_model: str = "small"
     messenger: str = "slack"           # the chat platform this process serves
+    discord_bot_token: str = ""
 
     @property
     def scripts_dir(self) -> Path:
@@ -40,7 +44,9 @@ class Settings:
 
     @property
     def state_db(self) -> Path:
-        return self.records_dir / ".aljal" / "state.db"
+        """Sent reminders and card messages; one file per platform, as their ids differ."""
+        name = "state.db" if self.messenger == "slack" else f"state-{self.messenger}.db"
+        return self.records_dir / ".aljal" / name
 
 
 def read_env_file(path: Path, environ: dict | None = None) -> None:
@@ -66,7 +72,10 @@ def _flag(value: str | None) -> bool:
 
 def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     env = os.environ if environ is None else environ
-    missing = [k for k in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "RECORDS_DIR") if not env.get(k)]
+    messenger = (env.get("MESSENGER") or "slack").strip().lower()
+    if messenger not in MESSENGERS:
+        raise SystemExit(f"MESSENGER must be one of {', '.join(MESSENGERS)}, not {messenger!r}")
+    missing = [k for k in (*MESSENGERS[messenger], "RECORDS_DIR") if not env.get(k)]
     if missing:
         raise SystemExit(f"missing environment variables: {', '.join(missing)} (see deploy/.env.example)")
     if not env.get("ANTHROPIC_API_KEY"):
@@ -75,8 +84,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     if not (records / "scripts" / "validate.py").exists():
         raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py)")
     settings = Settings(
-        slack_bot_token=env["SLACK_BOT_TOKEN"],
-        slack_app_token=env["SLACK_APP_TOKEN"],
+        slack_bot_token=env.get("SLACK_BOT_TOKEN", ""),
+        slack_app_token=env.get("SLACK_APP_TOKEN", ""),
         records_dir=records,
         git_push=_flag(env.get("GIT_PUSH")),
         model=env.get("AGENT_MODEL") or DEFAULT_MODEL,
@@ -86,6 +95,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         ask_timeout=int(env.get("ASK_TIMEOUT") or 900),
         receipt_channels=frozenset(c.strip() for c in (env.get("RECEIPT_CHANNELS") or "").split(",") if c.strip()),
         whisper_model=env.get("WHISPER_MODEL") or "small",
+        messenger=messenger,
+        discord_bot_token=env.get("DISCORD_BOT_TOKEN", ""),
     )
     if scrub:
         for key in SECRET_ENV:
@@ -113,7 +124,7 @@ class ApprovalRules:
 @dataclass(frozen=True)
 class Brief:
     time: str = "08:30"
-    channel: str = ""   # empty: no team post, each person gets their part by DM
+    channel: str = ""   # empty: no team post, each person gets their part by DM. Discord: a channel id
 
     @property
     def hour_minute(self) -> tuple[int, int]:

@@ -63,6 +63,9 @@ user's request ("난 비서가 필요했던거야").
 
 ## Open
 
+- Discord: MESSENGER=discord runs every flow (receipt, approval, task, transcript, ask, brief, buttons with
+  permission checks) through the same core as Slack; tests with fake clients for both platforms pass; live
+  server check pending tokens.
 - Run the bot once in a real Slack workspace with a real model: Socket Mode, buttons and
   modals, file download, receipt-reading quality, the ask-and-wait flow.
 - Known limits: 2-step approval recorded as a body line plus approver swap; an approver can

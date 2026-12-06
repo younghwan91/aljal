@@ -143,6 +143,11 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(report.slack_ids([moved]), {"@a": "U9"})
         self.assertEqual(report.slack_ids([old]), {})  # a register without the column still reads
 
+    def test_discord_ids_by_header_name(self):
+        ids = report.chat_ids(DOCS, "Discord ID")
+        self.assertEqual(ids["@jun"], "100000000000000002")
+        self.assertNotIn("@dohyun", ids)  # empty cell
+
 
 class FormatTests(unittest.TestCase):
     def test_slack_format(self):
@@ -153,6 +158,14 @@ class FormatTests(unittest.TestCase):
         self.assertIn("<@U01EXAMPLE2> TASK-0002", text)
         self.assertIn("@seoyeon", text)  # no Slack ID known: stays a plain handle
         self.assertEqual(report.to_slack("mail a@jun.kr, @jun.", {"@jun": "U1"}), "mail a@jun.kr, <@U1>.")
+
+    def test_discord_format(self):
+        md = report.to_markdown(run(), MONDAY, None)
+        text = report.to_discord(md, report.chat_ids(DOCS, "Discord ID"))
+        self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
+        self.assertIn("**아침 브리핑 2026-12-14**", text)
+        self.assertIn("<@100000000000000002> TASK-0002", text)
+        self.assertNotIn("U01EXAMPLE2", text)
 
     def test_markdown_when_nothing_to_do(self):
         empty = {k: [] for k in report.TITLES}
@@ -171,7 +184,7 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(cli("--owner", "@jun")["cards_without_receipt"], [])
 
     def test_cli_formats(self):
-        for fmt in ("markdown", "slack"):
+        for fmt in ("markdown", "slack", "discord"):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", fmt])

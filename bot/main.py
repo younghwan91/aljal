@@ -334,8 +334,11 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    from . import slack_adapter
-    slack_adapter.run(settings)
+    if settings.messenger == "discord":
+        from . import discord_adapter as adapter
+    else:
+        from . import slack_adapter as adapter
+    adapter.run(settings)
 
 
 if __name__ == "__main__":

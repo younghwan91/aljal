@@ -1,6 +1,7 @@
 """Handles <-> chat users, read from records/inventory/INV-PEOPLE.md.
 
-The register's `## 목록` table has a `Slack ID` column (`U…`, may be empty).
+The register's `## 목록` table has a `Slack ID` column (`U…`) and a `Discord ID` column
+(17-20 digits); either may be empty.
 Columns are read by name, so a company copy that has not added the column yet
 still loads; people without an id for the running platform simply cannot be
 reached or press buttons.
@@ -14,6 +15,7 @@ from pathlib import Path
 
 PEOPLE_PATH = Path("records") / "inventory" / "INV-PEOPLE.md"
 SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
+DISCORD_ID = re.compile(r"^\d{17,20}$")
 
 
 @dataclass(frozen=True)
@@ -23,14 +25,15 @@ class Person:
     called: tuple[str, ...]
     slack_id: str          # "" when unknown
     status: str
+    discord_id: str = ""   # "" when unknown
 
     @property
     def active(self) -> bool:
         return self.status in ("재직", "")
 
     def user_id(self, platform: str) -> str:
-        """This person's user id on `platform` ("slack"), "" when unknown."""
-        return {"slack": self.slack_id}.get(platform, "")
+        """This person's user id on `platform` ("slack" or "discord"), "" when unknown."""
+        return {"slack": self.slack_id, "discord": self.discord_id}.get(platform, "")
 
 
 def parse_people(text: str) -> list[Person]:
@@ -60,12 +63,14 @@ def parse_people(text: str) -> list[Person]:
         if not handle.startswith("@"):
             continue
         slack = row.get("Slack ID", "").strip()
+        discord = row.get("Discord ID", "").strip()
         people.append(Person(
             handle=handle,
             name=row.get("이름", ""),
             called=tuple(x.strip() for x in row.get("부르는 이름", "").split(",") if x.strip()),
             slack_id=slack if SLACK_ID.match(slack) else "",
             status=row.get("상태", ""),
+            discord_id=discord if DISCORD_ID.match(discord) else "",
         ))
     return people
 

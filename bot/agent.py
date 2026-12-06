@@ -26,7 +26,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .config import AppConfig, Settings
+from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
 from .store import RecordStore, ScriptError
 
@@ -40,7 +40,7 @@ FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFet
 # Read is the agent's only window on the machine: keep it off process environments and secrets
 DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run/secrets/**)",
               "Read(~/.claude/**)", "Read(~/.ssh/**)", "Read(~/.config/**)", "Read(./.env)", "Read(./**/.env)",
-              "Read(./.aljal/state.db)", "Read(./.git/config)"]
+              "Read(./.aljal/state.db)", "Read(./.aljal/state-discord.db)", "Read(./.git/config)"]
 
 # statuses the agent may create or keep; anything else is a person's decision (buttons)
 AGENT_STATUSES = {
@@ -64,8 +64,9 @@ WEEKDAYS = "월화수목금토일"
 # how each chat platform formats text; the agent's final message is posted as is
 FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
+    "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
 }
-PLATFORM_LABELS = {"slack": "Slack"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. The current \
 directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
@@ -517,7 +518,7 @@ def build_options(settings: Settings, toolbox: Toolbox, model: str):
         strict_mcp_config=True,
         model=model,
         max_turns=settings.max_turns,
-        env={"SLACK_BOT_TOKEN": "", "SLACK_APP_TOKEN": ""},
+        env={key: "" for key in SECRET_ENV},
     )
 
 
