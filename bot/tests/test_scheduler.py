@@ -54,6 +54,13 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.slack.posts_to("DU0SEO"), [])
         self.assertEqual(s.morning_brief(), 0)                      # once a day
 
+    def test_without_a_channel_the_brief_goes_only_by_dm(self):
+        cfg = self.root / "aljal.toml"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace('channel = "#ops"', 'channel = ""'), encoding="utf-8")
+        self.assertEqual(self.scheduler(hour=8, minute=30).morning_brief(), 1)
+        self.assertEqual(self.slack.posts_to("#ops"), [])
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)
+
     def test_no_brief_on_weekends(self):
         self.assertEqual(self.scheduler(day=12, hour=8, minute=30).morning_brief(), 0)
         self.assertEqual(self.slack.calls, [])

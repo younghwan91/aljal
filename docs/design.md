@@ -121,7 +121,7 @@ second_over = 3000000       # 이 금액 이상이면 second_approver도
 
 [brief]
 time = "08:30"              # 평일
-channel = "#ops"
+channel = ""                # 비우면 각자 DM으로만, "#ops"처럼 적으면 팀 브리핑도 그 채널에
 
 [card_csv]                  # 카드사 엑셀/CSV 열 이름 (여러 후보 중 처음 맞는 것)
 date = ["승인일자", "이용일자", "거래일자"]

@@ -32,7 +32,7 @@ HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
 DEFAULTS: dict = {
     "timezone": "Asia/Seoul",
     "approval": {"threshold": 300000, "approver": "@minji", "second_approver": "", "second_over": 3000000},
-    "brief": {"time": "08:30", "channel": "#ops"},
+    "brief": {"time": "08:30", "channel": ""},
     "card_csv": {
         "date": ["승인일자", "이용일자", "거래일자"],
         "amount": ["승인금액", "이용금액", "금액"],

@@ -1,6 +1,6 @@
 """Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
-- Weekday brief at [brief].time: `scripts/report.py --format slack` to [brief].channel,
+- Weekday brief at [brief].time: `scripts/report.py --format slack` to [brief].channel when one is set,
   then each person's own part (`--owner @x`) by DM, only when they have something.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
@@ -66,7 +66,7 @@ class Scheduler:
             return 0
         sent = 0
         cfg = self.config()
-        team = self._report("--format", "slack")
+        team = self._report("--format", "slack") if cfg.brief.channel else ""
         if team:
             self.slack.chat_postMessage(channel=cfg.brief.channel, text=team)
             sent += 1
@@ -141,7 +141,7 @@ class Scheduler:
         sched.start()
         self._scheduler = sched
         log.info("scheduler started: brief %s on weekdays to %s, due check every 30 minutes",
-                 cfg.brief.time, cfg.brief.channel)
+                 cfg.brief.time, cfg.brief.channel or "each person's DM only")
         return sched
 
     def stop(self) -> None:

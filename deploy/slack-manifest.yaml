@@ -1,7 +1,8 @@
 # Slack app for aljal: api.slack.com/apps -> Create New App -> From a manifest -> paste this.
 # Then: Basic Information -> App-Level Tokens -> generate one with `connections:write` (SLACK_APP_TOKEN, xapp-...),
 #       Install App -> copy the Bot User OAuth Token (SLACK_BOT_TOKEN, xoxb-...).
-# Invite the bot to the brief channel (aljal.toml [brief].channel) and to any RECEIPT_CHANNELS.
+# Each person talks to the bot by DM. Invite it to a channel only if you set aljal.toml [brief].channel
+# (team brief) or RECEIPT_CHANNELS.
 display_information:
   name: aljal
   description: 영수증, 품의서, 회의록, 업무 지시를 챙기는 스타트업 AI 비서
