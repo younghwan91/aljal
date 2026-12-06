@@ -32,15 +32,15 @@ metadata:
 
 2. **쓴 사람과 결제 방법**
    - `owner`: 영수증을 올린 사람. 대신 올렸다고 하면 실제로 쓴 사람. 핸들은 INV-PEOPLE로 찾는다.
-   - `payment_method`(corp_card, personal_card, transfer, cash): 말한 대로. 말이 없고 카드면 끝 4자리로 찾는다. `records/inventory/INV-SAAS.md` 결제수단에 "법인카드 NNNN"이 있거나 같은 카드의 지난 지출이 corp_card면 corp_card다.
-     `python3 scripts/search.py --sql "SELECT id, json_extract(frontmatter, '$.payment_method') FROM docs WHERE type = 'expense' AND json_extract(frontmatter, '$.card_last4') = '<끝4자리>'"`
+   - `payment_method`(corp_card, personal_card, transfer, cash): 말한 대로. 말이 없고 카드면 끝 4자리로 찾는다. `records/inventory/INV-SAAS.md` 결제수단에 "법인카드 NNNN"이 있거나 같은 카드의 확인된(`recorded`) 지난 지출이 corp_card면 corp_card다. 확인 전(`needs_info`) 지출은 근거로 쓰지 않는다. 추측이 다음 영수증으로 번지지 않게 하려는 것이다.
+     `python3 scripts/search.py --sql "SELECT id, json_extract(frontmatter, '$.payment_method') FROM docs WHERE type = 'expense' AND status = 'recorded' AND json_extract(frontmatter, '$.card_last4') = '<끝4자리>'"`
      처음 보는 카드면 묻는다.
 3. **용도와 계정**: `category`는 아래 13개 중 하나다.
 
    | 쓴 곳 | category |
    |---|---|
-   | 팀원끼리 식사·간식·커피 | 복리후생비 |
-   | 회의 중 다과, 회의실 대여 | 회의비 |
+   | 팀원끼리 식사·간식·커피 (회의 없이) | 복리후생비 |
+   | 회의하며 먹은 다과·커피, 회의실 대여 | 회의비 |
    | 고객·거래처와 식사, 선물 | 기업업무추진비 |
    | 택시, 기차, 항공, 숙박, 출장 | 여비교통비 |
    | 회사 차 주유·주차·통행료·수리 | 차량유지비 |
@@ -66,7 +66,8 @@ metadata:
    - 기준 이상인데 맞는 품의가 없으면 보고에 "품의 없이 기준 이상 지출"을 적는다.
    - 이 지출까지 더한 합계가 승인 금액(`approved_amount`, 없으면 `amount`)의 110%를 넘으면 보고에 "재승인 필요"를 적는다.
    - APR 문서는 고치지 않는다. 지출이 확인되면 봇이 APR의 `expenses`와 상태를 잇는다.
-6. **만들기**: `python3 scripts/new.py expense --title "<가맹점> <금액>원" --owner @<쓴 사람> --date <결제일>`
+6. **만들기**: `python3 scripts/new.py expense --title "<가맹점> · <무엇>" --owner @<쓴 사람> --date <결제일>`
+   - 제목에 금액을 넣지 않는다. 금액은 `amount`에 있고 브리핑이 따로 찍는다. 예: "카페 오후 역삼점 · 팀 회의 커피".
    - 1–5의 값, `match_state: unmatched`, `sha256`, `attachment`를 채운다. `attachment`는 봇이 저장한 경로, 레포 밖 파일이면 `records/expenses/<EXP ID>.<확장자>`로 복사한 경로다.
    - status는 `needs_info` 그대로 둔다.
 7. **검증**: `python3 scripts/validate.py records/`. 오류가 없을 때까지 고친다.

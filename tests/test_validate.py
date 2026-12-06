@@ -412,6 +412,15 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))
         self.assertTrue(any("must be the day in the id" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
 
+    def test_expense_title_must_not_repeat_amount(self):
+        for title in ("하늘전자 3,780,000원", "하늘전자 3780000원"):
+            self.write("expenses/EXP-20261205-01.md", EXPENSE.replace('title: "하늘전자 · 노트북"', f'title: "{title}"'))
+            self.assertTrue(any("do not repeat amount" in e for e in self.errors()["expenses/EXP-20261205-01.md"]), title)
+
+    def test_expense_title_with_other_numbers_passes(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace('title: "하늘전자 · 노트북"', 'title: "하늘전자 · 노트북 2대"'))
+        self.assertNotIn("expenses/EXP-20261205-01.md", self.errors())
+
     def test_expense_reference_to_missing_approval(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", "approval: APR-0009\nmatch_state:"))
         self.assertTrue(any("APR-0009 does not exist" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))

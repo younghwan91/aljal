@@ -357,6 +357,7 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
             errs.append(f"{b}: must be a different person from {a} ({data.get(a)})")
     if not template:
         errs += check_conditional(schema, data)
+        errs += check_title_excludes(schema, data)
         for m in PLACEHOLDER.finditer(text):
             errs.append(f"unfilled placeholder {m.group(0)}")
             break
@@ -393,6 +394,23 @@ def check_conditional(schema: Schema, data: dict) -> list[str]:
     for a, b in schema.raw.get("x-require-equal", []):
         if data.get(a) and data.get(b) and data[a] != data[b]:
             errs.append(f"{a}: must be {b} ({data[b]}), got {data[a]}")
+    return errs
+
+
+def check_title_excludes(schema: Schema, data: dict) -> list[str]:
+    """x-title-excludes: ["amount"] -- the title must not repeat these fields.
+
+    The morning brief prints the title next to the field, so a title like
+    "카페 18,500원" shows the amount twice ("18,500원 18,500원").
+    """
+    errs = []
+    title = str(data.get("title") or "")
+    for f in schema.raw.get("x-title-excludes", []):
+        v = data.get(f)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 1000:
+            continue  # small numbers ("2대") would match by accident
+        if re.search(rf"(?<![\d,])({v:,}|{v})(?![\d,])", title):
+            errs.append(f"title: do not repeat {f} ({v:,}) in the title; it is its own field")
     return errs
 
 
