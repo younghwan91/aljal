@@ -70,9 +70,11 @@ class ActionTests(unittest.TestCase):
         intruder = {cards.APPROVAL_APPROVE: ("APR-0001", SEO), cards.APPROVAL_REJECT: ("APR-0001", JUN),
                     cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
                     cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
-                    cards.TASK_BLOCKED: ("TASK-0001", JUN)}
-        self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TRIAGE_IDS), set(cards.ACTION_IDS))
-        # triage buttons: test_triage.py
+                    cards.TASK_BLOCKED: ("TASK-0001", JUN), cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI)}
+        # the follow-through buttons are refused in test_task_followups.py (owner's and requester's),
+        # the triage buttons in test_triage.py
+        self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TASK_FOLLOWUP_IDS) | set(cards.TRIAGE_IDS),
+                         set(cards.ACTION_IDS))
         before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
         commits = fakes.git_log(self.root)
         for action, (doc_id, user) in intruder.items():
@@ -120,12 +122,31 @@ class ActionTests(unittest.TestCase):
         # pressing again does nothing
         self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "stale")
 
-    def test_reject(self):
-        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_REJECT, "APR-0001", MINJI)), "ok")
+    def test_reject_asks_the_reason_and_tells_the_requester(self):
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_REJECT, "APR-0001", MINJI)), "modal")
+        self.assertEqual(self.slack.named("views_open")[0]["view"]["callback_id"], cards.VIEW_APPROVAL_REJECT)
+        self.assertEqual(self.doc("APR-0001")["status"], "requested")        # opening the form writes nothing
+        # someone else submitting the form (a forged payload) is refused by the same submit handler
+        ack = Ack()
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0001", SEO, "싫어요", ack)),
+                         "denied")
+        self.assertEqual(ack.calls[0]["response_action"], "errors")
+        self.assertEqual(self.doc("APR-0001")["status"], "requested")
+        ack = Ack()
+        out = self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0001", MINJI,
+                                          "다음 분기\n예산으로 미뤄 주세요", ack))
+        self.assertEqual((out, ack.calls), ("ok", [{}]))
         d = self.doc("APR-0001")
         self.assertEqual((d["status"], d["decided_by"], d["reviewed_by"]), ("rejected", "@minji", "@minji"))
         self.assertNotIn("approved_amount", d)
-        self.assertIn("반려", self.slack.posts_to("DU0SEO")[0]["text"])
+        self.assertIn("> 반려: @minji (2026-12-08 14:30) 다음 분기 예산으로 미뤄 주세요", self.text("APR-0001"))
+        notice = self.slack.posts_to("DU0SEO")[0]["text"]
+        self.assertIn("반려됐어요", notice)
+        self.assertIn("사유: 다음 분기 예산으로 미뤄 주세요", notice)
+        update = self.slack.named("chat_update")[0]
+        self.assertEqual((update["channel"], update["ts"]), ("D0", "111.1"))
+        self.assertFalse(any(b["type"] == "actions" for b in update["blocks"]))
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_REJECT, "APR-0001", MINJI)), "stale")
 
     def test_two_step_approval_over_second_threshold(self):
         self.store.update("APR-0001", {"amount": 5000000})
