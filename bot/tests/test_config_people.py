@@ -51,8 +51,8 @@ class PeopleTests(unittest.TestCase):
     def test_slack_ids(self):
         people = People(fakes.make_repo(with_git=False))
         self.assertEqual(people.handle_for("U0JUN"), "@jun")
-        self.assertEqual(people.slack_for("@minji"), "U0MINJI")
-        self.assertIsNone(people.slack_for("@hana"))                    # empty cell
+        self.assertEqual(people.user_for("@minji"), "U0MINJI")
+        self.assertIsNone(people.user_for("@hana"))                     # empty cell
         self.assertTrue(people.is_person("U0JUN", "@jun"))
         self.assertFalse(people.is_person("U0JUN", "@minji"))
         self.assertFalse(people.is_person("", "@hana"))

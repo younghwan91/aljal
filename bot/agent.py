@@ -6,7 +6,7 @@ four in-process MCP tools defined here, and those go through `store.py`:
   create_record  new record via scripts/new.py, validated, committed
   update_record  change a draft the agent made
   search         scripts/search.py (full text or read-only SQL over the index)
-  ask_user       ask the person in Slack and wait for the answer
+  ask_user       ask the person in chat and wait for the answer
 
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
@@ -61,10 +61,16 @@ INT_FIELDS = {"amount", "vat", "approved_amount"}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEEKDAYS = "월화수목금토일"
 
+# how each chat platform formats text; the agent's final message is posted as is
+FORMATTING = {
+    "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
+}
+PLATFORM_LABELS = {"slack": "Slack"}
+
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. The current \
 directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
 
-You run inside a Slack bot and cannot run commands or write files yourself. Change records only with these tools:
+You run inside a {platform} bot and cannot run commands or write files yourself. Change records only with these tools:
 - create_record: makes a new record with the next free id, validates it and commits it. Use it wherever a skill \
 says to run scripts/new.py and fill the file. Read templates/<type>.md and schemas/<type>.schema.json first; pass \
 frontmatter values in `fields` (numbers as JSON integers) and the whole Markdown body in `body`, every required \
@@ -83,11 +89,11 @@ reviewed_by, decided_by, decided_at, approved_amount, done_at or approver. Peopl
 sends after you finish. You never pay, send mail or messages outside the company, or delete anything; mail and \
 SMS are drafts only. Card numbers: last 4 digits only. Never write resident registration numbers or passwords.
 
-Your final message goes to Slack as is: Korean 해요체, at most 6 short lines, name the record ids you made and \
-what the person should check. Slack formatting only (*bold*, `code`, • bullets); no headings or tables."""
+Your final message goes to {platform} as is: Korean 해요체, at most 6 short lines, name the record ids you made \
+and what the person should check. {formatting}"""
 
 FLOW_PROMPTS = {
-    "receipt": """{who} posted a receipt in Slack on {today} ({weekday}, KST). The image is saved at `{attachment}`.
+    "receipt": """{who} posted a receipt in {platform} on {today} ({weekday}, KST). The image is saved at `{attachment}`.
 Their message: «{text}»
 Follow skills/receipt/SKILL.md (read it first). Read the image and create exactly one expense record
 (status needs_info, owner {who} unless the message says someone else paid). The bot fills sha256, attachment
@@ -103,17 +109,17 @@ Follow skills/meeting-notes/SKILL.md. Create the meeting record as a draft, deci
 records, and for every action item that has an owner and a due date a task record (status proposed,
 requested_by the meeting owner, source the meeting id, quote the sentence it came from). Put the task ids in
 the meeting's `tasks` field with update_record.""",
-    "task": """{who} wrote in Slack on {today} ({weekday}, KST): «{text}»
+    "task": """{who} wrote in {platform} on {today} ({weekday}, KST): «{text}»
 Follow skills/task/SKILL.md. Create one task record per person and deadline (status proposed,
-requested_by {who}, source slack, quote the original message, due_text the original deadline words).
+requested_by {who}, source {source}, quote the original message, due_text the original deadline words).
 Turn relative dates into YYYY-MM-DD from today using the skill's table. If the owner or the deadline is
 unclear, ask_user first.""",
-    "approval": """{who} asked for a purchase approval in Slack on {today} ({weekday}, KST): «{text}»
+    "approval": """{who} asked for a purchase approval in {platform} on {today} ({weekday}, KST): «{text}»
 Follow skills/approval-request/SKILL.md. Purchases of {threshold} or more (VAT included) need one; below that,
 create nothing and tell them to just upload the receipt after buying. The bot chooses the approver. Create the
 approval with status requested once amount, purpose, items and payment_method are known; ask_user for what is
 missing first.""",
-    "ask": """{who} wrote to you in Slack on {today} ({weekday}, KST): «{text}»
+    "ask": """{who} wrote to you in {platform} on {today} ({weekday}, KST): «{text}»
 If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, Grep, Read) and
 cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
 approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead.""",
@@ -124,8 +130,12 @@ def weekday(d: dt.date) -> str:
     return WEEKDAYS[d.weekday()] + "요일"
 
 
-def build_prompt(flow: str, **values) -> str:
-    return FLOW_PROMPTS[flow].format(**values)
+def build_prompt(flow: str, platform: str = "slack", **values) -> str:
+    return FLOW_PROMPTS[flow].format(platform=PLATFORM_LABELS[platform], source=platform, **values)
+
+
+def system_prompt(platform: str = "slack") -> str:
+    return SYSTEM_PROMPT.format(platform=PLATFORM_LABELS[platform], formatting=FORMATTING[platform])
 
 
 # --------------------------------------------------------------------------- pending questions
@@ -173,11 +183,12 @@ class PendingQuestions:
 class RunContext:
     flow: str
     requester: str                 # @handle of the person the bot is working for
-    requester_slack: str
+    requester_user: str            # their chat user id
     channel: str
-    thread_ts: str | None
+    thread: str | None             # where a question to them waits for the answer
     today: dt.date
     say: Callable[[str], None] = lambda text: None
+    platform: str = "slack"        # the chat platform: a task's `source`, commit wording
     attachment: str | None = None  # repo-relative receipt image / transcript
     sha256: str | None = None
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
@@ -300,12 +311,13 @@ class Toolbox:
             fields["approver"] = rules.chain(fields["amount"])[0]
         elif t == "task":
             fields.setdefault("requested_by", self.ctx.requester)
-            fields.setdefault("source", "slack")
+            fields.setdefault("source", self.ctx.platform)
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=args.get("body"),
-                                message=f"records: add {{ids}} ({t}) via Slack for {self.ctx.requester}",
+                                message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
+                                        f"for {self.ctx.requester}",
                                 extra_paths=self._commit_paths())
         self._after_write(res)
         if not res.ok:
@@ -357,7 +369,8 @@ class Toolbox:
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
         res = self.store.update(doc_id, fields, body=args.get("body"),
-                                message=f"records: update {doc_id} via Slack for {self.ctx.requester}")
+                                message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
+                                        f"for {self.ctx.requester}")
         if not res.ok:
             return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
         if doc_id not in self.ctx.updated:
@@ -397,14 +410,14 @@ class Toolbox:
         if not question:
             return _result("question is empty", True)
         ctx = self.ctx
-        fut = self.questions.ask(ctx.channel, ctx.thread_ts, ctx.requester_slack)
-        ctx.say(f"<@{ctx.requester_slack}> {question}")
+        fut = self.questions.ask(ctx.channel, ctx.thread, ctx.requester_user)
+        ctx.say(f"<@{ctx.requester_user}> {question}")
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
         except asyncio.TimeoutError:
             answer = None
         if answer is None:
-            self.questions.cancel(ctx.channel, ctx.thread_ts)
+            self.questions.cancel(ctx.channel, ctx.thread)
             return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
                            "saved and tell the person what is still missing.")
         return _result(f"{ctx.requester} answered: {answer}")
@@ -472,7 +485,7 @@ def build_tools(toolbox: Toolbox) -> list:
     async def search(args):
         return await asyncio.to_thread(toolbox.search, args)
 
-    @tool("ask_user", "Ask the person you are working for one question in Slack and wait for the answer.",
+    @tool("ask_user", "Ask the person you are working for one question in chat and wait for the answer.",
           ASK_SCHEMA)
     async def ask_user(args):
         return await toolbox.ask_user(args)
@@ -494,7 +507,7 @@ def build_options(settings: Settings, toolbox: Toolbox, model: str):
         cwd=str(settings.records_dir),
         setting_sources=["project"],
         permission_mode="dontAsk",
-        system_prompt=SYSTEM_PROMPT + f"\n\nThe records repository (your current directory) is "
+        system_prompt=system_prompt(settings.messenger) + f"\n\nThe records repository (your current directory) is "
                                       f"{settings.records_dir}. Give Read, Glob and Grep absolute paths under it.",
         tools=list(BUILTIN_TOOLS),
         allowed_tools=list(BUILTIN_TOOLS) + [f"mcp__{SERVER}__{n}" for n in TOOL_NAMES],

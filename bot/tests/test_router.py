@@ -1,8 +1,16 @@
 import unittest
 
-from bot.router import classify, file_kind
+from bot.messenger import FileRef
+from bot.router import classify as classify_message, file_kind
+from bot.slack_adapter import incoming
 
 BOT = "UBOT"
+
+
+def classify(event, *, bot_user_id, **kw):
+    """A Slack event through the Slack adapter, then the neutral router."""
+    msg = incoming(event, bot_user_id)
+    return classify_message(msg, **kw) if msg else None
 
 
 def dm(text="", files=None, **kw):
@@ -42,11 +50,11 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.kind(dm(files=[M4A])), "audio")
         self.assertEqual(self.kind(dm(files=[ZIP])), "unsupported")
         self.assertEqual(self.kind(mention("영수증", files=[IMG])), "receipt")
-        self.assertEqual(file_kind({"name": "x.srt"}), "transcript")
+        self.assertEqual(file_kind(FileRef(name="x.srt")), "transcript")
 
     def test_receipt_wins_and_only_its_files_are_kept(self):
         r = classify(dm(files=[TXT, IMG]), bot_user_id=BOT)
-        self.assertEqual((r.kind, [f["id"] for f in r.files]), ("receipt", ["F1"]))
+        self.assertEqual((r.kind, [f.id for f in r.files]), ("receipt", ["F1"]))
 
     def test_text_intents(self):
         self.assertEqual(self.kind(dm("노트북 150만원 품의 올려줘")), "approval")
@@ -83,10 +91,10 @@ class RouterTests(unittest.TestCase):
 
     def test_reply_target_and_mentions(self):
         r = classify(mention(f"<@U0SEO> <@{BOT}> 내일까지 정리"), bot_user_id=BOT)
-        self.assertEqual(r.thread_ts, "2.2")   # channel: reply in the message's thread
+        self.assertEqual((r.thread, r.reply_to), ("2.2", "2.2"))   # channel: reply in the message's thread
         self.assertEqual(r.mentions, ["U0SEO"])
         self.assertNotIn(BOT, r.text)
-        self.assertIsNone(classify(dm("안녕"), bot_user_id=BOT).thread_ts)  # DM: reply at top level
+        self.assertIsNone(classify(dm("안녕"), bot_user_id=BOT).reply_to)  # DM: reply at top level
 
 
 if __name__ == "__main__":

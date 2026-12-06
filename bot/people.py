@@ -1,8 +1,9 @@
-"""Handles <-> Slack users, read from records/inventory/INV-PEOPLE.md.
+"""Handles <-> chat users, read from records/inventory/INV-PEOPLE.md.
 
 The register's `## 목록` table has a `Slack ID` column (`U…`, may be empty).
 Columns are read by name, so a company copy that has not added the column yet
-still loads; people without a Slack ID simply cannot be reached or press buttons.
+still loads; people without an id for the running platform simply cannot be
+reached or press buttons.
 """
 from __future__ import annotations
 
@@ -26,6 +27,10 @@ class Person:
     @property
     def active(self) -> bool:
         return self.status in ("재직", "")
+
+    def user_id(self, platform: str) -> str:
+        """This person's user id on `platform` ("slack"), "" when unknown."""
+        return {"slack": self.slack_id}.get(platform, "")
 
 
 def parse_people(text: str) -> list[Person]:
@@ -66,10 +71,11 @@ def parse_people(text: str) -> list[Person]:
 
 
 class People:
-    """Reloads the register whenever the file changes."""
+    """Reloads the register whenever the file changes. User ids are those of `platform`."""
 
-    def __init__(self, records_dir: Path):
+    def __init__(self, records_dir: Path, platform: str = "slack"):
         self.path = Path(records_dir) / PEOPLE_PATH
+        self.platform = platform
         self._lock = threading.Lock()
         self._mtime: float | None = None
         self._people: list[Person] = []
@@ -92,22 +98,22 @@ class People:
         handle = handle if handle.startswith("@") else "@" + handle
         return next((p for p in self.all() if p.handle == handle), None)
 
-    def by_slack(self, slack_id: str | None) -> Person | None:
-        if not slack_id:
+    def by_user(self, user_id: str | None) -> Person | None:
+        if not user_id:
             return None
-        return next((p for p in self.all() if p.slack_id == slack_id), None)
+        return next((p for p in self.all() if p.user_id(self.platform) == user_id), None)
 
-    def handle_for(self, slack_id: str | None) -> str | None:
-        p = self.by_slack(slack_id)
+    def handle_for(self, user_id: str | None) -> str | None:
+        p = self.by_user(user_id)
         return p.handle if p else None
 
-    def slack_for(self, handle: str | None) -> str | None:
+    def user_for(self, handle: str | None) -> str | None:
         p = self.by_handle(handle)
-        return p.slack_id if p and p.slack_id else None
+        return (p.user_id(self.platform) or None) if p else None
 
-    def is_person(self, slack_id: str | None, handle: str | None) -> bool:
-        """True only when `slack_id` is the registered Slack user of `handle`."""
-        return bool(slack_id) and self.slack_for(handle) == slack_id
+    def is_person(self, user_id: str | None, handle: str | None) -> bool:
+        """True only when `user_id` is the registered user of `handle` on this platform."""
+        return bool(user_id) and self.user_for(handle) == user_id
 
     def reachable(self) -> list[Person]:
-        return [p for p in self.all() if p.active and p.slack_id]
+        return [p for p in self.all() if p.active and p.user_id(self.platform)]

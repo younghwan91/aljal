@@ -1,9 +1,9 @@
-"""Entry point: load settings, wire the parts, start the scheduler and the Socket Mode app.
+"""Entry point: load settings, wire the parts, hand over to the chat platform's adapter.
 
     python -m bot.main            # reads .env in the current directory if present
 
-`Secretary` holds the event flows (receipt, transcript, task, approval, question);
-it is plain Python with the Slack client and agent injected, so tests drive it with fakes.
+`Secretary` holds the message flows (receipt, transcript, task, approval, question);
+it is plain Python with a `Messenger` and the agent injected, so tests drive it with fakes.
 """
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import os
 import re
 import tempfile
 import threading
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -25,14 +24,14 @@ from . import cards
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
+from .messenger import MENTION, FileRef, Incoming, Messenger
 from .people import People
-from .router import MENTION, Route, classify
+from .router import Route, classify
 from .scheduler import Scheduler
 from .store import RecordStore, State
 
 log = logging.getLogger("aljal")
 
-MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_FILES = 5
 HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 보이지 않고, 회사에 낼 것만 기록으로 올려요.\n"
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
@@ -40,19 +39,6 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
-
-
-def download(url: str, token: str, limit: int = MAX_FILE_BYTES) -> bytes:
-    """Fetch a Slack url_private with the bot token (needs the files:read scope)."""
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 (Slack https URL)
-        ctype = resp.headers.get("Content-Type", "")
-        data = resp.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
-    if "text/html" in ctype:
-        raise PermissionError("Slack returned a web page instead of the file (is files:read granted?)")
-    return data
 
 
 def whisper_transcriber(model_name: str) -> Callable[[Path], str] | None:
@@ -82,19 +68,17 @@ def decode_text(data: bytes) -> str:
 
 
 class Secretary:
-    def __init__(self, settings: Settings, store: RecordStore, people: People, slack, agent: AgentRunner,
-                 actions: Actions, questions: PendingQuestions, config: Callable[[], AppConfig], bot_user_id: str,
-                 fetch: Callable[[str], bytes] | None = None, transcriber: Callable[[Path], str] | None = None):
+    def __init__(self, settings: Settings, store: RecordStore, people: People, messenger: Messenger,
+                 agent: AgentRunner, actions: Actions, questions: PendingQuestions, config: Callable[[], AppConfig],
+                 transcriber: Callable[[Path], str] | None = None):
         self.settings = settings
         self.store = store
         self.people = people
-        self.slack = slack
+        self.messenger = messenger
         self.agent = agent
         self.actions = actions
         self.questions = questions
         self.config = config
-        self.bot_user_id = bot_user_id
-        self.fetch = fetch or (lambda url: download(url, settings.slack_bot_token))
         self.transcriber = transcriber
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
@@ -102,16 +86,15 @@ class Secretary:
 
     # ------------------------------------------------------------------ plumbing
 
-    def say(self, route_or_channel, text: str, thread_ts: str | None = None) -> None:
+    def say(self, route_or_channel, text: str, reply_to: str | None = None) -> None:
         if isinstance(route_or_channel, Route):
-            channel, thread_ts = route_or_channel.channel, route_or_channel.thread_ts
+            channel, reply_to = route_or_channel.channel, route_or_channel.reply_to
         else:
             channel = route_or_channel
-        kwargs = {"thread_ts": thread_ts} if thread_ts else {}
-        self.slack.chat_postMessage(channel=channel, text=text, **kwargs)
+        self.messenger.post(channel, text, reply_to)
 
     def _first_time(self, route: Route) -> bool:
-        key = (route.channel, route.ts)
+        key = (route.channel, route.id)
         with self._seen_lock:
             if key in self._seen:
                 return False
@@ -122,15 +105,16 @@ class Secretary:
 
     def _react(self, route: Route, name: str = "eyes") -> None:
         try:
-            self.slack.reactions_add(channel=route.channel, timestamp=route.ts, name=name)
+            self.messenger.react(route.channel, route.id, name)
         except Exception:  # a missing reaction is cosmetic
             log.debug("reaction failed", exc_info=True)
 
     def _who(self, route: Route):
-        person = self.people.by_slack(route.user)
+        person = self.people.by_user(route.user)
         if person is None:
-            self.say(route, f"<@{route.user}> 님을 아직 몰라요. `records/inventory/INV-PEOPLE.md`의 `Slack ID` 칸에 "
-                            f"`{route.user}`를 적어 주면 그때부터 도울게요.")
+            column = self.messenger.id_column
+            self.say(route, f"{self.messenger.mention(route.user)} 님을 아직 몰라요. `records/inventory/INV-PEOPLE.md`의 "
+                            f"`{column}` 칸에 `{route.user}`를 적어 주면 그때부터 도울게요.")
         return person
 
     def _handles(self, text: str) -> str:
@@ -140,35 +124,31 @@ class Secretary:
         return MENTION.sub(sub, text)
 
     def _ctx(self, route: Route, person, flow: str, **kw) -> RunContext:
-        return RunContext(flow=flow, requester=person.handle, requester_slack=route.user, channel=route.channel,
-                          thread_ts=route.thread_ts, today=self.config().today(),
+        return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
+                          thread=route.thread, today=self.config().today(), platform=self.messenger.name,
                           say=lambda text: self.say(route, text), **kw)
 
-    def _file_bytes(self, f: dict) -> bytes:
-        url = f.get("url_private_download") or f.get("url_private")
-        if not url and f.get("id"):
-            f = self.slack.files_info(file=f["id"])["file"]
-            url = f.get("url_private_download") or f.get("url_private")
-        if not url:
-            raise ValueError("Slack did not give a download URL for this file")
-        return self.fetch(url)
+    def _prompt(self, flow: str, **values) -> str:
+        return build_prompt(flow, platform=self.messenger.name, **values)
 
-    def finish(self, route_channel: str, thread_ts: str | None, ctx: RunContext, outcome) -> None:
+    def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply."""
         notes = []
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             result = self.actions.send_card(doc_id)
-            if result.startswith("no_slack:"):
+            if result.startswith("no_id:"):
                 who = result.split(":", 1)[1]
-                notes.append(f"{who}의 Slack ID가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 보내지 못했어요.")
+                notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
+                             "보내지 못했어요.")
         text = "\n".join([outcome.text] + notes)
-        self.say(route_channel, text, thread_ts)
+        self.say(route, text)
 
     # ------------------------------------------------------------------ entry
 
-    def on_event(self, event: dict) -> str | None:
-        route = classify(event, bot_user_id=self.bot_user_id, waiting=self.questions.waiting,
-                         receipt_channels=self.settings.receipt_channels)
+    def on_message(self, msg: Incoming | None) -> str | None:
+        if msg is None:
+            return None
+        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels)
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -182,7 +162,7 @@ class Secretary:
     # ------------------------------------------------------------------ flows
 
     def flow_answer(self, route: Route) -> None:
-        self.questions.answer(route.channel, route.thread_ts, route.user, self._handles(route.text))
+        self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))
 
     def flow_help(self, route: Route) -> None:
         self.say(route, HELP)
@@ -199,10 +179,10 @@ class Secretary:
             return
         self._react(route)
         cfg = self.config()
-        day = dt.datetime.fromtimestamp(float(route.ts or 0), cfg.tz).date() if route.ts else cfg.today()
+        day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         for f in route.files[:MAX_FILES]:
             try:
-                data = self._file_bytes(f)
+                data = self.messenger.download(f)
             except (OSError, ValueError, PermissionError) as e:
                 log.warning("download failed: %s", e)
                 self.say(route, f"파일을 받지 못했어요: {e}")
@@ -212,41 +192,41 @@ class Secretary:
             if dup:
                 self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요.")
                 continue
-            ext = (f.get("filetype") or f.get("name", "").rsplit(".", 1)[-1] or "jpg").lower()
+            ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)
             ctx = self._ctx(route, person, "receipt", attachment=rel, sha256=sha, extra_paths=[rel])
-            prompt = build_prompt("receipt", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+            prompt = self._prompt("receipt", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                                   attachment=self.store.root / rel, text=self._handles(route.text) or "(없음)",
                                   threshold=cards.won(cfg.approval.threshold))
             outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)
             if ctx.extra_paths:  # no record took the image
                 self.store.discard_attachment(rel)
-            self.finish(route.channel, route.thread_ts, ctx, outcome)
+            self.finish(route, ctx, outcome)
 
     def flow_transcript(self, route: Route, text: str | None = None, name: str | None = None) -> None:
         person = self._who(route)
         if not person:
             return
         self._react(route)
-        f = route.files[0] if route.files else {}
+        f = route.files[0] if route.files else FileRef()
         if text is None:
             try:
-                text = decode_text(self._file_bytes(f))
+                text = decode_text(self.messenger.download(f))
             except (OSError, ValueError, PermissionError) as e:
                 self.say(route, f"파일을 받지 못했어요: {e}")
                 return
-        name = name or f.get("name") or "transcript.txt"
+        name = name or f.name or "transcript.txt"
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else "txt"
         ext = ext if ext in ("txt", "vtt", "srt") else "txt"
         cfg = self.config()
         rel, _ = self.store.save_attachment(text.encode("utf-8"), ext, "transcripts", cfg.today())
         ctx = self._ctx(route, person, "transcript", attachment=rel, extra_paths=[rel])
-        prompt = build_prompt("transcript", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+        prompt = self._prompt("transcript", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               attachment=self.store.root / rel, name=name, text=self._handles(route.text) or "(없음)")
         outcome = self.agent.run(prompt, ctx)
         if ctx.extra_paths:
             self.store.discard_attachment(rel)
-        self.finish(route.channel, route.thread_ts, ctx, outcome)
+        self.finish(route, ctx, outcome)
 
     def flow_audio(self, route: Route) -> None:
         if self.transcriber is None:
@@ -257,9 +237,9 @@ class Secretary:
             return
         self._react(route)
         f = route.files[0]
-        name = f.get("name") or "audio"
+        name = f.name or "audio"
         try:
-            data = self._file_bytes(f)
+            data = self.messenger.download(f)
         except (OSError, ValueError, PermissionError) as e:
             self.say(route, f"파일을 받지 못했어요: {e}")
             return
@@ -280,16 +260,16 @@ class Secretary:
         self._react(route)
         cfg = self.config()
         ctx = self._ctx(route, person, flow)
-        prompt = build_prompt(flow, who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+        prompt = self._prompt(flow, who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=self._handles(route.text), threshold=cards.won(cfg.approval.threshold))
         outcome = self.agent.run(prompt, ctx)
-        self.finish(route.channel, route.thread_ts, ctx, outcome)
+        self.finish(route, ctx, outcome)
 
     def flow_task(self, route: Route) -> None:
         unknown = [u for u in route.mentions if self.people.handle_for(u) is None]
         if unknown:
-            self.say(route, "INV-PEOPLE에 Slack ID가 없는 사람이 있어요: " + ", ".join(f"<@{u}> (`{u}`)" for u in unknown)
-                     + ". 등록하고 다시 말해 주세요.")
+            self.say(route, f"INV-PEOPLE에 {self.messenger.id_column}가 없는 사람이 있어요: "
+                     + ", ".join(f"{self.messenger.mention(u)} (`{u}`)" for u in unknown) + ". 등록하고 다시 말해 주세요.")
             return
         self._text_flow(route, "task")
 
@@ -299,17 +279,18 @@ class Secretary:
     def flow_ask(self, route: Route) -> None:
         self._text_flow(route, "ask")
 
-    def fix_expense(self, doc_id: str, owner: str, slack_user: str, text: str, channel: str) -> None:
+    def fix_expense(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
         """'고칠게요' modal submitted: the agent corrects the draft, then a fresh card goes out."""
         loaded = self.store.read(doc_id)
         if not loaded:
             return
         doc, _ = loaded
         path = self.store.path_of(doc_id)
-        ctx = RunContext(flow="receipt_fix", requester=owner, requester_slack=slack_user, channel=channel,
-                         thread_ts=None, today=self.config().today(), say=lambda t: self.say(channel, t))
+        ctx = RunContext(flow="receipt_fix", requester=owner, requester_user=user, channel=channel,
+                         thread=None, today=self.config().today(), platform=self.messenger.name,
+                         say=lambda t: self.say(channel, t))
         image = doc.get("attachment")
-        prompt = build_prompt("receipt_fix", who=owner, doc_id=doc_id, text=text, path=path,
+        prompt = self._prompt("receipt_fix", who=owner, doc_id=doc_id, text=text, path=path,
                               attachment=self.store.root / image if image else "(없음)")
         outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)
         sent = self.actions.send_card(doc_id, new=True)
@@ -332,45 +313,20 @@ class Bot:
     scheduler: Scheduler
 
 
-def build(settings: Settings, slack, bot_user_id: str) -> Bot:
+def build(settings: Settings, messenger: Messenger) -> Bot:
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
 
     store = RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir)
+    people = People(settings.records_dir, platform=messenger.name)
     state = State(settings.state_db)
     questions = PendingQuestions()
     agent = AgentRunner(settings, store, people, config, questions)
-    actions = Actions(store, people, slack, state, config)
-    secretary = Secretary(settings, store, people, slack, agent, actions, questions, config, bot_user_id,
+    actions = Actions(store, people, messenger, state, config)
+    secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model))
-    scheduler = Scheduler(store, people, slack, state, config)
+    scheduler = Scheduler(store, people, messenger, state, config)
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
-
-
-def register(app, bot: Bot) -> None:
-    """Bolt listeners. Events and buttons run in Bolt's worker threads; agent runs block only their own thread."""
-
-    @app.event("app_mention")
-    def on_mention(event):
-        bot.secretary.on_event(event)
-
-    @app.event("message")
-    def on_message(event):
-        bot.secretary.on_event(event)
-
-    @app.action(re.compile("^(" + "|".join(cards.ACTION_IDS) + ")$"))
-    def on_button(ack, body):
-        ack()
-        bot.actions.on_button(body)
-
-    @app.view(cards.VIEW_TASK_BLOCKED)
-    def on_blocked(ack, body):
-        bot.actions.on_view(body, ack)
-
-    @app.view(cards.VIEW_EXPENSE_FIX)
-    def on_fix(ack, body):
-        bot.actions.on_view(body, ack)
 
 
 def main() -> None:
@@ -378,17 +334,8 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    from slack_bolt import App
-    from slack_bolt.adapter.socket_mode import SocketModeHandler
-
-    app = App(token=settings.slack_bot_token)
-    bot_user_id = app.client.auth_test()["user_id"]
-    bot = build(settings, app.client, bot_user_id)
-    register(app, bot)
-    bot.scheduler.start()
-    log.info("aljal bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
-             settings.git_push)
-    SocketModeHandler(app, settings.slack_app_token).start()
+    from . import slack_adapter
+    slack_adapter.run(settings)
 
 
 if __name__ == "__main__":

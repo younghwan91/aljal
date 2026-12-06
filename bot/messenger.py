@@ -1,0 +1,168 @@
+"""What the core needs from a chat platform, in platform-neutral terms.
+
+The core (`main.Secretary`, `actions.Actions`, `scheduler.Scheduler`) talks only to a
+`Messenger` and reads only the types below. `slack_adapter.py` (and any other adapter)
+translates them to and from its platform, so permission checks and record writes have
+exactly one code path whatever the person clicks in.
+
+Text in cards uses a small neutral markup: **bold**, `code`, `> quote` lines and • bullets.
+Adapters turn it into their platform's syntax. Mentions are `<@user id>` everywhere.
+"""
+from __future__ import annotations
+
+import re
+import urllib.request
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable
+
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MENTION = re.compile(r"<@([A-Za-z0-9]+)>")   # adapters normalise their mentions to this form
+
+
+# --------------------------------------------------------------------------- cards and forms
+
+@dataclass(frozen=True)
+class Confirm:
+    """A second question before the click counts ("승인할까요?")."""
+    title: str
+    text: str
+    yes: str
+
+
+@dataclass(frozen=True)
+class Button:
+    label: str
+    action_id: str        # cards.ACTION_IDS; actions.py dispatches on it
+    value: str            # the record id
+    style: str | None = None   # "primary", "danger" or None
+    confirm: Confirm | None = None
+
+
+@dataclass(frozen=True)
+class Card:
+    text: str                     # one-line summary: notification and fallback text
+    title: str                    # first line, neutral markup
+    lines: tuple[str, ...] = ()   # the rest, neutral markup
+    buttons: tuple[Button, ...] = ()
+    footer: str = ""              # plain status line, e.g. "확인됨 — @jun, 2026-12-08 10:00"
+
+    def closed(self, note: str) -> "Card":
+        """The same card without buttons and with a status line, for the update after a click."""
+        return replace(self, buttons=(), footer=note)
+
+    def noted(self, note: str) -> "Card":
+        """The same card, buttons kept, with a status line."""
+        return replace(self, footer=note)
+
+
+@dataclass(frozen=True)
+class Form:
+    """A one-field text form (Slack modal) opened from a button."""
+    kind: str             # cards.VIEW_*: what the submission is for
+    title: str
+    label: str
+    placeholder: str
+    meta: dict            # {"id": record id, "channel": card channel, "ts": card message}
+
+
+# --------------------------------------------------------------------------- incoming
+
+@dataclass(frozen=True)
+class FileRef:
+    id: str = ""
+    name: str = ""
+    mimetype: str = ""
+    filetype: str = ""    # the platform's own type name when it gives one ("png", "text")
+    url: str = ""
+    size: int | None = None
+
+
+@dataclass
+class Incoming:
+    """One message a person sent, already filtered of bots, edits and system messages."""
+    user: str                     # platform user id
+    channel: str
+    id: str                       # the message (Slack ts)
+    text: str                     # the bot's mention removed; other mentions as <@id>
+    is_dm: bool = False
+    addressed: bool = False       # the bot was mentioned
+    in_thread: str | None = None  # the thread this message is in (answers to a question match on it)
+    thread: str | None = None     # the thread the bot's questions about it wait in
+    reply_to: str | None = None   # what the bot's replies attach to (None: top level)
+    mentions: list[str] = field(default_factory=list)   # other people mentioned (user ids)
+    files: list[FileRef] = field(default_factory=list)
+    time: float | None = None     # sent at, unix seconds
+
+
+@dataclass
+class Click:
+    action_id: str
+    value: str
+    user: str                     # who clicked (platform user id)
+    channel: str                  # where the card is
+    message: str                  # the card message
+    handle: Any = None            # the adapter's own handle for answering this click
+
+
+@dataclass
+class Submission:
+    form: str                     # Form.kind
+    user: str
+    text: str
+    meta: dict
+    accept: Callable[[], None] = lambda: None
+    reject: Callable[[str], None] = lambda message: None
+    handle: Any = None            # the adapter's own handle for answering this submission
+
+
+@dataclass(frozen=True)
+class Sent:
+    channel: str
+    message: str
+
+
+# --------------------------------------------------------------------------- the interface
+
+class Messenger:
+    """The calls the core makes. Every method blocks; the core calls them from worker threads."""
+
+    name = ""            # "slack"; also report.py's --format and a task's `source`
+    label = ""           # "Slack", for messages to people and the agent prompt
+    id_column = ""       # INV-PEOPLE column holding this platform's user ids
+    card_field: str | None = None   # record field noting the card message, if the platform keeps one
+
+    def mention(self, user: str) -> str:
+        return f"<@{user}>"
+
+    def send_dm(self, user: str, content: str | Card) -> Sent:
+        raise NotImplementedError
+
+    def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
+        raise NotImplementedError
+
+    def update(self, channel: str, message: str, card: Card) -> None:
+        raise NotImplementedError
+
+    def reply_private(self, click: Click, text: str) -> None:
+        """A note only the clicker sees (refusals, stale cards)."""
+        raise NotImplementedError
+
+    def open_form(self, click: Click, form: Form) -> None:
+        raise NotImplementedError
+
+    def react(self, channel: str, message: str, name: str = "eyes") -> None:
+        raise NotImplementedError
+
+    def download(self, file: FileRef) -> bytes:
+        raise NotImplementedError
+
+
+def fetch_url(url: str, headers: dict | None = None, limit: int = MAX_FILE_BYTES) -> tuple[bytes, str]:
+    """(bytes, content type) of an https URL, refusing anything over `limit`."""
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 (platform https URLs)
+        ctype = resp.headers.get("Content-Type", "")
+        data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+    return data, ctype

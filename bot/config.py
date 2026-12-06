@@ -32,6 +32,7 @@ class Settings:
     ask_timeout: int = 900             # seconds to wait for a person's answer
     receipt_channels: frozenset[str] = frozenset()
     whisper_model: str = "small"
+    messenger: str = "slack"           # the chat platform this process serves
 
     @property
     def scripts_dir(self) -> Path:

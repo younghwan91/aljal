@@ -151,13 +151,15 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 | 파일 | 하는 일 |
 |---|---|
-| `bot/main.py` | 설정 로드(.env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), Bolt 앱 시작 |
-| `bot/router.py` | 이벤트 분류 (LLM 없음) |
+| `bot/main.py` | 설정 로드(.env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 부품 연결, 메신저 어댑터에 넘김 |
+| `bot/messenger.py` | 코어가 메신저에 바라는 것: 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기 |
+| `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
+| `bot/router.py` | 메시지 분류 (LLM 없음) |
 | `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, ask_user). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
-| `bot/people.py` | INV-PEOPLE의 핸들 ↔ Slack ID |
-| `bot/cards.py` | Block Kit 카드 (품의 승인, 지출 확인, 업무 수락·완료) |
-| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인 |
+| `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
+| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료). 그리기는 어댑터가 한다 |
+| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
 | `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljal/state.db`에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
