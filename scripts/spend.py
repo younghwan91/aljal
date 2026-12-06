@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Approved, spent and remaining money of each 품의서 (approval): one rule for the brief and the bot.
+
+    python3 scripts/spend.py                   # every approved or purchased approval in records/
+    python3 scripts/spend.py APR-0001          # one approval
+    python3 scripts/spend.py --json
+
+The rule:
+  - approved  = `approved_amount`, or `amount` when there is none
+  - an expense counts toward an approval when either side names the other
+    (the expense's `approval`, or the approval's `expenses` list); each counts once
+  - spent     = every linked expense with a whole-won amount; `recorded` (confirmed by the
+    spender) and `pending` (still needs_info) split it
+  - remaining = approved - spent (negative: over budget)
+  - over      = spent passed 110% of approved: the purchase needs re-approval (재승인 필요)
+
+scripts/report.py (morning brief) and the bot's cards both use `table()` and `line()`.
+Read-only. Standard library only; the functions take frontmatter dicts.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+OVER_BUDGET = 1.10
+
+
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def links(docs: list[dict]) -> dict[str, list[dict]]:
+    """approval id -> the expenses that count toward it (frontmatter dicts of any type in, in file order)."""
+    listed: dict[str, set] = {}
+    for d in docs:
+        if d.get("type") == "approval":
+            for e in d.get("expenses") or []:
+                listed.setdefault(e, set()).add(d.get("id"))
+    out: dict[str, list[dict]] = {}
+    for x in docs:
+        if x.get("type") == "expense":
+            for a in sorted(({x.get("approval")} | listed.get(x.get("id"), set())) - {None, ""}):
+                out.setdefault(a, []).append(x)
+    return out
+
+
+def of(approval: dict, expenses: list[dict]) -> dict:
+    """The money of one approval, given the expenses linked to it."""
+    approved = approval.get("approved_amount") or approval.get("amount")
+    approved = approved if _whole(approved) else None
+    recorded = pending = 0
+    last = ""
+    for x in expenses:
+        if not _whole(x.get("amount")):
+            continue
+        if x.get("status") == "recorded":
+            recorded += x["amount"]
+        else:
+            pending += x["amount"]
+        last = max(last, str(x.get("date") or ""))
+    spent = recorded + pending
+    return {"approved": approved, "spent": spent, "recorded": recorded, "pending": pending,
+            "remaining": None if approved is None else approved - spent,
+            "over": approved is not None and spent > approved * OVER_BUDGET,
+            "expenses": [x.get("id") for x in expenses], "last_spent": last or None}
+
+
+def table(docs: list[dict]) -> dict[str, dict]:
+    """approval id -> of(...) for every approval among `docs` (frontmatter dicts)."""
+    linked = links(docs)
+    return {d["id"]: of(d, linked.get(d["id"], [])) for d in docs if d.get("type") == "approval" and d.get("id")}
+
+
+def man(n) -> str:
+    """Won in 만 for chat: 640000 -> "64만", 412500 -> "41.3만", 8900 -> "8,900원", 0 -> "0"."""
+    if not _whole(n):
+        return "미상"
+    if n == 0:
+        return "0"
+    sign, n = ("-" if n < 0 else ""), abs(n)
+    if n < 10000:
+        return f"{sign}{n:,}원"
+    tenths = (n + 500) // 1000
+    whole, part = divmod(tenths, 10)
+    return f"{sign}{whole:,}" + (f".{part}" if part else "") + "만"
+
+
+def line(s: dict) -> str:
+    """"승인 64만 / 집행 42만 / 잔액 22만", or "... / 초과 6만" over budget; unconfirmed spending noted."""
+    rest = s["remaining"]
+    tail = "잔액 미상" if rest is None else (f"초과 {man(-rest)}" if rest < 0 else f"잔액 {man(rest)}")
+    out = f"승인 {man(s['approved'])} / 집행 {man(s['spent'])} / {tail}"
+    if s["pending"]:
+        out += f" (확인 전 {man(s['pending'])} 포함)"
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import report  # noqa: E402  (report imports this module; import it only for the command line)
+
+    ap = argparse.ArgumentParser(description="Approved, spent and remaining money of approvals.")
+    ap.add_argument("ids", nargs="*", help="APR ids (default: every approved or purchased approval)")
+    ap.add_argument("--root", default=str(report.ROOT / "records"))
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    root = Path(args.root)
+    if not root.exists():
+        sys.exit(f"{root} does not exist")
+    docs = [d["data"] for d in report.load(root)]
+    status = {d.get("id"): d.get("status") for d in docs if d.get("type") == "approval"}
+    money = table(docs)
+    missing = [i for i in args.ids if i not in money]
+    if missing:
+        sys.exit(f"no such approval: {', '.join(missing)}")
+    wanted = args.ids or [i for i in money if status.get(i) in ("approved", "purchased")]
+    if args.json:
+        print(json.dumps({i: {**money[i], "status": status[i]} for i in wanted}, ensure_ascii=False, indent=2))
+    else:
+        for i in wanted:
+            print(f"{i} ({status[i]}): {line(money[i])}" + (" — 재승인 필요" if money[i]["over"] else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

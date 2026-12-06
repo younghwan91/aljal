@@ -26,7 +26,7 @@ expenses: []
 - decided_by, decided_at, reviewed_by는 봇의 버튼 처리기가 [승인]·[반려]를 누른 사람으로 채운다.
   approved/rejected면 decided_by가 필수이고 approver와 같아야 한다 (validate.py). 에이전트는 채우지 않는다.
 - approved_amount는 승인자가 금액을 바꿔 승인했을 때만 추가한다. 없으면 amount가 승인 금액이다.
-- 영수증이 연결되면 expenses에 EXP ID를 넣고 purchased로 바꾼다. 실제 지출이 승인 금액의 110%를 넘으면 브리핑에 "재승인 필요"로 나온다.
+- 영수증이 연결되면 expenses에 EXP ID를 넣고 purchased로 바꾼다. 실제 지출이 승인 금액의 110%를 넘으면 브리핑에 "재승인 필요"로 나온다 (승인·집행·잔액: python3 scripts/spend.py <APR ID>).
 - 결제는 사람이 한다. 에이전트는 결제하지 않는다 (policy.yaml: commitments).
 -->
 

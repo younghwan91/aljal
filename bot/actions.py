@@ -2,8 +2,9 @@
 
 Each handler first checks, against INV-PEOPLE's user id column of the running platform
 (`Slack ID`), that the person who pressed is the one allowed to: the spender for an
-expense, the approver for an approval, the owner for a task, the uploader or the meeting
-owner for a meeting's open items (triage.py). Anyone else gets a
+expense, the approver for an approval, the owner for a task (its requester for the
+late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
+items (triage.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -19,11 +20,12 @@ import datetime as dt
 import logging
 from typing import Callable
 
-from . import cards, triage
+from . import approvals, cards, triage
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .store import Change, RecordStore, State
+from .task_followups import TaskFollowups, requester_buttons
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ class Actions:
         self.config = config
         self.on_fix = on_fix
         self.clock = clock or (lambda: self.config().now())
+        self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
         self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.send_card)
 
     # ------------------------------------------------------------------ sending
@@ -57,7 +60,8 @@ class Actions:
         """(recipient handle, card) for a record that waits on a person, else None."""
         t, status = doc.get("type"), doc.get("status")
         if t == "expense" and status == "needs_info":
-            return doc.get("owner"), cards.expense_card(doc, body)
+            late = approvals.late_approver(self.store, self.config().approval, doc)
+            return doc.get("owner"), cards.expense_card(doc, body, late_approval=late)
         if t == "approval" and status == "requested":
             return doc.get("approver"), cards.approval_card(doc, body)
         if t == "task" and status in ("proposed", "open", "doing", "blocked"):
@@ -68,9 +72,8 @@ class Actions:
         """The question a button asks before it counts, as the record's current card has it."""
         loaded = self.store.read(doc_id)
         found = self.card_for(*loaded) if loaded else None
-        if not found:
-            return None
-        return next((b.confirm for b in found[1].buttons if b.action_id == action_id), None)
+        buttons = (found[1].buttons if found else ()) + (requester_buttons(loaded[0]) if loaded else ())
+        return next((b.confirm for b in buttons if b.action_id == action_id), None)
 
     def send_card(self, doc_id: str, new: bool = False) -> str:
         """Post (or refresh) the card for a record. Returns "sent", "updated", "none" or "no_id:@x"."""
@@ -143,8 +146,9 @@ class Actions:
             cards.TASK_DONE: self.task_done,
             cards.TASK_BLOCKED: self.task_blocked,
             cards.TASK_RESUME: self.task_resume,
+            cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
-        }.get(aid)
+        }.get(aid) or self.followups.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once
@@ -162,6 +166,12 @@ class Actions:
                 return self.task_blocked_submit(sub, text)
         if sub.form == cards.VIEW_EXPENSE_FIX:
             return self.expense_fix_submit(sub, text)
+        if sub.form == cards.VIEW_APPROVAL_REJECT:
+            with self.store.lock:
+                return self.approval_reject_submit(sub, text)
+        if followup := self.followups.forms().get(sub.form):
+            with self.store.lock:
+                return followup(sub, text)
         if sub.form == cards.VIEW_TRIAGE_DUE:
             with self.store.lock:
                 return self.triage_due_submit(sub, text)
@@ -193,7 +203,51 @@ class Actions:
         if not res.ok:
             return self._invalid(click, res.errors)
         card = cards.expense_card({**doc, "status": "recorded"}, body, buttons=False)
-        self._close_card(click.channel, click.message, card, f"확인됨 — {owner}, {self._stamp()}")
+        note = f"확인됨 — {owner}, {self._stamp()}"
+        if apr:
+            note += f" · `{apr_id}` {approvals.spend_line(self.store, apr_id)}"
+            approvals.refresh_card(self.store, self.state, self.messenger, apr_id)
+        self._close_card(click.channel, click.message, card, note)
+        return "ok"
+
+    def expense_late_approval(self, doc_id: str, click: Click) -> str:
+        """[사후 품의 올리기]: the spender turns an expense over the threshold into a requested approval."""
+        loaded = self._load(doc_id, "expense", click)
+        if not loaded:
+            return "missing"
+        doc, body = loaded
+        owner = doc.get("owner")
+        if not self.people.is_person(click.user, owner):
+            return self._deny(click, owner, "쓴 사람")
+        if doc.get("status") != "needs_info":
+            return self._stale(click, doc)
+        linked = approvals.linked_approval(self.store, doc)
+        if linked:
+            self.messenger.reply_private(click, f"`{doc_id}`에는 이미 품의 `{linked}`가 연결돼 있어요.")
+            return "stale"
+        rules = self.config().approval
+        approver = approvals.late_approver(self.store, rules, doc)
+        if not approver:
+            self.messenger.reply_private(click, f"`{doc_id}` {cards.won(doc.get('amount'))}은 품의 기준"
+                                                f"({cards.won(rules.threshold)}) 미만이라 품의가 필요 없어요.")
+            return "stale"
+        draft = approvals.late_approval_draft(doc, body, approver)
+        res = self.store.create("approval", title=draft.title, owner=owner, date=self._today(), fields=draft.fields,
+                                body=draft.body, by="human",
+                                message=f"records: add {{ids}} (approval after the fact for {doc_id}) by {owner}")
+        if not res.ok:
+            return self._invalid(click, res.errors)
+        apr_id = res.id
+        link = self.store.update(doc_id, {"approval": apr_id}, message=f"records: link {doc_id} to {apr_id}")
+        if not link.ok:   # the approval's `expenses` still names it, so the brief counts it either way
+            log.warning("could not link %s to %s: %s", doc_id, apr_id, link.errors)
+        sent = self.send_card(apr_id, new=True)
+        note = f"사후 품의 `{apr_id}` 올림 — {approver} 승인 대기, {self._stamp()}"
+        if sent != "sent":
+            note += f" ({approver}의 {self.messenger.id_column}가 없어 승인 카드를 보내지 못했어요)"
+        if click.channel and click.message:
+            card = cards.expense_card({**doc, "approval": apr_id} if link.ok else doc, body)
+            self.messenger.update(click.channel, click.message, card.noted(note))
         return "ok"
 
     def expense_fix(self, doc_id: str, click: Click) -> str:
@@ -258,36 +312,65 @@ class Actions:
                         + ("" if sent == "sent" else
                            f" ({nxt}의 {self.messenger.id_column}가 없어 카드를 보내지 못했어요.)"))
             return "ok"
-        fields = {"status": "approved", "decided_by": approver, "decided_at": stamp,
+        before = approvals.money(self.store, doc_id)
+        bought = bool(before and before["recorded"])   # after the fact: the receipt is already confirmed
+        fields = {"status": "purchased" if bought else "approved", "decided_by": approver, "decided_at": stamp,
                   "approved_amount": int(doc.get("approved_amount") or amount), "reviewed_by": approver}
         res = self.store.update(doc_id, fields, message=f"records: {doc_id} approved by {approver}")
         if not res.ok:
             return self._invalid(click, res.errors)
-        card = cards.approval_card(doc, body, buttons=False)
+        m = approvals.money(self.store, doc_id)
+        line = approvals.spend.line(m) if m else ""
+        card = cards.approval_card(doc, body, buttons=False, spend=line)
         self._close_card(click.channel, click.message, card,
                          f"승인됨 — {approver}, {stamp} (승인 금액 {cards.won(fields['approved_amount'])})")
+        then = (f"연결된 지출까지 {line}." if m and m["spent"] else "구매하고 영수증 사진을 올려 주세요.")
         self.notify(doc.get("owner"), f"`{doc_id}` 품의가 승인됐어요 ({approver}, {cards.won(fields['approved_amount'])}). "
-                                      "구매하고 영수증 사진을 올려 주세요.")
+                                      + then)
         return "ok"
 
     def approval_reject(self, doc_id: str, click: Click) -> str:
+        """[반려] asks for the reason first; the form's submission does the write."""
         loaded = self._load(doc_id, "approval", click)
         if not loaded:
             return "missing"
-        doc, body = loaded
+        doc, _ = loaded
         approver = doc.get("approver")
         if not self.people.is_person(click.user, approver):
             return self._deny(click, approver, "승인자")
         if doc.get("status") != "requested":
             return self._stale(click, doc)
+        self.messenger.open_form(click, cards.reject_form(doc_id, click.channel, click.message))
+        return "modal"
+
+    def approval_reject_submit(self, sub: Submission, text: str) -> str:
+        meta = sub.meta
+        doc_id = meta.get("id", "")
+        loaded = self.store.read(doc_id)
+        if not loaded or loaded[0].get("type") != "approval":
+            sub.reject("기록을 찾을 수 없어요.")
+            return "missing"
+        doc, body = loaded
+        approver = doc.get("approver")
+        if not self.people.is_person(sub.user, approver):
+            sub.reject(f"{approver}만 반려할 수 있어요.")
+            return "denied"
+        if doc.get("status") != "requested":
+            sub.reject(f"이미 처리된 품의예요 (지금 상태: {doc.get('status')}).")
+            return "stale"
+        sub.accept()
+        reason = " ".join(text.split())[:300]
         stamp = self._stamp()
         fields = {"status": "rejected", "decided_by": approver, "decided_at": stamp, "reviewed_by": approver}
-        res = self.store.update(doc_id, fields, message=f"records: {doc_id} rejected by {approver}")
+        new_body = body.rstrip("\n") + f"\n\n> 반려: {approver} ({stamp}) {reason}\n"
+        res = self.store.update(doc_id, fields, body=new_body, message=f"records: {doc_id} rejected by {approver}")
         if not res.ok:
-            return self._invalid(click, res.errors)
+            card_click = Click("", doc_id, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
+            return self._invalid(card_click, res.errors)
         card = cards.approval_card(doc, body, buttons=False)
-        self._close_card(click.channel, click.message, card, f"반려됨 — {approver}, {stamp}")
-        self.notify(doc.get("owner"), f"`{doc_id}` 품의가 반려됐어요 ({approver}). 궁금한 점은 {approver}에게 물어봐 주세요.")
+        self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"반려됨 — {approver}, {stamp}: {reason}")
+        self.notify(doc.get("owner"), f"`{doc_id}` 품의가 반려됐어요 ({approver}). 사유: {reason}\n"
+                                      f"궁금한 점은 {approver}에게 물어봐 주세요.")
         return "ok"
 
     # ------------------------------------------------------------------ task
@@ -361,8 +444,7 @@ class Actions:
         card_click = Click("", doc_id, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
         r = self._task_write(doc, body, fields, "blocked", card_click, f"막힘 — {self._stamp()}")
         if r == "ok" and doc.get("requested_by") != doc["owner"]:
-            self.notify(doc.get("requested_by"),
-                        f"{doc['owner']}님의 `{doc_id}` {doc.get('title', '')}이(가) 막혔어요: {reason}")
+            self.followups.tell_requester(doc_id)   # the reason, with [3일 연장] [담당 변경] [취소]
         return r
 
     def task_resume(self, doc_id: str, click: Click) -> str:
