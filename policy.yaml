@@ -6,7 +6,7 @@
 # tier
 #   auto     에이전트가 혼자 끝까지 한다. 결과는 기록으로 남는다.
 #   draft    에이전트는 초안 파일까지만 만든다. 보내기·적용은 사람이 한다.
-#   approve  사람이 명시적으로 승인한 그 건만 에이전트가 실행한다. 승인은 건마다 받는다.
+#   approve  사람이 명시적으로 승인한 그 건만 실행된다. 승인은 건마다 받는다.
 #   forbid   에이전트는 하지 않는다. 요청받아도 거절하고 사람에게 넘긴다.
 
 version: 1
@@ -14,54 +14,81 @@ version: 1
 rules:
   - id: internal-records
     tier: auto
-    summary: records/ 안의 내부 문서를 만들고 고친다.
+    summary: records/ 안의 내부 문서를 만들고 고친다. 상태는 초안(draft, proposed, needs_info, requested)까지만.
     actions:
       - scripts/new.py로 문서 만들기
       - 녹취·메모에서 회의록, 외부 미팅 기록 초안 채우기
-      - 결정사항과 액션아이템을 별도 문서로 옮기기
+      - 결정사항과 할 일을 별도 문서(DEC, TASK)로 옮기기
+      - 채팅 한 줄이나 회의의 할 일을 업무 지시(TASK)로 proposed 상태로 만들기
+      - 품의서(APR)를 draft로 쓰고, 요청자가 올려 달라고 하면 requested로 바꾸기
+      - 영수증 사진을 읽어 지출(EXP)을 needs_info 상태로 기록하기
+      - scripts/match.py로 카드 내역 대조 결과(match_state, match_ref)를 지출에 쓰기
       - scripts/validate.py 실행하고 오류 고치기
     limits:
       - 원자료에 없는 내용을 만들어 넣지 않는다. 불확실하면 (확인 필요)를 붙인다.
+      - 읽히지 않는 금액·날짜·번호를 추측하지 않는다. 다시 보내 달라고 하거나 묻는다.
+      - 내부 사람의 이름은 INV-PEOPLE로만 핸들로 바꾼다. 목록에 없으면 묻는다.
       - 다른 사람이 쓴 문서의 결론을 바꾸지 않는다. 고칠 점은 문서 끝 '검토 의견'에 적는다.
       - 건강, 가족 사정, 인사 평가, 급여는 기록에 적지 않는다. 결과만 적는다 (예를 들어 "휴가 필요").
 
+  - id: records-search
+    tier: auto
+    summary: 기록을 찾아 질문에 답한다. 읽기만 한다.
+    actions:
+      - scripts/index.py로 검색 인덱스(.aljalttak/index.db)를 다시 만들기
+      - scripts/search.py로 전문 검색, --sql 읽기 전용 조회
+    limits:
+      - 답의 사실마다 근거 문서 ID를 붙인다. 기록에 없으면 없다고 말하고 추측하지 않는다.
+      - --sql은 SELECT만 쓴다. 기록을 고치는 일은 internal-records로 따로 한다.
+
   - id: internal-notify
     tier: auto
-    summary: 팀 내부 채널에 알림과 요약을 올린다.
+    summary: 팀 내부 채널과 DM에 알림과 요약을 올린다.
     actions:
-      - 운영 다이제스트(scripts/report.py 결과 요약) 게시
-      - 액션아이템 기한 알림, 검토 요청 알림
+      - 아침 브리핑(scripts/report.py 결과 요약) 게시
+      - 업무 지시 기한 알림, 검토·확인 요청 알림
+      - 영수증이 없는 카드 결제를 카드 쓴 사람에게 알리기
     limits:
       - 회사 밖 사람이 있는 채널(Slack Connect 등)에는 올리지 않는다. 그것은 external-send다.
+      - 같은 알림을 같은 사람에게 하루에 두 번 보내지 않는다.
 
   - id: review-before-final
     tier: approve
-    summary: 에이전트가 만든 문서를 확정 상태(final, accepted, posted, done)로 바꾸는 것.
+    summary: 에이전트가 만든 문서를 확정 상태(스키마의 x-final-statuses. final, accepted, done, dropped, recorded, approved, rejected 등)로 바꾸는 것.
     actions:
       - status를 확정 상태로 변경
+      - 업무 완료(done)·취소(dropped), 지출 확인(recorded)
     limits:
-      - 사람이 reviewed_by에 자기 핸들을 적어야 한다. scripts/validate.py가 이것을 검사한다.
-      - 에이전트는 reviewed_by를 채우지 않는다.
+      - 확정은 사람이 Slack 버튼을 누르거나 reviewed_by에 자기 핸들을 적어서 한다. 누른 사람이 reviewed_by가 된다.
+      - 에이전트는 reviewed_by와 done_at을 채우지 않는다. scripts/validate.py가 이것을 검사한다.
 
   - id: external-send
     tier: draft
     summary: 회사 밖으로 나가는 모든 것.
     actions:
-      - 고객·파트너·투자자 메일, 메시지
+      - 고객·파트너·거래처·투자자 메일 (초안은 drafts/<근거 ID>-mail.md)
+      - 문자(SMS·LMS)와 알림톡 (초안은 drafts/<근거 ID>-sms.md)
       - 장애 안내, 공지, 블로그, SNS 게시
       - 견적서, 제안서 발송
     limits:
-      - 초안은 drafts/ 아래 파일이나 메일 임시보관함까지만.
-      - 초안 맨 위에 근거 문서 ID(EXT-, MTG-, DEC- 등)를 적는다.
+      - 초안은 drafts/ 아래 파일까지만. 봇에는 메일·문자 발송 도구가 없다.
+      - 초안 맨 위에 근거 문서 ID(EXT-, MTG-, TASK-, APR-, DEC- 등)를 적는다.
+      - 받는 사람의 주소와 번호는 원자료에 있는 것만 쓴다. 추측하지 않는다.
 
   - id: commitments
     tier: approve
-    summary: 회사가 무언가를 약속하거나 비용을 쓰게 되는 일.
+    summary: 회사가 무언가를 약속하거나 돈을 쓰게 되는 일. 승인은 그 건의 승인자 본인이 한다.
     actions:
+      - 품의 승인·반려 (approver가 Slack 승인 버튼으로만)
+      - 결제, 이체, 환불, 주문, 구독 가입·해지
       - 외부 일정 확정, 회의 초대 발송
       - 계약서 문구 변경 제안 확정, 서명 요청
-      - 결제, 환불, 구독 가입·해지
       - 가격, 할인 제시
+    limits:
+      - 에이전트는 approved, rejected, cancelled 상태와 decided_by, decided_at, approved_amount를 쓰지 않는다.
+      - 승인 버튼은 approver 본인만 누를 수 있다. 다른 사람이 누르면 봇이 거절한다.
+      - 품의 기준 금액과 승인자는 aljalttak.toml의 [approval]에서 정한다. 기준 미만은 품의 없이 지출만 기록한다.
+      - 실제 지출이 승인 금액의 110%를 넘으면 다시 승인받는다.
 
   - id: account-change
     tier: approve
@@ -77,11 +104,12 @@ rules:
     tier: forbid
     summary: 비밀정보를 읽거나 옮기거나 적는 것.
     actions:
-      - 비밀번호, API 키, 토큰, 카드 번호, 계좌 비밀번호를 문서나 메시지에 적기
+      - 비밀번호, API 키, 토큰, 카드 전체 번호, 계좌 비밀번호를 문서나 메시지에 적기
       - .env, 비밀번호 관리자 내보내기 파일 열람
       - 주민등록번호, 여권번호, 운전면허번호, 외국인등록번호 같은 고유식별정보를 records/에 저장
     limits:
-      - 서비스 목록에는 '로그인 방식'과 카드 끝 4자리까지만 적는다.
+      - 카드는 끝 4자리까지만 적는다 (서비스 목록의 결제수단, 지출의 card_last4, 카드 내역 대조).
+      - 영수증 사진이나 카드 내역 파일에 카드 전체 번호가 보이면 옮겨 적지 않고, 가린 파일을 달라고 한다.
 
 # 규칙에 없는 행동은 approve로 취급한다: 실행 전에 사람에게 묻는다.
 default_tier: approve
