@@ -6,9 +6,11 @@
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
   (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
+- Every 30 minutes on weekdays: approvals still `requested` 24 hours after their card went out get
+  the card again, once a day, to the approver (bot/approvals.py).
 - Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE).
 
-Neither job calls the LLM: they read records and scripts output only, so a quiet day costs nothing.
+No job calls the LLM: they read records and scripts output only, so a quiet day costs nothing.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import json
 import logging
 from typing import Callable
 
-from . import cards, task_followups
+from . import approvals, cards, task_followups
 from .config import AppConfig
 from .messenger import Card, Messenger
 from .people import People
@@ -117,6 +119,13 @@ class Scheduler:
             sent.append(key)
         return sent
 
+    def remind_approvals(self) -> list[str]:
+        """Send approvers the card of an approval still waiting after 24 hours, once a day, on weekdays."""
+        now = self.clock()
+        if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
+            return []
+        return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now)
+
     def remind_overdue(self) -> list[str]:
         """DM requesters of open tasks past due, at most once per task a day."""
         now = self.clock()
@@ -152,9 +161,11 @@ class Scheduler:
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=1))
         sched.add_job(self._safe(self.remind_overdue), IntervalTrigger(minutes=30, timezone=tz), id="overdue",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=2))
+        sched.add_job(self._safe(self.remind_approvals), IntervalTrigger(minutes=30, timezone=tz), id="approvals",
+                      next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=2))
         sched.start()
         self._scheduler = sched
-        log.info("scheduler started: brief %s on weekdays to %s, due and overdue checks every 30 minutes",
+        log.info("scheduler started: brief %s on weekdays to %s, due, overdue and approval checks every 30 minutes",
                  cfg.brief.time, cfg.brief.channel or "each person's DM only")
         return sched
 

@@ -37,6 +37,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
 
 ## Document types
