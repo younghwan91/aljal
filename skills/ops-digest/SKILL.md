@@ -1,9 +1,9 @@
 ---
 name: ops-digest
-description: aljalttak 기록 전체를 훑어 아침 브리핑을 만든다. 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 결제, 검토 대기 초안, 서비스 갱신을 사람이 바로 움직일 수 있게 정리한다. 평일 아침 예약 실행이나 "아침 브리핑", "오늘 챙길 거", "밀린 거 뭐 있어", "운영 현황", "daily digest" 같은 요청에 쓴다.
+description: aljal 기록 전체를 훑어 아침 브리핑을 만든다. 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 결제, 검토 대기 초안, 서비스 갱신을 사람이 바로 움직일 수 있게 정리한다. 평일 아침 예약 실행이나 "아침 브리핑", "오늘 챙길 거", "밀린 거 뭐 있어", "운영 현황", "daily digest" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-notify (auto), records-search (auto), commitments (approve)
 ---
 

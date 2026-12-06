@@ -1,4 +1,4 @@
-# aljalttak Slack bot. Python 3.11+.
+# aljal Slack bot. Python 3.11+.
 # claude-agent-sdk ships the Claude Code CLI inside its wheel (no Node.js needed).
 slack-bolt==1.31.0
 slack-sdk==3.49.0

@@ -27,7 +27,7 @@
     "approver": {
       "type": "string",
       "pattern": "^@[A-Za-z0-9_.-]+$",
-      "description": "승인자. aljalttak.toml [approval] 규칙으로 정한다 (python3 scripts/config.py approver <금액>)."
+      "description": "승인자. aljal.toml [approval] 규칙으로 정한다 (python3 scripts/config.py approver <금액>)."
     },
     "amount": {
       "type": "integer",

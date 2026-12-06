@@ -1,12 +1,12 @@
 {
-  "name": "aljalttak",
-  "version": "0.5.0",
+  "name": "aljal",
+  "version": "0.1.0",
   "description": "알잘딱깔센 스타트업 AI 비서. 영수증을 지출로, 구매 요청을 품의서로, 회의 녹취를 회의록·결정·업무 지시로 정리하고, 카드 내역 대조, 메일·문자 초안, 기록 검색, 아침 브리핑까지 가드레일 안에서 챙기는 스킬 모음",
   "author": {
     "name": "younghwan91"
   },
-  "homepage": "https://github.com/younghwan91/aljalttak",
-  "repository": "https://github.com/younghwan91/aljalttak",
+  "homepage": "https://github.com/younghwan91/aljal",
+  "repository": "https://github.com/younghwan91/aljal",
   "license": "CC0-1.0",
   "keywords": [
     "startup",

@@ -16,7 +16,7 @@ import config  # noqa: E402
 import match  # noqa: E402
 import validate  # noqa: E402
 
-CFG = config.load(ROOT / "aljalttak.toml")
+CFG = config.load(ROOT / "aljal.toml")
 NAMES = CFG["card_csv"]
 HEADER = "이용일자,이용카드,가맹점명,이용금액,승인번호\n"
 
@@ -136,7 +136,7 @@ class CardFileTests(Base):
     def test_unknown_columns_and_xlsx(self):
         p = self.dir / "cards" / "bad.csv"
         p.write_text("날짜,금액원,상호\n2026-12-09,1,x\n", encoding="utf-8")
-        with self.assertRaisesRegex(match.CardFileError, "aljalttak.toml"):
+        with self.assertRaisesRegex(match.CardFileError, "aljal.toml"):
             match.read_card_file(p, NAMES, "x")
         with self.assertRaisesRegex(match.CardFileError, "CSV"):
             match.read_card_file(self.dir / "cards" / "card.xlsx", NAMES, "x")

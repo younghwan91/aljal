@@ -30,14 +30,14 @@ from .router import MENTION, Route, classify
 from .scheduler import Scheduler
 from .store import RecordStore, State
 
-log = logging.getLogger("aljalttak")
+log = logging.getLogger("aljal")
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_FILES = 5
 HELP = ("이렇게 쓰면 돼요.\n"
         "• 영수증 사진을 DM으로 보내면 지출로 적고 확인을 받아요.\n"
-        "• `@aljalttak 노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게 보내요.\n"
-        "• `@aljalttak @jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
+        "• `@aljal 노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게 보내요.\n"
+        "• `@aljal @jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
 
@@ -386,7 +386,7 @@ def main() -> None:
     bot = build(settings, app.client, bot_user_id)
     register(app, bot)
     bot.scheduler.start()
-    log.info("aljalttak bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+    log.info("aljal bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
              settings.git_push)
     SocketModeHandler(app, settings.slack_app_token).start()
 

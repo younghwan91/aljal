@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "_common",
-  "description": "Fields every aljalttak document has. validate.py merges this into each type schema.",
+  "description": "Fields every aljal document has. validate.py merges this into each type schema.",
   "type": "object",
   "required": [
     "type",

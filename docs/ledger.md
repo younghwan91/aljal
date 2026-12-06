@@ -45,8 +45,11 @@ user's request ("난 비서가 필요했던거야").
 
 - 2026-12-06: v1 template kit (PR1–PR10): schemas, validator, examples, skills, plugin, digest.
 - 2026-12-07: redirected to an AI secretary; legal/compliance layer and management rituals
-  removed (PR11–PR12); repo renamed to aljalttak.
+  removed (PR11–PR12); repo renamed to aljal.
+- 2026-12-07: release README for v0.1.0 (Slack example, 3-step quick start, Claude Code path,
+  FAQ, architecture diagram); CLAUDE.md moved to `.claude/` so `claude plugin validate . --strict`
+  passes; NOTICE lists idea-only sources. Repo renamed to aljal (README uses the new name).
 
 ## Open
 
-- Release v0.1.0 of aljalttak (2026-12-07): see Done criteria (v2).
+- Release v0.1.0 of aljal (2026-12-07): see Done criteria (v2).

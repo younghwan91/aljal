@@ -1,9 +1,9 @@
 ---
 name: approval-request
-description: 구매·지출 요청 글이나 견적서를 받아 aljalttak 품의서(APR)를 쓰고 승인자에게 올린다. 기준 금액과 승인자는 aljalttak.toml에서 정하고, 기준 미만이면 품의 없이 지출만 기록하라고 안내한다. 승인은 하지 않는다. "품의 올려줘", "품의서 써줘", "결재 올려줘", "이거 사도 돼요?", "구매 요청", "견적서 받았는데 품의 좀", "모니터 두 대 사야 해요" 같은 요청에 쓴다.
+description: 구매·지출 요청 글이나 견적서를 받아 aljal 품의서(APR)를 쓰고 승인자에게 올린다. 기준 금액과 승인자는 aljal.toml에서 정하고, 기준 미만이면 품의 없이 지출만 기록하라고 안내한다. 승인은 하지 않는다. "품의 올려줘", "품의서 써줘", "결재 올려줘", "이거 사도 돼요?", "구매 요청", "견적서 받았는데 품의 좀", "모니터 두 대 사야 해요" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), commitments (approve), review-before-final (approve)
 ---
 
@@ -17,7 +17,7 @@ metadata:
 
 ## 순서
 
-1. **설정 읽기**: 레포 루트 `aljalttak.toml`의 `[approval]`에서 `threshold`, `approver`, `second_approver`, `second_over`를 읽는다. 파일이 없으면 멈추고 승인 기준을 정해 달라고 한다.
+1. **설정 읽기**: 레포 루트 `aljal.toml`의 `[approval]`에서 `threshold`, `approver`, `second_approver`, `second_over`를 읽는다. 파일이 없으면 멈추고 승인 기준을 정해 달라고 한다.
 2. **내용 뽑기**: 요청 글과 견적서(PDF·사진)에서 품명, 수량, 단가, 금액, 부가세, 구매처, 필요한 날, 결제 방법, 목적을 읽는다.
    - `amount`는 부가세를 포함한 합계, 쉼표 없는 정수(원)다. 견적서가 공급가액과 세액으로 나뉘어 있으면 더한다. '부가세 별도'라고만 있으면 공급가액 × 1.1로 계산하고 보고에 적는다.
    - 읽히지 않는 숫자는 추측하지 않는다.
@@ -25,7 +25,7 @@ metadata:
 4. **빠진 것 묻기**: 결제 방법(법인카드·계좌이체·개인카드·현금)이나 목적이 없으면 한 번에 묶어 묻는다. 필요한 날은 말했을 때만 쓴다.
 5. **중복 확인**: `python3 scripts/index.py` 다음 `python3 scripts/search.py "<구매처나 품명>" --type approval`. 같은 물건의 열린 품의(draft, requested, approved)가 있으면 새로 만들지 않고 그 ID를 알린다.
 6. **만들기**: `python3 scripts/new.py approval --title "<무엇> 구매" --owner @<요청자> --date <요청한 날, KST>`
-   - `approver`: `aljalttak.toml`의 `approver`. `amount`가 `second_over` 이상이고 `second_approver`가 비어 있지 않으면 2단계 승인 대상이다. `approver`는 그대로 두고 보고에 "2단계 승인: @second_approver"를 적는다.
+   - `approver`: `aljal.toml`의 `approver`. `amount`가 `second_over` 이상이고 `second_approver`가 비어 있지 않으면 2단계 승인 대상이다. `approver`는 그대로 두고 보고에 "2단계 승인: @second_approver"를 적는다.
    - `amount`, `vendor`, `payment_method`(corp_card, transfer, personal_card, cash), `needed_by`를 채운다. 상대 날짜는 task 스킬(`skills/task/SKILL.md`)의 표로 바꾼다.
    - `## 목적`: 왜 필요한지 요청자의 말로 한두 줄.
    - `## 품목`: `| 품명 | 수량 | 단가 | 금액 |` 표. 금액 열의 합이 `amount`와 같아야 한다. 단가가 부가세 별도면 마지막에 `| 부가세 | 1 | 세액 | 세액 |` 줄을 둔다. 배송비·설치비도 한 줄씩.

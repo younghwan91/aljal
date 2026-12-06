@@ -1,4 +1,4 @@
-# aljalttak 설정. scripts/config.py가 읽는다 (파일이 없으면 아래 값이 기본값).
+# aljal 설정. scripts/config.py가 읽는다 (파일이 없으면 아래 값이 기본값).
 timezone = "Asia/Seoul"
 
 [approval]

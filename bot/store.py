@@ -6,7 +6,7 @@ committed, and the validator's errors are returned to the caller (the agent read
 them and fixes its input).
 
 Also here: the small frontmatter reader/writer the bot needs, and `State`, the
-bot's own SQLite file (`.aljalttak/state.db`) for sent reminders and card messages.
+bot's own SQLite file (`.aljal/state.db`) for sent reminders and card messages.
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _fm_end(lines: list[str]) -> int:
 
 
 def parse(text: str) -> tuple[dict, str]:
-    """(frontmatter, body) for the flat YAML subset aljalttak records use."""
+    """(frontmatter, body) for the flat YAML subset aljal records use."""
     lines = text.split("\n")
     end = _fm_end(lines)
     data: dict = {}
@@ -392,7 +392,7 @@ class RecordStore:
             p.write_text(text, encoding="utf-8")
 
     def _reindex(self) -> None:
-        """Keep .aljalttak/index.db fresh for search; the index is disposable, so failures only log."""
+        """Keep .aljal/index.db fresh for search; the index is disposable, so failures only log."""
         if not (self.scripts / "index.py").exists():
             return
         try:

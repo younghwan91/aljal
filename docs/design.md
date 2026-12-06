@@ -1,4 +1,4 @@
-# aljalttak 설계 (v0.1)
+# aljal 설계 (v0.1)
 
 알잘딱깔센 스타트업 AI 비서. 사람은 Slack에 사진을 올리거나 한마디 하고 버튼을 누른다. 기록·추적·알림은 비서가 한다.
 범위 밖: 법률·세무·노무 판단, 법정 기한, 세무사 전달, 1:1·회고·RFC 같은 관리 의식.
@@ -11,7 +11,7 @@ Slack ──(Socket Mode)──▶ bot/ (Python 프로세스 1개)
                            ├─ agent: Claude Agent SDK, cwd=기록 레포, 레포 skills 사용, Bash 금지
                            ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
                            └─ scheduler: 아침 브리핑, 마감 리마인드 (할 일이 있을 때만 LLM 호출)
-기록 레포 (git, 원본) ──▶ scripts/index.py ──▶ .aljalttak/index.db (SQLite, 언제든 다시 만듦)
+기록 레포 (git, 원본) ──▶ scripts/index.py ──▶ .aljal/index.db (SQLite, 언제든 다시 만듦)
 Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 동작)
 ```
 
@@ -56,7 +56,7 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 | 필드 | 형식 | 필수 | 뜻 |
 |---|---|---|---|
 | owner | `@핸들` | O | 요청자 |
-| approver | `@핸들` | O | 승인자 (`aljalttak.toml`의 규칙으로 정함) |
+| approver | `@핸들` | O | 승인자 (`aljal.toml`의 규칙으로 정함) |
 | amount | 정수(원, VAT 포함) | O | 예상 금액 |
 | vendor | 문자열 | | 구매처 |
 | payment_method | corp_card, transfer, personal_card, cash | O | 결제 방법 |
@@ -108,7 +108,7 @@ frontmatter에 `tasks: [TASK-…]` 추가. 회의록 `## 액션아이템` 줄은
 
 INV-PEOPLE 표에 `Slack ID` 열(`U…`, 비어도 됨)을 추가한다. 봇은 이 열로 핸들과 Slack 사용자를 잇는다.
 
-## 3. 설정 `aljalttak.toml` (레포 루트, stdlib `tomllib`)
+## 3. 설정 `aljal.toml` (레포 루트, stdlib `tomllib`)
 
 ```toml
 timezone = "Asia/Seoul"
@@ -137,7 +137,7 @@ card = ["카드번호", "이용카드"]
 |---|---|
 | `scripts/new.py <type>` | 다음 ID로 문서 생성 (기존) |
 | `scripts/validate.py` | 형식·ID·참조·확정 규칙 검사 (기존 + 정수 타입, approval의 decided_by=approver 규칙) |
-| `scripts/index.py [root]` | 기록 → `.aljalttak/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
+| `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
 | `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json` |
 | `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력 |
 | `scripts/report.py` | 아침 브리핑: 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
@@ -158,7 +158,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ Slack ID |
 | `bot/cards.py` | Block Kit 카드 (품의 승인, 지출 확인, 업무 수락·완료) |
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인 |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljalttak/state.db`에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljal/state.db`에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고, 없으면 녹취 텍스트를 달라고 한다.

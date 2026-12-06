@@ -3,7 +3,7 @@ name: mail-draft
 description: 고객·거래처·파트너·투자자에게 보낼 한국어 업무 메일 초안을 근거 기록(EXT, MTG, TASK, APR, DEC)을 바탕으로 drafts/<근거 ID>-mail.md 에 쓴다. 보내지 않는다. "메일 초안 써줘", "후속 메일 써줘", "견적 요청 메일", "감사 메일", "거래처에 회신 써줘", "email draft" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: external-send (draft), commitments (approve), records-search (auto)
 ---
 

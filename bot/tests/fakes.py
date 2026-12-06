@@ -236,8 +236,8 @@ def _tempdir(prefix: str) -> Path:
 
 
 def make_repo(with_git: bool = True) -> Path:
-    """A records repo in a temp dir, with stand-in scripts, INV-PEOPLE, aljalttak.toml and one commit."""
-    root = _tempdir("aljalttak-bot-")
+    """A records repo in a temp dir, with stand-in scripts, INV-PEOPLE, aljal.toml and one commit."""
+    root = _tempdir("aljal-bot-")
     (root / "scripts").mkdir()
     types = repr(TYPES)
     (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types), encoding="utf-8")
@@ -251,8 +251,8 @@ def make_repo(with_git: bool = True) -> Path:
                                                            encoding="utf-8")
     (root / "records" / "inventory").mkdir(parents=True)
     (root / "records" / "inventory" / "INV-PEOPLE.md").write_text(PEOPLE, encoding="utf-8")
-    (root / "aljalttak.toml").write_text(TOML, encoding="utf-8")
-    (root / ".gitignore").write_text(".aljalttak/\n", encoding="utf-8")
+    (root / "aljal.toml").write_text(TOML, encoding="utf-8")
+    (root / ".gitignore").write_text(".aljal/\n", encoding="utf-8")
     if with_git:
         _init(root)
     return root
@@ -260,13 +260,13 @@ def make_repo(with_git: bool = True) -> Path:
 
 def real_repo() -> Path:
     """A records repo using this repository's real scripts, schemas and templates (for the existing types)."""
-    root = _tempdir("aljalttak-real-")
+    root = _tempdir("aljal-real-")
     for d in ("scripts", "schemas", "templates"):
         shutil.copytree(REPO / d, root / d)
     (root / "records" / "inventory").mkdir(parents=True)
     (root / "records" / "inventory" / "INV-PEOPLE.md").write_text(PEOPLE, encoding="utf-8")
-    (root / "aljalttak.toml").write_text(TOML, encoding="utf-8")
-    (root / ".gitignore").write_text(".aljalttak/\n__pycache__/\n", encoding="utf-8")
+    (root / "aljal.toml").write_text(TOML, encoding="utf-8")
+    (root / ".gitignore").write_text(".aljal/\n__pycache__/\n", encoding="utf-8")
     _init(root)
     return root
 

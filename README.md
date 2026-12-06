@@ -1,7 +1,149 @@
-# aljalttak
+<div align="center">
 
-**알잘딱깔센** 스타트업 AI 비서입니다. 알아서, 잘, 딱, 깔끔하고, 센스 있게. 영수증, 품의서, 회의록, 업무 지시를 Slack에서 챙깁니다.
+# aljal
 
-> 첫 릴리즈(v0.1.0)를 준비하고 있습니다. 지금 main에는 회의록·결정 기록·입퇴사 체크리스트·서비스 목록 기능이 있습니다.
+**알잘딱깔센 스타트업 AI 비서**
 
-라이선스: [CC0-1.0](LICENSE)
+영수증은 지출로, 품의는 버튼으로, 회의는 할 일로 정리합니다.<br>
+보내기·결제·승인은 사람이 합니다.
+
+[![License: CC0-1.0](https://img.shields.io/badge/license-CC0--1.0-lightgrey.svg)](LICENSE)
+[![validate](https://github.com/younghwan91/aljal/actions/workflows/validate.yml/badge.svg)](https://github.com/younghwan91/aljal/actions/workflows/validate.yml)
+
+[빠른 시작](#빠른-시작) · [할 수 있는 일](#할-수-있는-일) · [Claude Code로 쓰기](#claude-code로-쓰기) · [설계 문서](docs/design.md)
+
+</div>
+
+알잘(aljal)은 3~5명 스타트업이 Slack에서 쓰는 AI 비서입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 사람은 사진을 올리거나 한마디 하고 버튼을 누릅니다. 기록하고 챙기고 알려 주는 일은 비서가 맡습니다.
+
+```text
+#ops
+
+서연  [영수증 사진]
+알잘  EXP-20261209-01 · 카페 오후 18,500원 · 회의비 · 법인카드 끝 1234
+      서연 님이 쓰신 게 맞나요?                      [맞아요] [고칠게요]
+
+준    @aljal 모니터 2대 품의 올려줘. 64만 원이고 다음 주 월요일까지 필요해
+알잘  APR-0004 · 모니터 2대 640,000원 · 승인자 @minji   [승인] [반려]
+
+민지  @jun 견적서 금요일까지
+알잘  TASK-0012 · 견적서 · 담당 @jun · 기한 2026-12-11(금)   [수락] [완료]
+
+민지  @aljal 지난주 한빛정밀이랑 뭐 정했지?
+알잘  EXT-20261203-01 도입 미팅에서 견적서와 데이터 삭제 기준을 12월 10일까지
+      보내기로 했습니다. 삭제 기준은 DEC-0003 초안이 아직 검토 전입니다.
+
+민지  @aljal 한빛정밀 박 팀장님께 보낼 PoC 일정 안내 메일 써줘
+알잘  drafts/EXT-20261203-01-mail.md에 초안을 썼습니다. 보내기는 직접 해 주세요.
+```
+
+<p align="center"><sub>가상의 회사 예시랩의 Slack 채널입니다. 사람, 회사, 금액은 모두 지어냈습니다. 품의 카드의 [승인]은 @minji만 누를 수 있습니다.</sub></p>
+
+> [!IMPORTANT]
+> 알잘은 초안과 기록까지만 만듭니다. 메일·문자를 보내거나 결제하는 도구는 봇에 아예 없고, 품의는 승인자가 버튼을 눌러야만 승인됩니다. 법률·세무·노무 판단은 하지 않습니다.
+
+## 빠른 시작
+
+1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
+2. **Slack 앱 만들기**: [api.slack.com/apps](https://api.slack.com/apps)에서 *Create New App → From a manifest*를 고르고 `deploy/slack-manifest.yaml` 내용을 붙여 넣습니다. 워크스페이스에 설치한 뒤 Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받아 둡니다.
+3. **봇 띄우기**: Docker가 도는 컴퓨터 한 대에 회사 레포를 받고 `.env`에 토큰과 Anthropic API 키를 넣어 실행합니다.
+
+```bash
+git clone https://github.com/<회사>/<레포>.git && cd <레포>/deploy
+cp .env.example .env   # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ANTHROPIC_API_KEY
+docker compose up -d
+```
+
+그다음 `aljal.toml`에 승인자와 아침 브리핑 채널을, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID를 적습니다. 봇을 채널에 초대하고 영수증 사진을 한 장 올려 보세요.
+
+## 할 수 있는 일
+
+| 잡무 | Slack에서 | 남는 기록 |
+|---|---|---|
+| **영수증** | 사진을 올리면 금액·가맹점·계정과목을 읽어 쓴 사람에게 확인받고 카드사 내역과 대조합니다 | `EXP-` 지출 |
+| **품의서** | 승인자만 누를 수 있는 [승인] [반려] 카드를 띄우고 나중에 올린 영수증과 잇습니다 | `APR-` 품의 |
+| **회의록** | 녹음 파일이나 녹취록을 올리면 회의록, 결정, 할 일로 나눕니다 | `MTG-` `DEC-` `TASK-` |
+| **업무 지시** | "@jun 견적서 금요일까지"를 [수락] [완료] 카드로 만들고 마감 전에 알려 줍니다 | `TASK-` 업무 |
+| **기록 찾기** | "지난달 한빛정밀이랑 뭐 정했지?"에 기록을 근거로 답합니다 | 읽기만 |
+| **아침 브리핑** | 평일 아침마다 마감, 승인 대기, 확인할 지출을 사람별로 정리합니다 | 읽기만 |
+| **메일·문자 초안** | 고객 메일과 문자·알림톡 초안을 씁니다. 보내기는 사람이 합니다 | `drafts/` |
+| **입퇴사·서비스 목록** | 입퇴사 체크리스트와 회사가 쓰는 SaaS 목록을 챙깁니다 | `ONB-` `OFF-` `INV-` |
+
+기록은 회사 레포에 Markdown + YAML 파일로 남습니다. 사람이 그대로 읽을 수 있고 바뀐 내용은 git 커밋으로 남습니다. 검색할 때는 이 파일을 SQLite로 색인해 씁니다. 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고 없으면 녹취 텍스트를 달라고 합니다.
+
+## 구조
+
+```mermaid
+flowchart LR
+  S["Slack"] <-- Socket Mode --> B
+  subgraph B["bot/ (Python 프로세스 1개)"]
+    R["router<br/>이벤트 분류"] --> A["agent<br/>Claude Agent SDK"] & X["actions<br/>버튼 처리"]
+    A & X --> W["store<br/>검증 후 커밋"]
+    C["scheduler<br/>브리핑·리마인드"]
+  end
+  W --> G[("기록 레포<br/>Markdown + YAML")] --> I[("SQLite 색인<br/>.aljal/index.db")]
+  I -. 검색 .-> A
+  K["Claude Code"] -. 같은 skills·scripts .-> G
+```
+
+가드레일은 프롬프트가 아니라 코드에 있습니다.
+
+- **승인은 버튼으로만**: 봇이 누른 사람의 Slack ID를 확인해, 승인자가 아니면 거절합니다.
+- **보내기·결제 도구 없음**: 에이전트가 쓸 수 있는 도구에 결제, 발송, 삭제가 없습니다. Bash도 쓰지 못합니다.
+- **검증한 뒤 커밋**: 모든 쓰기는 `scripts/validate.py`를 통과해야 커밋됩니다.
+- **비밀값은 `.env`에만**: 카드는 끝 4자리만 적고 주민등록번호는 기록하지 않습니다.
+
+## Claude Code로 쓰기
+
+봇 없이도 같은 스킬과 스크립트를 쓸 수 있습니다. 회사 레포를 Claude Code로 열고 플러그인을 설치합니다.
+
+```text
+/plugin install aljal --marketplace younghwan91/aljal
+```
+
+그다음 "이 영수증 지출로 기록해 줘", "이 녹취록으로 회의록 써 줘"처럼 말하면 됩니다. 스크립트는 직접 돌려도 됩니다.
+
+```bash
+python3 scripts/index.py                # 기록을 SQLite로 색인
+python3 scripts/search.py "한빛정밀"     # 기록 검색
+python3 scripts/match.py 카드내역.csv    # 카드 내역과 지출 대조
+python3 scripts/report.py               # 아침 브리핑 내용
+```
+
+## 자주 묻는 질문
+
+<details>
+<summary><b>비용은 얼마나 드나요?</b></summary>
+
+5명이 각자 하루 10번쯤 부르면 Claude 사용료는 월 $30~80 정도로 추정합니다. 실측값이 아니며 사진과 녹취 길이, 고른 모델에 따라 달라집니다. 이미 있는 서버나 PC에서 돌리면 서버비는 따로 들지 않습니다. 아침 브리핑과 리마인드는 챙길 일이 있을 때만 Claude를 부릅니다.
+</details>
+
+<details>
+<summary><b>비서가 실수하면요?</b></summary>
+
+비서가 만든 기록은 초안(`needs_info`, `proposed`, `draft`)으로 시작합니다. 사람이 [맞아요], [수락], [승인]을 눌러야 확정되고 누른 사람이 `reviewed_by`에 남습니다. 형식이 틀린 기록은 커밋되지 않고 같은 영수증을 두 번 올리면 거절합니다. 모든 변경이 git 커밋이라 언제든 되돌릴 수 있습니다.
+</details>
+
+<details>
+<summary><b>데이터는 어디에 저장되나요?</b></summary>
+
+기록 원본은 회사 비공개 레포의 Markdown 파일입니다. SQLite 색인(`.aljal/index.db`)은 이 파일로 언제든 다시 만드는 사본입니다. 봇이 처리하는 메시지와 첨부는 Claude API(Anthropic)로 전달됩니다. 토큰과 API 키는 `.env`에만 둡니다.
+</details>
+
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [docs/design.md](docs/design.md) | 구성, 문서 종류와 필드, 설정, 스크립트, 봇, 가드레일 |
+| [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
+| [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |
+| [examples/](examples/) | 가상의 회사 예시랩이 쓴 기록 |
+| [NOTICE.md](NOTICE.md) | 참고한 자료와 라이선스 |
+
+## 기여하기
+
+이슈와 PR을 환영합니다. 고치기 전에 [AGENTS.md](AGENTS.md)의 "Working on this repo itself"를 읽어 주세요. 테스트는 `python3 -m unittest discover -s tests`로 돌립니다. 스키마를 바꿀 때는 템플릿, 예시, 테스트를 같은 PR에서 함께 고칩니다.
+
+## License
+
+[CC0-1.0](LICENSE). 조건 없이 복사하고 고쳐 써도 됩니다.

@@ -1,9 +1,9 @@
-"""Timed jobs, in-process (APScheduler), in the company timezone (aljalttak.toml, default KST).
+"""Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
 - Weekday brief at [brief].time: `scripts/report.py --format slack` to [brief].channel,
   then each person's own part (`--owner @x`) by DM, only when they have something.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
-  owner. What was sent is kept in .aljalttak/state.db, so restarts never repeat it.
+  owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
 
 Neither job calls the LLM: they read records and scripts output only, so a quiet day costs nothing.
 """

@@ -51,7 +51,7 @@ class ActionTests(unittest.TestCase):
         self.store = RecordStore(self.root)
         self.slack = fakes.FakeSlack()
         self.fixed = []
-        self.actions = Actions(self.store, People(self.root), self.slack, State(self.root / ".aljalttak/state.db"),
+        self.actions = Actions(self.store, People(self.root), self.slack, State(self.root / ".aljal/state.db"),
                                lambda: load_app_config(self.root),
                                on_fix=lambda *a: self.fixed.append(a), clock=fakes.fixed_clock(hour=14, minute=30))
 

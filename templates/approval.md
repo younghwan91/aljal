@@ -19,7 +19,7 @@ expenses: []
 
 <!--
 작성 규칙
-- 금액이 aljalttak.toml의 approval.threshold 이상일 때만 품의서를 쓴다. 미만이면 지출(expense)만 기록한다.
+- 금액이 aljal.toml의 approval.threshold 이상일 때만 품의서를 쓴다. 미만이면 지출(expense)만 기록한다.
 - approver는 `python3 scripts/config.py approver <금액>`이 알려 주는 사람. 마음대로 정하지 않는다.
 - amount는 원 단위 정수, VAT 포함: 3780000 (O), "3,780,000원" (X).
 - 에이전트는 draft로만 만든다. 요청자가 [요청]을 누르면 requested가 되고 승인자에게 카드가 간다.

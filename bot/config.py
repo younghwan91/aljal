@@ -1,4 +1,4 @@
-"""Settings from the environment (.env) and company rules from `aljalttak.toml`.
+"""Settings from the environment (.env) and company rules from `aljal.toml`.
 
 Secrets live only in the environment. `load_settings` takes the Slack tokens out of
 `os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
@@ -39,7 +39,7 @@ class Settings:
 
     @property
     def state_db(self) -> Path:
-        return self.records_dir / ".aljalttak" / "state.db"
+        return self.records_dir / ".aljal" / "state.db"
 
 
 def read_env_file(path: Path, environ: dict | None = None) -> None:
@@ -72,7 +72,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
     records = Path(env["RECORDS_DIR"]).expanduser().resolve()
     if not (records / "scripts" / "validate.py").exists():
-        raise SystemExit(f"RECORDS_DIR={records} is not an aljalttak records repo (no scripts/validate.py)")
+        raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py)")
     settings = Settings(
         slack_bot_token=env["SLACK_BOT_TOKEN"],
         slack_app_token=env["SLACK_APP_TOKEN"],
@@ -92,7 +92,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     return settings
 
 
-# --------------------------------------------------------------------------- aljalttak.toml
+# --------------------------------------------------------------------------- aljal.toml
 
 @dataclass(frozen=True)
 class ApprovalRules:
@@ -142,7 +142,7 @@ class AppConfig:
 
 
 def load_app_config(records_dir: Path) -> AppConfig:
-    path = Path(records_dir) / "aljalttak.toml"
+    path = Path(records_dir) / "aljal.toml"
     if not path.exists():
         return AppConfig()
     data = tomllib.loads(path.read_text(encoding="utf-8"))

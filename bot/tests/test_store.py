@@ -162,11 +162,11 @@ class RealScriptsTests(unittest.TestCase):
 class StateTests(unittest.TestCase):
     def test_sent_and_cards(self):
         root = fakes.make_repo(with_git=False)
-        st = State(root / ".aljalttak" / "state.db")
+        st = State(root / ".aljal" / "state.db")
         self.assertFalse(st.was_sent("k"))
         st.mark_sent("k")
         st.mark_sent("k")
-        self.assertTrue(State(root / ".aljalttak" / "state.db").was_sent("k"))
+        self.assertTrue(State(root / ".aljal" / "state.db").was_sent("k"))
         st.set_card("TASK-0001", "D1", "1.2")
         self.assertEqual(st.card("TASK-0001"), ("D1", "1.2"))
 

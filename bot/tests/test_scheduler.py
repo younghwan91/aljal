@@ -22,7 +22,7 @@ class SchedulerTests(unittest.TestCase):
         fakes.write_record(self.root, "tasks", task(4, "@jun", "2026-12-12"))               # later
         fakes.write_record(self.root, "tasks", task(5, "@hana", "2026-12-08"))              # no Slack ID
         self.slack = fakes.FakeSlack()
-        self.state = State(self.root / ".aljalttak/state.db")
+        self.state = State(self.root / ".aljal/state.db")
 
     def scheduler(self, **clock):
         return Scheduler(RecordStore(self.root), People(self.root), self.slack, self.state,

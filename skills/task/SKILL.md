@@ -1,9 +1,9 @@
 ---
 name: task
-description: 채팅 한 줄이나 회의에서 나온 "누가 언제까지 무엇을" 하라는 지시를 aljalttak 업무 지시(TASK)로 등록한다. 담당자는 구성원 목록(INV-PEOPLE)으로 찾고 "금요일까지" 같은 말은 KST 날짜로 바꾼다. "준한테 금요일까지 견적서 보내라고 해줘", "이거 할 일로 등록해", "업무 지시", "태스크 만들어줘", "내가 내일까지 할게", "기한 미뤄줘" 같은 요청에 쓴다.
+description: 채팅 한 줄이나 회의에서 나온 "누가 언제까지 무엇을" 하라는 지시를 aljal 업무 지시(TASK)로 등록한다. 담당자는 구성원 목록(INV-PEOPLE)으로 찾고 "금요일까지" 같은 말은 KST 날짜로 바꾼다. "준한테 금요일까지 견적서 보내라고 해줘", "이거 할 일로 등록해", "업무 지시", "태스크 만들어줘", "내가 내일까지 할게", "기한 미뤄줘" 같은 요청에 쓴다.
 license: CC0-1.0
 metadata:
-  repo: https://github.com/younghwan91/aljalttak
+  repo: https://github.com/younghwan91/aljal
   policy: internal-records (auto), review-before-final (approve)
 ---
 
