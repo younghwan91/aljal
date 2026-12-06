@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards
+from . import cards, drafts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -146,6 +146,7 @@ class Secretary:
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
         self.offer_open_items(ctx)
+        self.reply_drafts(ctx)
 
     def offer_open_items(self, ctx: RunContext) -> None:
         """DM the person the agent worked for one triage card per meeting it left items open in."""
@@ -154,6 +155,37 @@ class Secretary:
                 self.actions.triage.offer(meeting, items, ctx.requester, ctx.requester_user)
             except Exception:  # the minutes are saved; a failed card only loses the buttons
                 log.exception("triage card for %s failed", meeting)
+
+    def reply_drafts(self, ctx: RunContext) -> None:
+        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM saying where."""
+        for doc_id in dict.fromkeys(ctx.created):
+            loaded = self.store.read(doc_id)
+            if not loaded or loaded[0].get("type") != "external-meeting":
+                continue
+            written = [p for p in ctx.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if not written:   # the agent did not write it in the same run: one short run just for the mail
+                follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
+                                    channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
+                                    say=ctx.say)
+                prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, path=self.store.path_of(doc_id),
+                                      today=ctx.today, weekday=weekday(ctx.today),
+                                      attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
+                self.agent.run(prompt, follow)
+                written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if written:
+                lines = []
+                for rel in written:
+                    lines.append(f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                 "읽고 고친 뒤 직접 보내 주세요.")
+                    lines += drafts.summary(self.store.root, rel)
+                text = "\n".join(lines)
+            else:
+                text = (f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 `{doc_id} 회신 메일 초안 써줘`라고 "
+                        "말해 주세요.")
+            try:
+                self.messenger.send_dm(ctx.requester_user, text)
+            except Exception:  # the draft is saved; only the note is lost
+                log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
 
     # ------------------------------------------------------------------ entry
 
