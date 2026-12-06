@@ -71,7 +71,8 @@ class ActionTests(unittest.TestCase):
                     cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
                     cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
                     cards.TASK_BLOCKED: ("TASK-0001", JUN)}
-        self.assertEqual(set(intruder) | {cards.TASK_RESUME}, set(cards.ACTION_IDS))
+        self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TRIAGE_IDS), set(cards.ACTION_IDS))
+        # triage buttons: test_triage.py
         before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
         commits = fakes.git_log(self.root)
         for action, (doc_id, user) in intruder.items():

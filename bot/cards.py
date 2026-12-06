@@ -17,13 +17,20 @@ TASK_ACCEPT = "task_accept"
 TASK_DONE = "task_done"
 TASK_BLOCKED = "task_blocked"
 TASK_RESUME = "task_resume"
+# meeting triage (triage.py): value "MTG-…|<item>" plus "|@owner" or "|YYYY-MM-DD" for a pick
+TRIAGE_OWNER = "triage_owner"
+TRIAGE_DUE = "triage_due"
+TRIAGE_DUE_ASK = "triage_due_ask"
+TRIAGE_DROP = "triage_drop"
+TRIAGE_IDS = (TRIAGE_OWNER, TRIAGE_DUE, TRIAGE_DUE_ASK, TRIAGE_DROP)
 ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
-              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME)
-FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED)   # these answer the click with a form, not a write
+              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME) + TRIAGE_IDS
+FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, TRIAGE_DUE_ASK)   # these answer the click with a form, not a write
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
 VIEW_EXPENSE_FIX = "expense_fix_text"
+VIEW_TRIAGE_DUE = "triage_due_text"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
