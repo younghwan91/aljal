@@ -2,7 +2,8 @@
 
 Each handler first checks, against INV-PEOPLE's user id column of the running platform
 (`Slack ID`), that the person who pressed is the one allowed to: the spender for an
-expense, the approver for an approval, the owner for a task. Anyone else gets a
+expense, the approver for an approval, the owner for a task (its requester for the
+late/stuck card, task_followups.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -23,6 +24,7 @@ from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .store import Change, RecordStore, State
+from .task_followups import TaskFollowups, requester_buttons
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +42,7 @@ class Actions:
         self.config = config
         self.on_fix = on_fix
         self.clock = clock or (lambda: self.config().now())
+        self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
 
     # ------------------------------------------------------------------ sending
 
@@ -67,9 +70,8 @@ class Actions:
         """The question a button asks before it counts, as the record's current card has it."""
         loaded = self.store.read(doc_id)
         found = self.card_for(*loaded) if loaded else None
-        if not found:
-            return None
-        return next((b.confirm for b in found[1].buttons if b.action_id == action_id), None)
+        buttons = (found[1].buttons if found else ()) + (requester_buttons(loaded[0]) if loaded else ())
+        return next((b.confirm for b in buttons if b.action_id == action_id), None)
 
     def send_card(self, doc_id: str, new: bool = False) -> str:
         """Post (or refresh) the card for a record. Returns "sent", "updated", "none" or "no_id:@x"."""
@@ -143,7 +145,7 @@ class Actions:
             cards.TASK_BLOCKED: self.task_blocked,
             cards.TASK_RESUME: self.task_resume,
             cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
-        }.get(aid)
+        }.get(aid) or self.followups.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once
@@ -164,6 +166,9 @@ class Actions:
         if sub.form == cards.VIEW_APPROVAL_REJECT:
             with self.store.lock:
                 return self.approval_reject_submit(sub, text)
+        if followup := self.followups.forms().get(sub.form):
+            with self.store.lock:
+                return followup(sub, text)
         sub.accept()
         return "invalid"
 
@@ -433,8 +438,7 @@ class Actions:
         card_click = Click("", doc_id, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
         r = self._task_write(doc, body, fields, "blocked", card_click, f"막힘 — {self._stamp()}")
         if r == "ok" and doc.get("requested_by") != doc["owner"]:
-            self.notify(doc.get("requested_by"),
-                        f"{doc['owner']}님의 `{doc_id}` {doc.get('title', '')}이(가) 막혔어요: {reason}")
+            self.followups.tell_requester(doc_id)   # the reason, with [3일 연장] [담당 변경] [취소]
         return r
 
     def task_resume(self, doc_id: str, click: Click) -> str:

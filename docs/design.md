@@ -10,7 +10,7 @@ Slack ──(Socket Mode)──▶ bot/ (Python 프로세스 1개)
                            ├─ router: 코드로 분기 (이미지→영수증, 녹취→회의록, 버튼→승인/상태, 멘션→에이전트)
                            ├─ agent: Claude Agent SDK, cwd=기록 레포, 레포 skills 사용, Bash 금지
                            ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
-                           └─ scheduler: 아침 브리핑, 마감 리마인드, 승인 대기 리마인드 (LLM 호출 없음)
+                           └─ scheduler: 아침 브리핑, 마감 리마인드, 기한 지남 알림, 승인 대기 리마인드 (LLM 호출 없음)
 기록 레포 (git, 원본) ──▶ scripts/index.py ──▶ .aljal/index.db (SQLite, 언제든 다시 만듦)
 Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 동작)
 ```
@@ -48,8 +48,22 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 | blocked_reason | 문자열 | | blocked일 때 필수 |
 | slack_ts | 문자열 | | 카드 메시지 ts |
 
-본문 섹션: `## 할 일`, `## 완료 기준`.
-흐름: proposed →(담당 수락)→ open → doing → done. open/doing ↔ blocked(사유 필수). proposed/open → dropped(요청자에게 알림).
+본문 섹션: `## 할 일`, `## 완료 기준`. 기한·담당이 바뀌면 본문 끝 `## 변경 기록`에 한 줄씩 더한다:
+`- YYYY-MM-DD HH:MM @바꾼사람: 기한 2026-12-11 → 2026-12-12 (하루 미루기)` (형식은 validate.py가 확인, 섹션은 선택).
+흐름: proposed →(담당 수락)→ open → doing → done. open/doing ↔ blocked(사유 필수). 열린 상태 → dropped(요청자의 [취소]).
+
+후속 버튼 (`bot/task_followups.py`). 권한은 처리기가 코드로 확인하고, 바뀐 기한·담당은 위 `## 변경 기록`과 같은 커밋에 남는다.
+
+| 카드 | 버튼 | 누르는 사람 | 쓰는 필드 |
+|---|---|---|---|
+| 업무 카드 (담당자) | [하루 미루기] | owner | `due` = max(due, 오늘) + 1일, `due_text` 삭제 |
+| 업무 카드 | [기한 변경] (폼) | owner | 날짜나 skills/task 4단계 표의 말 → `due`, 말이면 `due_text`. 지난 날짜·모르는 말은 폼에서 거절 |
+| 업무 카드 | [넘기기] (폼) | owner | INV-PEOPLE 재직자 핸들 → `owner`, `status: proposed`, `blocked_reason` 삭제. 새 담당자에게 새 카드, 전 카드는 닫음 |
+| 요청자 카드 | [3일 연장] | requested_by | `due` = max(due, 오늘) + 3일, `due_text` 삭제. 담당자 카드 갱신 + DM |
+| 요청자 카드 | [담당 변경] (폼) | requested_by | [넘기기]와 같음. 전 담당자에게 DM |
+| 요청자 카드 | [취소] (한 번 더 확인) | requested_by | `status: dropped`. 담당자 카드 닫고 DM |
+
+모든 후속 버튼은 누른 사람을 `reviewed_by`에 쓴다. 요청자 카드는 (1) 담당자가 [막힘]을 누르면 이유와 함께, (2) 기한이 지난(due < 오늘, KST) proposed·open·doing 업무마다 하루 한 번(`overdue:<id>:<날짜>`, state db) 간다. 밤(21시~8시)에는 보내지 않는다. 스스로 맡은 업무(requested_by = owner)는 담당자에게 [기한 변경]이 있는 업무 카드로 보낸다.
 
 ### approval (품의서)
 
@@ -164,15 +178,16 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord, SLACK_BOT_TOKEN, SLACK_APP_TOKEN 또는 DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 부품 연결, 메신저 어댑터에 넘김. 봇 하나는 메신저 하나만 |
 | `bot/messenger.py` | 코어가 메신저에 바라는 것: 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
-| `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
+| `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음) |
 | `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, ask_user). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
-| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료). 그리기는 어댑터가 한다 |
+| `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료·미루기·넘기기). 그리기는 어댑터가 한다 |
 | `bot/approvals.py` | 품의 후속: 승인·집행·잔액(`scripts/spend.py`), 승인 대기 리마인드, 사후 품의 초안 |
-| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인과 승인 대기 확인. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
+| `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
+| `bot/task_followups.py` | 업무 후속: 담당자의 미루기·기한 변경·넘기기, 요청자 카드(기한 지남·막힘)의 연장·담당 변경·취소, `## 변경 기록` |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮). 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고, 없으면 녹취 텍스트를 달라고 한다.
@@ -181,6 +196,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 - 승인 버튼은 approver의 Slack ID(Discord면 Discord ID)만 누를 수 있다. 다른 사람이 누르면 거절 메시지. 두 메신저 모두 같은 `actions.py` 처리기를 지난다.
 - [사후 품의 올리기]는 지출을 쓴 사람만 누를 수 있다. 품의를 만드는 것도, `requested`로 올리는 것도 그 클릭을 받은 코드가 하고, 승인은 여전히 승인자의 버튼으로만 한다.
+- 업무 카드 버튼은 owner만, 요청자 카드 버튼([3일 연장] [담당 변경] [취소])은 requested_by만 누를 수 있다. 폼 제출도 다시 확인한다.
 - 에이전트 도구 목록에 결제·발송·삭제가 없다.
 - 모든 쓰기는 validate.py 통과 후에만 커밋한다.
 - 비밀값은 .env에만. 기록에 카드 전체 번호·주민번호를 쓰지 않는다(카드는 끝 4자리).
