@@ -4,9 +4,14 @@
 Checks, for every Markdown file under the given paths:
   - frontmatter against schemas/<type>.schema.json (+ schemas/_common.schema.json)
   - required `## ` sections and per-section line rules (action items, tables)
-  - records only: id matches the file name, no leftover {{placeholders}},
-    ids are unique, referenced ids exist, and an agent-written document
-    cannot reach a final status without `reviewed_by`
+  - conditional rules from the schema: `x-required-when` (a field is required
+    when another field has one of some values, e.g. blocked_reason when a task
+    is blocked) and `x-require-equal` (decided_by must equal approver)
+  - records only: id matches the file name (and the `date` field for date ids),
+    no leftover {{placeholders}}, ids are unique, referenced ids exist, an
+    agent-written document cannot reach a final status without `reviewed_by`,
+    and no two expenses share a receipt image (sha256) or a card approval
+    (approval_no + card_last4). Same date, amount and merchant is a warning only.
 
 Id uniqueness and references are checked per records root (the nearest
 ancestor directory named `records`), so `examples/records/` and a company's
@@ -44,6 +49,9 @@ class FrontmatterError(ValueError):
     pass
 
 
+INTEGER = re.compile(r"^-?(0|[1-9][0-9]*)$")
+
+
 def _scalar(raw: str):
     raw = raw.strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
@@ -55,6 +63,11 @@ def _scalar(raw: str):
         return raw == "true"
     if raw in ("", "~", "null"):
         return None
+    if INTEGER.match(raw):
+        return int(raw)  # real YAML reads unquoted digits as a number too
+    if re.match(r"^-?0[0-9]+$", raw):
+        # YAML 1.1 reads 0123 as octal 83: a card's last 4 digits would silently change
+        raise FrontmatterError(f"value {raw!r} must be quoted (a leading zero makes it an octal number in YAML)")
     return raw
 
 
@@ -179,7 +192,7 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
         return [f"{key}: must be {spec['const']!r}, got {value!r}"]
     if t == "string":
         if not isinstance(value, str):
-            return [f"{key}: must be a string, got {value!r}"]
+            return [f"{key}: must be a string, got {value!r}" + (" (quote it)" if isinstance(value, int) else "")]
         if "enum" in spec and value not in spec["enum"]:
             errs.append(f"{key}: {value!r} is not one of {spec['enum']}")
         if "pattern" in spec and not re.search(spec["pattern"], value):
@@ -189,6 +202,11 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
                 dt.date.fromisoformat(value)
             except ValueError:
                 errs.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
+    elif t == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return [f"{key}: must be a whole number without commas or units (3780000), got {value!r}"]
+        if "minimum" in spec and value < spec["minimum"]:
+            errs.append(f"{key}: must be at least {spec['minimum']}, got {value}")
     elif t == "boolean":
         if not isinstance(value, bool):
             errs.append(f"{key}: must be true or false, got {value!r}")
@@ -247,6 +265,14 @@ def check_sections(schema: Schema, body: str, template: bool) -> list[str]:
     return errs
 
 
+def _row_cells(line: str) -> list[str]:
+    """Cells of `| a | b |  |`: drop one outer pipe on each side, so an empty last cell stays a cell."""
+    inner = line.strip()
+    inner = inner[1:] if inner.startswith("|") else inner
+    inner = inner[:-1] if inner.endswith("|") else inner
+    return inner.split("|")
+
+
 def table_rows(content: list[str], header: list[str]) -> list[dict] | None:
     """Rows of the table whose header row equals `header`, as {column: cell}. None if no such table."""
     want = "| " + " | ".join(header) + " |"
@@ -257,7 +283,7 @@ def table_rows(content: list[str], header: list[str]) -> list[dict] | None:
     for line in lines[lines.index(want) + 1:]:
         if not line.startswith("|"):
             break
-        cells = [c.strip() for c in line.strip("|").split("|")]
+        cells = [c.strip() for c in _row_cells(line)]
         if all(set(c) <= set("-: ") for c in cells):
             continue
         rows.append(dict(zip(header, cells)) | ({"__extra__": cells[len(header):]} if len(cells) > len(header) else {})
@@ -309,9 +335,11 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         return None, [f"type: unknown document type {doc_type!r}; one of {sorted(schemas)}"]
     schema = schemas[doc_type]
     errs = []
-    # `key:` with nothing after it parses as []; for a non-list field that means "empty"
+    # `key:` with nothing after it parses as []; for a non-list field that means "empty".
+    # `key: ""` on a number or list field means the same.
     for k, v in data.items():
-        if v == [] and schema.properties.get(k, {}).get("type") != "array":
+        t = schema.properties.get(k, {}).get("type")
+        if (v == [] and t != "array") or (v == "" and t in ("integer", "array", "boolean")):
             data[k] = None
     for key in schema.required:
         if key not in data or data[key] in (None, "", []) and not (template and key in data):
@@ -327,8 +355,8 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
     for a, b in schema.raw.get("x-distinct", []):
         if data.get(a) and data.get(a) == data.get(b) and not (template and PLACEHOLDER.search(str(data.get(a)))):
             errs.append(f"{b}: must be a different person from {a} ({data.get(a)})")
-
     if not template:
+        errs += check_conditional(schema, data)
         for m in PLACEHOLDER.finditer(text):
             errs.append(f"unfilled placeholder {m.group(0)}")
             break
@@ -338,6 +366,9 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
                 errs.append(f"id: {doc_id!r} does not match {schema.id_pattern.pattern}")
             if path.stem != doc_id:
                 errs.append(f"file name must be {doc_id}.md")
+            stamp = re.search(r"-(\d{8})(?:-|$)", doc_id) if "{date}" in schema.raw.get("x-id-format", "") else None
+            if stamp and isinstance(data.get("date"), str) and data["date"].replace("-", "") != stamp.group(1):
+                errs.append(f"date: {data['date']} must be the day in the id ({stamp.group(1)})")
         status = data.get("status")
         if (data.get("created_by") == "agent" and status in schema.final_statuses
                 and not data.get("reviewed_by")):
@@ -346,9 +377,36 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
     return Doc(path, data, body, template), errs
 
 
+def check_conditional(schema: Schema, data: dict) -> list[str]:
+    """Schema rules that depend on other fields.
+
+    x-required-when: [{"field": "status", "in": ["blocked"], "require": ["blocked_reason"]}]
+    x-require-equal: [["decided_by", "approver"]]   # when decided_by is set it must equal approver
+    """
+    errs = []
+    for rule in schema.raw.get("x-required-when", []):
+        value = data.get(rule["field"])
+        if value in rule["in"]:
+            for f in rule["require"]:
+                if data.get(f) in (None, "", []):
+                    errs.append(f"{f}: required when {rule['field']} is {value}")
+    for a, b in schema.raw.get("x-require-equal", []):
+        if data.get(a) and data.get(b) and data[a] != data[b]:
+            errs.append(f"{a}: must be {b} ({data[b]}), got {data[a]}")
+    return errs
+
+
 def records_root(path: Path) -> Path | None:
     """The nearest ancestor directory named `records` (None when there is none)."""
     return next((p for p in path.parents if p.name == "records"), None)
+
+
+def _groups(docs: list[Doc]) -> list[list[Doc]]:
+    groups: dict[Path | None, list[Doc]] = {}
+    for d in docs:
+        if not d.template:
+            groups.setdefault(records_root(d.path), []).append(d)
+    return list(groups.values())
 
 
 def check_references(docs: list[Doc], schemas: dict[str, Schema]) -> dict[Path, list[str]]:
@@ -357,15 +415,43 @@ def check_references(docs: list[Doc], schemas: dict[str, Schema]) -> dict[Path, 
     Both checks run per records root: `examples/records/` and a company's `records/`
     are separate id spaces, so the default run over both does not mix them.
     """
-    groups: dict[Path | None, list[Doc]] = {}
-    for d in docs:
-        if not d.template:
-            groups.setdefault(records_root(d.path), []).append(d)
     out: dict[Path, list[str]] = {}
-    for records in groups.values():
+    for records in _groups(docs):
         for path, errs in _check_group(records, schemas).items():
             out.setdefault(path, []).extend(errs)
+        for path, errs in check_duplicate_expenses(records)[0].items():
+            out.setdefault(path, []).extend(errs)
     return out
+
+
+def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
+    """(errors, warnings) for expenses that record the same payment twice.
+
+    The same receipt image (sha256) or the same card approval (approval_no + card_last4)
+    is an error. The same date, amount and merchant is only a warning: two coffees
+    on one day are real.
+    """
+    errors: dict[Path, list[str]] = {}
+    warnings: dict[Path, list[str]] = {}
+    seen: dict[tuple, str] = {}
+    expenses = sorted((d for d in records if d.data.get("type") == "expense"), key=lambda d: str(d.data.get("id")))
+    for d in expenses:
+        x = d.data
+        keys = []
+        if x.get("sha256"):
+            keys.append((errors, ("sha256", x["sha256"]), "the same receipt image (sha256) as"))
+        if x.get("approval_no") and x.get("card_last4"):
+            keys.append((errors, ("approval", str(x["approval_no"]), str(x["card_last4"])),
+                         "the same card approval (approval_no + card_last4) as"))
+        if x.get("date") and x.get("amount") is not None and x.get("merchant"):
+            keys.append((warnings, ("same", x["date"], x["amount"], x["merchant"]),
+                         "the same date, amount and merchant as"))
+        for bucket, key, what in keys:
+            if key in seen:
+                bucket.setdefault(d.path, []).append(f"duplicate: {what} {seen[key]}")
+            else:
+                seen[key] = x.get("id")
+    return errors, warnings
 
 
 def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, list[str]]:
@@ -402,9 +488,12 @@ def collect(paths: list[str]) -> list[Path]:
     return files
 
 
-def run(paths: list[str], schemas: dict[str, Schema] | None = None) -> dict[Path, list[str]]:
+def check(paths: list[str], schemas: dict[str, Schema] | None = None
+          ) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
+    """(errors, warnings) for every document under `paths`. Warnings never fail a run."""
     schemas = schemas or load_schemas()
     errors: dict[Path, list[str]] = {}
+    warnings: dict[Path, list[str]] = {}
     docs = []
     for f in collect(paths):
         doc, errs = check_file(f, schemas)
@@ -414,7 +503,14 @@ def run(paths: list[str], schemas: dict[str, Schema] | None = None) -> dict[Path
             docs.append(doc)
     for path, errs in check_references(docs, schemas).items():
         errors.setdefault(path, []).extend(errs)
-    return errors
+    for records in _groups(docs):
+        for path, warns in check_duplicate_expenses(records)[1].items():
+            warnings.setdefault(path, []).extend(warns)
+    return errors, warnings
+
+
+def run(paths: list[str], schemas: dict[str, Schema] | None = None) -> dict[Path, list[str]]:
+    return check(paths, schemas)[0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -424,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     paths = args.paths or [str(ROOT / p) for p in DEFAULT_PATHS if (ROOT / p).exists()]
     checked = collect(paths)
-    errors = run(paths)
+    errors, warnings = check(paths)
 
     def rel(p: Path) -> str:
         try:
@@ -434,11 +530,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.format == "json":
         print(json.dumps({"checked": len(checked), "ok": not errors,
-                          "errors": {rel(p): e for p, e in errors.items()}}, ensure_ascii=False, indent=2))
+                          "errors": {rel(p): e for p, e in errors.items()},
+                          "warnings": {rel(p): w for p, w in warnings.items()}}, ensure_ascii=False, indent=2))
     else:
         for p, errs in errors.items():
             for e in errs:
                 print(f"{rel(p)}: {e}")
+        for p, warns in warnings.items():
+            for w in warns:
+                print(f"{rel(p)}: warning: {w}")
         n = sum(len(e) for e in errors.values())
         print(f"{len(checked)} files checked, {n} errors" if n else f"{len(checked)} files checked, ok")
     return 1 if errors else 0

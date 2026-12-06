@@ -9,6 +9,7 @@ created_by: "{{human|agent}}"
 reviewed_by: ""
 attendees: ["{{@참석자}}"]
 decisions: []
+tasks: []
 ---
 
 <!--
@@ -16,6 +17,8 @@ decisions: []
 - 새 회의록은 `python3 scripts/new.py meeting --title "..." --owner @진행자`로 만든다.
 - 녹취나 메모에 없는 내용은 쓰지 않는다. 불확실하면 문장 끝에 (확인 필요)를 붙인다.
 - 결정이 나왔으면 decision 문서를 따로 만들고 그 ID를 frontmatter decisions와 '결정사항'에 적는다.
+- 액션아이템마다 task 문서를 만들고 그 ID를 frontmatter tasks에 적는다. 추적은 TASK 문서로 하고,
+  '액션아이템' 줄은 사람이 읽는 사본이다. tasks가 있으면 브리핑은 이 줄을 따로 세지 않는다.
 - 에이전트는 status를 final로 바꾸지 않는다. 사람이 읽고 reviewed_by를 채운 뒤 바꾼다.
 -->
 
