@@ -50,6 +50,24 @@ user's request ("난 비서가 필요했던거야").
   FAQ, architecture diagram); CLAUDE.md moved to `.claude/` so `claude plugin validate . --strict`
   passes; NOTICE lists idea-only sources. Repo renamed to aljal (README uses the new name).
 
+- 2026-12-07: repo recreated so the removed legal layer is gone from history too (old SHAs 404).
+  Rebuilt through PRs #1–#5: data layer (types, SQLite index, search, card match, brief),
+  skills, Slack bot (Bolt Socket Mode + Agent SDK, button handler checks the clicker's Slack ID),
+  release README. Architecture diagram republished with aljal labels.
+- 2026-12-07: fresh-agent e2e (no context, skills only) on one receipt, one approval, one meeting
+  transcript, one chat task: 10 records, validate passed with no hand fixes outside them.
+  Contradictions it reported fixed in PR #6; validate now rejects an expense title that repeats
+  the amount (x-title-excludes).
+- 2026-12-07: v0.1.0 released. Done criteria (v2) met except the "person only presses buttons"
+  part, which was run through Claude Code, not a live Slack workspace.
+
 ## Open
 
-- Release v0.1.0 of aljal (2026-12-07): see Done criteria (v2).
+- Run the bot once in a real Slack workspace with a real model: Socket Mode, buttons and
+  modals, file download, receipt-reading quality, the ask-and-wait flow.
+- Known limits: 2-step approval recorded as a body line plus approver swap; an approver can
+  approve their own request; HEIC may not be readable; the bot must be invited to the brief
+  channel; every card send makes an extra slack_ts commit; card statements CSV only.
+- Post-v0.1 ideas from research: chat tasks open directly after a confirm card; date
+  resolution (LLM ISO + ko recompute); expired state; Gmail draft-only MCP; SMS dry-run
+  sender; evals/ with the e2e scenario; skills under .agents/skills.
