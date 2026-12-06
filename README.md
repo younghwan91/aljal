@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" alt="aljal 로고" width="96">
+
 # aljal
 
 **알잘딱깔센 스타트업 AI 비서**
@@ -45,7 +47,7 @@
 ## 빠른 시작
 
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
-2. **Slack 앱 만들기**: [api.slack.com/apps](https://api.slack.com/apps)에서 *Create New App → From a manifest*를 고르고 `deploy/slack-manifest.yaml` 내용을 붙여 넣습니다. 워크스페이스에 설치한 뒤 Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받아 둡니다.
+2. **Slack 앱 만들기**: [api.slack.com/apps](https://api.slack.com/apps)에서 *Create New App → From a manifest*를 고르고 `deploy/slack-manifest.yaml` 내용을 붙여 넣습니다. 워크스페이스에 설치한 뒤 Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받아 둡니다. 앱 아이콘은 *Basic Information → Display Information*에서 `docs/assets/slack-icon.png`를 올립니다.
 3. **봇 띄우기**: Docker가 도는 컴퓨터 한 대에 회사 레포를 받고 `.env`에 토큰과 Anthropic API 키를 넣어 실행합니다.
 
 ```bash
