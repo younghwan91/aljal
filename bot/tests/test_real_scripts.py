@@ -1,0 +1,128 @@
+"""The whole write path against this repository's real scripts/, schemas/ and templates/.
+
+The other tests use stand-in scripts; these prove the bot's frontmatter, ids and button
+writes pass the real validate.py for the task, approval and expense types.
+"""
+import datetime as dt
+import unittest
+
+from bot import cards
+from bot.actions import Actions
+from bot.agent import PendingQuestions, RunContext, Toolbox
+from bot.config import load_app_config
+from bot.people import People
+from bot.store import RecordStore, State
+from bot.tests import fakes
+from bot.tests.test_actions import Ack, press, submit
+
+SHA = "b" * 64
+APPROVAL_BODY = ("## 목적\n\n개발용 노트북 교체\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n"
+                 "| 노트북 | 1 | 1,500,000 | 1,500,000 |\n\n## 첨부\n\n- 견적서 (메일)\n")
+
+
+@unittest.skipUnless((fakes.REPO / "schemas" / "expense.schema.json").exists(), "expense schema not on this branch")
+class RealWritePathTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.real_repo()
+        self.store = RecordStore(self.root)
+        self.people = People(self.root)
+        self.slack = fakes.FakeSlack()
+        self.config = lambda: load_app_config(self.root)
+        self.actions = Actions(self.store, self.people, self.slack, State(self.root / ".aljalttak/state.db"),
+                               self.config, clock=fakes.fixed_clock(hour=9, minute=5))
+
+    def box(self, requester="@seoyeon", slack="U0SEO", **kw) -> Toolbox:
+        ctx = RunContext(flow="t", requester=requester, requester_slack=slack, channel="D1", thread_ts=None,
+                         today=dt.date(2026, 12, 7), **kw)
+        return Toolbox(self.store, self.people, self.config(), ctx, PendingQuestions())
+
+    def ok(self, result: dict) -> str:
+        text = result["content"][0]["text"]
+        self.assertNotIn("is_error", result, text)
+        return text
+
+    def validate_all(self):
+        proc = self.store.run_script("validate.py", "records")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_approval_then_receipt(self):
+        self.ok(self.box().create_record({"type": "approval", "title": "노트북 교체", "owner": "@seoyeon",
+                                          "date": "2026-12-07", "body": APPROVAL_BODY,
+                                          "fields": {"amount": 1500000, "payment_method": "corp_card",
+                                                     "vendor": "하늘전자"}}))
+        self.assertEqual(self.actions.send_card("APR-0001"), "sent")
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", "U0MINJI")), "ok")
+        apr = self.store.read("APR-0001")[0]
+        self.assertEqual((apr["status"], apr["decided_by"], apr["decided_at"]), ("approved", "@minji", "2026-12-08 09:05"))
+
+        rel = f"attachments/receipts/2026/12/{SHA}.jpg"
+        (self.root / rel).parent.mkdir(parents=True)
+        (self.root / rel).write_bytes(b"jpeg")
+        tb = self.box(attachment=rel, sha256=SHA, extra_paths=[rel])
+        self.ok(tb.create_record({"type": "expense", "title": "하늘전자 · 노트북", "owner": "@seoyeon",
+                                  "date": "2026-12-07", "body": "## 용도\n\n개발용 노트북 교체 (APR-0001)",
+                                  "fields": {"amount": "1,490,000원", "vat": 135454, "merchant": "하늘전자",
+                                             "payment_method": "corp_card", "card_last4": "0482",
+                                             "approval_no": "30012345", "evidence": "card_slip",
+                                             "category": "소모품비", "approval": "APR-0001"}}))
+        text = self.store.path_of("EXP-20261207-01").read_text(encoding="utf-8")
+        self.assertIn('card_last4: "0482"', text)
+        self.assertIn("amount: 1490000", text)
+        self.assertEqual(self.actions.on_button(press(cards.EXPENSE_CONFIRM, "EXP-20261207-01", "U0SEO")), "ok")
+        apr = self.store.read("APR-0001")[0]
+        self.assertEqual((apr["status"], apr["expenses"]), ("purchased", ["EXP-20261207-01"]))
+        self.validate_all()
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_two_step_approval(self):
+        body = APPROVAL_BODY.replace("1,500,000", "5,000,000")
+        (self.root / "aljalttak.toml").write_text(fakes.TOML, encoding="utf-8")
+        self.ok(self.box().create_record({"type": "approval", "title": "서버 구매", "owner": "@seoyeon",
+                                          "date": "2026-12-07", "body": body,
+                                          "fields": {"amount": 5000000, "payment_method": "transfer"}}))
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", "U0MINJI")), "ok")
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", "U0JUN")), "ok")
+        apr = self.store.read("APR-0001")[0]
+        self.assertEqual((apr["status"], apr["approver"], apr["decided_by"]), ("approved", "@jun", "@jun"))
+        self.validate_all()
+
+    def test_task_lifecycle(self):
+        self.ok(self.box(requester="@minji", slack="U0MINJI").create_record({
+            "type": "task", "title": "견적서를 고객사에 보내기", "owner": "@seoyeon", "date": "2026-12-07",
+            "fields": {"due": "2026-12-11", "due_text": "금요일까지", "quote": "@seoyeon 견적서 금요일까지"},
+            "body": "## 할 일\n\n견적서를 보낸다.\n\n## 완료 기준\n\n고객사가 받았다고 답한다."}))
+        self.assertEqual(self.actions.send_card("TASK-0001"), "sent")
+        self.assertTrue(self.store.read("TASK-0001")[0]["slack_ts"])
+        self.assertEqual(self.actions.on_button(press(cards.TASK_ACCEPT, "TASK-0001", "U0SEO")), "ok")
+        self.assertEqual(self.actions.on_button(press(cards.TASK_BLOCKED, "TASK-0001", "U0SEO")), "modal")
+        self.assertEqual(self.actions.on_view(submit(cards.VIEW_TASK_BLOCKED, "TASK-0001", "U0SEO", "단가 미정"),
+                                              Ack()), "ok")
+        self.assertEqual(self.actions.on_button(press(cards.TASK_RESUME, "TASK-0001", "U0SEO")), "ok")
+        self.assertEqual(self.actions.on_button(press(cards.TASK_DONE, "TASK-0001", "U0SEO")), "ok")
+        task = self.store.read("TASK-0001")[0]
+        self.assertEqual((task["status"], task["done_at"], task["reviewed_by"]), ("done", "2026-12-08", "@seoyeon"))
+        self.validate_all()
+
+    def test_brief_with_the_real_report(self):
+        from bot.scheduler import Scheduler
+        self.ok(self.box(requester="@minji", slack="U0MINJI").create_record({
+            "type": "task", "title": "견적서를 고객사에 보내기", "owner": "@seoyeon", "date": "2026-12-07",
+            "fields": {"due": "2026-12-08"}, "body": "## 할 일\n\n견적서\n\n## 완료 기준\n\n발송"}))
+        sched = Scheduler(self.store, self.people, self.slack, State(self.root / ".aljalttak/state.db"),
+                          self.config, clock=fakes.fixed_clock(day=8, hour=8, minute=30))
+        self.assertGreaterEqual(sched.morning_brief(), 2)
+        self.assertIn("TASK-0001", self.slack.posts_to("#ops")[0]["text"])
+        self.assertIn("TASK-0001", self.slack.posts_to("DU0SEO")[0]["text"])
+        self.assertEqual(self.slack.posts_to("DU0JUN"), [])      # nothing for @jun
+        self.assertEqual(sched.remind_due(), ["due:TASK-0001:2026-12-08:today"])
+
+    def test_search_tool_uses_the_real_index(self):
+        self.ok(self.box().create_record({"type": "approval", "title": "노트북 교체", "owner": "@seoyeon",
+                                          "date": "2026-12-07", "body": APPROVAL_BODY,
+                                          "fields": {"amount": 1500000, "payment_method": "corp_card"}}))
+        self.assertIn("APR-0001", self.ok(self.box().search({"query": "노트북"})))
+        self.assertIn("APR-0001", self.ok(self.box().search({"sql": "SELECT id FROM docs WHERE type = 'approval'"})))
+
+
+if __name__ == "__main__":
+    unittest.main()

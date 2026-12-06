@@ -41,11 +41,10 @@ class ConfigTests(unittest.TestCase):
 
     def test_approval_chain(self):
         r = ApprovalRules(threshold=300000, approver="@minji", second_approver="@jun", second_over=3000000)
-        self.assertEqual(r.chain("@seoyeon", 500000), ["@minji"])
-        self.assertEqual(r.chain("@seoyeon", 3000000), ["@minji", "@jun"])
-        self.assertEqual(r.chain("@minji", 5000000), ["@jun"])
-        self.assertEqual(r.chain("@minji", 500000), ["@minji"])      # nobody else to ask
-        self.assertEqual(ApprovalRules(second_approver="").chain("@a", 9000000), ["@minji"])
+        self.assertEqual(r.chain(500000), ["@minji"])
+        self.assertEqual(r.chain(3000000), ["@minji", "@jun"])
+        self.assertEqual(ApprovalRules(second_approver="").chain(9000000), ["@minji"])
+        self.assertEqual(ApprovalRules(second_approver="@minji").chain(9000000), ["@minji"])
 
 
 class PeopleTests(unittest.TestCase):
@@ -60,10 +59,17 @@ class PeopleTests(unittest.TestCase):
         self.assertEqual([p.handle for p in people.reachable()], ["@minji", "@jun", "@seoyeon"])
 
     def test_register_without_slack_column_still_loads(self):
-        text = (fakes.REPO / "examples/records/inventory/INV-PEOPLE.md").read_text(encoding="utf-8")
+        text = "## 목록\n\n| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 |\n|---|---|---|---|---|---|\n" \
+               "| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 |\n"
         people = parse_people(text)
         self.assertIn("@minji", [p.handle for p in people])
         self.assertTrue(all(p.slack_id == "" for p in people))
+
+    def test_shipped_example_register_has_slack_ids(self):
+        text = (fakes.REPO / "examples/records/inventory/INV-PEOPLE.md").read_text(encoding="utf-8")
+        if "Slack ID" not in text:
+            self.skipTest("Slack ID column not on this branch")
+        self.assertTrue(any(p.slack_id for p in parse_people(text)))
 
     def test_reload_on_change(self):
         root = fakes.make_repo(with_git=False)

@@ -101,13 +101,12 @@ class ApprovalRules:
     second_approver: str = ""
     second_over: int = 3000000
 
-    def chain(self, requester: str, amount: int) -> list[str]:
-        """Approvers in order. Nobody approves their own request when someone else can."""
+    def chain(self, amount: int) -> list[str]:
+        """Approvers in order; the same rule as scripts/config.py `approvers` (two steps at second_over)."""
         chain = [self.approver]
-        if self.second_approver and amount >= self.second_over and self.second_approver != self.approver:
+        if self.second_approver and amount >= self.second_over and self.second_approver not in chain:
             chain.append(self.second_approver)
-        others = [a for a in chain if a != requester]
-        return others or chain
+        return chain
 
 
 @dataclass(frozen=True)

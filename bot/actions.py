@@ -236,7 +236,7 @@ class Actions:
         if doc.get("status") != "requested":
             return self._stale(channel, user, doc)
         amount = int(doc.get("amount") or 0)
-        chain = self.config().approval.chain(doc.get("owner"), amount)
+        chain = self.config().approval.chain(amount)
         stamp = self._stamp()
         if len(chain) > 1 and approver == chain[0]:
             nxt = chain[1]

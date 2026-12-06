@@ -264,6 +264,9 @@ def real_repo() -> Path:
     for d in ("scripts", "schemas", "templates"):
         shutil.copytree(REPO / d, root / d)
     (root / "records" / "inventory").mkdir(parents=True)
+    (root / "records" / "inventory" / "INV-PEOPLE.md").write_text(PEOPLE, encoding="utf-8")
+    (root / "aljalttak.toml").write_text(TOML, encoding="utf-8")
+    (root / ".gitignore").write_text(".aljalttak/\n__pycache__/\n", encoding="utf-8")
     _init(root)
     return root
 

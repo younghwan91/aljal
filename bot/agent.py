@@ -70,7 +70,9 @@ says to run scripts/new.py and fill the file. Read templates/<type>.md and schem
 frontmatter values in `fields` (numbers as JSON integers) and the whole Markdown body in `body`, every required \
 `## ` section filled, the template's <!-- --> comments removed.
 - update_record: changes fields or the body of a draft you created.
-- search: full-text search or a read-only SQL query over the records index (instead of scripts/search.py).
+- search: full-text search or a read-only SQL query over the records index. Use it wherever a skill runs \
+scripts/index.py and scripts/search.py; it refreshes the index first. The bot sets an approval's approver itself \
+(no scripts/config.py needed) and gives you the receipt image's sha256.
 - ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
@@ -295,7 +297,7 @@ class Toolbox:
             if fields["amount"] < rules.threshold:
                 return _result(f"{fields['amount']:,} won is below the approval threshold "
                                f"{rules.threshold:,}: no approval needed, just record the receipt later", True)
-            fields["approver"] = rules.chain(owner, fields["amount"])[0]
+            fields["approver"] = rules.chain(fields["amount"])[0]
         elif t == "task":
             fields.setdefault("requested_by", self.ctx.requester)
             fields.setdefault("source", "slack")
@@ -351,7 +353,7 @@ class Toolbox:
             rules = self.config.approval
             if fields["amount"] < rules.threshold:
                 return _result(f"{fields['amount']:,} won is below the approval threshold {rules.threshold:,}", True)
-            fields["approver"] = rules.chain(doc.get("owner"), fields["amount"])[0]
+            fields["approver"] = rules.chain(fields["amount"])[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
         res = self.store.update(doc_id, fields, body=args.get("body"),

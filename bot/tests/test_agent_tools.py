@@ -107,14 +107,10 @@ class ToolboxTests(unittest.TestCase):
         self.assertIn("approver set to @minji", text_of(ok))
         doc, _ = self.store.read("APR-0001")
         self.assertEqual((doc["approver"], doc["status"]), ("@minji", "requested"))
-        # the approver never approves their own request when someone else can
-        own = self.box(flow="approval", requester="@minji", slack="U0MINJI").create_record(
-            self.approval(500000, owner="@minji"))
-        self.assertNotIn("is_error", own, text_of(own))
-        self.assertEqual(self.store.read("APR-0002")[0]["approver"], "@minji")  # no one else configured below 3M
-        big_own = self.box(flow="approval", requester="@minji").create_record(self.approval(5000000, owner="@minji"))
-        self.assertNotIn("is_error", big_own, text_of(big_own))
-        self.assertEqual(self.store.read("APR-0003")[0]["approver"], "@jun")
+        # two-step amounts start with the first approver; the button handler passes it on
+        big = tb.create_record(self.approval(5000000))
+        self.assertNotIn("is_error", big, text_of(big))
+        self.assertEqual(self.store.read("APR-0002")[0]["approver"], "@minji")
 
     def test_update_only_own_drafts(self):
         tb, _ = self.receipt_box()
@@ -186,7 +182,7 @@ class SdkWiringTests(unittest.TestCase):
     """Our options against the pinned SDK: no network, no model call."""
 
     def setUp(self):
-        root = fakes.make_repo(with_git=False)
+        root = fakes.make_repo()
         self.settings = Settings("xoxb-test", "xapp-test", root, model="claude-sonnet-5-5")
         ctx = RunContext(flow="ask", requester="@jun", requester_slack="U0JUN", channel="D1", thread_ts=None,
                          today=dt.date(2026, 12, 7))
