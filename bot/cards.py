@@ -50,7 +50,8 @@ def table_lines(text: str) -> list[str]:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) != 4 or cells[0] in ("품명", "") or set("".join(cells)) <= set("-: "):
             continue
-        out.append(f"• {cells[0]} × {cells[1]} = {cells[3]}")
+        amount = cells[3].replace(",", "")
+        out.append(f"• {cells[0]} × {cells[1]} = {won(int(amount)) if amount.isdigit() else cells[3]}")
     return out
 
 
