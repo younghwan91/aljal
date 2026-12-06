@@ -199,11 +199,14 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자, 회의 정리 카드는 녹취 올린 사람·회의 진행자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
 | `bot/task_followups.py` | 업무 후속: 담당자의 미루기·기한 변경·넘기기, 요청자 카드(기한 지남·막힘)의 연장·담당 변경·취소, `## 변경 기록` |
 | `bot/triage.py` | 회의 할 일 정리 카드: 담당·기한이 빠진 항목을 하나씩 버튼으로 정하고, 다 정해지면 TASK를 만들어 회의록에 잇는다 |
+| `bot/transcripts.py` | 녹음 받아 적기용 이름 사전(`initial_prompt`, 지원하면 `hotwords`)과 녹취의 화자 표시 판별 |
 | `bot/drafts.py` | `drafts/` 아래 메일·문자 초안 쓰기(경로·`source`·`status: draft`는 코드가 정함)와 DM용 요약. 보내는 코드는 없다 |
 | `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮). 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고, 없으면 녹취 텍스트를 달라고 한다.
+받아 적기 전에 `bot/transcripts.py`가 기록에서 이름 사전을 만든다: INV-PEOPLE의 이름·부르는 이름(님·씨, 직함 제외), 외부 미팅의 상대 회사와 참석자(최근 미팅부터, 직함 괄호 제외), INV-SAAS의 서비스 이름. 쉼표로 이은 220자 안쪽을 `initial_prompt`로 넘기고, 설치된 faster-whisper의 `transcribe`가 `hotwords` 인자를 받으면(시그니처로 확인) 같은 문자열을 `hotwords`에도 넣는다.
+화자 표시가 없거나 `화자 1:`처럼 번호뿐인 녹취(받아 적은 녹음 포함)는 에이전트 프롬프트에 메모가 붙는다. 에이전트는 화자를 추측하지 않고 올린 사람에게 `ask_user`로 참석자와 화자를 한 번 묻는다(meeting-notes 3단계).
 
 ## 7. 가드레일 (코드로)
 
