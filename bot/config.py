@@ -1,0 +1,162 @@
+"""Settings from the environment (.env) and company rules from `aljalttak.toml`.
+
+Secrets live only in the environment. `load_settings` takes the Slack tokens out of
+`os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
+and git never inherit them.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
+SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
+
+
+@dataclass(frozen=True)
+class Settings:
+    slack_bot_token: str
+    slack_app_token: str
+    records_dir: Path
+    git_push: bool = False
+    model: str = DEFAULT_MODEL
+    receipt_model: str = DEFAULT_RECEIPT_MODEL
+    max_turns: int = 30
+    agent_timeout: int = 1200          # seconds for one agent run
+    ask_timeout: int = 900             # seconds to wait for a person's answer
+    receipt_channels: frozenset[str] = frozenset()
+    whisper_model: str = "small"
+
+    @property
+    def scripts_dir(self) -> Path:
+        return self.records_dir / "scripts"
+
+    @property
+    def state_db(self) -> Path:
+        return self.records_dir / ".aljalttak" / "state.db"
+
+
+def read_env_file(path: Path, environ: dict | None = None) -> None:
+    """Load KEY=VALUE lines into the environment without overriding what is already set."""
+    environ = os.environ if environ is None else environ
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        environ.setdefault(key, value)
+
+
+def _flag(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
+    env = os.environ if environ is None else environ
+    missing = [k for k in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "RECORDS_DIR") if not env.get(k)]
+    if missing:
+        raise SystemExit(f"missing environment variables: {', '.join(missing)} (see deploy/.env.example)")
+    if not env.get("ANTHROPIC_API_KEY"):
+        logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
+    records = Path(env["RECORDS_DIR"]).expanduser().resolve()
+    if not (records / "scripts" / "validate.py").exists():
+        raise SystemExit(f"RECORDS_DIR={records} is not an aljalttak records repo (no scripts/validate.py)")
+    settings = Settings(
+        slack_bot_token=env["SLACK_BOT_TOKEN"],
+        slack_app_token=env["SLACK_APP_TOKEN"],
+        records_dir=records,
+        git_push=_flag(env.get("GIT_PUSH")),
+        model=env.get("AGENT_MODEL") or DEFAULT_MODEL,
+        receipt_model=env.get("RECEIPT_MODEL") or DEFAULT_RECEIPT_MODEL,
+        max_turns=int(env.get("AGENT_MAX_TURNS") or 30),
+        agent_timeout=int(env.get("AGENT_TIMEOUT") or 1200),
+        ask_timeout=int(env.get("ASK_TIMEOUT") or 900),
+        receipt_channels=frozenset(c.strip() for c in (env.get("RECEIPT_CHANNELS") or "").split(",") if c.strip()),
+        whisper_model=env.get("WHISPER_MODEL") or "small",
+    )
+    if scrub:
+        for key in SECRET_ENV:
+            env.pop(key, None)
+    return settings
+
+
+# --------------------------------------------------------------------------- aljalttak.toml
+
+@dataclass(frozen=True)
+class ApprovalRules:
+    threshold: int = 300000
+    approver: str = "@minji"
+    second_approver: str = ""
+    second_over: int = 3000000
+
+    def chain(self, requester: str, amount: int) -> list[str]:
+        """Approvers in order. Nobody approves their own request when someone else can."""
+        chain = [self.approver]
+        if self.second_approver and amount >= self.second_over and self.second_approver != self.approver:
+            chain.append(self.second_approver)
+        others = [a for a in chain if a != requester]
+        return others or chain
+
+
+@dataclass(frozen=True)
+class Brief:
+    time: str = "08:30"
+    channel: str = "#ops"
+
+    @property
+    def hour_minute(self) -> tuple[int, int]:
+        h, m = self.time.split(":")
+        return int(h), int(m)
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    timezone: str = "Asia/Seoul"
+    approval: ApprovalRules = field(default_factory=ApprovalRules)
+    brief: Brief = field(default_factory=Brief)
+
+    @property
+    def tz(self) -> dt.tzinfo:
+        try:
+            return ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            # Korea has no daylight saving time, so a fixed offset is exact for the default
+            return dt.timezone(dt.timedelta(hours=9), "KST")
+
+    def now(self) -> dt.datetime:
+        return dt.datetime.now(self.tz)
+
+    def today(self) -> dt.date:
+        return self.now().date()
+
+
+def load_app_config(records_dir: Path) -> AppConfig:
+    path = Path(records_dir) / "aljalttak.toml"
+    if not path.exists():
+        return AppConfig()
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    a = data.get("approval", {})
+    b = data.get("brief", {})
+    defaults = ApprovalRules()
+    return AppConfig(
+        timezone=data.get("timezone", "Asia/Seoul"),
+        approval=ApprovalRules(
+            threshold=int(a.get("threshold", defaults.threshold)),
+            approver=a.get("approver", defaults.approver),
+            second_approver=a.get("second_approver", defaults.second_approver) or "",
+            second_over=int(a.get("second_over", defaults.second_over)),
+        ),
+        brief=Brief(time=b.get("time", "08:30"), channel=b.get("channel", "#ops")),
+    )

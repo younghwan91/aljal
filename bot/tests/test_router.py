@@ -1,0 +1,93 @@
+import unittest
+
+from bot.router import classify, file_kind
+
+BOT = "UBOT"
+
+
+def dm(text="", files=None, **kw):
+    e = {"type": "message", "channel": "D123", "channel_type": "im", "user": "U0JUN", "text": text, "ts": "1.1"}
+    if files:
+        e["files"], e["subtype"] = files, "file_share"
+    e.update(kw)
+    return e
+
+
+def mention(text, files=None, **kw):
+    e = {"type": "app_mention", "channel": "C1", "user": "U0JUN", "text": f"<@{BOT}> {text}", "ts": "2.2"}
+    if files:
+        e["files"] = files
+    e.update(kw)
+    return e
+
+
+IMG = {"id": "F1", "name": "IMG_1.jpg", "mimetype": "image/jpeg", "filetype": "jpg"}
+PDF = {"id": "F2", "name": "invoice.pdf", "mimetype": "application/pdf", "filetype": "pdf"}
+TXT = {"id": "F3", "name": "weekly.txt", "mimetype": "text/plain", "filetype": "text"}
+VTT = {"id": "F4", "name": "meet.vtt", "mimetype": "text/vtt", "filetype": "vtt"}
+M4A = {"id": "F5", "name": "meet.m4a", "mimetype": "audio/x-m4a", "filetype": "m4a"}
+ZIP = {"id": "F6", "name": "a.zip", "mimetype": "application/zip", "filetype": "zip"}
+
+
+class RouterTests(unittest.TestCase):
+    def kind(self, event, **kw):
+        r = classify(event, bot_user_id=BOT, **kw)
+        return r.kind if r else None
+
+    def test_files(self):
+        self.assertEqual(self.kind(dm(files=[IMG])), "receipt")
+        self.assertEqual(self.kind(dm(files=[PDF])), "receipt")
+        self.assertEqual(self.kind(dm(files=[TXT])), "transcript")
+        self.assertEqual(self.kind(dm(files=[VTT])), "transcript")
+        self.assertEqual(self.kind(dm(files=[M4A])), "audio")
+        self.assertEqual(self.kind(dm(files=[ZIP])), "unsupported")
+        self.assertEqual(self.kind(mention("영수증", files=[IMG])), "receipt")
+        self.assertEqual(file_kind({"name": "x.srt"}), "transcript")
+
+    def test_receipt_wins_and_only_its_files_are_kept(self):
+        r = classify(dm(files=[TXT, IMG]), bot_user_id=BOT)
+        self.assertEqual((r.kind, [f["id"] for f in r.files]), ("receipt", ["F1"]))
+
+    def test_text_intents(self):
+        self.assertEqual(self.kind(dm("노트북 150만원 품의 올려줘")), "approval")
+        self.assertEqual(self.kind(mention("모니터 사도 될까요? 40만원")), "approval")
+        self.assertEqual(self.kind(mention("<@U0SEO> 견적서 금요일까지 보내 주세요")), "task")
+        self.assertEqual(self.kind(mention("<@U0SEO> 12/18까지 계약서 검토")), "task")
+        self.assertEqual(self.kind(mention("지난달 회의비 얼마 썼어?")), "ask")
+        self.assertEqual(self.kind(mention("<@U0SEO> 어제 회의 어땠어?")), "ask")  # a person but no deadline
+        self.assertEqual(self.kind(mention("")), "help")
+
+    def test_channel_messages_need_a_mention(self):
+        plain = {"type": "message", "channel": "C1", "channel_type": "channel", "user": "U0JUN", "text": "점심 뭐 먹지",
+                 "ts": "3.3"}
+        self.assertIsNone(self.kind(plain))
+        photo = dict(plain, files=[IMG], subtype="file_share")
+        self.assertIsNone(self.kind(photo))
+        self.assertEqual(self.kind(photo, receipt_channels={"C1"}), "receipt")
+        # the message event of a mention is dropped; the app_mention event carries it
+        self.assertIsNone(self.kind(dict(plain, text=f"<@{BOT}> 안녕")))
+
+    def test_ignored(self):
+        self.assertIsNone(self.kind(dm("hi", bot_id="B1")))
+        self.assertIsNone(self.kind(dm("hi", subtype="message_changed")))
+        self.assertIsNone(self.kind(dm("hi", user=BOT)))
+        self.assertIsNone(self.kind({"type": "message", "channel": "D1", "channel_type": "im", "text": "x"}))
+
+    def test_answers_to_pending_questions(self):
+        waiting = lambda channel, thread, user: (channel, thread, user) in {("C1", "2.2", "U0JUN"), ("D123", None, "U0JUN")}
+        reply = {"type": "message", "channel": "C1", "channel_type": "channel", "user": "U0JUN", "text": "법인카드요",
+                 "ts": "2.5", "thread_ts": "2.2"}
+        self.assertEqual(self.kind(reply, waiting=waiting), "answer")
+        self.assertEqual(self.kind(dm("12,000원이요"), waiting=waiting), "answer")
+        self.assertEqual(self.kind(dict(reply, user="U0SEO"), waiting=waiting), None)  # someone else in the thread
+
+    def test_reply_target_and_mentions(self):
+        r = classify(mention(f"<@U0SEO> <@{BOT}> 내일까지 정리"), bot_user_id=BOT)
+        self.assertEqual(r.thread_ts, "2.2")   # channel: reply in the message's thread
+        self.assertEqual(r.mentions, ["U0SEO"])
+        self.assertNotIn(BOT, r.text)
+        self.assertIsNone(classify(dm("안녕"), bot_user_id=BOT).thread_ts)  # DM: reply at top level
+
+
+if __name__ == "__main__":
+    unittest.main()

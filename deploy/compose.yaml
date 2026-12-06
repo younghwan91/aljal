@@ -1,0 +1,19 @@
+# Run from the repository root:
+#   docker compose -f deploy/compose.yaml up -d --build
+# Settings come from deploy/.env (copy .env.example). RECORDS_HOST_DIR is the company's records repo
+# on this machine: a private copy of this template with records/, scripts/, skills/ and aljalttak.toml.
+services:
+  bot:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        WITH_WHISPER: "${WITH_WHISPER:-0}"
+    env_file: .env
+    environment:
+      RECORDS_DIR: /records
+    volumes:
+      - ${RECORDS_HOST_DIR:?set RECORDS_HOST_DIR in deploy/.env}:/records
+      # GIT_PUSH=1 needs credentials for the records repo's remote, for example a read-write deploy key:
+      # - ~/.ssh/aljalttak_deploy:/home/bot/.ssh/id_ed25519:ro
+    restart: unless-stopped

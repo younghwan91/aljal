@@ -1,0 +1,340 @@
+"""Test doubles: a throwaway records repo with stand-in scripts, and a recording Slack client.
+
+The stand-in `scripts/*.py` speak the CLI contract of design.md §4 (`new.py <type> ... --format json`,
+`validate.py --format json <path>`, `report.py --format slack|json [--owner @x]`), so the bot is tested
+without depending on the real scripts other branches are still changing. test_store.py also runs the
+real scripts for the record types that already exist.
+"""
+from __future__ import annotations
+
+import atexit
+import datetime as dt
+import shutil
+import subprocess
+import tempfile
+import textwrap
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+PEOPLE = """\
+---
+type: people
+id: INV-PEOPLE
+title: 구성원 목록
+date: 2026-12-07
+owner: "@minji"
+status: active
+created_by: human
+reviewed_by: ""
+---
+
+# 구성원 목록
+
+## 목록
+
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID |
+|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN |
+| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO |
+| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | |
+"""
+
+TOML = """\
+timezone = "Asia/Seoul"
+
+[approval]
+threshold = 300000
+approver = "@minji"
+second_approver = "@jun"
+second_over = 3000000
+
+[brief]
+time = "08:30"
+channel = "#ops"
+"""
+
+COMMON_PARSER = r'''
+import json, re, sys
+from pathlib import Path
+
+def scalar(raw):
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        return raw[1:-1]
+    if raw in ("true", "false"):
+        return raw == "true"
+    if raw in ("", "~", "null"):
+        return None
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    return raw
+
+def parse(text):
+    lines = text.split("\n")
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    data = {}
+    for line in lines[1:end]:
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
+        if not m:
+            continue
+        raw = m.group(2).split(" #")[0].strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            inner = raw[1:-1].strip()
+            data[m.group(1)] = [scalar(x) for x in inner.split(",")] if inner else []
+        else:
+            data[m.group(1)] = scalar(raw)
+    return data
+'''
+
+TYPES = {
+    "task": ("tasks", "TASK-{seq:04d}", ["proposed", "open", "doing", "blocked", "done", "dropped"], ["done", "dropped"],
+             ["requested_by", "due", "source"]),
+    "approval": ("approvals", "APR-{seq:04d}",
+                 ["draft", "requested", "approved", "rejected", "cancelled", "purchased", "closed"],
+                 ["approved", "rejected", "cancelled", "purchased", "closed"], ["approver", "amount", "payment_method"]),
+    "expense": ("expenses", "EXP-{date}-{seq:02d}", ["needs_info", "recorded"], ["recorded"],
+                ["amount", "merchant", "payment_method", "evidence", "category", "match_state"]),
+    "meeting": ("meetings", "MTG-{date}-{seq:02d}", ["draft", "final"], ["final"], ["attendees"]),
+    "decision": ("decisions", "DEC-{seq:04d}", ["proposed", "accepted", "rejected", "superseded"],
+                 ["accepted", "rejected"], ["deciders"]),
+}
+
+NEW_PY = COMMON_PARSER + r'''
+import argparse
+TYPES = __TYPES__
+ap = argparse.ArgumentParser()
+ap.add_argument("type"); ap.add_argument("--title"); ap.add_argument("--owner"); ap.add_argument("--date")
+ap.add_argument("--by", default="agent"); ap.add_argument("--root"); ap.add_argument("--format", default="text")
+ap.add_argument("--handle")
+a = ap.parse_args()
+folder, fmt, statuses, final, required = TYPES[a.type]
+root = Path(a.root) / folder
+root.mkdir(parents=True, exist_ok=True)
+date = a.date.replace("-", "")
+seq = 1
+while True:
+    doc_id = fmt.format(date=date, seq=seq)
+    if not (root / f"{doc_id}.md").exists():
+        break
+    seq += 1
+lines = ["---", f"type: {a.type}", f"id: {doc_id}", f'title: "{a.title}"', f"date: {a.date}",
+         f'owner: "{a.owner}"', f"status: {statuses[0]}  # " + " | ".join(statuses), f"created_by: {a.by}",
+         'reviewed_by: ""']
+lines += [f'{k}: "{{{{{k}}}}}"' for k in required]
+lines += ['note: "{{optional, delete if unused}}"', "---", "", "<!-- 작성 규칙 -->", "", "# {{title}}", "",
+          "## 내용", "", "{{내용}}", ""]
+path = root / f"{doc_id}.md"
+path.write_text("\n".join(lines), encoding="utf-8")
+print(json.dumps({"id": doc_id, "path": str(path)}) if a.format == "json" else path)
+'''
+
+VALIDATE_PY = COMMON_PARSER + r'''
+TYPES = __TYPES__
+INTS = {"amount", "vat", "approved_amount"}
+args = [x for x in sys.argv[1:] if not x.startswith("--") and x != "json"]
+files = []
+for p in args:
+    p = Path(p)
+    files += [f for f in sorted(p.rglob("*.md")) if f.name != "README.md"] if p.is_dir() else [p]
+errors = {}
+for f in files:
+    text = f.read_text(encoding="utf-8")
+    errs = []
+    try:
+        d = parse(text)
+    except StopIteration:
+        errors[str(f)] = ["no frontmatter"]
+        continue
+    t = d.get("type")
+    if t == "people":
+        continue
+    if t not in TYPES:
+        errs.append(f"unknown type {t}")
+    else:
+        folder, fmt, statuses, final, required = TYPES[t]
+        if d.get("status") not in statuses:
+            errs.append(f"status: {d.get('status')!r} is not one of {statuses}")
+        for k in required:
+            if d.get(k) in (None, "", []):
+                errs.append(f"{k}: required field is missing or empty")
+        if d.get("created_by") == "agent" and d.get("status") in final and not d.get("reviewed_by"):
+            errs.append("status: an agent-written document cannot be final until a person sets reviewed_by")
+        if t == "approval" and d.get("status") in ("approved", "rejected") and d.get("decided_by") != d.get("approver"):
+            errs.append("decided_by: must equal approver")
+        if t == "task" and d.get("status") == "blocked" and not d.get("blocked_reason"):
+            errs.append("blocked_reason: required when blocked")
+    for k in INTS:
+        if k in d and d[k] is not None and not isinstance(d[k], int):
+            errs.append(f"{k}: must be an integer, got {d[k]!r}")
+    errs += [f"{k}: unfilled placeholder" for k, v in d.items() if "{{" in str(v)]
+    if "{{" in text.split("---", 2)[-1]:
+        errs.append("unfilled placeholder in the body")
+    if d.get("id") and f.stem != d.get("id"):
+        errs.append(f"file name must be {d.get('id')}.md")
+    if errs:
+        try:
+            key = str(f.resolve().relative_to(Path.cwd().resolve()))
+        except ValueError:
+            key = str(f)
+        errors[key] = errs
+print(json.dumps({"checked": len(files), "ok": not errors, "errors": errors}, ensure_ascii=False))
+sys.exit(1 if errors else 0)
+'''
+
+REPORT_PY = r'''
+import json, sys
+argv = sys.argv[1:]
+fmt = argv[argv.index("--format") + 1] if "--format" in argv else "markdown"
+owner = argv[argv.index("--owner") + 1] if "--owner" in argv else None
+items = {"@jun": [{"doc": "TASK-0001", "due": "2026-12-08"}]}
+if owner is None:
+    print("*오늘 챙길 일*\n• TASK-0001 @jun" if fmt == "slack" else json.dumps({"overdue": items["@jun"]}))
+elif fmt == "json":
+    print(json.dumps({"today": "2026-12-08", "overdue": items.get(owner, []), "upcoming": []}))
+else:
+    print(f"*{owner} 오늘 챙길 일*\n• TASK-0001" if owner in items else "")
+'''
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def _identity() -> tuple[str, str]:
+    """Commit as whoever commits in this repository (so local identity hooks accept the throwaway
+    repos); CI has no identity configured, so fall back to a fixture one there."""
+    def get(key: str) -> str:
+        r = subprocess.run(["git", "-C", str(REPO), "config", "--get", key], capture_output=True, text=True)
+        return r.stdout.strip()
+    return get("user.name") or "Records Bot", get("user.email") or "records-bot@example.com"
+
+
+def _init(root: Path) -> None:
+    name, email = _identity()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.name", name)
+    _git(root, "config", "user.email", email)
+    _git(root, "config", "commit.gpgsign", "false")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+
+
+def author(root: Path) -> str:
+    return f"{_git(root, 'config', 'user.name').strip()} <{_git(root, 'config', 'user.email').strip()}>"
+
+
+_TEMP: list[Path] = []
+atexit.register(lambda: [shutil.rmtree(p, ignore_errors=True) for p in _TEMP])
+
+
+def _tempdir(prefix: str) -> Path:
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    _TEMP.append(path)
+    return path
+
+
+def make_repo(with_git: bool = True) -> Path:
+    """A records repo in a temp dir, with stand-in scripts, INV-PEOPLE, aljalttak.toml and one commit."""
+    root = _tempdir("aljalttak-bot-")
+    (root / "scripts").mkdir()
+    types = repr(TYPES)
+    (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types), encoding="utf-8")
+    (root / "scripts" / "validate.py").write_text(VALIDATE_PY.replace("__TYPES__", types), encoding="utf-8")
+    (root / "scripts" / "report.py").write_text(REPORT_PY, encoding="utf-8")
+    (root / "schemas").mkdir()
+    (root / "schemas" / "_common.schema.json").write_text(
+        '{"required": ["type", "id", "title", "date", "owner", "status", "created_by"]}', encoding="utf-8")
+    for t, spec in TYPES.items():
+        (root / "schemas" / f"{t}.schema.json").write_text('{"required": %s}' % repr(spec[4]).replace("'", '"'),
+                                                           encoding="utf-8")
+    (root / "records" / "inventory").mkdir(parents=True)
+    (root / "records" / "inventory" / "INV-PEOPLE.md").write_text(PEOPLE, encoding="utf-8")
+    (root / "aljalttak.toml").write_text(TOML, encoding="utf-8")
+    (root / ".gitignore").write_text(".aljalttak/\n", encoding="utf-8")
+    if with_git:
+        _init(root)
+    return root
+
+
+def real_repo() -> Path:
+    """A records repo using this repository's real scripts, schemas and templates (for the existing types)."""
+    root = _tempdir("aljalttak-real-")
+    for d in ("scripts", "schemas", "templates"):
+        shutil.copytree(REPO / d, root / d)
+    (root / "records" / "inventory").mkdir(parents=True)
+    _init(root)
+    return root
+
+
+def git_log(root: Path) -> list[str]:
+    return _git(root, "log", "--format=%an <%ae>|%s").strip().splitlines()
+
+
+def git_status(root: Path) -> str:
+    return _git(root, "status", "--porcelain").strip()
+
+
+def write_record(root: Path, folder: str, fields: dict, body: str = "# 제목\n\n## 내용\n\n본문\n", commit: bool = True) -> Path:
+    from bot.store import format_value
+    lines = ["---"] + [f"{k}: {format_value(v)}" for k, v in fields.items()] + ["---", "", body]
+    path = root / "records" / folder / f"{fields['id']}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+    if commit and (root / ".git").exists():
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", f"add {fields['id']}")
+    return path
+
+
+class FakeSlack:
+    """Records every Web API call the bot makes; returns just enough for the code to continue."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+        self._ts = 1000
+
+    def _record(self, name: str, kwargs: dict) -> dict:
+        self.calls.append((name, kwargs))
+        return kwargs
+
+    def conversations_open(self, **kw):
+        self._record("conversations_open", kw)
+        return {"channel": {"id": "D" + kw["users"]}}
+
+    def chat_postMessage(self, **kw):
+        self._record("chat_postMessage", kw)
+        self._ts += 1
+        return {"ts": f"{self._ts}.000100", "channel": kw.get("channel")}
+
+    def chat_update(self, **kw):
+        return self._record("chat_update", kw)
+
+    def chat_postEphemeral(self, **kw):
+        return self._record("chat_postEphemeral", kw)
+
+    def views_open(self, **kw):
+        return self._record("views_open", kw)
+
+    def reactions_add(self, **kw):
+        return self._record("reactions_add", kw)
+
+    def files_info(self, **kw):
+        self._record("files_info", kw)
+        return {"file": {"id": kw["file"], "url_private": f"https://files.example/{kw['file']}"}}
+
+    def named(self, name: str) -> list[dict]:
+        return [kw for n, kw in self.calls if n == name]
+
+    def posts_to(self, channel: str) -> list[dict]:
+        return [kw for kw in self.named("chat_postMessage") if kw.get("channel") == channel]
+
+
+def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):
+    kst = dt.timezone(dt.timedelta(hours=9))
+    return lambda: dt.datetime(year, month, day, hour, minute, tzinfo=kst)
+
+
+def dedent(s: str) -> str:
+    return textwrap.dedent(s).strip("\n") + "\n"

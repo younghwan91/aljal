@@ -1,0 +1,204 @@
+import json
+import unittest
+
+from bot import cards
+from bot.actions import Actions
+from bot.config import load_app_config
+from bot.people import People
+from bot.store import RecordStore, State
+from bot.tests import fakes
+
+APPROVAL = {"type": "approval", "id": "APR-0001", "title": "노트북 구매", "date": "2026-12-07", "owner": "@seoyeon",
+            "status": "requested", "created_by": "agent", "reviewed_by": "", "approver": "@minji",
+            "amount": 1500000, "payment_method": "corp_card", "vendor": "애플"}
+APPROVAL_BODY = "# 노트북 구매\n\n## 목적\n\n개발용 노트북\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n\n## 첨부\n\n- 없음\n"
+EXPENSE = {"type": "expense", "id": "EXP-20261207-01", "title": "노트북", "date": "2026-12-07", "owner": "@seoyeon",
+           "status": "needs_info", "created_by": "agent", "reviewed_by": "", "amount": 1490000, "merchant": "애플",
+           "payment_method": "corp_card", "evidence": "card_slip", "category": "소모품비", "match_state": "unmatched",
+           "approval": "APR-0001"}
+TASK = {"type": "task", "id": "TASK-0001", "title": "견적서 보내기", "date": "2026-12-07", "owner": "@seoyeon",
+        "status": "proposed", "created_by": "agent", "reviewed_by": "", "requested_by": "@minji",
+        "due": "2026-12-11", "source": "slack"}
+
+MINJI, JUN, SEO = "U0MINJI", "U0JUN", "U0SEO"
+
+
+def press(action_id: str, doc_id: str, user: str, channel: str = "D0", ts: str = "111.1") -> dict:
+    return {"actions": [{"action_id": action_id, "value": doc_id}], "user": {"id": user},
+            "channel": {"id": channel}, "message": {"ts": ts}, "trigger_id": "trig"}
+
+
+def submit(callback_id: str, doc_id: str, user: str, text: str) -> dict:
+    return {"user": {"id": user}, "view": {
+        "callback_id": callback_id, "private_metadata": json.dumps({"id": doc_id, "channel": "D0", "ts": "111.1"}),
+        "state": {"values": {"text": {"value": {"value": text}}}}}}
+
+
+class Ack:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, **kw):
+        self.calls.append(kw)
+
+
+class ActionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        fakes.write_record(self.root, "expenses", dict(EXPENSE), "# 노트북\n\n## 용도\n\n개발\n")
+        fakes.write_record(self.root, "tasks", dict(TASK), "# 견적서 보내기\n\n## 할 일\n\n견적서\n")
+        self.store = RecordStore(self.root)
+        self.slack = fakes.FakeSlack()
+        self.fixed = []
+        self.actions = Actions(self.store, People(self.root), self.slack, State(self.root / ".aljalttak/state.db"),
+                               lambda: load_app_config(self.root),
+                               on_fix=lambda *a: self.fixed.append(a), clock=fakes.fixed_clock(hour=14, minute=30))
+
+    def doc(self, doc_id):
+        return self.store.read(doc_id)[0]
+
+    def text(self, doc_id):
+        return self.store.path_of(doc_id).read_text(encoding="utf-8")
+
+    # ------------------------------------------------------------------ permissions
+
+    def test_every_button_refuses_the_wrong_person(self):
+        intruder = {cards.APPROVAL_APPROVE: ("APR-0001", SEO), cards.APPROVAL_REJECT: ("APR-0001", JUN),
+                    cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
+                    cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
+                    cards.TASK_BLOCKED: ("TASK-0001", JUN)}
+        self.assertEqual(set(intruder) | {cards.TASK_RESUME}, set(cards.ACTION_IDS))
+        before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
+        commits = fakes.git_log(self.root)
+        for action, (doc_id, user) in intruder.items():
+            with self.subTest(action=action):
+                self.assertEqual(self.actions.on_button(press(action, doc_id, user)), "denied")
+        # resume needs a blocked task; block it by hand, then try as the requester
+        self.store.update("TASK-0001", {"status": "blocked", "blocked_reason": "대기"})
+        self.assertEqual(self.actions.on_button(press(cards.TASK_RESUME, "TASK-0001", MINJI)), "denied")
+        self.assertEqual(self.text("APR-0001"), before["APR-0001"])
+        self.assertEqual(self.text("EXP-20261207-01"), before["EXP-20261207-01"])
+        self.assertEqual(len(fakes.git_log(self.root)), len(commits) + 1)  # only the hand edit
+        self.assertEqual(len(self.slack.named("chat_postEphemeral")), len(intruder) + 1)
+        self.assertEqual(self.slack.named("views_open"), [])
+        self.assertEqual(self.slack.named("chat_update"), [])
+
+    def test_unregistered_person_is_refused(self):
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", "U0STRANGER")), "denied")
+
+    def test_modal_submit_checks_the_person_again(self):
+        ack = Ack()
+        out = self.actions.on_view(submit(cards.VIEW_TASK_BLOCKED, "TASK-0001", MINJI, "대기"), ack)
+        self.assertEqual(out, "denied")
+        self.assertEqual(ack.calls[0]["response_action"], "errors")
+        self.assertEqual(self.doc("TASK-0001")["status"], "proposed")
+
+    # ------------------------------------------------------------------ approval
+
+    def test_approve_writes_the_decision(self):
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        d = self.doc("APR-0001")
+        self.assertEqual(d["status"], "approved")
+        self.assertEqual(d["decided_by"], "@minji")
+        self.assertEqual(d["decided_at"], "2026-12-08 14:30")
+        self.assertEqual(d["approved_amount"], 1500000)
+        self.assertEqual(d["reviewed_by"], "@minji")
+        self.assertIn('decided_at: "2026-12-08 14:30"', self.text("APR-0001"))
+        self.assertIn("approved_amount: 1500000", self.text("APR-0001"))
+        self.assertIn("APR-0001 approved by @minji", fakes.git_log(self.root)[0])
+        update = self.slack.named("chat_update")[0]
+        self.assertEqual((update["channel"], update["ts"]), ("D0", "111.1"))
+        self.assertFalse(any(b["type"] == "actions" for b in update["blocks"]))   # buttons gone
+        notice = self.slack.posts_to("DU0SEO")
+        self.assertEqual(len(notice), 1)
+        self.assertIn("승인됐어요", notice[0]["text"])
+        # pressing again does nothing
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "stale")
+
+    def test_reject(self):
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_REJECT, "APR-0001", MINJI)), "ok")
+        d = self.doc("APR-0001")
+        self.assertEqual((d["status"], d["decided_by"], d["reviewed_by"]), ("rejected", "@minji", "@minji"))
+        self.assertNotIn("approved_amount", d)
+        self.assertIn("반려", self.slack.posts_to("DU0SEO")[0]["text"])
+
+    def test_two_step_approval_over_second_threshold(self):
+        self.store.update("APR-0001", {"amount": 5000000})
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        d = self.doc("APR-0001")
+        self.assertEqual((d["status"], d["approver"]), ("requested", "@jun"))
+        self.assertIn("> 1차 승인: @minji (2026-12-08 14:30)", self.text("APR-0001"))
+        card = self.slack.posts_to("DU0JUN")
+        self.assertEqual(len(card), 1)
+        self.assertTrue(any(b["type"] == "actions" for b in card[0]["blocks"]))
+        self.assertEqual(self.doc("APR-0001")["slack_ts"], self.actions.state.card("APR-0001")[1])
+        # the first approver cannot press again; the second one decides
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "denied")
+        self.assertEqual(self.actions.on_button(press(cards.APPROVAL_APPROVE, "APR-0001", JUN)), "ok")
+        d = self.doc("APR-0001")
+        self.assertEqual((d["status"], d["decided_by"], d["approver"]), ("approved", "@jun", "@jun"))
+
+    # ------------------------------------------------------------------ expense
+
+    def test_expense_confirm_records_and_links_the_approval(self):
+        self.store.update("APR-0001", {"status": "approved", "decided_by": "@minji", "decided_at": "2026-12-07 10:00",
+                                       "approved_amount": 1500000, "reviewed_by": "@minji"})
+        self.assertEqual(self.actions.on_button(press(cards.EXPENSE_CONFIRM, "EXP-20261207-01", SEO)), "ok")
+        e = self.doc("EXP-20261207-01")
+        self.assertEqual((e["status"], e["reviewed_by"]), ("recorded", "@seoyeon"))
+        a = self.doc("APR-0001")
+        self.assertEqual((a["status"], a["expenses"]), ("purchased", ["EXP-20261207-01"]))
+        self.assertIn("EXP-20261207-01 confirmed by @seoyeon", fakes.git_log(self.root)[0])
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_expense_fix_opens_modal_and_hands_to_agent(self):
+        self.assertEqual(self.actions.on_button(press(cards.EXPENSE_FIX, "EXP-20261207-01", SEO)), "modal")
+        self.assertEqual(self.slack.named("views_open")[0]["view"]["callback_id"], cards.VIEW_EXPENSE_FIX)
+        ack = Ack()
+        out = self.actions.on_view(submit(cards.VIEW_EXPENSE_FIX, "EXP-20261207-01", SEO, "금액은 1,480,000원"), ack)
+        self.assertEqual((out, ack.calls), ("ok", [{}]))
+        self.assertEqual(self.fixed, [("EXP-20261207-01", "@seoyeon", SEO, "금액은 1,480,000원", "D0")])
+
+    # ------------------------------------------------------------------ task
+
+    def test_task_flow(self):
+        self.assertEqual(self.actions.on_button(press(cards.TASK_ACCEPT, "TASK-0001", SEO)), "ok")
+        self.assertEqual((self.doc("TASK-0001")["status"], self.doc("TASK-0001")["reviewed_by"]), ("open", "@seoyeon"))
+        self.assertEqual(self.actions.on_button(press(cards.TASK_BLOCKED, "TASK-0001", SEO)), "modal")
+        ack = Ack()
+        self.assertEqual(self.actions.on_view(submit(cards.VIEW_TASK_BLOCKED, "TASK-0001", SEO,
+                                                     "고객 답장 대기"), ack), "ok")
+        d = self.doc("TASK-0001")
+        self.assertEqual((d["status"], d["blocked_reason"]), ("blocked", "고객 답장 대기"))
+        self.assertIn("막혔어요", self.slack.posts_to("DU0MINJI")[-1]["text"])
+        self.assertEqual(self.actions.on_button(press(cards.TASK_RESUME, "TASK-0001", SEO)), "ok")
+        d = self.doc("TASK-0001")
+        self.assertEqual(d["status"], "doing")
+        self.assertNotIn("blocked_reason", d)
+        self.assertEqual(self.actions.on_button(press(cards.TASK_DONE, "TASK-0001", SEO)), "ok")
+        d = self.doc("TASK-0001")
+        self.assertEqual((d["status"], d["done_at"], d["reviewed_by"]), ("done", "2026-12-08", "@seoyeon"))
+        self.assertIn("끝냈어요", self.slack.posts_to("DU0MINJI")[-1]["text"])
+        self.assertEqual(self.actions.on_button(press(cards.TASK_DONE, "TASK-0001", SEO)), "stale")
+
+    def test_empty_modal_text_is_refused(self):
+        ack = Ack()
+        self.assertEqual(self.actions.on_view(submit(cards.VIEW_TASK_BLOCKED, "TASK-0001", SEO, "  "), ack), "invalid")
+        self.assertEqual(ack.calls[0]["response_action"], "errors")
+
+    # ------------------------------------------------------------------ cards
+
+    def test_send_card_goes_to_the_right_person_once(self):
+        self.assertEqual(self.actions.send_card("APR-0001"), "sent")
+        self.assertEqual(len(self.slack.posts_to("DU0MINJI")), 1)
+        self.assertEqual(self.actions.send_card("APR-0001"), "updated")   # same card refreshed, not reposted
+        self.assertEqual(len(self.slack.posts_to("DU0MINJI")), 1)
+        self.assertEqual(self.actions.send_card("EXP-20261207-01"), "sent")
+        self.assertEqual(len(self.slack.posts_to("DU0SEO")), 1)
+        self.store.update("TASK-0001", {"owner": "@hana"})              # no Slack ID in INV-PEOPLE
+        self.assertEqual(self.actions.send_card("TASK-0001"), "no_slack:@hana")
+
+
+if __name__ == "__main__":
+    unittest.main()

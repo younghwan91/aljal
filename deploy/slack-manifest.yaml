@@ -1,0 +1,40 @@
+# Slack app for aljalttak: api.slack.com/apps -> Create New App -> From a manifest -> paste this.
+# Then: Basic Information -> App-Level Tokens -> generate one with `connections:write` (SLACK_APP_TOKEN, xapp-...),
+#       Install App -> copy the Bot User OAuth Token (SLACK_BOT_TOKEN, xoxb-...).
+# Invite the bot to the brief channel (aljalttak.toml [brief].channel) and to any RECEIPT_CHANNELS.
+display_information:
+  name: aljalttak
+  description: 영수증, 품의서, 회의록, 업무 지시를 챙기는 스타트업 AI 비서
+  background_color: "#2c2d30"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: aljalttak
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read   # "@aljalttak ..." in channels
+      - channels:history    # thread replies to the bot's questions, RECEIPT_CHANNELS photos
+      - groups:history      # the same in private channels
+      - im:history          # DMs to the bot
+      - im:read
+      - im:write            # cards and reminders by DM
+      - chat:write
+      - files:read          # download receipt photos and transcripts
+      - reactions:write     # the "seen" reaction on a request
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.channels
+      - message.groups
+      - message.im
+  interactivity:
+    is_enabled: true        # buttons and modals arrive over Socket Mode
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

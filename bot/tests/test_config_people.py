@@ -1,0 +1,80 @@
+import unittest
+from pathlib import Path
+
+from bot.config import AppConfig, ApprovalRules, load_app_config, load_settings, read_env_file
+from bot.people import People, parse_people
+from bot.tests import fakes
+
+
+class ConfigTests(unittest.TestCase):
+    def test_settings_scrub_slack_tokens_from_the_environment(self):
+        root = fakes.make_repo(with_git=False)
+        env = {"SLACK_BOT_TOKEN": "xoxb-test", "SLACK_APP_TOKEN": "xapp-test", "RECORDS_DIR": str(root),
+               "ANTHROPIC_API_KEY": "test", "GIT_PUSH": "1", "RECEIPT_CHANNELS": "C1, C2"}
+        s = load_settings(env)
+        self.assertEqual((s.slack_bot_token, s.git_push, s.receipt_channels), ("xoxb-test", True, {"C1", "C2"}))
+        self.assertEqual((s.model, s.receipt_model), ("claude-sonnet-5-5", "claude-haiku-5-5"))
+        self.assertNotIn("SLACK_BOT_TOKEN", env)   # children (agent CLI, scripts, git) never see them
+        self.assertNotIn("SLACK_APP_TOKEN", env)
+        self.assertIn("ANTHROPIC_API_KEY", env)
+
+    def test_settings_need_tokens_and_a_records_repo(self):
+        with self.assertRaises(SystemExit):
+            load_settings({"RECORDS_DIR": "/nowhere"})
+        with self.assertRaises(SystemExit):
+            load_settings({"SLACK_BOT_TOKEN": "x", "SLACK_APP_TOKEN": "y", "RECORDS_DIR": "/nowhere",
+                           "ANTHROPIC_API_KEY": "k"})
+
+    def test_env_file_does_not_override(self):
+        root = fakes.make_repo(with_git=False)
+        (root / ".env").write_text("# comment\nA=1\nexport B='two'\nC=3\n", encoding="utf-8")
+        env = {"C": "kept"}
+        read_env_file(root / ".env", env)
+        self.assertEqual(env, {"A": "1", "B": "two", "C": "kept"})
+
+    def test_toml(self):
+        cfg = load_app_config(fakes.make_repo(with_git=False))
+        self.assertEqual((cfg.approval.threshold, cfg.approval.second_approver, cfg.brief.hour_minute),
+                         (300000, "@jun", (8, 30)))
+        self.assertEqual(load_app_config(Path("/nowhere")), AppConfig())
+        self.assertEqual(str(cfg.now().utcoffset()), "9:00:00")
+
+    def test_approval_chain(self):
+        r = ApprovalRules(threshold=300000, approver="@minji", second_approver="@jun", second_over=3000000)
+        self.assertEqual(r.chain("@seoyeon", 500000), ["@minji"])
+        self.assertEqual(r.chain("@seoyeon", 3000000), ["@minji", "@jun"])
+        self.assertEqual(r.chain("@minji", 5000000), ["@jun"])
+        self.assertEqual(r.chain("@minji", 500000), ["@minji"])      # nobody else to ask
+        self.assertEqual(ApprovalRules(second_approver="").chain("@a", 9000000), ["@minji"])
+
+
+class PeopleTests(unittest.TestCase):
+    def test_slack_ids(self):
+        people = People(fakes.make_repo(with_git=False))
+        self.assertEqual(people.handle_for("U0JUN"), "@jun")
+        self.assertEqual(people.slack_for("@minji"), "U0MINJI")
+        self.assertIsNone(people.slack_for("@hana"))                    # empty cell
+        self.assertTrue(people.is_person("U0JUN", "@jun"))
+        self.assertFalse(people.is_person("U0JUN", "@minji"))
+        self.assertFalse(people.is_person("", "@hana"))
+        self.assertEqual([p.handle for p in people.reachable()], ["@minji", "@jun", "@seoyeon"])
+
+    def test_register_without_slack_column_still_loads(self):
+        text = (fakes.REPO / "examples/records/inventory/INV-PEOPLE.md").read_text(encoding="utf-8")
+        people = parse_people(text)
+        self.assertIn("@minji", [p.handle for p in people])
+        self.assertTrue(all(p.slack_id == "" for p in people))
+
+    def test_reload_on_change(self):
+        root = fakes.make_repo(with_git=False)
+        people = People(root)
+        self.assertIsNone(people.handle_for("U0HANA"))
+        path = root / "records/inventory/INV-PEOPLE.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("| 재직 | |", "| 재직 | U0HANA |"), encoding="utf-8")
+        import os
+        os.utime(path, (1, 2))
+        self.assertEqual(people.handle_for("U0HANA"), "@hana")
+
+
+if __name__ == "__main__":
+    unittest.main()

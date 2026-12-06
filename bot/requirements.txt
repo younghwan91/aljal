@@ -1,0 +1,8 @@
+# aljalttak Slack bot. Python 3.11+.
+# claude-agent-sdk ships the Claude Code CLI inside its wheel (no Node.js needed).
+slack-bolt==1.31.0
+slack-sdk==3.49.0
+claude-agent-sdk==0.2.190
+apscheduler==3.11.3
+tzdata==2026.6
+# Optional, for transcribing meeting audio: pip install faster-whisper
