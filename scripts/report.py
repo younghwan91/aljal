@@ -5,8 +5,10 @@ Reads the records and lists, person by person:
   - tasks overdue, due today and due this week (TASK documents, plus unchecked
     `- [ ] ... (@who, ~date)` lines in documents that have no TASK documents;
     a meeting that lists `tasks` is tracked through those, not its lines)
-  - approvals waiting for their approver, and approvals whose spending passed
-    110% of the approved amount (재승인 필요)
+  - approvals waiting for their approver, approvals whose spending passed
+    110% of the approved amount (재승인 필요), and approved money still being spent
+    ("승인 64만 / 집행 42만 / 잔액 22만", for OPEN_DAYS after the decision or the last receipt;
+    the numbers come from scripts/spend.py, as on the bot's cards)
   - expenses waiting for the person who spent (needs_info, or a card match to confirm)
   - card payments drafted from a statement without a receipt (소명 대기), by person;
     those paid more than 7 days ago go to the top of the brief
@@ -36,12 +38,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
+import spend  # noqa: E402
 import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ACTION = re.compile(r"^- \[ \] (?P<what>.+) \((?P<who>@[A-Za-z0-9_.-]+), ~(?P<due>\d{4}-\d{2}-\d{2})\)$")
 OPEN_TASK = {"proposed", "open", "doing", "blocked"}
-OVER_BUDGET = 1.10
+OVER_BUDGET = spend.OVER_BUDGET
+OPEN_DAYS = 7   # an approval's spending shows this long after the decision or its last receipt
 EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
@@ -135,18 +139,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         else:
             out["tasks_week"].append(item)
 
-    # an expense counts toward an approval when either side names the other
-    listed: dict[str, set] = {}
-    for d in docs:
-        if d["data"].get("type") == "approval":
-            for e in d["data"].get("expenses") or []:
-                listed.setdefault(e, set()).add(d["data"].get("id"))
-    spent: dict[str, int] = {}
-    for d in docs:
-        x = d["data"]
-        if x.get("type") == "expense" and isinstance(x.get("amount"), int):
-            for a in ({x.get("approval")} | listed.get(x.get("id"), set())) - {None}:
-                spent[a] = spent.get(a, 0) + x["amount"]
+    # approved, spent and remaining per approval: the same numbers the bot's cards show
+    money = spend.table([d["data"] for d in docs])
 
     for d in docs:
         data, body = d["data"], d["body"]
@@ -171,12 +165,20 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 out["approvals_pending"].append({"doc": doc_id, "title": data.get("title"),
                                                  "approver": data.get("approver"), "owner": data.get("owner"),
                                                  "amount": amount, "needed_by": _str(data.get("needed_by"))})
-            approved = data.get("approved_amount") or amount
-            if (status in ("approved", "purchased") and isinstance(approved, int)
-                    and spent.get(doc_id, 0) > approved * OVER_BUDGET and mine(data.get("approver"), data.get("owner"))):
-                out["approvals_over"].append({"doc": doc_id, "title": data.get("title"), "approver": data.get("approver"),
-                                              "owner": data.get("owner"), "approved_amount": approved,
-                                              "spent": spent[doc_id]})
+            m = money.get(doc_id)
+            if m and status in ("approved", "purchased") and m["approved"] is not None:
+                item = {"doc": doc_id, "title": data.get("title"), "approver": data.get("approver"),
+                        "owner": data.get("owner"), "approved_amount": m["approved"], "spent": m["spent"],
+                        "recorded": m["recorded"], "pending": m["pending"], "remaining": m["remaining"],
+                        "line": spend.line(m)}
+                if m["over"]:
+                    if mine(data.get("approver"), data.get("owner")):
+                        out["approvals_over"].append(item)
+                elif m["remaining"] > 0 and mine(data.get("owner")):
+                    seen = [x for x in (_date(data.get("decided_at")), _date(data.get("date")),
+                                        _date(m["last_spent"])) if x]
+                    if seen and (today - max(seen)).days <= OPEN_DAYS:
+                        out["approvals_open"].append(item)
 
         if typ == "expense" and mine(data.get("owner")) and waits_for_receipt(data):
             paid = _date(data.get("date"))
@@ -216,6 +218,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     for k in ("tasks_overdue", "tasks_today", "tasks_week"):
         out[k].sort(key=lambda x: (x["owner"] or "", x["due"], x["doc"] or ""))
     out["approvals_pending"].sort(key=lambda x: (x["approver"] or "", x["doc"]))
+    out["approvals_open"].sort(key=lambda x: (x["owner"] or "", x["doc"]))
     out["expenses_to_confirm"].sort(key=lambda x: (x["owner"] or "", x["date"] or "", x["doc"]))
     for k in ("explain_overdue", "expenses_to_explain"):
         out[k].sort(key=lambda x: (x["owner"] or "", x["date"] or "", x["doc"]))
@@ -252,6 +255,7 @@ TITLES = {
     "tasks_week": "이번 주 업무",
     "approvals_pending": "승인 대기 품의",
     "approvals_over": "재승인 필요 품의 (지출이 승인 금액의 110% 초과)",
+    "approvals_open": "집행 중 품의",
     "expenses_to_confirm": "확인 대기 지출",
     "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
     "cards_without_receipt": "영수증 없는 카드 내역",
@@ -265,7 +269,8 @@ LINES = {
     "tasks_week": _task_line,
     "approvals_pending": lambda x: f"- {x['approver']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['owner']} 요청"
                                    + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")",
-    "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: 지출 {_won(x['spent'])} / 승인 {_won(x['approved_amount'])}",
+    "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: {x['line']}",
+    "approvals_open": lambda x: f"- {x['owner']} {x['doc']} {x['title']}: {x['line']}",
     "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {x['check']}",
     "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, {x['days']}일 지남)",
     "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})",

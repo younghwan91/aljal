@@ -26,6 +26,8 @@ quote: "{{근거 발화·메시지 원문, 없으면 줄 삭제}}"
 - blocked로 바꿀 땐 blocked_reason이 필수다 (validate.py). 풀리면 open이나 doing으로 되돌린다.
 - done_at(완료일), blocked_reason, slack_ts는 봇이나 사람이 상태를 바꿀 때 추가한다.
 - 확정 상태(done, dropped)와 reviewed_by는 봇의 버튼 처리기가 누른 사람으로 채운다. 에이전트는 바꾸지 않는다.
+- 기한(due)이나 담당(owner)을 바꾸면 본문 맨 끝 `## 변경 기록`에 한 줄을 더한다 (없으면 섹션을 만든다):
+  `- YYYY-MM-DD HH:MM @바꾼사람: 기한 2026-12-11 → 2026-12-12 (하루 미루기)`. 봇 버튼은 자동으로 적는다.
 -->
 
 # {{할 일 한 줄}}

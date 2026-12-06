@@ -469,10 +469,11 @@ class State:
             row = db.execute("SELECT channel, ts FROM cards WHERE doc_id = ?", (doc_id,)).fetchone()
         return (row[0], row[1]) if row else None
 
-    def set_card(self, doc_id: str, channel: str, ts: str) -> None:
+    def set_card(self, doc_id: str, channel: str, ts: str, at: dt.datetime | None = None) -> None:
+        when = at.astimezone(dt.timezone.utc).isoformat(timespec="seconds") if at else self._now()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO cards (doc_id, channel, ts, at) VALUES (?, ?, ?, ?)",
-                       (doc_id, channel, ts, self._now()))
+                       (doc_id, channel, ts, when))
 
     # a person pressed [사진 보낼게요]: their next photo is the receipt of that expense
     def wait_photo(self, user: str, doc_id: str) -> None:
@@ -492,3 +493,12 @@ class State:
     def clear_photo_wait(self, user: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM photo_waits WHERE user = ?", (user,))
+
+    def card_sent_at(self, doc_id: str) -> dt.datetime | None:
+        """When the record's current card went out (aware, UTC), or None."""
+        with self._db() as db:
+            row = db.execute("SELECT at FROM cards WHERE doc_id = ?", (doc_id,)).fetchone()
+        try:
+            return dt.datetime.fromisoformat(row[0]) if row else None
+        except ValueError:
+            return None

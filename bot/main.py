@@ -145,6 +145,15 @@ class Secretary:
                              "보내지 못했어요.")
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
+        self.offer_open_items(ctx)
+
+    def offer_open_items(self, ctx: RunContext) -> None:
+        """DM the person the agent worked for one triage card per meeting it left items open in."""
+        for meeting, items in ctx.open_items.items():
+            try:
+                self.actions.triage.offer(meeting, items, ctx.requester, ctx.requester_user)
+            except Exception:  # the minutes are saved; a failed card only loses the buttons
+                log.exception("triage card for %s failed", meeting)
 
     # ------------------------------------------------------------------ entry
 
