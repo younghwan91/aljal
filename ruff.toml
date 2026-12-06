@@ -1,0 +1,7 @@
+# One rule on purpose: PLW1514 makes open()/read_text()/write_text() pass encoding=.
+# Without it, Windows (cp949/cp1252) raises UnicodeDecodeError on the Korean records.
+# The rule is still in preview; explicit-preview-rules turns on only the preview rules named here.
+[lint]
+select = ["PLW1514"]
+preview = true
+explicit-preview-rules = true
