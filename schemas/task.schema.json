@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task",
+  "description": "업무 지시. 회의 액션아이템이나 Slack 한마디에서 나온 할 일 하나. owner가 담당자다.",
+  "type": "object",
+  "required": [
+    "requested_by",
+    "due",
+    "source"
+  ],
+  "properties": {
+    "type": {
+      "const": "task"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "proposed",
+        "open",
+        "doing",
+        "blocked",
+        "done",
+        "dropped"
+      ]
+    },
+    "requested_by": {
+      "type": "string",
+      "pattern": "^@[A-Za-z0-9_.-]+$",
+      "description": "지시한 사람."
+    },
+    "due": {
+      "type": "string",
+      "format": "date",
+      "description": "기한 (KST)."
+    },
+    "due_text": {
+      "type": "string",
+      "description": "원문 기한 표현 (\"금요일까지\")."
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^([A-Z]+-[A-Za-z0-9.-]+|slack)$",
+      "description": "어디서 나왔는지: 문서 ID 또는 slack."
+    },
+    "quote": {
+      "type": "string",
+      "description": "근거 발화·메시지 원문."
+    },
+    "done_at": {
+      "type": "string",
+      "format": "date",
+      "description": "완료일."
+    },
+    "blocked_reason": {
+      "type": "string",
+      "description": "막힌 이유. status가 blocked면 필수."
+    },
+    "slack_ts": {
+      "type": "string",
+      "description": "업무 카드 메시지 ts. 봇이 채운다."
+    }
+  },
+  "x-id-prefix": "TASK",
+  "x-id-format": "TASK-{seq:04d}",
+  "x-id-pattern": "^TASK-\\d{4}$",
+  "x-dir": "tasks",
+  "x-final-statuses": [
+    "done",
+    "dropped"
+  ],
+  "x-sections": [
+    "할 일",
+    "완료 기준"
+  ],
+  "x-section-rules": {},
+  "x-distinct": [],
+  "x-required-when": [
+    {
+      "field": "status",
+      "in": [
+        "blocked"
+      ],
+      "require": [
+        "blocked_reason"
+      ]
+    }
+  ]
+}

@@ -32,6 +32,14 @@
         "pattern": "^DEC-\\d{4}$"
       },
       "description": "이 회의에서 나온 결정 기록 ID."
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^TASK-\\d{4}$"
+      },
+      "description": "이 회의에서 나온 업무 지시 ID. 있으면 브리핑은 '액션아이템' 줄 대신 이 TASK 문서로 추적한다."
     }
   },
   "x-id-prefix": "MTG",

@@ -254,6 +254,253 @@ class ShippedFilesTests(unittest.TestCase):
             self.assertTrue((ROOT / "templates" / f"{name}.md").exists(), name)
 
 
+TASK = """---
+type: task
+id: TASK-0001
+title: "가격표 수정"
+date: 2026-12-07
+owner: "@jun"
+status: open
+created_by: agent
+reviewed_by: "@jun"
+requested_by: "@minji"
+due: 2026-12-10
+source: slack
+---
+
+# 가격표 수정
+
+## 할 일
+x
+## 완료 기준
+- y
+"""
+
+APPROVAL = """---
+type: approval
+id: APR-0001
+title: "노트북 2대"
+date: 2026-12-04
+owner: "@jun"
+status: requested
+created_by: agent
+reviewed_by: ""
+approver: "@minji"
+amount: 3780000
+payment_method: corp_card
+decided_by: ""
+expenses: []
+---
+
+# 노트북 2대
+
+## 목적
+p
+## 품목
+
+| 품명 | 수량 | 단가 | 금액 |
+|---|---|---|---|
+| 노트북 | 2 | 1,890,000 | 3,780,000 |
+
+## 첨부
+- 없음
+"""
+
+EXPENSE = """---
+type: expense
+id: EXP-20261205-01
+title: "하늘전자 · 노트북"
+date: 2026-12-05
+owner: "@jun"
+status: needs_info
+created_by: agent
+reviewed_by: ""
+amount: 3780000
+merchant: "하늘전자"
+payment_method: corp_card
+card_last4: "4821"
+evidence: card_slip
+category: 소모품비
+match_state: unmatched
+match_ref: ""
+---
+
+# 하늘전자 · 노트북
+
+## 용도
+u
+"""
+
+
+class IntegerTests(unittest.TestCase):
+    def test_unquoted_digits_are_integers_like_real_yaml(self):
+        data, _, _ = validate.parse_frontmatter('---\namount: 3780000\nneg: -5\nzero: 0\nq: "0482"\n---\n')
+        self.assertEqual(data, {"amount": 3780000, "neg": -5, "zero": 0, "q": "0482"})
+
+    def test_leading_zero_must_be_quoted(self):
+        # YAML 1.1 reads 0482 as an octal number; a card's last 4 digits would change silently
+        with self.assertRaises(validate.FrontmatterError):
+            validate.parse_frontmatter("---\ncard_last4: 0482\n---\n")
+
+    def test_integer_type(self):
+        spec = {"type": "integer", "minimum": 0}
+        self.assertEqual(validate._check_value("amount", 54000, spec, False), [])
+        for bad in ("54,000", "54000원", True, 1.5):
+            with self.subTest(value=bad):
+                self.assertTrue(validate._check_value("amount", bad, spec, False))
+        self.assertIn("at least 0", validate._check_value("amount", -1, spec, False)[0])
+
+    def test_number_where_string_expected_says_quote_it(self):
+        errs = validate._check_value("card_last4", 4821, {"type": "string"}, False)
+        self.assertIn("quote it", errs[0])
+
+
+class NewTypeTests(Base):
+    def test_good_task_approval_expense_pass(self):
+        self.write("tasks/TASK-0001.md", TASK)
+        self.write("approvals/APR-0001.md", APPROVAL)
+        self.write("expenses/EXP-20261205-01.md", EXPENSE)
+        self.assertEqual(self.errors(), {})
+
+    def test_blocked_task_needs_reason(self):
+        self.write("tasks/TASK-0001.md", TASK.replace("status: open", "status: blocked"))
+        errs = self.errors()["tasks/TASK-0001.md"]
+        self.assertIn("blocked_reason: required when status is blocked", errs)
+        self.write("tasks/TASK-0001.md", TASK.replace("status: open", 'status: blocked\nblocked_reason: "부품 대기"'))
+        self.assertEqual(self.errors(), {})
+
+    def test_task_source_must_be_an_id_or_slack(self):
+        self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: 메신저"))
+        self.assertTrue(any("source" in e for e in self.errors()["tasks/TASK-0001.md"]))
+
+    def test_agent_task_done_needs_review(self):
+        self.write("tasks/TASK-0001.md", TASK.replace("status: open", "status: done")
+                   .replace('reviewed_by: "@jun"', 'reviewed_by: ""'))
+        self.assertTrue(any("reviewed_by" in e for e in self.errors()["tasks/TASK-0001.md"]))
+
+    def approval(self, status, decided_by):
+        text = APPROVAL.replace("status: requested", f"status: {status}").replace(
+            'decided_by: ""', f'decided_by: "{decided_by}"').replace('reviewed_by: ""', 'reviewed_by: "@minji"')
+        self.write("approvals/APR-0001.md", text)
+        return self.errors().get("approvals/APR-0001.md", [])
+
+    def test_approved_needs_decided_by(self):
+        for status in ("approved", "rejected"):
+            with self.subTest(status=status):
+                self.assertIn(f"decided_by: required when status is {status}", self.approval(status, ""))
+
+    def test_decided_by_must_be_the_approver(self):
+        errs = self.approval("approved", "@jun")
+        self.assertIn("decided_by: must be approver (@minji), got @jun", errs)
+        self.assertEqual(self.approval("approved", "@minji"), [])
+        self.assertEqual(self.approval("requested", ""), [])
+
+    def test_approval_amount_must_be_an_integer(self):
+        self.write("approvals/APR-0001.md", APPROVAL.replace("amount: 3780000", 'amount: "3,780,000원"'))
+        self.assertTrue(any("whole number" in e for e in self.errors()["approvals/APR-0001.md"]))
+
+    def test_approval_item_table(self):
+        self.write("approvals/APR-0001.md", APPROVAL.replace("| 노트북 | 2 |", "| 노트북 | 두 대 |"))
+        self.assertTrue(any("'수량' cell" in e for e in self.errors()["approvals/APR-0001.md"]))
+
+    def test_matched_expense_needs_match_ref(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state: unmatched", "match_state: matched"))
+        self.assertIn("match_ref: required when match_state is matched",
+                      self.errors()["expenses/EXP-20261205-01.md"])
+
+    def test_expense_date_must_match_id(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))
+        self.assertTrue(any("must be the day in the id" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
+
+    def test_expense_reference_to_missing_approval(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", "approval: APR-0009\nmatch_state:"))
+        self.assertTrue(any("APR-0009 does not exist" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
+
+    def second_expense(self, **fields):
+        text = EXPENSE.replace("EXP-20261205-01", "EXP-20261205-02")
+        for k, v in fields.items():
+            text = text.replace("match_state:", f"{k}: {v}\nmatch_state:")
+        return text
+
+    def test_same_receipt_image_is_rejected(self):
+        h = "a" * 64
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", f"sha256: {h}\nmatch_state:"))
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(sha256=h).replace("amount: 3780000", "amount: 1"))
+        errs = self.errors()
+        self.assertNotIn("expenses/EXP-20261205-01.md", errs)
+        self.assertTrue(any("sha256" in e and "EXP-20261205-01" in e for e in errs["expenses/EXP-20261205-02.md"]))
+
+    def test_same_card_approval_is_rejected(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'approval_no: "30012345"\nmatch_state:'))
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no='"30012345"').replace(
+            "amount: 3780000", "amount: 1"))
+        self.assertTrue(any("approval_no + card_last4" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
+
+    def test_same_day_amount_merchant_is_only_a_warning(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE)
+        self.write("expenses/EXP-20261205-02.md", self.second_expense())
+        errors, warnings = validate.check([str(self.root)])
+        self.assertEqual(errors, {})
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("same date, amount and merchant", next(iter(warnings.values()))[0])
+
+    def test_meeting_tasks_must_exist(self):
+        self.write("decisions/DEC-0001.md", GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING.replace("decisions: [DEC-0001]",
+                                                                        "decisions: [DEC-0001]\ntasks: [TASK-0001]"))
+        self.assertTrue(any("TASK-0001 does not exist" in e for e in self.errors()["meetings/MTG-20261207-01.md"]))
+        self.write("tasks/TASK-0001.md", TASK)
+        self.assertEqual(self.errors(), {})
+
+    def test_cli_json_has_warnings(self):
+        self.write("expenses/EXP-20261205-01.md", EXPENSE)
+        self.write("expenses/EXP-20261205-02.md", self.second_expense())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = validate.main([str(self.root), "--format", "json"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual((code, out["ok"], len(out["warnings"])), (0, True, 1))
+
+
+PEOPLE = """---
+type: people
+id: INV-PEOPLE
+title: 구성원 목록
+date: 2026-12-07
+owner: "@minji"
+status: active
+created_by: human
+---
+
+## 목록
+
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID |
+|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun |
+| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 ||
+"""
+
+
+class PeopleTests(Base):
+    def test_slack_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE)
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        # 'jun' is not a Slack id; the empty cell written as `||` is still a cell, and empty is allowed
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'Slack ID' cell 'jun'", errs[0])
+
+
+class ExamplesCoverTypesTests(unittest.TestCase):
+    def test_every_schema_has_an_example(self):
+        types = set()
+        for f in (ROOT / "examples" / "records").rglob("*.md"):
+            data, _, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
+            types.add(data["type"])
+        schemas = {s.name.removesuffix(".schema.json") for s in (ROOT / "schemas").glob("[!_]*.schema.json")}
+        self.assertEqual(schemas - types, set())
+
+
 class NewTests(Base):
     def run_new(self, *args):
         buf = io.StringIO()
@@ -281,13 +528,27 @@ class NewTests(Base):
         self.assertEqual((data["person"], str(data["start_date"]), data["owner"], data["created_by"]),
                          ("@dohyun", "2027-01-04", "@jun", "agent"))
 
+    def test_new_types_get_ids(self):
+        t = self.run_new("task", "--title", "x", "--owner", "@jun", "--date", "2026-12-07")
+        a = self.run_new("approval", "--title", "x", "--owner", "@jun")
+        e = self.run_new("expense", "--title", "x", "--owner", "@jun", "--date", "2026-12-05")
+        e2 = self.run_new("expense", "--title", "y", "--owner", "@jun", "--date", "2026-12-05")
+        self.assertEqual((t["id"], a["id"], e["id"], e2["id"]),
+                         ("TASK-0001", "APR-0001", "EXP-20261205-01", "EXP-20261205-02"))
+        self.assertTrue(Path(e["path"]).parent.name == "expenses")
+        with self.assertRaises(SystemExit):  # an expense id carries the payment day
+            new.main(["expense", "--title", "x", "--owner", "@jun", "--root", str(self.root)])
+
     def test_new_file_parses_and_only_fails_on_placeholders(self):
-        d = self.run_new("decision", "--title", "x", "--owner", "@minji")
-        errs = validate.run([d["path"]])[Path(d["path"])]
-        self.assertTrue(errs)
-        allowed = ("placeholder", "does not match", "is not a YYYY-MM-DD", "does not exist")
-        for e in errs:
-            self.assertTrue(any(a in e for a in allowed), e)
+        for doc_type in ("decision", "task", "approval", "expense"):
+            with self.subTest(type=doc_type):
+                d = self.run_new(doc_type, "--title", "x", "--owner", "@minji", "--date", "2026-12-07")
+                errs = validate.run([d["path"]])[Path(d["path"])]
+                self.assertTrue(errs)
+                allowed = ("placeholder", "does not match", "is not a YYYY-MM-DD", "does not exist",
+                           "is not one of", "whole number")
+                for e in errs:
+                    self.assertTrue(any(a in e for a in allowed), e)
 
 
 if __name__ == "__main__":

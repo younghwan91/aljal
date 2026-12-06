@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "expense",
+  "description": "지출 한 건. 영수증 사진이나 카드 내역에서 만든다. owner가 쓴 사람이다.",
+  "type": "object",
+  "required": [
+    "amount",
+    "merchant",
+    "payment_method",
+    "evidence",
+    "category",
+    "match_state"
+  ],
+  "properties": {
+    "type": {
+      "const": "expense"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "needs_info",
+        "recorded"
+      ]
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "합계 (원)."
+    },
+    "vat": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "부가세 (원)."
+    },
+    "merchant": {
+      "type": "string",
+      "description": "가맹점."
+    },
+    "merchant_biz_no": {
+      "type": "string",
+      "pattern": "^\\d{3}-\\d{2}-\\d{5}$",
+      "description": "사업자번호."
+    },
+    "payment_method": {
+      "type": "string",
+      "enum": [
+        "corp_card",
+        "personal_card",
+        "transfer",
+        "cash"
+      ]
+    },
+    "card_last4": {
+      "type": "string",
+      "pattern": "^\\d{4}$",
+      "description": "카드 끝 4자리. 따옴표로 감싼다."
+    },
+    "approval_no": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z-]+$",
+      "description": "카드 승인번호. 따옴표로 감싼다."
+    },
+    "evidence": {
+      "type": "string",
+      "enum": [
+        "card_slip",
+        "tax_invoice",
+        "cash_receipt",
+        "simple",
+        "none"
+      ],
+      "description": "증빙 종류."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "복리후생비",
+        "여비교통비",
+        "기업업무추진비",
+        "회의비",
+        "통신비",
+        "소모품비",
+        "지급수수료",
+        "광고선전비",
+        "도서인쇄비",
+        "교육훈련비",
+        "차량유지비",
+        "외주용역비",
+        "기타"
+      ],
+      "description": "계정."
+    },
+    "approval": {
+      "type": "string",
+      "pattern": "^APR-\\d{4}$",
+      "description": "연결된 품의."
+    },
+    "attendees": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^@[A-Za-z0-9_.-]+$"
+      },
+      "description": "함께한 사람 (식대·회의비)."
+    },
+    "attachment": {
+      "type": "string",
+      "pattern": "^[^/\\s][^\\s]*$",
+      "description": "영수증 이미지 (레포 상대 경로)."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "이미지 해시. 같은 영수증 중복 거부에 쓴다."
+    },
+    "match_state": {
+      "type": "string",
+      "enum": [
+        "unmatched",
+        "candidate",
+        "matched"
+      ],
+      "description": "카드 내역 대조 상태. scripts/match.py가 쓴다."
+    },
+    "match_ref": {
+      "type": "string",
+      "pattern": "^([^#\\s][^#]*#[0-9]+)?$",
+      "description": "대조된 카드 내역 (파일#행). scripts/match.py가 쓴다."
+    }
+  },
+  "x-id-prefix": "EXP",
+  "x-id-format": "EXP-{date}-{seq:02d}",
+  "x-id-pattern": "^EXP-\\d{8}-\\d{2}$",
+  "x-dir": "expenses",
+  "x-final-statuses": [
+    "recorded"
+  ],
+  "x-sections": [
+    "용도"
+  ],
+  "x-section-rules": {},
+  "x-distinct": [],
+  "x-required-when": [
+    {
+      "field": "match_state",
+      "in": [
+        "matched",
+        "candidate"
+      ],
+      "require": [
+        "match_ref"
+      ]
+    }
+  ]
+}

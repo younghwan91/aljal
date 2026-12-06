@@ -1,7 +1,10 @@
-"""Tests for scripts/report.py, using the shipped examples as fixtures."""
+"""Tests for scripts/report.py (morning brief), using the shipped examples as fixtures."""
 import datetime as dt
+import io
+import json
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,63 +12,172 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import report  # noqa: E402
 
-DOCS = report.load(ROOT / "examples" / "records")
+EXAMPLES = ROOT / "examples" / "records"
+DOCS = report.load(EXAMPLES)
 MONDAY = dt.date(2026, 12, 14)
-TUESDAY = dt.date(2026, 12, 15)
 
 
-def run(today=MONDAY, owner=None, weekly=False):
-    return report.build(DOCS, today, 7, owner, weekly)
+def run(today=MONDAY, owner=None, docs=DOCS, cards=None):
+    return report.build(docs, today, 7, owner, cards)
 
 
-class ReportTests(unittest.TestCase):
-    def test_overdue_and_upcoming_split_on_today(self):
+def doc(data, body=""):
+    return {"path": Path(f"{data['id']}.md"), "data": data, "body": body}
+
+
+def ids(items):
+    return [x["doc"] for x in items]
+
+
+class TaskTests(unittest.TestCase):
+    def test_overdue_today_week(self):
         rep = run()
-        self.assertTrue(rep["overdue"])
-        self.assertTrue(all(x["due"] < "2026-12-14" for x in rep["overdue"]))
-        self.assertTrue(all("2026-12-14" <= x["due"] <= "2026-12-21" for x in rep["upcoming"]))
+        self.assertIn("TASK-0002", ids(rep["tasks_overdue"]))   # doing, due 12-11
+        self.assertIn("TASK-0005", ids(rep["tasks_week"]))      # open, due 12-18
+        self.assertTrue(all(x["due"] < "2026-12-14" for x in rep["tasks_overdue"]))
+        self.assertTrue(all("2026-12-14" < x["due"] <= "2026-12-21" for x in rep["tasks_week"]))
+        self.assertEqual(ids(run(dt.date(2026, 12, 18))["tasks_today"]), ["TASK-0005"])
 
+    def test_done_tasks_are_not_listed(self):
+        everything = [i for k in ("tasks_overdue", "tasks_today", "tasks_week") for i in ids(run()[k])]
+        for done in ("TASK-0001", "TASK-0003", "TASK-0004"):
+            self.assertNotIn(done, everything)
+
+    def test_meeting_with_tasks_is_tracked_through_them(self):
+        # MTG-20261207-01 lists tasks, so its action-item lines are not counted again
+        rep = run(dt.date(2026, 12, 9))
+        all_items = rep["tasks_overdue"] + rep["tasks_today"] + rep["tasks_week"]
+        self.assertNotIn("MTG-20261207-01", ids(all_items))
+        self.assertIn("TASK-0002", ids(all_items))
+
+    def test_documents_without_tasks_still_count_their_lines(self):
+        self.assertIn("EXT-20261203-01", ids(run()["tasks_overdue"]))
+        meeting = doc({"type": "meeting", "id": "MTG-20261214-01", "status": "draft"},
+                      "## 액션아이템\n- [ ] 채널 만들기 (@seoyeon, ~2026-12-16)\n- [x] 끝난 일 (@jun, ~2026-12-15)\n")
+        self.assertEqual([(x["doc"], x["owner"]) for x in run(docs=[meeting])["tasks_week"]],
+                         [("MTG-20261214-01", "@seoyeon")])
+
+    def test_blocked_and_proposed_are_marked(self):
+        rep = run(dt.date(2026, 12, 28))
+        line = report.LINES["tasks_week"](next(x for x in rep["tasks_week"] if x["doc"] == "TASK-0006"))
+        self.assertIn("막힘: 노트북 도착 전", line)
+        proposed = doc({"type": "task", "id": "TASK-0009", "title": "x", "owner": "@jun", "status": "proposed",
+                        "due": "2026-12-15"})
+        self.assertIn("수락 전", report.LINES["tasks_week"](run(docs=[proposed])["tasks_week"][0]))
+
+    def test_owner_filter_and_grouping(self):
+        rep = run(owner="@jun")
+        self.assertTrue(all(x["owner"] == "@jun" for x in rep["tasks_overdue"] + rep["tasks_week"]))
+        owners = [x["owner"] for x in run()["tasks_overdue"]]
+        self.assertEqual(owners, sorted(owners))  # person by person
+
+
+class MoneyTests(unittest.TestCase):
+    def test_approvals_wait_for_their_approver(self):
+        self.assertEqual(ids(run()["approvals_pending"]), ["APR-0002"])
+        self.assertEqual(ids(run(owner="@minji")["approvals_pending"]), ["APR-0002"])
+        self.assertEqual(run(owner="@seoyeon")["approvals_pending"], [])  # she asked; @minji decides
+
+    def test_spending_over_110_percent_needs_reapproval(self):
+        apr = {"type": "approval", "id": "APR-0001", "title": "노트북", "owner": "@jun", "approver": "@minji",
+               "status": "purchased", "amount": 1000000, "expenses": ["EXP-20261205-01"]}
+        e1 = {"type": "expense", "id": "EXP-20261205-01", "amount": 900000, "status": "recorded"}
+        e2 = {"type": "expense", "id": "EXP-20261206-01", "amount": 150000, "approval": "APR-0001", "status": "recorded"}
+        self.assertEqual(run(docs=[doc(apr), doc(e1)])["approvals_over"], [])
+        over = run(docs=[doc(apr), doc(e1), doc(e2)])["approvals_over"]  # 1,050,000 is still within 110%
+        self.assertEqual(over, [])
+        e2["amount"] = 250000
+        over = run(docs=[doc(apr), doc(e1), doc(e2)])["approvals_over"]
+        self.assertEqual([(x["doc"], x["spent"]) for x in over], [("APR-0001", 1150000)])
+        apr["approved_amount"] = 1200000
+        self.assertEqual(run(docs=[doc(apr), doc(e1), doc(e2)])["approvals_over"], [])
+
+    def test_expenses_waiting_for_the_spender(self):
+        rep = run()
+        self.assertEqual([(x["doc"], x["owner"]) for x in rep["expenses_to_confirm"]],
+                         [("EXP-20261211-01", "@seoyeon")])
+        cand = {"type": "expense", "id": "EXP-20261209-02", "owner": "@jun", "status": "recorded", "amount": 1,
+                "match_state": "candidate", "match_ref": "cards/card.csv#3"}
+        self.assertIn("cards/card.csv#3", run(docs=[doc(cand)])["expenses_to_confirm"][0]["check"])
+
+    def test_cards_only_in_the_team_brief(self):
+        rows = [{"ref": "cards/x.csv#3", "date": "2026-12-03", "amount": 120000, "merchant": "AI업무도구"}]
+        self.assertEqual(run(cards=rows)["cards_without_receipt"], rows)
+        self.assertEqual(run(owner="@jun", cards=rows)["cards_without_receipt"], [])
+
+
+class ReviewTests(unittest.TestCase):
     def test_unreviewed_agent_drafts_listed(self):
-        ids = {x["doc"] for x in run()["review"]}
-        self.assertIn("DEC-0003", ids)
-        self.assertNotIn("DEC-0001", ids)  # agent-written but reviewed and accepted
+        found = ids(run()["review"])
+        self.assertIn("DEC-0003", found)
+        self.assertNotIn("DEC-0001", found)  # agent-written but reviewed and accepted
 
-    def test_single_admin_only_on_monday_or_weekly(self):
-        self.assertTrue(run(MONDAY)["single_admin"])
-        self.assertFalse(run(TUESDAY)["single_admin"])
-        self.assertTrue(run(TUESDAY, weekly=True)["single_admin"])
+    def test_types_with_their_own_section_are_not_repeated(self):
+        found = ids(run()["review"])
+        self.assertNotIn("EXP-20261211-01", found)
+        self.assertNotIn("APR-0002", found)
+        draft = {"type": "approval", "id": "APR-0003", "title": "x", "owner": "@jun", "status": "draft",
+                 "created_by": "agent", "reviewed_by": ""}
+        self.assertEqual(ids(run(docs=[doc(draft)])["review"]), ["APR-0003"])
 
+
+class RegisterTests(unittest.TestCase):
     def test_renewal_cell_with_note_is_parsed(self):
         rep = run(dt.date(2027, 1, 20))
         self.assertIn("1Password", {x["service"] for x in rep["renewals"]})
 
     def test_saas_rows_are_read_by_header_name(self):
-        # a company copy with columns in another order still parses
         body = ("## 목록\n\n| 서비스 | 관리자 | 용도 | 로그인 방식 | 결제수단 | 월 비용 | 갱신일 | 사용자 |\n"
                 "|---|---|---|---|---|---|---|---|\n"
                 "| Figma | @jun | 디자인 | Google SSO | 법인카드 4821 | 약 20,000원 | 2026-12-20 | @jun |\n")
-        doc = {"path": Path("x.md"), "data": {"type": "saas-inventory", "id": "INV-SAAS"}, "body": body}
-        rep = report.build([doc], MONDAY, 7, None)
+        rep = run(docs=[doc({"type": "saas-inventory", "id": "INV-SAAS"}, body)])
         self.assertEqual(rep["renewals"], [{"service": "Figma", "renews": "2026-12-20", "admin": "@jun",
                                             "monthly": "약 20,000원"}])
-        self.assertEqual(rep["single_admin"], [{"service": "Figma", "admin": "@jun"}])
 
-    def test_shipped_saas_register_parses(self):
-        rep = run(dt.date(2026, 12, 7), weekly=True)
-        self.assertIn("Slack", {x["service"] for x in rep["single_admin"]})
-        renewals = run(dt.date(2027, 3, 1))["renewals"]
-        self.assertIn({"service": "Slack", "renews": "2027-03-15", "admin": "@seoyeon",
-                       "monthly": "약 40,000원 (4명)"}, renewals)
-        self.assertTrue(all(x["admin"].startswith("@") for x in rep["single_admin"]))
+    def test_slack_ids_by_header_name(self):
+        self.assertEqual(report.slack_ids(DOCS)["@jun"], "U01EXAMPLE2")
+        self.assertNotIn("@dohyun", report.slack_ids(DOCS))  # empty cell
+        moved = doc({"type": "people", "id": "INV-PEOPLE"},
+                    "## 목록\n\n| Slack ID | 핸들 | 이름 |\n|---|---|---|\n| U9 | @a | 가 |\n")
+        old = doc({"type": "people", "id": "INV-PEOPLE"}, "## 목록\n\n| 핸들 | 이름 |\n|---|---|\n| @a | 가 |\n")
+        self.assertEqual(report.slack_ids([moved]), {"@a": "U9"})
+        self.assertEqual(report.slack_ids([old]), {})  # a register without the column still reads
 
-    def test_slack_format_has_no_headings(self):
-        text = report.to_slack(report.to_markdown(run(), MONDAY, None))
+
+class FormatTests(unittest.TestCase):
+    def test_slack_format(self):
+        md = report.to_markdown(run(), MONDAY, None)
+        text = report.to_slack(md, {"@jun": "U01EXAMPLE2"})
         self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
-        self.assertIn("*운영 현황 2026-12-14*", text)
+        self.assertIn("*아침 브리핑 2026-12-14*", text)
+        self.assertIn("<@U01EXAMPLE2> TASK-0002", text)
+        self.assertIn("@seoyeon", text)  # no Slack ID known: stays a plain handle
+        self.assertEqual(report.to_slack("mail a@jun.kr, @jun.", {"@jun": "U1"}), "mail a@jun.kr, <@U1>.")
 
     def test_markdown_when_nothing_to_do(self):
         empty = {k: [] for k in report.TITLES}
         self.assertIn("챙길 것이 없습니다", report.to_markdown(empty, MONDAY, None))
+
+    def test_cli_reads_card_statements_next_to_the_records(self):
+        def cli(*extra):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", "json", *extra])
+            return json.loads(buf.getvalue())
+        rows = cli()["cards_without_receipt"]
+        self.assertEqual([r["ref"] for r in rows], ["cards/card-2026-12.csv#3", "cards/card-2026-12.csv#7",
+                                                    "cards/card-2026-12.csv#8"])
+        self.assertEqual(cli("--no-cards")["cards_without_receipt"], [])
+        self.assertEqual(cli("--owner", "@jun")["cards_without_receipt"], [])
+
+    def test_cli_formats(self):
+        for fmt in ("markdown", "slack"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", fmt])
+            with self.subTest(fmt=fmt):
+                self.assertIn("영수증 없는 카드 내역 (3)", buf.getvalue())
+                self.assertIn("승인 대기 품의 (1)", buf.getvalue())
 
 
 if __name__ == "__main__":
