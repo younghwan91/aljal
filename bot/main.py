@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards
+from . import cards, drafts, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -43,8 +43,9 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
 
 
-def whisper_transcriber(model_name: str) -> Callable[[Path], str] | None:
-    """A transcribe(path) function when faster-whisper is installed, else None."""
+def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
+    """A transcribe(path) function when faster-whisper is installed, else None.
+    `words` gives the names to spell right (transcripts.vocabulary), read again for every file."""
     if importlib.util.find_spec("faster_whisper") is None:
         return None
     cache: dict = {}
@@ -55,7 +56,14 @@ def whisper_transcriber(model_name: str) -> Callable[[Path], str] | None:
         with lock:
             if "model" not in cache:
                 cache["model"] = WhisperModel(model_name, device="cpu", compute_type="int8")
-            segments, _ = cache["model"].transcribe(str(path), language="ko", vad_filter=True)
+            model = cache["model"]
+            try:
+                names = words() if words else []
+            except Exception:  # a broken register must not stop the transcription
+                log.exception("could not build the transcription word list")
+                names = []
+            options = transcripts.whisper_options(model.transcribe, names)
+            segments, _ = model.transcribe(str(path), language="ko", vad_filter=True, **options)
             return "\n".join(f"[{int(s.start) // 60:02d}:{int(s.start) % 60:02d}] {s.text.strip()}" for s in segments)
     return transcribe
 
@@ -146,6 +154,7 @@ class Secretary:
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
         self.offer_open_items(ctx)
+        self.reply_drafts(ctx)
 
     def offer_open_items(self, ctx: RunContext) -> None:
         """DM the person the agent worked for one triage card per meeting it left items open in."""
@@ -154,6 +163,37 @@ class Secretary:
                 self.actions.triage.offer(meeting, items, ctx.requester, ctx.requester_user)
             except Exception:  # the minutes are saved; a failed card only loses the buttons
                 log.exception("triage card for %s failed", meeting)
+
+    def reply_drafts(self, ctx: RunContext) -> None:
+        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM saying where."""
+        for doc_id in dict.fromkeys(ctx.created):
+            loaded = self.store.read(doc_id)
+            if not loaded or loaded[0].get("type") != "external-meeting":
+                continue
+            written = [p for p in ctx.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if not written:   # the agent did not write it in the same run: one short run just for the mail
+                follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
+                                    channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
+                                    say=ctx.say)
+                prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, path=self.store.path_of(doc_id),
+                                      today=ctx.today, weekday=weekday(ctx.today),
+                                      attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
+                self.agent.run(prompt, follow)
+                written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if written:
+                lines = []
+                for rel in written:
+                    lines.append(f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                 "읽고 고친 뒤 직접 보내 주세요.")
+                    lines += drafts.summary(self.store.root, rel)
+                text = "\n".join(lines)
+            else:
+                text = (f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 `{doc_id} 회신 메일 초안 써줘`라고 "
+                        "말해 주세요.")
+            try:
+                self.messenger.send_dm(ctx.requester_user, text)
+            except Exception:  # the draft is saved; only the note is lost
+                log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
 
     # ------------------------------------------------------------------ entry
 
@@ -247,6 +287,7 @@ class Secretary:
         ctx = self._ctx(route, person, "transcript", attachment=rel, extra_paths=[rel])
         prompt = self._prompt("transcript", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               attachment=self.store.root / rel, name=name, text=self._handles(route.text) or "(없음)")
+        prompt += transcripts.speaker_note(text, person.handle)
         outcome = self.agent.run(prompt, ctx)
         if ctx.extra_paths:
             self.store.discard_attachment(rel)
@@ -348,7 +389,8 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
     agent = AgentRunner(settings, store, people, config, questions)
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
-                          transcriber=whisper_transcriber(settings.whisper_model))
+                          transcriber=whisper_transcriber(settings.whisper_model,
+                                                          words=lambda: transcripts.vocabulary(settings.records_dir)))
     scheduler = Scheduler(store, people, messenger, state, config)
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
