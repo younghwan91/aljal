@@ -6,6 +6,7 @@ in-process MCP tools defined here, and those go through `store.py`:
   create_record    new record via scripts/new.py, validated, committed
   update_record    change a draft the agent made
   search           scripts/search.py (full text or read-only SQL over the index)
+  suggest          scripts/suggest.py (fields from confirmed expenses at the same merchant)
   ask_user         ask the person in chat and wait for the answer
   list_open_items  a meeting's action items without owner or deadline, for the triage card
 
@@ -35,7 +36,7 @@ from .triage import clean_open_items
 log = logging.getLogger(__name__)
 
 SERVER = "aljal"
-TOOL_NAMES = ("create_record", "update_record", "search", "ask_user", "list_open_items")
+TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user", "list_open_items")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
@@ -82,6 +83,8 @@ frontmatter values in `fields` (numbers as JSON integers) and the whole Markdown
 - search: full-text search or a read-only SQL query over the records index. Use it wherever a skill runs \
 scripts/index.py and scripts/search.py; it refreshes the index first. The bot sets an approval's approver itself \
 (no scripts/config.py needed) and gives you the receipt image's sha256.
+- suggest: what this person's confirmed expenses at the same merchant used (category, attendees, purpose) and \
+the payment method of the card. Use it wherever a skill runs scripts/suggest.py.
 - ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
 - list_open_items: after writing meeting minutes, list the action items you left in 논의 because the owner or \
 the deadline was missing; the bot then asks the person to pick them with buttons.
@@ -425,6 +428,30 @@ class Toolbox:
         out = proc.stdout.strip() or "no results"
         return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
 
+    # ---------------------------------------------------------------- suggest
+
+    def suggest(self, args: dict) -> dict:
+        merchant = str(args.get("merchant") or "").strip()
+        card = str(args.get("card_last4") or "").strip()
+        biz_no = str(args.get("merchant_biz_no") or "").strip()
+        owner = str(args.get("owner") or self.ctx.requester or "").strip()
+        if not (merchant or card or biz_no):
+            return _result("give merchant (and card_last4, merchant_biz_no when the receipt shows them)", True)
+        if card and not re.fullmatch(r"\d{4}", card):
+            return _result("card_last4 is the last 4 digits only", True)
+        if not (self.store.scripts / "suggest.py").exists():
+            return _result("suggest is not installed in this repo; ask the person instead", True)
+        cmd = [merchant] if merchant else []
+        cmd += (["--card", card] if card else []) + (["--biz-no", biz_no] if biz_no else [])
+        cmd += ["--owner", owner] if owner else []
+        try:
+            proc = self.store.run_script("suggest.py", *cmd, timeout=60)
+        except (ScriptError, subprocess.TimeoutExpired) as e:
+            return _result(f"suggest failed: {e}", True)
+        if proc.returncode != 0:
+            return _result(f"suggest failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
+        return _result(proc.stdout.strip() or "no suggestion")
+
     # ---------------------------------------------------------------- ask_user
 
     async def ask_user(self, args: dict) -> dict:
@@ -481,6 +508,15 @@ SEARCH_SCHEMA = {
                 "approvals, expenses"},
     },
 }
+SUGGEST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "merchant": {"type": "string", "description": "merchant name as printed on the receipt"},
+        "merchant_biz_no": {"type": "string", "description": "NNN-NN-NNNNN when the receipt shows it"},
+        "card_last4": {"type": "string", "description": "card last 4 digits when the receipt shows them"},
+        "owner": {"type": "string", "description": "@handle of who spent (default: the person you work for)"},
+    },
+}
 OPEN_ITEMS_SCHEMA = {
     "type": "object",
     "properties": {
@@ -524,6 +560,11 @@ def build_tools(toolbox: Toolbox) -> list:
     async def search(args):
         return await asyncio.to_thread(toolbox.search, args)
 
+    @tool("suggest", "Fields from this person's confirmed expenses at the same merchant, and the card's payment "
+          "method.", SUGGEST_SCHEMA)
+    async def suggest(args):
+        return await asyncio.to_thread(toolbox.suggest, args)
+
     @tool("ask_user", "Ask the person you are working for one question in chat and wait for the answer.",
           ASK_SCHEMA)
     async def ask_user(args):
@@ -534,7 +575,7 @@ def build_tools(toolbox: Toolbox) -> list:
     async def list_open_items(args):
         return await asyncio.to_thread(toolbox.list_open_items, args)
 
-    return [create_record, update_record, search, ask_user, list_open_items]
+    return [create_record, update_record, search, suggest, ask_user, list_open_items]
 
 
 def build_server(toolbox: Toolbox):
