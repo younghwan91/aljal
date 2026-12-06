@@ -1,0 +1,19 @@
+# aljalttak 설정. scripts/config.py가 읽는다 (파일이 없으면 아래 값이 기본값).
+timezone = "Asia/Seoul"
+
+[approval]
+threshold = 300000          # 이 금액 이상이면 품의 필요
+approver = "@minji"         # 기본 승인자
+second_approver = ""        # 비우면 1단계
+second_over = 3000000       # 이 금액 이상이면 second_approver도
+
+[brief]
+time = "08:30"              # 평일
+channel = "#ops"
+
+[card_csv]                  # 카드사 엑셀/CSV 열 이름 (여러 후보 중 처음 맞는 것)
+date = ["승인일자", "이용일자", "거래일자"]
+amount = ["승인금액", "이용금액", "금액"]
+merchant = ["가맹점명", "이용가맹점", "가맹점"]
+approval_no = ["승인번호"]
+card = ["카드번호", "이용카드"]

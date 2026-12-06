@@ -1,0 +1,107 @@
+"""Tests for scripts/config.py (aljalttak.toml loader)."""
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import config  # noqa: E402
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        # no stray $ALJALTTAK_CONFIG, and no fallback to this repo's own aljalttak.toml
+        self.env = mock.patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        os.environ.pop("ALJALTTAK_CONFIG", None)
+        self.root = mock.patch.object(config, "ROOT", self.dir / "nowhere")
+        self.root.start()
+
+    def tearDown(self):
+        self.root.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def write(self, text):
+        (self.dir / "aljalttak.toml").write_text(text, encoding="utf-8")
+
+    def test_defaults_when_file_missing(self):
+        self.assertIsNone(config.find(self.dir))
+        self.assertEqual(config.load(start=self.dir), config.DEFAULTS)
+
+    def test_shipped_file_equals_defaults(self):
+        # the documented file and the built-in defaults must not drift apart
+        self.assertEqual(config.load(ROOT / "aljalttak.toml"), config.DEFAULTS)
+
+    def test_partial_file_keeps_other_defaults(self):
+        self.write("[approval]\nthreshold = 500000\n")
+        cfg = config.load(start=self.dir)
+        self.assertEqual(cfg["approval"]["threshold"], 500000)
+        self.assertEqual(cfg["approval"]["approver"], "@minji")
+        self.assertEqual(cfg["card_csv"], config.DEFAULTS["card_csv"])
+
+    def test_found_from_a_subfolder(self):
+        self.write('[brief]\nchannel = "#general"\n')
+        sub = self.dir / "records" / "tasks"
+        sub.mkdir(parents=True)
+        self.assertEqual(config.load(start=sub)["brief"]["channel"], "#general")
+
+    def test_env_var_wins(self):
+        other = self.dir / "other.toml"
+        other.write_text('timezone = "UTC"\n', encoding="utf-8")
+        self.write('timezone = "Asia/Seoul"\n')
+        with mock.patch.dict(os.environ, {"ALJALTTAK_CONFIG": str(other)}):
+            self.assertEqual(config.load(start=self.dir)["timezone"], "UTC")
+
+    def test_named_file_must_exist(self):
+        with self.assertRaises(config.ConfigError):
+            config.load(self.dir / "typo.toml")
+
+    def test_bad_values_are_errors(self):
+        for text in ('[approval]\nthreshold = "30만"\n', '[approval]\napprover = "minji"\n',
+                     'approval = 3\n', '[brief]\ntime = "8시"\n', '[card_csv]\ndate = [1]\n', "threshold = \n"):
+            with self.subTest(text=text):
+                self.write(text)
+                with self.assertRaises(config.ConfigError):
+                    config.load(start=self.dir)
+
+    def test_single_column_name_becomes_a_list(self):
+        self.write('[card_csv]\ndate = "거래일"\n')
+        self.assertEqual(config.load(start=self.dir)["card_csv"]["date"], ["거래일"])
+
+    def test_approvers(self):
+        cfg = config.load(start=self.dir)
+        self.assertFalse(config.needs_approval(299999, cfg))
+        self.assertEqual(config.approvers(299999, cfg), [])
+        self.assertEqual(config.approvers(300000, cfg), ["@minji"])
+        self.assertEqual(config.approvers(9000000, cfg), ["@minji"])  # no second approver set
+        self.write('[approval]\nsecond_approver = "@jun"\n')
+        cfg = config.load(start=self.dir)
+        self.assertEqual(config.approvers(2999999, cfg), ["@minji"])
+        self.assertEqual(config.approvers(3000000, cfg), ["@minji", "@jun"])
+
+    def test_timezone_and_today(self):
+        cfg = config.load(start=self.dir)
+        offset = dt.datetime(2026, 12, 7, tzinfo=config.timezone(cfg)).utcoffset()
+        self.assertEqual(offset, dt.timedelta(hours=9))
+        self.assertIsInstance(config.today(cfg), dt.date)
+
+    def test_cli_approver(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            config.main(["--config", str(ROOT / "aljalttak.toml"), "approver", "450000"])
+        self.assertEqual(json.loads(buf.getvalue())["approvers"], ["@minji"])
+
+
+if __name__ == "__main__":
+    unittest.main()
