@@ -17,13 +17,15 @@ TASK_ACCEPT = "task_accept"
 TASK_DONE = "task_done"
 TASK_BLOCKED = "task_blocked"
 TASK_RESUME = "task_resume"
+EXPENSE_LATE_APPROVAL = "expense_late_approval"
 ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
-              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME)
-FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED)   # these answer the click with a form, not a write
+              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME, EXPENSE_LATE_APPROVAL)
+FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, APPROVAL_REJECT)   # these answer the click with a form, not a write
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
 VIEW_EXPENSE_FIX = "expense_fix_text"
+VIEW_APPROVAL_REJECT = "approval_reject_reason"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
@@ -62,7 +64,8 @@ def table_lines(text: str) -> list[str]:
 
 # --------------------------------------------------------------------------- expense
 
-def expense_card(doc: dict, body: str = "", buttons: bool = True) -> Card:
+def expense_card(doc: dict, body: str = "", buttons: bool = True, late_approval: str = "") -> Card:
+    """`late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
     i = doc.get("id", "")
     pay = PAYMENT.get(doc.get("payment_method"), doc.get("payment_method") or "-")
     if doc.get("card_last4"):
@@ -79,13 +82,23 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True) -> Card:
     purpose = section(body, "용도", 200)
     if purpose:
         lines.append(f"용도: {purpose}")
+    late = buttons and bool(late_approval)
+    if late:
+        lines.append("품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요.")
     row = (Button("맞아요", EXPENSE_CONFIRM, i, "primary"), Button("고칠게요", EXPENSE_FIX, i)) if buttons else ()
+    if late:
+        row += (Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, i, None,
+                       Confirm("사후 품의를 올릴까요?",
+                               f"`{i}` {won(doc.get('amount'))}을 품의로 올려 {late_approval}에게 승인 카드를 보냅니다.",
+                               "올리기")),)
     return Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines), row)
 
 
 # --------------------------------------------------------------------------- approval
 
-def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "") -> Card:
+def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",
+                  spend: str = "") -> Card:
+    """`spend`: "승인 64만 / 집행 42만 / 잔액 22만" (bot.approvals.spend_line) once the approval is decided."""
     i = doc.get("id", "")
     title = f"**품의 승인 요청** `{i}` {doc.get('title', '')}"
     lines = [
@@ -107,10 +120,12 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
         lines += items[:8]
     if first_approval:
         lines.append(first_approval)
+    if spend:
+        lines.append(f"집행 현황: {spend}")
     row = (
         Button("승인", APPROVAL_APPROVE, i, "primary",
                 Confirm("승인할까요?", f"`{i}` {won(doc.get('amount'))}을 승인합니다.", "승인")),
-        Button("반려", APPROVAL_REJECT, i, "danger", Confirm("반려할까요?", f"`{i}`를 반려합니다.", "반려")),
+        Button("반려", APPROVAL_REJECT, i, "danger"),   # opens the reason form, which is its confirmation
     ) if buttons else ()
     return Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row)
 
@@ -155,6 +170,11 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
 def blocked_form(doc_id: str, channel: str, ts: str) -> Form:
     return Form(VIEW_TASK_BLOCKED, "무엇이 막혔나요?", f"{doc_id} 막힌 이유", "예: 고객사 답변을 기다리는 중",
                 {"id": doc_id, "channel": channel, "ts": ts})
+
+
+def reject_form(doc_id: str, channel: str, ts: str) -> Form:
+    return Form(VIEW_APPROVAL_REJECT, "왜 반려하나요?", f"{doc_id} 반려 사유 (요청자에게 전해요)",
+                "예: 다음 분기 예산으로 미뤄 주세요", {"id": doc_id, "channel": channel, "ts": ts})
 
 
 def fix_form(doc_id: str, channel: str, ts: str) -> Form:

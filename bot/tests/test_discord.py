@@ -186,7 +186,7 @@ class CardTests(DiscordBase):
         self.assertIn("금액: **1,500,000원**", r["description"])     # Discord bold, not Slack's *x*
         self.assertEqual([(b["label"], b["style"], b["custom_id"]) for b in r["buttons"]],
                          [("승인", "success", "aljal-ask:approval_approve:APR-0001"),
-                          ("반려", "danger", "aljal-ask:approval_reject:APR-0001")])
+                          ("반려", "danger", "aljal:approval_reject:APR-0001")])   # opens the reason form
         task = self.adapter.render(cards.task_card(TASK).noted("수락함"))
         self.assertEqual([b["custom_id"] for b in task["buttons"]],
                          ["aljal:task_accept:TASK-0001", "aljal:task_done:TASK-0001", "aljal:task_blocked:TASK-0001"])
