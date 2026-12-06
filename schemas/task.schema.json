@@ -72,7 +72,11 @@
     "할 일",
     "완료 기준"
   ],
-  "x-section-rules": {},
+  "x-section-rules": {
+    "변경 기록": {
+      "item_pattern": "^- \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} @[A-Za-z0-9_.-]+: \\S.*$"
+    }
+  },
   "x-distinct": [],
   "x-required-when": [
     {

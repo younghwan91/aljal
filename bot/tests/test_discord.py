@@ -186,10 +186,11 @@ class CardTests(DiscordBase):
         self.assertIn("금액: **1,500,000원**", r["description"])     # Discord bold, not Slack's *x*
         self.assertEqual([(b["label"], b["style"], b["custom_id"]) for b in r["buttons"]],
                          [("승인", "success", "aljal-ask:approval_approve:APR-0001"),
-                          ("반려", "danger", "aljal-ask:approval_reject:APR-0001")])
+                          ("반려", "danger", "aljal:approval_reject:APR-0001")])   # opens the reason form
         task = self.adapter.render(cards.task_card(TASK).noted("수락함"))
         self.assertEqual([b["custom_id"] for b in task["buttons"]],
-                         ["aljal:task_accept:TASK-0001", "aljal:task_done:TASK-0001", "aljal:task_blocked:TASK-0001"])
+                         ["aljal:task_accept:TASK-0001", "aljal:task_done:TASK-0001", "aljal:task_blocked:TASK-0001",
+                          "aljal:task_postpone:TASK-0001", "aljal:task_due:TASK-0001", "aljal:task_handoff:TASK-0001"])
         self.assertEqual(task["footer"], "수락함")
 
     def test_drawn_with_discord_objects(self):
@@ -288,7 +289,10 @@ class ButtonTests(DiscordBase):
         d = self.doc("TASK-0001")
         self.assertEqual((d["status"], d["blocked_reason"]), ("blocked", "고객 답장 대기"))
         self.assertEqual((str(self.client.edits[-1].id), self.client.edits[-1].embed.footer[:2]), (msg, "막힘"))
-        self.assertIn("막혔어요", self.client.posts_to(fd.dm_of(D_MINJI))[-1].content)
+        told = self.client.posts_to(fd.dm_of(D_MINJI))[-1]   # the requester's card, with what to do about it
+        self.assertIn("막힌 이유: 고객 답장 대기", told.embed.description)
+        self.assertEqual([c.custom_id for c in told.view.children],
+                         ["aljal:task_extend:TASK-0001", "aljal:task_reassign:TASK-0001", "aljal-ask:task_drop:TASK-0001"])
 
     def test_busy_lock_still_answers_in_time(self):
         self.addCleanup(setattr, self.adapter, "ANSWER_WITHIN", self.adapter.ANSWER_WITHIN)
