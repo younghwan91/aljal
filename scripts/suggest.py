@@ -15,6 +15,8 @@ Printed as JSON:
   attendees       the same, or null when the newest one has none
   purpose         the first line of its '## 용도', or null
   payment_method  by card (--card): the newest confirmed expense on that card, any merchant, or null
+  card_owner      by card (--card): {"value": the one person whose confirmed expenses used the card, or null
+                  when several did, "owners": {handle: count}, "of"}; null when the card has none
 
 The same merchant: the same business number (--biz-no), or the same name once spaces,
 punctuation and (주)/주식회사 are dropped, or one name inside the other when the shorter
@@ -28,6 +30,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -85,7 +88,8 @@ def suggest(expenses: list[dict], merchant: str | None = None, biz_no: str | Non
             card: str | None = None, owner: str | None = None) -> dict:
     """The suggestion for one expense. `expenses` are load_recorded() output (newest first)."""
     out: dict = {"merchant": merchant, "owner": owner, "precedents": 0, "latest": None, "date": None,
-                 "category": None, "attendees": None, "purpose": None, "payment_method": None}
+                 "category": None, "attendees": None, "purpose": None, "payment_method": None,
+                 "card_owner": None}
     if merchant or biz_no:
         pool = [x for x in expenses
                 if (owner is None or x.get("owner") == owner)
@@ -102,6 +106,9 @@ def suggest(expenses: list[dict], merchant: str | None = None, biz_no: str | Non
         if on_card:
             out["payment_method"] = {**_field(on_card[0], "payment_method", on_card), "card_last4": str(card),
                                      "latest": on_card[0].get("id")}
+            owners = Counter(str(x["owner"]) for x in on_card if x.get("owner"))
+            out["card_owner"] = {"value": next(iter(owners)) if len(owners) == 1 else None,
+                                 "owners": dict(owners.most_common()), "of": len(on_card)}
     return out
 
 

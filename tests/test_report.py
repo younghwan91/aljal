@@ -100,6 +100,28 @@ class MoneyTests(unittest.TestCase):
                 "match_state": "candidate", "match_ref": "cards/card.csv#3"}
         self.assertIn("cards/card.csv#3", run(docs=[doc(cand)])["expenses_to_confirm"][0]["check"])
 
+    def test_card_payments_without_receipt_wait_for_an_explanation(self):
+        def draft(id_, owner, date, **kw):
+            return doc({"type": "expense", "id": id_, "title": "정담한식 · 카드 결제", "owner": owner,
+                        "status": "needs_info", "created_by": "agent", "amount": 54000, "date": date,
+                        "match_state": "matched", "match_ref": f"cards/c.csv#{id_[-1]}", **kw})
+        docs = [draft("EXP-20261212-01", "@jun", "2026-12-12"), draft("EXP-20261203-02", "@jun", "2026-12-03"),
+                draft("EXP-20261210-03", "@minji", "2026-12-10"),
+                draft("EXP-20261210-04", "@minji", "2026-12-10", attachment="a/b.jpg"),   # photo came: to confirm
+                draft("EXP-20261210-05", "@minji", "2026-12-10", status="recorded")]       # confirmed: done
+        rep = run(docs=docs)
+        self.assertEqual([(x["doc"], x["days"]) for x in rep["explain_overdue"]], [("EXP-20261203-02", 11)])
+        self.assertEqual(ids(rep["expenses_to_explain"]), ["EXP-20261212-01", "EXP-20261210-03"])
+        self.assertEqual(ids(rep["expenses_to_confirm"]), ["EXP-20261210-04"])
+        md = report.to_markdown(rep, MONDAY, None)
+        # the old one is the first thing in the brief, counted per person
+        self.assertTrue(md.split("\n")[2].startswith("## 소명 대기, 결제 7일 넘음"), md)
+        self.assertIn("(1): @jun 1건", md)
+        self.assertIn("## 소명 대기 (영수증 없는 카드 결제) (2): @jun 1건, @minji 1건", md)
+        self.assertIn("- @jun EXP-20261203-02 정담한식 · 카드 결제 54,000원 (2026-12-03, 11일 지남)", md)
+        mine = run(docs=docs, owner="@minji")
+        self.assertEqual((ids(mine["explain_overdue"]), ids(mine["expenses_to_explain"])), ([], ["EXP-20261210-03"]))
+
     def test_cards_only_in_the_team_brief(self):
         rows = [{"ref": "cards/x.csv#3", "date": "2026-12-03", "amount": 120000, "merchant": "AI업무도구"}]
         self.assertEqual(run(cards=rows)["cards_without_receipt"], rows)

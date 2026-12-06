@@ -440,6 +440,8 @@ class State:
             db.execute("CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, at TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS cards (doc_id TEXT PRIMARY KEY, channel TEXT NOT NULL, "
                        "ts TEXT NOT NULL, at TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS photo_waits (user TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
+                       "at TEXT NOT NULL)")
 
     @contextlib.contextmanager
     def _db(self):
@@ -472,6 +474,25 @@ class State:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO cards (doc_id, channel, ts, at) VALUES (?, ?, ?, ?)",
                        (doc_id, channel, ts, when))
+
+    # a person pressed [사진 보낼게요]: their next photo is the receipt of that expense
+    def wait_photo(self, user: str, doc_id: str) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO photo_waits (user, doc_id, at) VALUES (?, ?, ?)",
+                       (user, doc_id, self._now()))
+
+    def photo_wait(self, user: str, hours: int = 24) -> str | None:
+        """The expense `user`'s next photo belongs to, if they pressed [사진 보낼게요] within `hours`."""
+        with self._db() as db:
+            row = db.execute("SELECT doc_id, at FROM photo_waits WHERE user = ?", (user,)).fetchone()
+        if not row:
+            return None
+        age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(row[1])
+        return row[0] if age <= dt.timedelta(hours=hours) else None
+
+    def clear_photo_wait(self, user: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM photo_waits WHERE user = ?", (user,))
 
     def card_sent_at(self, doc_id: str) -> dt.datetime | None:
         """When the record's current card went out (aware, UTC), or None."""

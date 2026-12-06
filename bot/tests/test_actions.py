@@ -70,7 +70,8 @@ class ActionTests(unittest.TestCase):
         intruder = {cards.APPROVAL_APPROVE: ("APR-0001", SEO), cards.APPROVAL_REJECT: ("APR-0001", JUN),
                     cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
                     cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
-                    cards.TASK_BLOCKED: ("TASK-0001", JUN), cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI)}
+                    cards.TASK_BLOCKED: ("TASK-0001", JUN), cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI),
+                    cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN)}
         # the follow-through buttons are refused in test_task_followups.py (owner's and requester's),
         # the triage buttons in test_triage.py
         self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TASK_FOLLOWUP_IDS) | set(cards.TRIAGE_IDS),

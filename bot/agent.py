@@ -113,6 +113,13 @@ Follow skills/receipt/SKILL.md (read it first). Read the image and create exactl
 and match_state. Purchases of {threshold} or more need an approval: if exactly one approved APR of the same owner
 fits (vendor, amount), put its id in `approval`; if none fits, say so. If the image is not a receipt, create
 nothing and say so.""",
+    "receipt_attach": """{who} sent the receipt image `{attachment}` for expense {doc_id}, a card payment the bot drafted
+from a card statement line. Their message: «{text}»
+Read `{path}` and the image, and follow skills/receipt/SKILL.md for reading it. Then call update_record on {doc_id}
+with what the receipt shows: evidence, and vat, merchant_biz_no and approval_no when printed; category, attendees
+and the '## 용도' line when the receipt or their message makes them clearer. Keep amount, date and card_last4 from
+the card statement: if the receipt shows a different amount or date, change nothing and say so. Keep the status
+needs_info. Do not create a new record. If the image is not a receipt, change nothing and say so.""",
     "receipt_fix": """{who} says expense {doc_id} is wrong: «{text}»
 Read `{path}` and its receipt image `{attachment}`, then call update_record on {doc_id} with the corrections.
 Keep the status needs_info. Do not create a new record.""",
