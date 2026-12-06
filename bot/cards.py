@@ -17,13 +17,26 @@ TASK_ACCEPT = "task_accept"
 TASK_DONE = "task_done"
 TASK_BLOCKED = "task_blocked"
 TASK_RESUME = "task_resume"
+# task follow-through (task_followups.py): the owner's card, then the requester's late/stuck card
+TASK_POSTPONE = "task_postpone"
+TASK_DUE = "task_due"
+TASK_HANDOFF = "task_handoff"
+TASK_EXTEND = "task_extend"
+TASK_REASSIGN = "task_reassign"
+TASK_DROP = "task_drop"
+TASK_FOLLOWUP_IDS = (TASK_POSTPONE, TASK_DUE, TASK_HANDOFF, TASK_EXTEND, TASK_REASSIGN, TASK_DROP)
 ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
-              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME)
-FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED)   # these answer the click with a form, not a write
+              TASK_ACCEPT, TASK_DONE, TASK_BLOCKED, TASK_RESUME) + TASK_FOLLOWUP_IDS
+FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED,   # these answer the click with a form, not a write
+                TASK_DUE, TASK_HANDOFF, TASK_REASSIGN)
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
 VIEW_EXPENSE_FIX = "expense_fix_text"
+VIEW_TASK_DUE = "task_due_date"
+VIEW_TASK_HANDOFF = "task_handoff_to"
+VIEW_TASK_REASSIGN = "task_reassign_to"
+TASK_FOLLOWUP_FORMS = (VIEW_TASK_DUE, VIEW_TASK_HANDOFF, VIEW_TASK_REASSIGN)
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
@@ -119,13 +132,16 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
 
 def task_buttons(status: str, i: str) -> list[Button]:
     if status == "proposed":
-        return [Button("수락", TASK_ACCEPT, i, "primary"), Button("완료", TASK_DONE, i),
-                Button("막힘", TASK_BLOCKED, i, "danger")]
-    if status in ("open", "doing"):
-        return [Button("완료", TASK_DONE, i, "primary"), Button("막힘", TASK_BLOCKED, i, "danger")]
-    if status == "blocked":
-        return [Button("다시 시작", TASK_RESUME, i, "primary"), Button("완료", TASK_DONE, i)]
-    return []
+        row = [Button("수락", TASK_ACCEPT, i, "primary"), Button("완료", TASK_DONE, i),
+               Button("막힘", TASK_BLOCKED, i, "danger")]
+    elif status in ("open", "doing"):
+        row = [Button("완료", TASK_DONE, i, "primary"), Button("막힘", TASK_BLOCKED, i, "danger")]
+    elif status == "blocked":
+        row = [Button("다시 시작", TASK_RESUME, i, "primary"), Button("완료", TASK_DONE, i)]
+    else:
+        return []
+    return row + [Button("하루 미루기", TASK_POSTPONE, i), Button("기한 변경", TASK_DUE, i),
+                  Button("넘기기", TASK_HANDOFF, i)]
 
 
 def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:

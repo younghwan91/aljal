@@ -375,6 +375,16 @@ class NewTypeTests(Base):
         self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: discord"))
         self.assertNotIn("tasks/TASK-0001.md", self.errors())
 
+    def test_task_history_lines_say_when_and_who(self):
+        good = TASK + "\n## 변경 기록\n\n- 2026-12-08 14:30 @jun: 기한 2026-12-10 → 2026-12-11 (하루 미루기)\n"
+        self.write("tasks/TASK-0001.md", good)
+        self.assertEqual(self.errors(), {})
+        for bad in ("- 12/8 @jun: 기한 변경", "- 2026-12-08 14:30 jun: 기한 변경", "- 2026-12-08 @jun: 기한 변경"):
+            with self.subTest(line=bad):
+                self.write("tasks/TASK-0001.md", TASK + f"\n## 변경 기록\n\n{bad}\n")
+                errs = self.errors()["tasks/TASK-0001.md"]
+                self.assertTrue(any("'## 변경 기록': item does not match" in e for e in errs), errs)
+
     def test_agent_task_done_needs_review(self):
         self.write("tasks/TASK-0001.md", TASK.replace("status: open", "status: done")
                    .replace('reviewed_by: "@jun"', 'reviewed_by: ""'))
