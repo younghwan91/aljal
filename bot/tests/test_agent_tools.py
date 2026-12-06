@@ -169,6 +169,12 @@ class ToolboxTests(unittest.TestCase):
         r = self.box().search({"query": "노트북"})
         self.assertIn("Grep", text_of(r))
 
+    def test_suggest_without_script_says_so(self):
+        r = self.box().suggest({"merchant": "카페"})
+        self.assertIn("ask the person", text_of(r))
+        self.assertIn("is_error", self.box().suggest({}))
+        self.assertIn("last 4", text_of(self.box().suggest({"merchant": "카페", "card_last4": "4821-1"})))
+
     def test_prompts_fill(self):
         p = build_prompt("receipt", who="@jun", today="2026-12-07", weekday="월요일", attachment="a.jpg",
                          text="점심", threshold="300,000원")
@@ -195,7 +201,7 @@ class SdkWiringTests(unittest.TestCase):
         self.assertEqual(opts.tools, BUILTIN_TOOLS)
         self.assertEqual(set(opts.allowed_tools), set(BUILTIN_TOOLS) | {
             "mcp__aljal__create_record", "mcp__aljal__update_record", "mcp__aljal__search",
-            "mcp__aljal__ask_user"})
+            "mcp__aljal__suggest", "mcp__aljal__ask_user"})
         for t in ("Bash", "Write", "Edit", "WebFetch", "WebSearch"):
             self.assertIn(t, FORBIDDEN_TOOLS)
             self.assertNotIn(t, opts.allowed_tools)
@@ -222,7 +228,7 @@ class SdkWiringTests(unittest.TestCase):
         import jsonschema
         from bot.agent import build_tools
         tools = {t.name: t for t in build_tools(self.tb)}
-        self.assertEqual(set(tools), {"create_record", "update_record", "search", "ask_user"})
+        self.assertEqual(set(tools), {"create_record", "update_record", "search", "suggest", "ask_user"})
         args = {"type": "task", "title": "견적서", "owner": "@seoyeon", "date": "2026-12-07",
                 "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적"}
         jsonschema.validate(args, tools["create_record"].input_schema)
