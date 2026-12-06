@@ -34,6 +34,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
 | `scripts/index.py` | Rebuilds `.aljal/index.db` (SQLite, gitignored, safe to delete) from the records |
 | `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
+| `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |

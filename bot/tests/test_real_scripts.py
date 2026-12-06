@@ -4,6 +4,7 @@ The other tests use stand-in scripts; these prove the bot's frontmatter, ids and
 writes pass the real validate.py for the task, approval and expense types.
 """
 import datetime as dt
+import json
 import unittest
 
 from bot import cards
@@ -156,6 +157,28 @@ class RealWritePathTests(unittest.TestCase):
                                           "fields": {"amount": 1500000, "payment_method": "corp_card"}}))
         self.assertIn("APR-0001", self.ok(self.box().search({"query": "노트북"})))
         self.assertIn("APR-0001", self.ok(self.box().search({"sql": "SELECT id FROM docs WHERE type = 'approval'"})))
+
+    def test_suggest_tool_learns_from_the_confirmed_expense_only(self):
+        tb = self.box()
+        receipt = {"type": "expense", "title": "카페 오후 · 회의 커피", "owner": "@seoyeon", "date": "2026-12-07",
+                   "body": "## 용도\n\n주간 회의 커피",
+                   "fields": {"amount": 12000, "merchant": "카페 오후 역삼점", "payment_method": "corp_card",
+                              "card_last4": "4821", "evidence": "card_slip", "category": "회의비",
+                              "attendees": ["@seoyeon", "@jun"]}}
+        self.ok(tb.create_record(receipt))
+        found = json.loads(self.ok(tb.suggest({"merchant": "카페 오후역삼점", "card_last4": "4821"})))
+        self.assertEqual((found["owner"], found["precedents"], found["payment_method"]), ("@seoyeon", 0, None))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261207-01", "U0SEO")), "ok")
+        found = json.loads(self.ok(tb.suggest({"merchant": "카페 오후역삼점", "card_last4": "4821"})))
+        self.assertEqual((found["precedents"], found["latest"]), (1, "EXP-20261207-01"))
+        self.assertEqual(found["category"]["value"], "회의비")
+        self.assertEqual(found["attendees"]["value"], ["@seoyeon", "@jun"])
+        self.assertEqual(found["purpose"]["value"], "주간 회의 커피")
+        self.assertEqual(found["payment_method"]["value"], "corp_card")
+        # someone else's history at the same shop is not theirs to reuse
+        other = json.loads(self.ok(self.box(requester="@jun", slack="U0JUN").suggest(
+            {"merchant": "카페 오후 역삼점"})))
+        self.assertEqual(other["precedents"], 0)
 
 
 if __name__ == "__main__":
