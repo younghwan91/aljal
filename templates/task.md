@@ -10,7 +10,7 @@ reviewed_by: ""
 requested_by: "{{@지시한 사람}}"
 due: "{{YYYY-MM-DD}}"
 due_text: "{{원문 기한 표현, 없으면 줄 삭제}}"
-source: "{{MTG-.../EXT-.../APR-... 또는 slack}}"
+source: "{{MTG-.../EXT-.../APR-... 또는 slack/discord}}"
 quote: "{{근거 발화·메시지 원문, 없으면 줄 삭제}}"
 ---
 
@@ -21,7 +21,7 @@ quote: "{{근거 발화·메시지 원문, 없으면 줄 삭제}}"
 - owner는 담당자 1명. 여러 명이면 나눠서 문서를 여러 개 만든다.
 - due는 YYYY-MM-DD (KST). "금요일까지"처럼 말했으면 날짜로 바꾸고 원문은 due_text에 남긴다.
   날짜를 확신할 수 없으면 제목 끝에 (확인 필요)를 붙인다. 기한이 아예 없으면 만들지 말고 물어본다.
-- source는 이 일이 나온 문서 ID. Slack 메시지에서 나왔으면 slack, 그 메시지 원문은 quote에.
+- source는 이 일이 나온 문서 ID. Slack 메시지에서 나왔으면 slack, Discord 메시지면 discord, 그 메시지 원문은 quote에.
 - 에이전트는 proposed로만 만든다. 담당자가 [수락]을 누르면 open, 시작하면 doing, 끝나면 done.
 - blocked로 바꿀 땐 blocked_reason이 필수다 (validate.py). 풀리면 open이나 doing으로 되돌린다.
 - done_at(완료일), blocked_reason, slack_ts는 봇이나 사람이 상태를 바꿀 때 추가한다.

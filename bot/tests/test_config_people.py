@@ -18,6 +18,20 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("SLACK_APP_TOKEN", env)
         self.assertIn("ANTHROPIC_API_KEY", env)
 
+    def test_discord_settings(self):
+        root = fakes.make_repo(with_git=False)
+        env = {"MESSENGER": "Discord", "DISCORD_BOT_TOKEN": "discord-test", "RECORDS_DIR": str(root),
+               "ANTHROPIC_API_KEY": "test"}
+        s = load_settings(env)
+        self.assertEqual((s.messenger, s.discord_bot_token, s.slack_bot_token), ("discord", "discord-test", ""))
+        self.assertEqual(s.state_db.name, "state-discord.db")      # its card ids are not Slack's
+        self.assertNotIn("DISCORD_BOT_TOKEN", env)
+        with self.assertRaises(SystemExit):                          # Slack tokens do not start a Discord bot
+            load_settings({"MESSENGER": "discord", "SLACK_BOT_TOKEN": "x", "SLACK_APP_TOKEN": "y",
+                           "RECORDS_DIR": str(root)})
+        with self.assertRaises(SystemExit):
+            load_settings({"MESSENGER": "teams", "RECORDS_DIR": str(root)})
+
     def test_settings_need_tokens_and_a_records_repo(self):
         with self.assertRaises(SystemExit):
             load_settings({"RECORDS_DIR": "/nowhere"})
@@ -58,6 +72,18 @@ class PeopleTests(unittest.TestCase):
         self.assertFalse(people.is_person("", "@hana"))
         self.assertEqual([p.handle for p in people.reachable()], ["@minji", "@jun", "@seoyeon"])
 
+    def test_discord_ids(self):
+        people = People(fakes.make_repo(with_git=False), platform="discord")
+        self.assertEqual(people.handle_for(fakes.D_JUN), "@jun")
+        self.assertEqual(people.user_for("@minji"), fakes.D_MINJI)
+        self.assertIsNone(people.user_for("@hana"))
+        self.assertTrue(people.is_person(fakes.D_JUN, "@jun"))
+        self.assertFalse(people.is_person("U0JUN", "@jun"))            # a Slack id never passes on Discord
+        self.assertIsNone(people.handle_for("U0JUN"))
+        self.assertEqual([p.handle for p in people.reachable()], ["@minji", "@jun", "@seoyeon"])
+        bad = parse_people("## 목록\n\n| 핸들 | 상태 | Discord ID |\n|---|---|---|\n| @a | 재직 | jun#1234 |\n")
+        self.assertEqual(bad[0].discord_id, "")                         # not a Discord id: unreachable
+
     def test_register_without_slack_column_still_loads(self):
         text = "## 목록\n\n| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 |\n|---|---|---|---|---|---|\n" \
                "| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 |\n"
@@ -70,6 +96,7 @@ class PeopleTests(unittest.TestCase):
         if "Slack ID" not in text:
             self.skipTest("Slack ID column not on this branch")
         self.assertTrue(any(p.slack_id for p in parse_people(text)))
+        self.assertTrue(any(p.discord_id for p in parse_people(text)))
 
     def test_reload_on_change(self):
         root = fakes.make_repo(with_git=False)

@@ -106,7 +106,8 @@ frontmatter에 `tasks: [TASK-…]` 추가. 회의록 `## 액션아이템` 줄은
 
 ### people 변경
 
-INV-PEOPLE 표에 `Slack ID` 열(`U…`, 비어도 됨)을 추가한다. 봇은 이 열로 핸들과 Slack 사용자를 잇는다.
+INV-PEOPLE 표에 `Slack ID` 열(`U…`, 비어도 됨)과 `Discord ID` 열(17~20자리 숫자, 비어도 됨)을 추가한다. 봇은 띄운 메신저의 열로 핸들과 사용자를 잇는다.
+task의 `source`는 문서 ID 말고도 메신저 한마디에서 나왔으면 `slack` 또는 `discord`.
 
 ## 3. 설정 `aljal.toml` (레포 루트, stdlib `tomllib`)
 
@@ -121,7 +122,7 @@ second_over = 3000000       # 이 금액 이상이면 second_approver도
 
 [brief]
 time = "08:30"              # 평일
-channel = ""                # 비우면 각자 DM으로만, "#ops"처럼 적으면 팀 브리핑도 그 채널에
+channel = ""                # 비우면 각자 DM으로만, "#ops"처럼 적으면 팀 브리핑도 그 채널에 (Discord는 채널 ID)
 
 [card_csv]                  # 카드사 엑셀/CSV 열 이름 (여러 후보 중 처음 맞는 것)
 date = ["승인일자", "이용일자", "거래일자"]
@@ -140,7 +141,7 @@ card = ["카드번호", "이용카드"]
 | `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
 | `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json` |
 | `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력 |
-| `scripts/report.py` | 아침 브리핑: 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
+| `scripts/report.py` | 아침 브리핑(`--format markdown\|slack\|discord\|json`): 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
 
 ## 5. 스킬 (`skills/<name>/SKILL.md`)
 
@@ -151,23 +152,24 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 | 파일 | 하는 일 |
 |---|---|
-| `bot/main.py` | 설정 로드(.env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 부품 연결, 메신저 어댑터에 넘김 |
+| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord, SLACK_BOT_TOKEN, SLACK_APP_TOKEN 또는 DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 부품 연결, 메신저 어댑터에 넘김. 봇 하나는 메신저 하나만 |
 | `bot/messenger.py` | 코어가 메신저에 바라는 것: 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
+| `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[반려]는 누른 사람에게만 보이는 확인을 한 번 더 받는다. 설정은 `docs/discord.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음) |
 | `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, ask_user). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료). 그리기는 어댑터가 한다 |
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljal/state.db`에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고, 없으면 녹취 텍스트를 달라고 한다.
 
 ## 7. 가드레일 (코드로)
 
-- 승인 버튼은 approver의 Slack ID만 누를 수 있다. 다른 사람이 누르면 거절 메시지.
+- 승인 버튼은 approver의 Slack ID(Discord면 Discord ID)만 누를 수 있다. 다른 사람이 누르면 거절 메시지. 두 메신저 모두 같은 `actions.py` 처리기를 지난다.
 - 에이전트 도구 목록에 결제·발송·삭제가 없다.
 - 모든 쓰기는 validate.py 통과 후에만 커밋한다.
 - 비밀값은 .env에만. 기록에 카드 전체 번호·주민번호를 쓰지 않는다(카드는 끝 4자리).

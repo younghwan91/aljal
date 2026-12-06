@@ -33,13 +33,15 @@ reviewed_by: ""
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID |
-|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN |
-| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO |
-| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | |
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID |
+|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI | 100000000000000001 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN | 100000000000000002 |
+| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO | 100000000000000003 |
+| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | | |
 """
+# Discord user ids of the people above (fictional snowflakes)
+D_MINJI, D_JUN, D_SEO = "100000000000000001", "100000000000000002", "100000000000000003"
 
 TOML = """\
 timezone = "Asia/Seoul"
@@ -190,7 +192,7 @@ fmt = argv[argv.index("--format") + 1] if "--format" in argv else "markdown"
 owner = argv[argv.index("--owner") + 1] if "--owner" in argv else None
 items = {"@jun": [{"doc": "TASK-0001", "due": "2026-12-08"}]}
 if owner is None:
-    print("*오늘 챙길 일*\n• TASK-0001 @jun" if fmt == "slack" else json.dumps({"overdue": items["@jun"]}))
+    print("*오늘 챙길 일*\n• TASK-0001 @jun" if fmt in ("slack", "discord") else json.dumps({"overdue": items["@jun"]}))
 elif fmt == "json":
     print(json.dumps({"today": "2026-12-08", "overdue": items.get(owner, []), "upcoming": []}))
 else:

@@ -68,8 +68,11 @@ class Scheduler:
         fmt = self.messenger.name
         team = self._report("--format", fmt) if cfg.brief.channel else ""
         if team:
-            self.messenger.post(cfg.brief.channel, team)
-            sent += 1
+            try:
+                self.messenger.post(cfg.brief.channel, team)
+                sent += 1
+            except Exception:  # a wrong channel must not keep people from their own brief
+                log.exception("team brief to %s failed", cfg.brief.channel)
         for person in self.people.reachable():
             try:
                 data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")

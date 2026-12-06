@@ -1,0 +1,54 @@
+# Discord로 쓰기
+
+알잘은 Slack 대신 Discord에서도 같은 일을 합니다. 영수증, 품의, 업무 지시, 회의 녹취, 질문, 아침 브리핑, 버튼까지 모두 Slack과 같은 코드로 처리하고, 승인 버튼도 똑같이 승인자 본인만 누를 수 있습니다. 봇 하나는 메신저 하나만 맡습니다. `.env`에 `MESSENGER=discord`를 적고 띄웁니다.
+
+## 1. 앱과 봇 만들기
+
+1. [Discord Developer Portal](https://discord.com/developers/applications)에서 *New Application*을 누르고 이름을 `aljal`로 정합니다. *General Information*의 **Application ID**는 초대 링크에 쓰니 적어 둡니다. 앱 아이콘으로 `docs/assets/slack-icon.png`를 올려도 됩니다.
+2. *Bot* 탭에서 *Reset Token*을 눌러 토큰을 받고 `deploy/.env`의 `DISCORD_BOT_TOKEN`에 넣습니다. 토큰은 한 번만 보여 줍니다.
+3. 같은 탭의 *Privileged Gateway Intents*에서 **Message Content Intent**를 켭니다. 영수증 채널에 올린 사진과 서버 채널에서 받는 답을 읽는 데 씁니다. 봇이 이 권한을 요청하므로 꺼져 있으면 접속하지 못합니다(`PrivilegedIntentsRequired`). *Presence Intent*와 *Server Members Intent*는 필요 없습니다.
+4. 회사 밖 사람이 봇을 다른 서버에 초대하지 못하게 *Bot* 탭의 **Public Bot**을 끕니다. 포털이 막으면 *Installation* 탭의 *Install Link*를 *None*으로 먼저 바꿉니다.
+
+봇은 Gateway(밖으로 여는 WebSocket)로 붙습니다. Slack의 Socket Mode처럼 공개 URL이나 열린 포트가 필요 없습니다.
+
+## 2. 회사 서버에 초대하기
+
+아래 주소의 `<APPLICATION_ID>`를 바꿔 브라우저에서 열고 회사 서버를 고릅니다.
+
+```
+https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=274877992000
+```
+
+| 범위·권한 | 쓰는 곳 |
+|---|---|
+| `bot` scope | 봇 사용자로 서버에 들어옵니다. 슬래시 명령은 쓰지 않아 `applications.commands`는 필요 없습니다 |
+| View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`를 봅니다 |
+| Send Messages, Send Messages in Threads | 답장, 팀 브리핑을 올립니다 |
+| Embed Links | 카드(임베드)를 보냅니다 |
+| Read Message History | 부른 메시지에 답장으로 붙입니다 |
+| Add Reactions | 받은 메시지에 👀를 답니다 |
+
+DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 멤버 목록에서 알잘을 눌러 *메시지 보내기*로 DM을 엽니다. 서버 설정에서 "서버 멤버가 보내는 다이렉트 메시지 허용"을 끈 사람에게는 봇이 카드나 브리핑을 보낼 수 없습니다.
+
+## 3. 사람과 채널 이어 주기
+
+- **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다.
+- **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받습니다.
+- **`RECEIPT_CHANNELS`**: 사진을 올리기만 해도 영수증으로 받을 채널의 ID를 쉼표로 적습니다.
+
+## 4. 띄우기
+
+```bash
+cd <회사 레포>/deploy
+cp .env.example .env   # MESSENGER=discord, DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY
+docker compose up -d
+```
+
+로그에 `aljal Discord bot up`이 보이면 알잘에게 DM으로 영수증 사진을 한 장 보내 봅니다.
+
+## Slack과 다른 점
+
+- **확인 한 번 더**: Discord 버튼에는 Slack 같은 확인 창이 없습니다. [승인]·[반려]를 누르면 누른 사람에게만 보이는 "승인할까요?" 메시지가 뜨고, 거기서 한 번 더 눌러야 처리됩니다.
+- **질문에 답하기**: DM에는 스레드가 없어서 알잘이 물으면 그 DM에 보내는 다음 메시지를 답으로 받습니다. 서버 채널에서는 그 채널에 보내는 다음 메시지입니다.
+- **카드 위치**: Slack은 카드 메시지 위치를 기록의 `slack_ts`에도 적지만, Discord는 봇의 `.aljal/state-discord.db`에만 둡니다.
+- **Slack과 같이 쓰기**: 봇을 하나 더 띄웁니다. 각자 `.env`와 기록 레포 클론을 두고 `GIT_PUSH=1`로 같은 원격 저장소에 올리면 두 봇이 같은 기록을 봅니다. 한 카드를 두 메신저에 같이 보내지는 않습니다.

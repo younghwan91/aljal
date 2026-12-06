@@ -59,7 +59,7 @@ rules:
       - status를 확정 상태로 변경
       - 업무 완료(done)·취소(dropped), 지출 확인(recorded)
     limits:
-      - 확정은 사람이 Slack 버튼을 누르거나 reviewed_by에 자기 핸들을 적어서 한다. 누른 사람이 reviewed_by가 된다.
+      - 확정은 사람이 Slack·Discord 버튼을 누르거나 reviewed_by에 자기 핸들을 적어서 한다. 누른 사람이 reviewed_by가 된다.
       - 에이전트는 reviewed_by와 done_at을 채우지 않는다. scripts/validate.py가 이것을 검사한다.
 
   - id: external-send
@@ -79,7 +79,7 @@ rules:
     tier: approve
     summary: 회사가 무언가를 약속하거나 돈을 쓰게 되는 일. 승인은 그 건의 승인자 본인이 한다.
     actions:
-      - 품의 승인·반려 (approver가 Slack 승인 버튼으로만)
+      - 품의 승인·반려 (approver가 Slack·Discord 승인 버튼으로만)
       - 결제, 이체, 환불, 주문, 구독 가입·해지
       - 외부 일정 확정, 회의 초대 발송
       - 계약서 문구 변경 제안 확정, 서명 요청

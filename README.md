@@ -58,6 +58,8 @@ docker compose up -d
 
 그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID를 적습니다. Slack에서 알잘에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리고 싶으면 `aljal.toml`의 `[brief] channel`에 채널을 적고 봇을 그 채널에 초대합니다.
 
+Discord를 쓰는 팀은 2번 대신 [Discord 설정](docs/discord.md)을 따르고 `.env`에 `MESSENGER=discord`를 적습니다.
+
 ## 할 수 있는 일
 
 | 잡무 | Slack에서 | 남는 기록 |
@@ -90,7 +92,7 @@ flowchart LR
 
 가드레일은 프롬프트가 아니라 코드에 있습니다.
 
-- **승인은 버튼으로만**: 봇이 누른 사람의 Slack ID를 확인해, 승인자가 아니면 거절합니다.
+- **승인은 버튼으로만**: 봇이 누른 사람의 Slack(또는 Discord) ID를 확인해, 승인자가 아니면 거절합니다.
 - **보내기·결제 도구 없음**: 에이전트가 쓸 수 있는 도구에 결제, 발송, 삭제가 없습니다. Bash도 쓰지 못합니다.
 - **검증한 뒤 커밋**: 모든 쓰기는 `scripts/validate.py`를 통과해야 커밋됩니다.
 - **비밀값은 `.env`에만**: 카드는 끝 4자리만 적고 주민등록번호는 기록하지 않습니다.
@@ -143,6 +145,7 @@ DM으로 나눈 대화는 본인만 봅니다. 회사에 내는 것(지출, 품�
 | 문서 | 내용 |
 |---|---|
 | [docs/design.md](docs/design.md) | 구성, 문서 종류와 필드, 설정, 스크립트, 봇, 가드레일 |
+| [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기 |
 | [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
 | [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |
 | [examples/](examples/) | 가상의 회사 예시랩이 쓴 기록 |

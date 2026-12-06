@@ -14,11 +14,12 @@ Reads the records and lists, person by person:
 
     python3 scripts/report.py                          # records/, markdown
     python3 scripts/report.py examples/records --today 2026-12-14
-    python3 scripts/report.py --owner @jun --format slack
+    python3 scripts/report.py --owner @jun --format slack      # or --format discord
     python3 scripts/report.py --format json --cards cards/card-2026-12.csv
 
 Card statements: every CSV in `<records>/../cards/` unless --cards is given.
-Slack format turns @handles into mentions using INV-PEOPLE's Slack ID column.
+The slack and discord formats turn @handles into mentions using INV-PEOPLE's Slack ID
+or Discord ID column.
 Read-only. Standard library only.
 """
 from __future__ import annotations
@@ -40,6 +41,7 @@ OPEN_TASK = {"proposed", "open", "doing", "blocked"}
 OVER_BUDGET = 1.10
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
+ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID"}   # INV-PEOPLE column per chat format
 
 
 def _date(v) -> dt.date | None:
@@ -55,7 +57,7 @@ def table(body: str, section: str) -> list[dict]:
     """Rows of the first table in `## section`, keyed by that table's own header row.
 
     Reading cells by column name keeps the brief working when a register gains a
-    column (INV-PEOPLE's Slack ID), and on a company copy that has not added it yet.
+    column (INV-PEOPLE's Slack ID, Discord ID), and on a company copy that has not added it yet.
     """
     content = validate.sections_of(body).get(section, [])
     head = next((line.strip() for line in content if line.strip().startswith("|")), None)
@@ -79,15 +81,19 @@ def load(root: Path) -> list[dict]:
     return docs
 
 
-def slack_ids(docs: list[dict]) -> dict[str, str]:
-    """@handle -> Slack member id, from INV-PEOPLE (rows with an empty Slack ID are left out)."""
+def chat_ids(docs: list[dict], column: str = "Slack ID") -> dict[str, str]:
+    """@handle -> user id from INV-PEOPLE's `column` (rows with an empty cell are left out)."""
     out = {}
     for d in docs:
         if d["data"].get("type") == "people":
             for r in table(d["body"], "목록"):
-                if r.get("핸들", "").startswith("@") and r.get("Slack ID"):
-                    out[r["핸들"]] = r["Slack ID"]
+                if r.get("핸들", "").startswith("@") and r.get(column):
+                    out[r["핸들"]] = r[column]
     return out
+
+
+def slack_ids(docs: list[dict]) -> dict[str, str]:
+    return chat_ids(docs, "Slack ID")
 
 
 def _final_statuses() -> dict[str, set]:
@@ -261,6 +267,15 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
 
 def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
     """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions."""
+    return to_chat(markdown, mentions, bold="*")
+
+
+def to_discord(markdown: str, mentions: dict[str, str] | None = None) -> str:
+    """Discord: `#` lines become **bold** (a heading is too loud for a DM); known @handles become <@id>."""
+    return to_chat(markdown, mentions, bold="**")
+
+
+def to_chat(markdown: str, mentions: dict[str, str] | None, bold: str) -> str:
     def mention(m: re.Match) -> str:
         handle = m.group(0)
         uid = (mentions or {}).get(handle) or (mentions or {}).get(handle.rstrip("."))
@@ -270,7 +285,7 @@ def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
     for line in markdown.split("\n"):
         if mentions:
             line = re.sub(r"(?<![\w<@])@[A-Za-z0-9_.-]+", mention, line)
-        out.append("*" + line.lstrip("#").strip() + "*" if line.startswith("#") else line)
+        out.append(bold + line.lstrip("#").strip() + bold if line.startswith("#") else line)
     return "\n".join(out)
 
 
@@ -308,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="only items for this @handle")
     ap.add_argument("--cards", action="append", help="card statement CSV or folder (default: <records>/../cards/)")
     ap.add_argument("--no-cards", action="store_true", help="skip card statements")
-    ap.add_argument("--format", choices=["markdown", "slack", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "json"], default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():
@@ -323,8 +338,9 @@ def main(argv: list[str] | None = None) -> int:
     rep = build(docs, today, args.days, args.owner, cards)
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
-    elif args.format == "slack":
-        print(to_slack(to_markdown(rep, today, args.owner), slack_ids(docs)), end="")
+    elif args.format in ID_COLUMNS:
+        bold = "*" if args.format == "slack" else "**"
+        print(to_chat(to_markdown(rep, today, args.owner), chat_ids(docs, ID_COLUMNS[args.format]), bold), end="")
     else:
         print(to_markdown(rep, today, args.owner), end="")
     return 0

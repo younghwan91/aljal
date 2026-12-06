@@ -1,0 +1,426 @@
+"""Discord: discord.py 2.x over the Gateway (an outbound WebSocket, no public URL).
+
+Like slack_adapter.py this only translates. Discord messages become neutral `Incoming`
+messages, button clicks and modal submissions become `Click` / `Submission` for the same
+actions.py handlers, and the core's cards become an embed with buttons.
+
+Threads: discord.py runs an asyncio loop; the core blocks (agent runs, validate, git).
+Messages and clicks go to their own thread pools, and the core's calls back into Discord are
+scheduled on the client's loop and waited for (`_call`). discord.py is imported lazily,
+so the core and the tests import without it.
+
+Buttons carry a persistent custom_id, `aljal:<action_id>:<record id>`, and one listener
+(`on_interaction`) handles every click and form, so cards keep working after a restart.
+Buttons that ask first in Slack (approve, reject) answer with a "승인할까요?" note only the
+clicker sees, whose [승인] runs the real handler. Discord wants every interaction answered
+within 3 seconds: clicks that write are deferred at once, and anything still unanswered
+after 2.5 seconds (a write lock held by someone else) is deferred too; notes then go out as
+private follow-ups.
+
+DMs have no threads, so a question the agent asks waits for the person's next message in
+that DM (in a server channel, their next message in that channel).
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import logging
+import re
+import threading
+from typing import Callable
+
+from . import cards
+from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Sent,
+                        Submission, fetch_url)
+
+log = logging.getLogger(__name__)
+
+CLICK, ASK, YES, NO, FORM = "aljal", "aljal-ask", "aljal-yes", "aljal-no", "aljal-form"
+DISCORD_MENTION = re.compile(r"<@!?(\d+)>")
+MESSAGE_LIMIT = 2000
+STYLES = {"primary": "success", "danger": "danger", None: "secondary"}
+EMOJI = {"eyes": "\N{EYES}"}
+ANSWER_WITHIN = 2.5     # seconds before an unanswered interaction is deferred
+USER_MESSAGE_TYPES = ("default", "reply")
+
+
+# --------------------------------------------------------------------------- pure helpers
+
+def plain(text: str) -> str:
+    """Neutral markup without ** and backticks (embed titles and footers are plain text)."""
+    return re.sub(r"\*\*|`", "", text)
+
+
+def custom_id(b: Button) -> str:
+    return f"{ASK if b.confirm else CLICK}:{b.action_id}:{b.value}"
+
+
+def parse_custom_id(cid: str) -> tuple[str, list[str]] | None:
+    prefix, _, rest = (cid or "").partition(":")
+    if prefix not in (CLICK, ASK, YES, NO, FORM):
+        return None
+    return prefix, rest.split(":") if rest else []
+
+
+def form_id(form: Form) -> str:
+    m = form.meta
+    return f"{FORM}:{form.kind}:{m.get('id', '')}:{m.get('channel', '')}:{m.get('ts', '')}"[:100]
+
+
+def render(card: Card) -> dict:
+    """The card as plain data: an embed (title, description, footer) and its buttons."""
+    return {
+        "title": plain(card.title)[:256],
+        "description": "\n".join(card.lines)[:4096],
+        "footer": card.footer[:2048],
+        "buttons": [{"label": b.label[:80], "style": STYLES.get(b.style, "secondary"), "custom_id": custom_id(b)}
+                    for b in card.buttons[:25]],
+    }
+
+
+def chunks(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
+    """Split a long message at line breaks into pieces Discord accepts."""
+    out: list[str] = []
+    buf = ""
+    for line in (text or "").split("\n"):
+        while len(line) > limit:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(line[:limit])
+            line = line[limit:]
+        if buf and len(buf) + 1 + len(line) > limit:
+            out.append(buf)
+            buf = line
+        else:
+            buf = f"{buf}\n{line}" if buf else line
+    if buf.strip():
+        out.append(buf)
+    return out
+
+
+def form_text(data: dict) -> str:
+    """The value of the form's text field, wherever Discord nests it (action row or label)."""
+    def walk(items):
+        for c in items or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("custom_id") == "text" and "value" in c:
+                return c["value"]
+            found = walk(c.get("components")) or walk([c["component"]] if isinstance(c.get("component"), dict) else [])
+            if found is not None:
+                return found
+        return None
+    return (walk(data.get("components")) or "").strip()
+
+
+def incoming(message, bot_user_id: str) -> Incoming | None:
+    """A discord.Message as a neutral message, or None to ignore it (bots, system messages)."""
+    author = message.author
+    if getattr(author, "bot", False) or str(author.id) == bot_user_id:
+        return None
+    if getattr(getattr(message, "type", None), "name", "default") not in USER_MESSAGE_TYPES:
+        return None
+    text = message.content or ""
+    is_dm = message.guild is None
+    ids = list(dict.fromkeys(DISCORD_MENTION.findall(text)))
+    pinged = any(str(m.id) == bot_user_id for m in getattr(message, "mentions", None) or [])  # incl. replies
+    clean = DISCORD_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>", text).strip()
+    files = [FileRef(id=str(a.id), name=a.filename or "", mimetype=(a.content_type or "").split(";")[0],
+                     url=a.url, size=getattr(a, "size", None)) for a in getattr(message, "attachments", None) or []]
+    created = getattr(message, "created_at", None)
+    return Incoming(user=str(author.id), channel=str(message.channel.id), id=str(message.id), text=clean,
+                    is_dm=is_dm, addressed=bot_user_id in ids or pinged, in_thread=None, thread=None,
+                    reply_to=None if is_dm else str(message.id), mentions=[u for u in ids if u != bot_user_id],
+                    files=files, time=created.timestamp() if created else None)
+
+
+# --------------------------------------------------------------------------- answering an interaction
+
+class _Reply:
+    """Answers one interaction exactly once, then follows up. Called from worker threads only."""
+
+    def __init__(self, messenger: "DiscordMessenger", interaction, answered: bool = False):
+        self.m = messenger
+        self.i = interaction
+        self.answered = answered
+        self._lock = threading.Lock()
+
+    def defer(self) -> None:
+        with self._lock:
+            if self.answered:
+                return
+            self.answered = True
+            self.m._call(self.i.response.defer)
+
+    def say(self, text: str) -> None:
+        """A note only the clicker sees."""
+        with self._lock:
+            if not self.answered:
+                self.answered = True
+                self.m._call(self.i.response.send_message, text, ephemeral=True)
+                return
+        self.m._call(self.i.followup.send, text, ephemeral=True)
+
+    def modal(self, form: Form) -> None:
+        with self._lock:
+            if not self.answered:
+                self.answered = True
+                self.m._call(self.m._send_modal, self.i, form)
+                return
+        self.say("입력 창을 열 시간이 지났어요. 버튼을 한 번 더 눌러 주세요.")
+
+
+# --------------------------------------------------------------------------- neutral -> Discord
+
+class DiscordMessenger(Messenger):
+    name = "discord"
+    label = "Discord"
+    id_column = "Discord ID"
+    card_field = None    # the card message is kept in the bot's state db only
+
+    def __init__(self, client, lib=None, pool: concurrent.futures.Executor | None = None,
+                 fetch: Callable[[str], bytes] | None = None, timeout: float = 30):
+        self.client = client
+        self._lib = lib
+        self.pool = pool or concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="aljal-click")
+        self.fetch = fetch or (lambda url: fetch_url(url)[0])
+        self.timeout = timeout
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.bot_user_id = ""
+        self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
+
+    @property
+    def lib(self):
+        if self._lib is None:
+            import discord
+            self._lib = discord
+        return self._lib
+
+    def bind(self, loop: asyncio.AbstractEventLoop, bot_user_id: str) -> None:
+        self.loop = loop
+        self.bot_user_id = bot_user_id
+
+    def _call(self, fn, *args, **kwargs):
+        """Run fn(*args) on the client's loop from a worker thread and wait for its result."""
+        if self.loop is None:
+            raise RuntimeError("the Discord client is not connected yet")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self.loop:
+            raise RuntimeError("blocking Discord call from the event loop; use the worker pool")
+        return asyncio.run_coroutine_threadsafe(fn(*args, **kwargs), self.loop).result(self.timeout)
+
+    # ---------------------------------------------------------------- drawing (on the loop)
+
+    def _draw(self, card: Card):
+        """(embed, view or None). discord.py views need a running loop, so call this from coroutines."""
+        d, r = self.lib, render(card)
+        embed = d.Embed(title=r["title"] or None, description=r["description"] or None)
+        if r["footer"]:
+            embed.set_footer(text=r["footer"])
+        if not r["buttons"]:
+            return embed, None
+        view = d.ui.View(timeout=None)
+        for b in r["buttons"]:
+            view.add_item(d.ui.Button(label=b["label"], style=getattr(d.ButtonStyle, b["style"]),
+                                      custom_id=b["custom_id"]))
+        view.stop()   # on_interaction handles clicks; nothing to keep in memory per message
+        return embed, view
+
+    def _confirm_view(self, action_id: str, value: str, channel: str, message: str, confirm: Confirm):
+        d = self.lib
+        view = d.ui.View(timeout=None)
+        view.add_item(d.ui.Button(label=confirm.yes, style=d.ButtonStyle.primary,
+                                  custom_id=f"{YES}:{action_id}:{value}:{channel}:{message}"))
+        view.add_item(d.ui.Button(label="취소", style=d.ButtonStyle.secondary, custom_id=NO))
+        view.stop()
+        return view
+
+    async def _send_modal(self, interaction, form: Form) -> None:
+        d = self.lib
+        modal = d.ui.Modal(title=form.title[:45], custom_id=form_id(form), timeout=900)
+        modal.add_item(d.ui.TextInput(label=form.label[:45], style=d.TextStyle.paragraph, custom_id="text",
+                                      placeholder=form.placeholder[:100], max_length=1000))
+        await interaction.response.send_modal(modal)
+
+    # ---------------------------------------------------------------- sending (on the loop)
+
+    async def _send(self, channel, content: str | Card, reply_to: str | None = None) -> Sent:
+        if isinstance(content, Card):
+            embed, view = self._draw(content)
+            payloads = [{"embed": embed, **({"view": view} if view else {})}]
+        else:
+            payloads = [{"content": c} for c in chunks(content)]
+        last = None
+        for n, kwargs in enumerate(payloads):
+            if n == 0 and reply_to:
+                kwargs["reference"] = self.lib.MessageReference(message_id=int(reply_to), channel_id=int(channel.id),
+                                                                fail_if_not_exists=False)
+            last = await channel.send(**kwargs)
+        return Sent(str(channel.id), str(last.id) if last else "")
+
+    async def _dm_channel(self, user: str):
+        u = self.client.get_user(int(user)) or await self.client.fetch_user(int(user))
+        return u.dm_channel or await u.create_dm()
+
+    async def _send_dm(self, user: str, content: str | Card) -> Sent:
+        return await self._send(await self._dm_channel(user), content)
+
+    async def _post(self, channel: str, content: str | Card, reply_to: str | None) -> Sent:
+        return await self._send(self.client.get_partial_messageable(int(channel)), content, reply_to)
+
+    async def _update(self, channel: str, message: str, card: Card) -> None:
+        embed, view = self._draw(card)
+        msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
+        await msg.edit(embed=embed, view=view)
+
+    async def _react(self, channel: str, message: str, emoji: str) -> None:
+        await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).add_reaction(emoji)
+
+    # ---------------------------------------------------------------- the Messenger calls (worker threads)
+
+    def incoming(self, message) -> Incoming | None:
+        return incoming(message, self.bot_user_id)
+
+    def send_dm(self, user: str, content: str | Card) -> Sent:
+        return self._call(self._send_dm, user, content)
+
+    def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
+        if not str(channel).isdigit():
+            raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
+        return self._call(self._post, channel, content, reply_to)
+
+    def update(self, channel: str, message: str, card: Card) -> None:
+        self._call(self._update, channel, message, card)
+
+    def reply_private(self, click: Click, text: str) -> None:
+        if isinstance(click.handle, _Reply):
+            click.handle.say(text)
+        else:   # no interaction to answer (should not happen): tell them by DM instead
+            self.send_dm(click.user, text)
+
+    def open_form(self, click: Click, form: Form) -> None:
+        click.handle.modal(form)
+
+    def react(self, channel: str, message: str, name: str = "eyes") -> None:
+        self._call(self._react, channel, message, EMOJI.get(name, name))
+
+    def download(self, file: FileRef) -> bytes:
+        if file.size and file.size > MAX_FILE_BYTES:
+            raise ValueError(f"file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+        if not file.url:
+            raise ValueError("Discord did not give a download URL for this file")
+        return self.fetch(file.url)   # attachment CDN URLs are signed; no token is sent
+
+    # ---------------------------------------------------------------- interactions (on the loop)
+
+    async def on_interaction(self, interaction, actions) -> None:
+        """The one listener for every aljal button and form, also for cards sent before a restart."""
+        data = getattr(interaction, "data", None) or {}
+        parsed = parse_custom_id(str(data.get("custom_id", "")))
+        if not parsed:
+            return
+        prefix, parts = parsed
+        user = str(interaction.user.id)
+        if prefix == FORM:
+            kind, value, channel, message = (parts + [""] * 4)[:4]
+            reply = _Reply(self, interaction)
+            sub = Submission(form=kind, user=user, text=form_text(data),
+                             meta={"id": value, "channel": channel, "ts": message},
+                             accept=reply.defer, reject=reply.say, handle=reply)
+            await self._dispatch(actions.on_form, sub, reply)
+            return
+        if prefix == NO:
+            await interaction.response.edit_message(content="취소했어요.", view=None)
+            return
+        if len(parts) < 2:
+            return
+        action_id, value = parts[0], parts[1]
+        msg = getattr(interaction, "message", None)
+        channel, message = str(interaction.channel_id), str(msg.id) if msg else ""
+        answered = False
+        if prefix == ASK:
+            confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
+            if confirm:
+                await interaction.response.send_message(
+                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True,
+                    view=self._confirm_view(action_id, value, channel, message, confirm))
+                return
+            # the record moved on and its card has no such button: the handler says so
+        if prefix == YES:
+            channel, message = (parts[2:] + ["", ""])[:2]   # the card the prompt was for
+            await interaction.response.edit_message(content="처리하고 있어요.", view=None)
+            answered = True
+        elif action_id not in cards.FORM_ACTIONS:
+            await interaction.response.defer()   # a write may take longer than Discord waits
+            answered = True
+        reply = _Reply(self, interaction, answered=answered)
+        click = Click(action_id, value, user, channel, message, handle=reply)
+        outcome = await self._dispatch(actions.on_click, click, reply)
+        if prefix == YES:
+            await interaction.edit_original_response(content="처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+
+    async def _dispatch(self, handler: Callable, arg, reply: _Reply):
+        """Run a core handler in the pool; answer the interaction in time even if it waits (lock, busy pool)."""
+        timer = threading.Timer(ANSWER_WITHIN, reply.defer)
+        timer.daemon = True
+        timer.start()
+
+        def work():
+            try:
+                return handler(arg)
+            finally:
+                timer.cancel()
+                reply.defer()   # no-op when the handler already answered
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self.pool, work)
+        except Exception:
+            log.exception("interaction %s failed", getattr(arg, "action_id", None) or getattr(arg, "form", None))
+            return "error"
+
+
+# --------------------------------------------------------------------------- discord.Client
+
+def run(settings) -> None:
+    import discord
+
+    from .main import build
+
+    intents = discord.Intents.default()      # guilds, guild and DM messages, ...
+    intents.message_content = True          # privileged: switch on "Message Content Intent" in the portal
+    client = discord.Client(intents=intents)
+    messenger = DiscordMessenger(client, discord)    # its own pool: clicks never wait behind agent runs
+    messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-msg")
+    bot = build(settings, messenger)
+    messenger.confirm_for = bot.actions.confirm_for
+    started = threading.Event()
+
+    def handle(msg: Incoming) -> None:
+        try:
+            bot.secretary.on_message(msg)
+        except Exception:
+            log.exception("message %s failed", msg.id)
+
+    @client.event
+    async def on_ready():
+        messenger.bind(asyncio.get_running_loop(), str(client.user.id))
+        if not started.is_set():
+            started.set()
+            bot.scheduler.start()
+            log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
+                     settings.records_dir, settings.model, settings.git_push)
+
+    @client.event
+    async def on_message(message):
+        msg = messenger.incoming(message)
+        if msg is not None:
+            asyncio.get_running_loop().run_in_executor(messages, handle, msg)
+
+    @client.event
+    async def on_interaction(interaction):
+        await messenger.on_interaction(interaction, bot.actions)
+
+    client.run(settings.discord_bot_token, log_handler=None)

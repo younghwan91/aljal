@@ -369,9 +369,11 @@ class NewTypeTests(Base):
         self.write("tasks/TASK-0001.md", TASK.replace("status: open", 'status: blocked\nblocked_reason: "부품 대기"'))
         self.assertEqual(self.errors(), {})
 
-    def test_task_source_must_be_an_id_or_slack(self):
+    def test_task_source_must_be_an_id_or_a_chat_app(self):
         self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: 메신저"))
         self.assertTrue(any("source" in e for e in self.errors()["tasks/TASK-0001.md"]))
+        self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: discord"))
+        self.assertNotIn("tasks/TASK-0001.md", self.errors())
 
     def test_agent_task_done_needs_review(self):
         self.write("tasks/TASK-0001.md", TASK.replace("status: open", "status: done")
@@ -483,11 +485,11 @@ created_by: human
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID |
-|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun |
-| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 ||
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID |
+|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF | 412345678901234567 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun | |
+| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 |||
 """
 
 
@@ -498,6 +500,17 @@ class PeopleTests(Base):
         # 'jun' is not a Slack id; the empty cell written as `||` is still a cell, and empty is allowed
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Slack ID' cell 'jun'", errs[0])
+
+    def test_discord_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | |", "| U01JUN | @jun |"))
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'Discord ID' cell '@jun'", errs[0])        # a Discord id is 17-20 digits
+
+    def test_register_without_the_discord_column_is_reported(self):
+        old = PEOPLE.replace(" Discord ID |", "").replace("|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|")
+        self.write("inventory/INV-PEOPLE.md", old)
+        self.assertTrue(any("Discord ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
 
 
 class ExamplesCoverTypesTests(unittest.TestCase):

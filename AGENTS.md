@@ -14,8 +14,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 3. Never set `reviewed_by` or `decided_by`, and never move an agent-written document
    to a final status (each schema's `x-final-statuses`: `final`, `accepted`, `done`,
    `approved`, `purchased`, `recorded`, ...). `scripts/validate.py` rejects it.
-   Only a person sets them: by hand, or through the Slack bot's button handler, which
-   is code acting on that person's click and writes the clicker's handle. The LLM
+   Only a person sets them: by hand, or through the bot's button handler (Slack or Discord),
+   which is code acting on that person's click and writes the clicker's handle. The LLM
    never writes them, not even when someone asks in chat.
 
 ## Layout
@@ -54,7 +54,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
   won (`54000`, not `"54,000원"`); quote `card_last4` and `approval_no`. Card numbers: last 4 only.
 
 Use INV-PEOPLE to turn names of internal people in transcripts ("민지:") into handles,
-and its `Slack ID` column to turn a Slack user into a handle;
+and its `Slack ID` / `Discord ID` columns to turn a chat user into a handle;
 if an internal name is not there, ask instead of guessing. External people (a
 customer's staff, partners, investors) are not in INV-PEOPLE: write them as the
 source does, `이름 (직함)`, and never turn them into handles.

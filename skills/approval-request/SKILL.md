@@ -11,7 +11,7 @@ metadata:
 
 ## 가드레일
 
-- 승인·반려는 승인자 본인이 Slack 승인 카드의 버튼으로만 한다 (`commitments`). 에이전트는 `approved`, `rejected`, `cancelled` 상태와 `decided_by`, `decided_at`, `approved_amount`를 쓰지 않는다.
+- 승인·반려는 승인자 본인이 Slack·Discord 승인 카드의 버튼으로만 한다 (`commitments`). 에이전트는 `approved`, `rejected`, `cancelled` 상태와 `decided_by`, `decided_at`, `approved_amount`를 쓰지 않는다.
 - 주문·결제·이체를 하지 않는다 (`commitments`).
 - 에이전트가 쓰는 상태는 `draft`와 `requested`뿐이다 (`internal-records`).
 
