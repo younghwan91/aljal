@@ -60,9 +60,22 @@ user's request ("난 비서가 필요했던거야").
   the amount (x-title-excludes).
 - 2026-12-07: v0.1.0 released. Done criteria (v2) met except the "person only presses buttons"
   part, which was run through Claude Code, not a live Slack workspace.
+- 2026-12-07: Discord support (PRs #12, #13): platform-neutral core in `bot/messenger.py`, Slack and
+  Discord adapters, `MESSENGER=slack|discord`, INV-PEOPLE `Discord ID` column.
+- 2026-12-07: benchmarked market AI assistants (expense apps, meeting assistants, chat task bots,
+  approval workflows) and filed issues #14–#28. Wave 1 merged: #15 prefill from confirmed expenses
+  (PR #29), #18 meeting triage card (PR #30), #16 task follow-through (PR #31), #17 approval
+  follow-through and spend tracking (PR #32), #19 reply mail draft after an external meeting
+  (PR #37, reopened from #33 after its stacked base was deleted), #22 transcription vocabulary and
+  speaker check (PR #34), #14 missing-receipt chase from card CSV (PR #35), #23 category-required
+  fields and company-rule warnings (PR #36).
 
 ## Open
 
+- Benchmark wave 2, not started: #20 pre-meeting brief, #21 weekly DM and home view, #24 one
+  thread into several tasks, #25 sent-mail follow-up, #26 invoice PDFs by email.
+- Needs the user's decision first: #27 per-person settings (stores personal preferences),
+  #28 calendar read access.
 - Discord: MESSENGER=discord runs every flow (receipt, approval, task, transcript, ask, brief, buttons with
   permission checks) through the same core as Slack; tests with fake clients for both platforms pass; live
   server check pending tokens.
