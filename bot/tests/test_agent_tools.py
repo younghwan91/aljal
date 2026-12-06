@@ -1,0 +1,251 @@
+import asyncio
+import datetime as dt
+import importlib.util
+import threading
+import time
+import unittest
+
+from bot.agent import (AGENT_STATUSES, BUILTIN_TOOLS, FORBIDDEN_TOOLS, PendingQuestions, RunContext, Toolbox,
+                       build_options, build_prompt)
+from bot.config import Settings, load_app_config
+from bot.people import People
+from bot.store import RecordStore
+from bot.tests import fakes
+
+SHA = "a" * 64
+
+
+def text_of(result: dict) -> str:
+    return result["content"][0]["text"]
+
+
+class ToolboxTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        self.store = RecordStore(self.root)
+        self.people = People(self.root)
+        self.config = load_app_config(self.root)
+        self.said = []
+
+    def box(self, flow="receipt", requester="@jun", slack="U0JUN", **kw) -> Toolbox:
+        ctx = RunContext(flow=flow, requester=requester, requester_slack=slack, channel="D1", thread_ts=None,
+                         today=dt.date(2026, 12, 7), say=self.said.append, **kw)
+        return Toolbox(self.store, self.people, self.config, ctx, PendingQuestions(), ask_timeout=1)
+
+    def receipt_box(self):
+        rel = "attachments/receipts/2026/12/" + SHA + ".jpg"
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_bytes(b"img")
+        return self.box(attachment=rel, sha256=SHA, extra_paths=[rel]), rel
+
+    @staticmethod
+    def expense(**fields):
+        f = {"amount": 12000, "merchant": "카페", "payment_method": "corp_card", "evidence": "card_slip",
+             "category": "회의비"}
+        f.update(fields)
+        return {"type": "expense", "title": "카페 회의", "owner": "@jun", "date": "2026-12-07", "fields": f,
+                "body": "## 내용\n\n회의"}
+
+    def test_expense_gets_bot_fields_and_commits_the_image(self):
+        tb, rel = self.receipt_box()
+        r = tb.create_record(self.expense(reviewed_by="@jun", sha256="b" * 64, status="needs_info"))
+        self.assertNotIn("is_error", r, text_of(r))
+        self.assertIn("ignored fields", text_of(r))
+        doc, _ = self.store.read("EXP-20261207-01")
+        self.assertEqual((doc["sha256"], doc["attachment"], doc["match_state"]), (SHA, rel, "unmatched"))
+        self.assertEqual((doc["status"], doc["created_by"], doc.get("reviewed_by")), ("needs_info", "agent", ""))
+        self.assertEqual(tb.ctx.created, ["EXP-20261207-01"])
+        self.assertEqual(tb.ctx.extra_paths, [])
+        self.assertEqual(fakes.git_status(self.root), "")      # image went in with the record
+
+    def test_agent_cannot_finalise_or_pick_other_statuses(self):
+        tb, _ = self.receipt_box()
+        r = tb.create_record(self.expense(status="recorded"))
+        self.assertTrue(r.get("is_error"))
+        r = self.box(flow="task").create_record({"type": "task", "title": "견적서", "owner": "@seoyeon",
+                                                 "date": "2026-12-07", "body": "x",
+                                                 "fields": {"status": "done", "due": "2026-12-11"}})
+        self.assertTrue(r.get("is_error"))
+        self.assertTrue(self.box().create_record({"type": "people", "title": "x", "owner": "@jun",
+                                                  "date": "2026-12-07", "body": "x"}).get("is_error"))
+
+    def test_one_expense_per_receipt_and_duplicates_refused(self):
+        tb, _ = self.receipt_box()
+        self.assertNotIn("is_error", tb.create_record(self.expense(approval_no="301234", card_last4="1234")))
+        again = tb.create_record(self.expense())
+        self.assertIn("one receipt image makes one expense", text_of(again))
+        same_image = self.box(attachment="x.jpg", sha256=SHA).create_record(self.expense(amount=5000))
+        self.assertIn("already recorded", text_of(same_image))
+        same_card_approval = self.box().create_record(self.expense(amount=5000, approval_no="301234",
+                                                                   card_last4="1234"))
+        self.assertIn("card approval number", text_of(same_card_approval))
+        lookalike = self.box().create_record(self.expense())
+        self.assertNotIn("is_error", lookalike)
+        self.assertIn("same date, amount and merchant", text_of(lookalike))
+
+    def test_unknown_handles_refused(self):
+        tb, _ = self.receipt_box()
+        r = tb.create_record({**self.expense(), "owner": "@nobody"})
+        self.assertIn("INV-PEOPLE", text_of(r))
+        self.assertTrue(r.get("is_error"))
+
+    def test_amount_strings_become_integers(self):
+        tb, _ = self.receipt_box()
+        self.assertNotIn("is_error", tb.create_record(self.expense(amount="12,000원", vat="1,091")))
+        self.assertEqual(self.store.read("EXP-20261207-01")[0]["vat"], 1091)
+
+    def approval(self, amount, owner="@seoyeon", **fields):
+        return {"type": "approval", "title": "노트북 구매", "owner": owner, "date": "2026-12-07",
+                "fields": {"amount": amount, "payment_method": "corp_card", "approver": "@hana", **fields},
+                "body": "## 목적\n\n개발용"}
+
+    def test_approval_threshold_and_approver_from_config(self):
+        tb = self.box(flow="approval", requester="@seoyeon", slack="U0SEO")
+        below = tb.create_record(self.approval(200000))
+        self.assertIn("below the approval threshold", text_of(below))
+        ok = tb.create_record(self.approval(1500000))
+        self.assertIn("approver set to @minji", text_of(ok))
+        doc, _ = self.store.read("APR-0001")
+        self.assertEqual((doc["approver"], doc["status"]), ("@minji", "requested"))
+        # two-step amounts start with the first approver; the button handler passes it on
+        big = tb.create_record(self.approval(5000000))
+        self.assertNotIn("is_error", big, text_of(big))
+        self.assertEqual(self.store.read("APR-0002")[0]["approver"], "@minji")
+
+    def test_update_only_own_drafts(self):
+        tb, _ = self.receipt_box()
+        tb.create_record(self.expense())
+        ok = self.box().update_record({"id": "EXP-20261207-01", "fields": {"merchant": "카페 강남점",
+                                                                          "reviewed_by": "@jun"}})
+        self.assertNotIn("is_error", ok, text_of(ok))
+        doc, _ = self.store.read("EXP-20261207-01")
+        self.assertEqual((doc["merchant"], doc["reviewed_by"]), ("카페 강남점", ""))
+        self.store.update("EXP-20261207-01", {"status": "recorded", "reviewed_by": "@jun"})
+        refused = self.box().update_record({"id": "EXP-20261207-01", "fields": {"amount": 1}})
+        self.assertIn("not a draft you made", text_of(refused))
+        self.assertTrue(self.box().update_record({"id": "INV-PEOPLE", "fields": {"status": "x"}}).get("is_error"))
+
+    def test_task_defaults(self):
+        tb = self.box(flow="task", requester="@minji", slack="U0MINJI")
+        r = tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",
+                              "fields": {"due": "2026-12-11", "due_text": "금요일까지"}, "body": "## 할 일\n\n견적서"})
+        self.assertNotIn("is_error", r, text_of(r))
+        doc, _ = self.store.read("TASK-0001")
+        self.assertEqual((doc["requested_by"], doc["source"], doc["status"]), ("@minji", "slack", "proposed"))
+
+    def test_validation_errors_go_back_to_the_agent(self):
+        tb, _ = self.receipt_box()
+        f = self.expense()
+        del f["fields"]["merchant"]
+        r = tb.create_record(f)
+        self.assertTrue(r.get("is_error"))
+        self.assertIn("merchant", text_of(r))
+        self.assertEqual(tb.ctx.created, [])
+
+    def test_ask_user_waits_for_the_answer(self):
+        tb = self.box()
+        tb.ask_timeout = 5
+
+        def answer_later():
+            for _ in range(100):
+                if tb.questions.waiting("D1", None, "U0JUN"):
+                    tb.questions.answer("D1", None, "U0JUN", "법인카드요")
+                    return
+                time.sleep(0.01)
+        threading.Thread(target=answer_later).start()
+        r = asyncio.run(tb.ask_user({"question": "결제 수단이 뭐예요?"}))
+        self.assertIn("법인카드요", text_of(r))
+        self.assertEqual(self.said, ["<@U0JUN> 결제 수단이 뭐예요?"])
+        self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
+
+    def test_ask_user_times_out(self):
+        tb = self.box()
+        tb.ask_timeout = 0.05
+        r = asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))
+        self.assertIn("no answer", text_of(r))
+        self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
+
+    def test_search_without_script_says_so(self):
+        r = self.box().search({"query": "노트북"})
+        self.assertIn("Grep", text_of(r))
+
+    def test_prompts_fill(self):
+        p = build_prompt("receipt", who="@jun", today="2026-12-07", weekday="월요일", attachment="a.jpg",
+                         text="점심", threshold="300,000원")
+        self.assertIn("skills/receipt/SKILL.md", p)
+        for flow in ("task", "approval", "ask"):
+            self.assertIn("@jun", build_prompt(flow, who="@jun", today="d", weekday="w", text="t", threshold="x"))
+
+
+@unittest.skipUnless(importlib.util.find_spec("claude_agent_sdk"), "claude-agent-sdk not installed")
+class SdkWiringTests(unittest.TestCase):
+    """Our options against the pinned SDK: no network, no model call."""
+
+    def setUp(self):
+        root = fakes.make_repo()
+        self.settings = Settings("xoxb-test", "xapp-test", root, model="claude-sonnet-5-5")
+        ctx = RunContext(flow="ask", requester="@jun", requester_slack="U0JUN", channel="D1", thread_ts=None,
+                         today=dt.date(2026, 12, 7))
+        self.tb = Toolbox(RecordStore(root), People(root), load_app_config(root), ctx)
+
+    def test_options(self):
+        opts = build_options(self.settings, self.tb, "claude-haiku-5-5")
+        self.assertEqual(opts.permission_mode, "dontAsk")
+        self.assertEqual(opts.setting_sources, ["project"])
+        self.assertEqual(opts.tools, BUILTIN_TOOLS)
+        self.assertEqual(set(opts.allowed_tools), set(BUILTIN_TOOLS) | {
+            "mcp__aljalttak__create_record", "mcp__aljalttak__update_record", "mcp__aljalttak__search",
+            "mcp__aljalttak__ask_user"})
+        for t in ("Bash", "Write", "Edit", "WebFetch", "WebSearch"):
+            self.assertIn(t, FORBIDDEN_TOOLS)
+            self.assertNotIn(t, opts.allowed_tools)
+        self.assertEqual(opts.model, "claude-haiku-5-5")
+        self.assertEqual(str(opts.cwd), str(self.settings.records_dir))
+        self.assertEqual(opts.mcp_servers["aljalttak"]["type"], "sdk")
+
+    def test_cli_command(self):
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+        opts = build_options(self.settings, self.tb, "claude-sonnet-5-5")
+        transport = SubprocessCLITransport(prompt="hi", options=opts)
+        transport._cli_path = "claude"
+        cmd = transport._build_command()
+        joined = " ".join(cmd)
+        self.assertIn("--permission-mode=dontAsk", cmd)
+        self.assertIn("--tools=Read,Glob,Grep", cmd)
+        self.assertIn("--model=claude-sonnet-5-5", cmd)
+        self.assertIn("--setting-sources=project", joined)
+        self.assertIn("Read(//proc/**)", joined)
+        allowed = next(c for c in cmd if c.startswith("--allowedTools="))
+        self.assertNotIn("Bash", allowed)
+
+    def test_tool_handlers_reach_the_toolbox(self):
+        import jsonschema
+        from bot.agent import build_tools
+        tools = {t.name: t for t in build_tools(self.tb)}
+        self.assertEqual(set(tools), {"create_record", "update_record", "search", "ask_user"})
+        args = {"type": "task", "title": "견적서", "owner": "@seoyeon", "date": "2026-12-07",
+                "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적"}
+        jsonschema.validate(args, tools["create_record"].input_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({"type": "task"}, tools["create_record"].input_schema)
+        result = asyncio.run(tools["create_record"].handler(args))
+        self.assertIn("created TASK-0001", text_of(result))
+        self.assertEqual(self.tb.ctx.created, ["TASK-0001"])
+
+    def test_tools_are_registered(self):
+        server = build_options(self.settings, self.tb, "m").mcp_servers["aljalttak"]
+        self.assertEqual(server["name"], "aljalttak")
+        self.assertIsNotNone(server["instance"])
+
+
+class StatusTableTests(unittest.TestCase):
+    def test_agent_statuses_are_never_final(self):
+        final = {"meeting": {"final"}, "external-meeting": {"final"}, "decision": {"accepted", "rejected"},
+                 "task": {"done", "dropped"}, "approval": {"approved", "rejected", "cancelled", "purchased", "closed"},
+                 "expense": {"recorded"}, "onboarding": {"done"}, "offboarding": {"done"}}
+        for t, statuses in AGENT_STATUSES.items():
+            self.assertFalse(set(statuses) & final[t], t)
+
+
+if __name__ == "__main__":
+    unittest.main()

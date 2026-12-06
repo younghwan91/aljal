@@ -1,0 +1,68 @@
+import unittest
+
+from bot.config import load_app_config
+from bot.people import People
+from bot.scheduler import Scheduler, has_items
+from bot.store import RecordStore, State
+from bot.tests import fakes
+
+
+def task(i, owner, due, status="open"):
+    return {"type": "task", "id": f"TASK-{i:04d}", "title": f"일 {i}", "date": "2026-12-01", "owner": owner,
+            "status": status, "created_by": "human", "reviewed_by": "", "requested_by": "@minji", "due": due,
+            "source": "slack"}
+
+
+class SchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        fakes.write_record(self.root, "tasks", task(1, "@jun", "2026-12-08"))               # today
+        fakes.write_record(self.root, "tasks", task(2, "@seoyeon", "2026-12-09"))           # tomorrow
+        fakes.write_record(self.root, "tasks", task(3, "@jun", "2026-12-08", "done"))       # finished
+        fakes.write_record(self.root, "tasks", task(4, "@jun", "2026-12-12"))               # later
+        fakes.write_record(self.root, "tasks", task(5, "@hana", "2026-12-08"))              # no Slack ID
+        self.slack = fakes.FakeSlack()
+        self.state = State(self.root / ".aljalttak/state.db")
+
+    def scheduler(self, **clock):
+        return Scheduler(RecordStore(self.root), People(self.root), self.slack, self.state,
+                         lambda: load_app_config(self.root), clock=fakes.fixed_clock(**clock))
+
+    def test_due_reminders_are_sent_once(self):
+        s = self.scheduler(hour=10)
+        sent = s.remind_due()
+        self.assertEqual(sorted(sent), ["due:TASK-0001:2026-12-08:today", "due:TASK-0002:2026-12-09:tomorrow"])
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)
+        self.assertIn("오늘 마감", self.slack.posts_to("DU0JUN")[0]["text"])
+        self.assertIn("내일 마감", self.slack.posts_to("DU0SEO")[0]["text"])
+        self.assertEqual(s.remind_due(), [])
+        self.assertEqual(self.scheduler(hour=10, minute=30).remind_due(), [])   # a restart remembers too
+        self.assertEqual(len(self.slack.named("chat_postMessage")), 2)
+        # the next day the tomorrow-task is due today: one more reminder, once
+        self.assertEqual(self.scheduler(day=9, hour=9).remind_due(), ["due:TASK-0002:2026-12-09:today"])
+
+    def test_no_reminders_at_night(self):
+        self.assertEqual(self.scheduler(hour=23).remind_due(), [])
+        self.assertEqual(self.scheduler(hour=6).remind_due(), [])
+        self.assertEqual(self.slack.calls, [])
+
+    def test_brief_goes_to_channel_and_only_people_with_items(self):
+        s = self.scheduler(hour=8, minute=30)                       # Tuesday
+        self.assertEqual(s.morning_brief(), 2)
+        self.assertEqual(len(self.slack.posts_to("#ops")), 1)
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)   # the stand-in report has items for @jun only
+        self.assertEqual(self.slack.posts_to("DU0SEO"), [])
+        self.assertEqual(s.morning_brief(), 0)                      # once a day
+
+    def test_no_brief_on_weekends(self):
+        self.assertEqual(self.scheduler(day=12, hour=8, minute=30).morning_brief(), 0)
+        self.assertEqual(self.slack.calls, [])
+
+    def test_has_items(self):
+        self.assertFalse(has_items({"today": "2026-12-08", "overdue": [], "upcoming": []}))
+        self.assertTrue(has_items({"sections": {"overdue": [{"doc": "TASK-0001"}]}}))
+        self.assertFalse(has_items({"counts": {"overdue": 0}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

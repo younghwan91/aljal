@@ -1,0 +1,565 @@
+"""The Claude agent: Agent SDK session in the records repo with a fixed, small tool set.
+
+Built-in tools: Read, Glob, Grep only (no Bash, Write, Edit, Web). Writes go through
+four in-process MCP tools defined here, and those go through `store.py`:
+
+  create_record  new record via scripts/new.py, validated, committed
+  update_record  change a draft the agent made
+  search         scripts/search.py (full text or read-only SQL over the index)
+  ask_user       ask the person in Slack and wait for the answer
+
+The tools enforce in code what the agent may do: only draft statuses, never
+`reviewed_by` or decision fields, the approver comes from aljalttak.toml, one
+expense per receipt image, duplicate receipts refused. Buttons (actions.py) do
+the rest.
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import datetime as dt
+import json
+import logging
+import re
+import subprocess
+import threading
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .config import AppConfig, Settings
+from .people import People
+from .store import RecordStore, ScriptError
+
+log = logging.getLogger(__name__)
+
+SERVER = "aljalttak"
+TOOL_NAMES = ("create_record", "update_record", "search", "ask_user")
+BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
+FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
+                   "Task", "Agent", "KillShell", "BashOutput"]
+# Read is the agent's only window on the machine: keep it off process environments and secrets
+DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run/secrets/**)",
+              "Read(~/.claude/**)", "Read(~/.ssh/**)", "Read(~/.config/**)", "Read(./.env)", "Read(./**/.env)",
+              "Read(./.aljalttak/state.db)", "Read(./.git/config)"]
+
+# statuses the agent may create or keep; anything else is a person's decision (buttons)
+AGENT_STATUSES = {
+    "meeting": ("draft",),
+    "external-meeting": ("draft",),
+    "decision": ("proposed",),
+    "task": ("proposed",),
+    "approval": ("requested", "draft"),
+    "expense": ("needs_info",),
+    "onboarding": ("open",),
+    "offboarding": ("open",),
+}
+# fields only the bot's code sets
+BOT_FIELDS = {"id", "type", "created_by", "reviewed_by", "decided_by", "decided_at",
+              "approved_amount", "done_at", "slack_ts", "sha256", "attachment", "match_state", "match_ref",
+              "approver", "blocked_reason", "expenses"}
+INT_FIELDS = {"amount", "vat", "approved_amount"}
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WEEKDAYS = "월화수목금토일"
+
+SYSTEM_PROMPT = """You are aljalttak (알잘딱), the AI secretary of a small Korean startup. The current \
+directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
+
+You run inside a Slack bot and cannot run commands or write files yourself. Change records only with these tools:
+- create_record: makes a new record with the next free id, validates it and commits it. Use it wherever a skill \
+says to run scripts/new.py and fill the file. Read templates/<type>.md and schemas/<type>.schema.json first; pass \
+frontmatter values in `fields` (numbers as JSON integers) and the whole Markdown body in `body`, every required \
+`## ` section filled, the template's <!-- --> comments removed.
+- update_record: changes fields or the body of a draft you created.
+- search: full-text search or a read-only SQL query over the records index. Use it wherever a skill runs \
+scripts/index.py and scripts/search.py; it refreshes the index first. The bot sets an approval's approver itself \
+(no scripts/config.py needed) and gives you the receipt image's sha256.
+- ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
+When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
+what is missing.
+
+The bot's code enforces, and you cannot change: you only make drafts (meeting and external-meeting: draft, \
+decision: proposed, task: proposed, approval: requested or draft, expense: needs_info). You never set \
+reviewed_by, decided_by, decided_at, approved_amount, done_at or approver. People confirm with buttons the bot \
+sends after you finish. You never pay, send mail or messages outside the company, or delete anything; mail and \
+SMS are drafts only. Card numbers: last 4 digits only. Never write resident registration numbers or passwords.
+
+Your final message goes to Slack as is: Korean 해요체, at most 6 short lines, name the record ids you made and \
+what the person should check. Slack formatting only (*bold*, `code`, • bullets); no headings or tables."""
+
+FLOW_PROMPTS = {
+    "receipt": """{who} posted a receipt in Slack on {today} ({weekday}, KST). The image is saved at `{attachment}`.
+Their message: «{text}»
+Follow skills/receipt/SKILL.md (read it first). Read the image and create exactly one expense record
+(status needs_info, owner {who} unless the message says someone else paid). The bot fills sha256, attachment
+and match_state. Purchases of {threshold} or more need an approval: if exactly one approved APR of the same owner
+fits (vendor, amount), put its id in `approval`; if none fits, say so. If the image is not a receipt, create
+nothing and say so.""",
+    "receipt_fix": """{who} says expense {doc_id} is wrong: «{text}»
+Read `{path}` and its receipt image `{attachment}`, then call update_record on {doc_id} with the corrections.
+Keep the status needs_info. Do not create a new record.""",
+    "transcript": """{who} uploaded a meeting transcript `{attachment}` (file name «{name}») on {today} ({weekday}, KST).
+Their message: «{text}»
+Follow skills/meeting-notes/SKILL.md. Create the meeting record as a draft, decisions as proposed decision
+records, and for every action item that has an owner and a due date a task record (status proposed,
+requested_by the meeting owner, source the meeting id, quote the sentence it came from). Put the task ids in
+the meeting's `tasks` field with update_record.""",
+    "task": """{who} wrote in Slack on {today} ({weekday}, KST): «{text}»
+Follow skills/task/SKILL.md. Create one task record per person and deadline (status proposed,
+requested_by {who}, source slack, quote the original message, due_text the original deadline words).
+Turn relative dates into YYYY-MM-DD from today using the skill's table. If the owner or the deadline is
+unclear, ask_user first.""",
+    "approval": """{who} asked for a purchase approval in Slack on {today} ({weekday}, KST): «{text}»
+Follow skills/approval-request/SKILL.md. Purchases of {threshold} or more (VAT included) need one; below that,
+create nothing and tell them to just upload the receipt after buying. The bot chooses the approver. Create the
+approval with status requested once amount, purpose, items and payment_method are known; ask_user for what is
+missing first.""",
+    "ask": """{who} wrote to you in Slack on {today} ({weekday}, KST): «{text}»
+If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, Grep, Read) and
+cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
+approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead.""",
+}
+
+
+def weekday(d: dt.date) -> str:
+    return WEEKDAYS[d.weekday()] + "요일"
+
+
+def build_prompt(flow: str, **values) -> str:
+    return FLOW_PROMPTS[flow].format(**values)
+
+
+# --------------------------------------------------------------------------- pending questions
+
+class PendingQuestions:
+    """ask_user waits here until the person answers in the same thread (or DM)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items: dict[tuple[str, str], tuple[str, concurrent.futures.Future]] = {}
+
+    def ask(self, channel: str, thread_ts: str | None, user: str) -> concurrent.futures.Future:
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        with self._lock:
+            old = self._items.pop((channel, thread_ts or ""), None)
+            if old and not old[1].done():
+                old[1].set_result(None)  # superseded; the waiting tool call ends quietly
+            self._items[(channel, thread_ts or "")] = (user, fut)
+        return fut
+
+    def waiting(self, channel: str, thread_ts: str | None, user: str) -> bool:
+        with self._lock:
+            item = self._items.get((channel, thread_ts or ""))
+            return bool(item) and item[0] == user and not item[1].done()
+
+    def answer(self, channel: str, thread_ts: str | None, user: str, text: str) -> bool:
+        with self._lock:
+            item = self._items.get((channel, thread_ts or ""))
+            if not item or item[0] != user or item[1].done():
+                return False
+            del self._items[(channel, thread_ts or "")]
+        item[1].set_result(text)
+        return True
+
+    def cancel(self, channel: str, thread_ts: str | None) -> None:
+        with self._lock:
+            item = self._items.pop((channel, thread_ts or ""), None)
+        if item and not item[1].done():
+            item[1].set_result(None)
+
+
+# --------------------------------------------------------------------------- run context and tools
+
+@dataclass
+class RunContext:
+    flow: str
+    requester: str                 # @handle of the person the bot is working for
+    requester_slack: str
+    channel: str
+    thread_ts: str | None
+    today: dt.date
+    say: Callable[[str], None] = lambda text: None
+    attachment: str | None = None  # repo-relative receipt image / transcript
+    sha256: str | None = None
+    extra_paths: list[str] = field(default_factory=list)  # committed with the first record
+    created: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+
+
+def _result(text: str, error: bool = False) -> dict:
+    out = {"content": [{"type": "text", "text": text}]}
+    if error:
+        out["is_error"] = True
+    return out
+
+
+def _to_int(v):
+    if isinstance(v, bool):
+        raise ValueError(v)
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    s = re.sub(r"[,\s원₩]", "", str(v))
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    raise ValueError(v)
+
+
+class Toolbox:
+    """The agent's write and search tools. Plain methods returning MCP tool results."""
+
+    def __init__(self, store: RecordStore, people: People, config: AppConfig, ctx: RunContext,
+                 questions: PendingQuestions | None = None, ask_timeout: int = 900):
+        self.store = store
+        self.people = people
+        self.config = config
+        self.ctx = ctx
+        self.questions = questions or PendingQuestions()
+        self.ask_timeout = ask_timeout
+
+    # ---------------------------------------------------------------- shared checks
+
+    def _clean_fields(self, fields: dict) -> tuple[dict, list[str]]:
+        ignored = sorted(k for k in fields if k in BOT_FIELDS)
+        clean = {k: v for k, v in fields.items() if k not in BOT_FIELDS}
+        for k in INT_FIELDS & clean.keys():
+            if clean[k] not in (None, ""):
+                clean[k] = _to_int(clean[k])
+        return clean, ignored
+
+    def _unknown_handles(self, *handles) -> list[str]:
+        return [h for h in handles if h and self.people.by_handle(h) is None]
+
+    def _expense_conflicts(self, fields: dict, self_id: str | None = None) -> tuple[list[str], list[str]]:
+        errors, warnings = [], []
+        for e in self.store.all_of("expense"):
+            if e.get("id") == self_id:
+                continue
+            if fields.get("sha256") and e.get("sha256") == fields["sha256"]:
+                errors.append(f"this receipt image is already recorded as {e.get('id')}")
+            if (fields.get("approval_no") and fields.get("card_last4")
+                    and str(e.get("approval_no")) == str(fields["approval_no"])
+                    and str(e.get("card_last4")) == str(fields["card_last4"])):
+                errors.append(f"card approval number {fields['approval_no']} is already recorded as {e.get('id')}")
+            elif (fields.get("amount") is not None and e.get("amount") == fields.get("amount")
+                  and str(e.get("date")) == str(fields.get("date")) and e.get("merchant") == fields.get("merchant")):
+                warnings.append(f"{e.get('id')} has the same date, amount and merchant (check it is not a duplicate)")
+        return errors, warnings
+
+    def _commit_paths(self) -> list[str]:
+        return list(self.ctx.extra_paths)
+
+    def _after_write(self, res) -> None:
+        if res.ok:  # the files went in with this record's commit (or there is no git to commit to)
+            self.ctx.extra_paths.clear()
+
+    # ---------------------------------------------------------------- create_record
+
+    def create_record(self, args: dict) -> dict:
+        t = args.get("type", "")
+        if t not in AGENT_STATUSES:
+            return _result(f"type must be one of {sorted(AGENT_STATUSES)}", True)
+        title = str(args.get("title", "")).strip()
+        owner = str(args.get("owner", "")).strip()
+        date = str(args.get("date", "")).strip()
+        if not title or not DATE.match(date) or not re.match(r"^@[A-Za-z0-9_.-]+$", owner):
+            return _result("title, owner (@handle) and date (YYYY-MM-DD) are required", True)
+        try:
+            fields, ignored = self._clean_fields(dict(args.get("fields") or {}))
+        except ValueError as e:
+            return _result(f"amount, vat must be whole numbers of won, got {e}", True)
+        for k in ("title", "owner", "date"):
+            fields.pop(k, None)  # the top-level arguments are the ones new.py uses
+        status = fields.get("status") or AGENT_STATUSES[t][0]
+        if status not in AGENT_STATUSES[t]:
+            return _result(f"you may create {t} only with status {' or '.join(AGENT_STATUSES[t])}; "
+                           "people change the status with buttons", True)
+        fields["status"] = status
+        unknown = self._unknown_handles(owner, fields.get("requested_by"))
+        if unknown:
+            return _result(f"{', '.join(unknown)} is not in records/inventory/INV-PEOPLE.md; "
+                           "use a handle from there or ask_user who it is", True)
+        warnings: list[str] = []
+        if t == "expense":
+            if self.ctx.sha256:
+                if any(i.startswith("EXP-") for i in self.ctx.created):
+                    return _result("one receipt image makes one expense record; use update_record instead", True)
+                fields["sha256"] = self.ctx.sha256
+                fields["attachment"] = self.ctx.attachment
+            fields["match_state"] = "unmatched"
+            errors, warnings = self._expense_conflicts({**fields, "date": date})
+            if errors:
+                return _result("not created: " + "; ".join(errors), True)
+        elif t == "approval":
+            if fields.get("amount") in (None, ""):
+                return _result("approval needs amount (won, VAT included); ask_user if unknown", True)
+            rules = self.config.approval
+            if fields["amount"] < rules.threshold:
+                return _result(f"{fields['amount']:,} won is below the approval threshold "
+                               f"{rules.threshold:,}: no approval needed, just record the receipt later", True)
+            fields["approver"] = rules.chain(fields["amount"])[0]
+        elif t == "task":
+            fields.setdefault("requested_by", self.ctx.requester)
+            fields.setdefault("source", "slack")
+            if self._unknown_handles(fields["requested_by"]):
+                return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
+
+        res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=args.get("body"),
+                                message=f"records: add {{ids}} ({t}) via Slack for {self.ctx.requester}",
+                                extra_paths=self._commit_paths())
+        self._after_write(res)
+        if not res.ok:
+            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+        self.ctx.created.append(res.id)
+        notes = [f"created {res.id} ({res.paths[0]}), validated" + (" and committed." if res.committed else ".")]
+        if ignored:
+            notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
+        if t == "approval":
+            notes.append(f"approver set to {fields['approver']} by the company rules")
+        notes += [f"warning: {w}" for w in warnings]
+        return _result("\n".join(notes))
+
+    # ---------------------------------------------------------------- update_record
+
+    def update_record(self, args: dict) -> dict:
+        doc_id = str(args.get("id", "")).strip()
+        loaded = self.store.read(doc_id)
+        if not loaded:
+            return _result(f"{doc_id} does not exist", True)
+        doc, body = loaded
+        t = doc.get("type")
+        if t not in AGENT_STATUSES or doc.get("created_by") != "agent" or doc.get("status") not in AGENT_STATUSES[t]:
+            return _result(f"{doc_id} is not a draft you made (status {doc.get('status')}); "
+                           "only people change it, with buttons or by hand", True)
+        if t == "approval" and "1차 승인" in body:
+            return _result(f"{doc_id} is already partly approved; ask the requester to make a new request", True)
+        try:
+            fields, ignored = self._clean_fields(dict(args.get("fields") or {}))
+        except ValueError as e:
+            return _result(f"amount, vat must be whole numbers of won, got {e}", True)
+        if "status" in fields and fields["status"] not in AGENT_STATUSES[t]:
+            return _result(f"{t} status can only be {' or '.join(AGENT_STATUSES[t])} from you", True)
+        unknown = self._unknown_handles(fields.get("owner"), fields.get("requested_by"))
+        if unknown:
+            return _result(f"{', '.join(unknown)} is not in INV-PEOPLE", True)
+        warnings: list[str] = []
+        if t == "expense":
+            merged = {**doc, **fields}
+            errors, warnings = self._expense_conflicts(merged, self_id=doc_id)
+            errors = [e for e in errors if "image" not in e]
+            if errors:
+                return _result("not updated: " + "; ".join(errors), True)
+        if t == "approval" and "amount" in fields:
+            rules = self.config.approval
+            if fields["amount"] < rules.threshold:
+                return _result(f"{fields['amount']:,} won is below the approval threshold {rules.threshold:,}", True)
+            fields["approver"] = rules.chain(fields["amount"])[0]
+        if not fields and args.get("body") is None:
+            return _result("nothing to change", True)
+        res = self.store.update(doc_id, fields, body=args.get("body"),
+                                message=f"records: update {doc_id} via Slack for {self.ctx.requester}")
+        if not res.ok:
+            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+        if doc_id not in self.ctx.updated:
+            self.ctx.updated.append(doc_id)
+        notes = [f"updated {doc_id}, validated" + (" and committed." if res.committed else ".")]
+        if ignored:
+            notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
+        notes += [f"warning: {w}" for w in warnings]
+        return _result("\n".join(notes))
+
+    # ---------------------------------------------------------------- search
+
+    def search(self, args: dict) -> dict:
+        query, sql, doc_type = args.get("query"), args.get("sql"), args.get("type")
+        if not query and not sql:
+            return _result("give query (words) or sql (one SELECT)", True)
+        if not (self.store.scripts / "search.py").exists():
+            return _result("search is not installed in this repo; use Grep and Read on records/ instead", True)
+        try:
+            if (self.store.scripts / "index.py").exists():
+                self.store.run_script("index.py", timeout=120)
+            cmd = ["--sql", str(sql)] if sql else [str(query)]
+            if doc_type:
+                cmd += ["--type", str(doc_type)]
+            proc = self.store.run_script("search.py", *cmd, "--json", timeout=60)
+        except (ScriptError, subprocess.TimeoutExpired) as e:
+            return _result(f"search failed: {e}", True)
+        if proc.returncode != 0:
+            return _result(f"search failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
+        out = proc.stdout.strip() or "no results"
+        return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
+
+    # ---------------------------------------------------------------- ask_user
+
+    async def ask_user(self, args: dict) -> dict:
+        question = str(args.get("question", "")).strip()
+        if not question:
+            return _result("question is empty", True)
+        ctx = self.ctx
+        fut = self.questions.ask(ctx.channel, ctx.thread_ts, ctx.requester_slack)
+        ctx.say(f"<@{ctx.requester_slack}> {question}")
+        try:
+            answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
+        except asyncio.TimeoutError:
+            answer = None
+        if answer is None:
+            self.questions.cancel(ctx.channel, ctx.thread_ts)
+            return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
+                           "saved and tell the person what is still missing.")
+        return _result(f"{ctx.requester} answered: {answer}")
+
+
+# --------------------------------------------------------------------------- SDK wiring
+
+CREATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string", "enum": sorted(AGENT_STATUSES)},
+        "title": {"type": "string", "description": "one-line title (Korean)"},
+        "owner": {"type": "string", "description": "@handle from INV-PEOPLE"},
+        "date": {"type": "string", "description": "YYYY-MM-DD, the day it happened (payment day, meeting day)"},
+        "fields": {"type": "object", "description": "other frontmatter fields from the schema, e.g. "
+                   "{\"amount\": 12000, \"merchant\": \"...\"}. Integers as JSON numbers.",
+                   "additionalProperties": True},
+        "body": {"type": "string", "description": "the Markdown body after the frontmatter: '# title' then "
+                 "every required '## ' section of the template, comments removed"},
+    },
+    "required": ["type", "title", "owner", "date", "body"],
+}
+UPDATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "fields": {"type": "object", "description": "frontmatter fields to change; null removes a field",
+                   "additionalProperties": True},
+        "body": {"type": "string", "description": "the whole new Markdown body (omit to keep it)"},
+    },
+    "required": ["id"],
+}
+SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "words to find (Korean is fine)"},
+        "type": {"type": "string", "description": "only this record type, e.g. expense"},
+        "sql": {"type": "string", "description": "one read-only SELECT over the index tables docs, tasks, "
+                "approvals, expenses"},
+    },
+}
+ASK_SCHEMA = {
+    "type": "object",
+    "properties": {"question": {"type": "string", "description": "one short question in Korean (해요체)"}},
+    "required": ["question"],
+}
+
+
+def build_tools(toolbox: Toolbox) -> list:
+    """The toolbox as SDK tools (blocking work runs in a thread, off the session's event loop)."""
+    from claude_agent_sdk import tool
+
+    @tool("create_record", "Create a new record (draft) with the next free id; validated and committed.",
+          CREATE_SCHEMA)
+    async def create_record(args):
+        return await asyncio.to_thread(toolbox.create_record, args)
+
+    @tool("update_record", "Change fields or the body of a draft record you created; validated and committed.",
+          UPDATE_SCHEMA)
+    async def update_record(args):
+        return await asyncio.to_thread(toolbox.update_record, args)
+
+    @tool("search", "Search the company records (full text, or a read-only SQL SELECT over the index).",
+          SEARCH_SCHEMA)
+    async def search(args):
+        return await asyncio.to_thread(toolbox.search, args)
+
+    @tool("ask_user", "Ask the person you are working for one question in Slack and wait for the answer.",
+          ASK_SCHEMA)
+    async def ask_user(args):
+        return await toolbox.ask_user(args)
+
+    return [create_record, update_record, search, ask_user]
+
+
+def build_server(toolbox: Toolbox):
+    """In-process MCP server exposing the toolbox to the agent."""
+    from claude_agent_sdk import create_sdk_mcp_server
+
+    return create_sdk_mcp_server(name=SERVER, version="0.1.0", tools=build_tools(toolbox))
+
+
+def build_options(settings: Settings, toolbox: Toolbox, model: str):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    return ClaudeAgentOptions(
+        cwd=str(settings.records_dir),
+        setting_sources=["project"],
+        permission_mode="dontAsk",
+        system_prompt=SYSTEM_PROMPT + f"\n\nThe records repository (your current directory) is "
+                                      f"{settings.records_dir}. Give Read, Glob and Grep absolute paths under it.",
+        tools=list(BUILTIN_TOOLS),
+        allowed_tools=list(BUILTIN_TOOLS) + [f"mcp__{SERVER}__{n}" for n in TOOL_NAMES],
+        disallowed_tools=list(FORBIDDEN_TOOLS),
+        settings=json.dumps({"permissions": {"deny": DENY_RULES}}),
+        mcp_servers={SERVER: build_server(toolbox)},
+        strict_mcp_config=True,
+        model=model,
+        max_turns=settings.max_turns,
+        env={"SLACK_BOT_TOKEN": "", "SLACK_APP_TOKEN": ""},
+    )
+
+
+@dataclass
+class AgentOutcome:
+    ok: bool
+    text: str
+    created: list[str]
+    updated: list[str]
+    cost_usd: float | None = None
+
+
+class AgentRunner:
+    def __init__(self, settings: Settings, store: RecordStore, people: People,
+                 config: Callable[[], AppConfig], questions: PendingQuestions):
+        self.settings = settings
+        self.store = store
+        self.people = people
+        self.config = config
+        self.questions = questions
+
+    def toolbox(self, ctx: RunContext) -> Toolbox:
+        return Toolbox(self.store, self.people, self.config(), ctx, self.questions, self.settings.ask_timeout)
+
+    def run(self, prompt: str, ctx: RunContext, model: str | None = None) -> AgentOutcome:
+        """Run one agent session to the end (blocking; call from a worker thread)."""
+        model = model or self.settings.model
+        try:
+            return asyncio.run(asyncio.wait_for(self._run(prompt, ctx, model), self.settings.agent_timeout))
+        except asyncio.TimeoutError:
+            log.error("agent run timed out (%s)", ctx.flow)
+            return AgentOutcome(False, "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요.",
+                                ctx.created, ctx.updated)
+        except Exception:  # the SDK raises several error types; the person still needs an answer
+            log.exception("agent run failed (%s)", ctx.flow)
+            return AgentOutcome(False, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.", ctx.created, ctx.updated)
+
+    async def _run(self, prompt: str, ctx: RunContext, model: str) -> AgentOutcome:
+        from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
+
+        options = build_options(self.settings, self.toolbox(ctx), model)
+        texts: list[str] = []
+        result = None
+        async with ClaudeSDKClient(options=options) as client:
+            await client.query(prompt)
+            async for msg in client.receive_response():
+                if isinstance(msg, AssistantMessage):
+                    texts += [b.text for b in msg.content if isinstance(b, TextBlock)]
+                elif isinstance(msg, ResultMessage):
+                    result = msg
+        if result is None:
+            return AgentOutcome(False, "응답을 받지 못했어요.", ctx.created, ctx.updated)
+        log.info("agent %s: %s turns=%s cost=%s denials=%s", ctx.flow, result.subtype, result.num_turns,
+                 result.total_cost_usd, len(result.permission_denials or []))
+        text = (result.result or (texts[-1] if texts else "")).strip()
+        if result.is_error or result.subtype != "success":
+            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {result.subtype})"
+        return AgentOutcome(not result.is_error, text or "끝났어요.", ctx.created, ctx.updated, result.total_cost_usd)
