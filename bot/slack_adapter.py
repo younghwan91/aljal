@@ -226,6 +226,10 @@ def register(app, bot, messenger: SlackMessenger) -> None:
     def on_fix(ack, body):
         bot.actions.on_form(submission(body, ack))
 
+    @app.view(re.compile("^(" + "|".join(cards.TASK_FOLLOWUP_FORMS) + ")$"))
+    def on_task_followup(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
 
 def run(settings) -> None:
     from slack_bolt import App

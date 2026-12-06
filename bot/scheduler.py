@@ -4,6 +4,9 @@
   is set, then each person's own part (`--owner @x`) by DM, only when they have something.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
+- Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
+  (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
+- Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE).
 
 Neither job calls the LLM: they read records and scripts output only, so a quiet day costs nothing.
 """
@@ -14,7 +17,7 @@ import json
 import logging
 from typing import Callable
 
-from . import cards
+from . import cards, task_followups
 from .config import AppConfig
 from .messenger import Card, Messenger
 from .people import People
@@ -114,6 +117,13 @@ class Scheduler:
             sent.append(key)
         return sent
 
+    def remind_overdue(self) -> list[str]:
+        """DM requesters of open tasks past due, at most once per task a day."""
+        now = self.clock()
+        if not (QUIET_BEFORE <= now.hour < QUIET_FROM):
+            return []
+        return task_followups.remind_overdue(self.store, self.people, self.state, self._dm, now.date())
+
     def _safe(self, job: Callable) -> Callable:
         def run():
             try:
@@ -140,9 +150,11 @@ class Scheduler:
                       id="brief", misfire_grace_time=3600)
         sched.add_job(self._safe(self.remind_due), IntervalTrigger(minutes=30, timezone=tz), id="due",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=1))
+        sched.add_job(self._safe(self.remind_overdue), IntervalTrigger(minutes=30, timezone=tz), id="overdue",
+                      next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=2))
         sched.start()
         self._scheduler = sched
-        log.info("scheduler started: brief %s on weekdays to %s, due check every 30 minutes",
+        log.info("scheduler started: brief %s on weekdays to %s, due and overdue checks every 30 minutes",
                  cfg.brief.time, cfg.brief.channel or "each person's DM only")
         return sched
 
