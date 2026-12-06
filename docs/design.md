@@ -97,6 +97,7 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 본문 섹션: `## 용도`.
 카테고리: 복리후생비, 여비교통비, 기업업무추진비, 회의비, 통신비, 소모품비, 지급수수료, 광고선전비, 도서인쇄비, 교육훈련비, 차량유지비, 외주용역비, 기타.
 흐름: 사진 → 에이전트가 읽어 needs_info로 기록 → 쓴 사람에게 확인 카드 [맞아요][고칠게요] → recorded(reviewed_by=쓴 사람).
+확정된 지출이 곧 기억이다(따로 저장소 없음). 에이전트는 먼저 `scripts/suggest.py`로 쓴 사람이 같은 가맹점에서 확정한 가장 최근 지출의 계정·함께한 사람·용도와 같은 카드의 결제 방법을 보고, 있으면 묻지 않고 채운 뒤 답에 "지난번처럼 적었어요"를 적는다. 확인 카드에서 고치면 그 값이 다음 제안이 된다. 제안은 초안만 채우고, 확정은 여전히 쓴 사람의 버튼으로만 한다.
 중복: sha256 또는 (approval_no + card_last4)가 같으면 거부, 날짜·금액·가맹점이 같으면 경고만.
 
 ### meeting 변경
@@ -140,6 +141,7 @@ card = ["카드번호", "이용카드"]
 | `scripts/validate.py` | 형식·ID·참조·확정 규칙 검사 (기존 + 정수 타입, approval의 decided_by=approver 규칙) |
 | `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
 | `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json` |
+| `scripts/suggest.py "가맹점"` | 확정된(`recorded`) 지출에서 같은 가맹점(사업자번호, 또는 이름)의 가장 최근 계정·함께한 사람·용도 한 줄, 같은 카드(`--card`)의 결제 방법을 JSON으로. 값마다 같은 값인 확정 지출 수(`count`/`of`). `--owner @x`면 그 사람 것만. 읽기 전용 |
 | `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력 |
 | `scripts/report.py` | 아침 브리핑(`--format markdown\|slack\|discord\|json`): 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 확인 대기 지출(쓴 사람별), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신 |
 
@@ -157,7 +159,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[반려]는 누른 사람에게만 보이는 확인을 한 번 더 받는다. 설정은 `docs/discord.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음) |
-| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, ask_user). Bash·Write·Edit·Web 금지 |
+| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 업무 수락·완료). 그리기는 어댑터가 한다 |
