@@ -207,15 +207,22 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 | `scripts/expense_rules.py 파일…` | 지출마다 회사 규칙 경고(`[expense_rules]`)와 확정 전에 필요한 칸(스키마의 계정별 필수)을 JSON으로. report.py와 봇 확인 카드가 같은 함수를 쓴다. 읽기 전용 |
 | `scripts/report.py` | 아침 브리핑(`--format markdown\|slack\|discord\|json`): 결제 7일 넘은 소명 대기(맨 위), 기한 지난·오늘·이번 주 업무 지시(사람별), 승인 대기 품의(승인자별), 재승인 필요·집행 중 품의(승인·집행·잔액), 확인 대기 지출(쓴 사람별), 소명 대기(사람별 N건), 영수증 없는 카드 내역, 검토 대기 초안, 서비스 갱신. 목록의 지출이 회사 규칙에 걸리면 표시 |
 | `scripts/spend.py [APR-…]` | 품의별 승인·집행·잔액 (읽기 전용, `--json`). 규칙은 §2 approval의 "품의 후속". report.py와 봇이 이 모듈을 같이 쓴다 |
+| `scripts/prep.py "상대"` | 미팅 전 브리프 (읽기 전용, 인덱스 사용, `--json`, `--days N`): 그 상대와의 최근 미팅, 지금 유효한 결정, 열린 업무와 약속. 규칙은 §5 "미팅 전 브리프". 봇의 `prep_meeting` 도구와 나중의 캘린더 연동이 `brief()` 함수를 같이 쓴다 |
 
 ## 5. 스킬 (`skills/<name>/SKILL.md`)
 
-meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), approval-request(품의서), receipt(영수증→지출), card-match(카드 내역 대조), mail-draft(메일 초안), sms-draft(문자·알림톡 초안), ask-records(기록 찾기), ops-digest(아침 브리핑), people-checklist, company-registers.
+meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), approval-request(품의서), receipt(영수증→지출), card-match(카드 내역 대조), mail-draft(메일 초안), sms-draft(문자·알림톡 초안), ask-records(기록 찾기), ops-digest(아침 브리핑), people-checklist, company-registers, meeting-prep(미팅 전 브리프).
 메일·문자 초안은 `drafts/<근거 ID>-mail.md`, `drafts/<근거 ID>-sms.md`에 쓰고 보내지 않는다(policy: external-send).
 봇에서는 에이전트가 `write_draft` 도구로 파일 내용을 넘기고, 봇 코드가 경로(이름이 겹치면 `-2`, `-3`)와 `source`·`status: draft`를 정해 커밋한다. 카드 전체 번호나 주민번호 모양이 있으면 쓰지 않는다.
 
 외부 미팅 회신 초안: 에이전트가 `external-meeting` 기록을 만들면 같은 세션에서 mail-draft 스킬의 '외부 미팅 회신'대로 `drafts/<EXT ID>-mail.md`를 쓴다. 쓰지 않았으면 봇이 회신 초안만 쓰는 세션(`reply_draft`)을 한 번 더 돌린다.
 내용은 요약, 정한 것, 우리가 약속한 것(날짜), 상대의 다음 단계다. 끝나면 녹취를 올린 사람에게 DM으로 초안 경로와 받는 사람·제목·본문을 보낸다. 보내기는 사람이 자기 메일함에서 한다.
+
+미팅 전 브리프: "한빛정밀 미팅 준비해줘", "내일 김대표 미팅 준비"라고 DM하면 에이전트가 meeting-prep 스킬대로 `prep_meeting` 도구(`scripts/prep.py`)를 부르고, 기록에 있는 것만 ID와 함께 답한다. 캘린더는 보지 않는다.
+- 상대와 이어진 미팅: 회사(`company`, 띄어쓰기·(주) 무시)나 상대 참석자(`counterparts`의 "이름 (직함)", "김대표"처럼 성+직함도)가 맞는 외부 미팅과 그 회사의 다른 외부 미팅, 제목·태그에 이름이 있는 회의(direct). 본문에서 이름이나 direct 미팅 ID를 언급만 한 회의(mention)는 목록에만 나오고, 그 회의의 다른 결정·업무는 끌어오지 않는다.
+- 결정: direct 미팅의 `decisions`, `source`가 direct 미팅인 결정, 본문이 상대나 direct 미팅을 언급하는 결정. `supersedes`·`superseded_by` 사슬을 따라 가장 최근의 accepted 결정만 유효하다. `amends`로 이어진 결정은 원래 결정과 함께 나온다. proposed는 "확정 전"으로 따로, rejected는 빠진다. 대체됐는데 accepted로 남은 결정은 고칠 기록으로 알린다.
+- 열린 업무와 약속: 같은 방법으로 이어진 열린 TASK, TASK가 없는 미팅의 체크 안 된 `- [ ]` 줄(외부 미팅의 '우리가 약속한 것'·'다음 단계'). 기한이 지났으면 지난 날수.
+- `--days`(기본 90)는 미팅 목록만 줄인다. 결정·업무·약속은 오래된 미팅에서 나온 것도 나온다. 회사가 둘 이상 맞으면(`companies`) 에이전트가 어느 쪽인지 묻는다. 아무것도 없으면 없다고만 답한다.
 
 ## 6. 봇 (`bot/`)
 
@@ -227,7 +234,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). .csv(또는 엑셀) → 카드 내역 |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
-| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, propose_tasks). Bash·Write·Edit·Web 금지 |
+| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_tasks). Bash·Write·Edit·Web 금지 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
