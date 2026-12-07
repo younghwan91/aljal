@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards, drafts, transcripts
+from . import cards, drafts, person_settings, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -40,7 +40,9 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
-        "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
+        "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.\n"
+        "• `아침 9시 반에 브리핑 줘`, `밤 10시 이후엔 연락하지 마`, `메일은 간결하게`처럼 말하면 저장할지 물어봐요. "
+        "`내 설정`으로 보고 지울 수 있어요.")
 
 
 def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
@@ -140,7 +142,11 @@ class Secretary:
                           say=lambda text: self.say(route, text), **kw)
 
     def _prompt(self, flow: str, **values) -> str:
-        return build_prompt(flow, platform=self.messenger.name, **values)
+        prompt = build_prompt(flow, platform=self.messenger.name, **values)
+        if flow in person_settings.TONE_FLOWS:   # the person's mail tone (person_settings.py)
+            who = values.get("who")
+            prompt += person_settings.tone_note(who, self.actions.prefs.get(who).mail_tone)
+        return prompt
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply."""
@@ -154,6 +160,7 @@ class Secretary:
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
         self.offer_open_items(ctx)
+        self.offer_settings(ctx)
         self.reply_drafts(ctx)
 
     def offer_open_items(self, ctx: RunContext) -> None:
@@ -163,6 +170,14 @@ class Secretary:
                 self.actions.triage.offer(meeting, items, ctx.requester, ctx.requester_user)
             except Exception:  # the minutes are saved; a failed card only loses the buttons
                 log.exception("triage card for %s failed", meeting)
+
+    def offer_settings(self, ctx: RunContext) -> None:
+        """DM the person a [저장] [건너뛰기] card for each setting the agent proposed (person_settings.py)."""
+        try:
+            person_settings.offer(self.actions.prefs, self.messenger, ctx.requester, ctx.requester_user, ctx.settings,
+                                  self.config().brief.time)
+        except Exception:  # the answer went out; only the card is lost
+            log.exception("settings card for %s failed", ctx.requester)
 
     def reply_drafts(self, ctx: RunContext) -> None:
         """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM saying where."""
@@ -218,6 +233,16 @@ class Secretary:
 
     def flow_help(self, route: Route) -> None:
         self.say(route, HELP)
+
+    def flow_settings(self, route: Route) -> None:
+        """`내 설정`: the person's own settings by DM, with a button to clear each (person_settings.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        prefs = self.actions.prefs.get(person.handle)
+        self.messenger.send_dm(route.user, person_settings.settings_card(person.handle, prefs, self.config().brief.time))
+        if not route.is_dm:
+            self.say(route, "설정은 DM으로 보냈어요.")
 
     def flow_unsupported(self, route: Route) -> None:
         self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진(또는 PDF), 회의 녹취(.txt .vtt .srt), "

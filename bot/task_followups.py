@@ -447,9 +447,10 @@ class TaskFollowups:
 # --------------------------------------------------------------------------- the scheduler's job
 
 def remind_overdue(store: RecordStore, people: People, state: State, send: Callable[[str, Card], None],
-                   today: dt.date) -> list[str]:
+                   today: dt.date, held: Callable[[str], bool] = lambda handle: False) -> list[str]:
     """DM about open tasks past due: the requester gets [3일 연장] [담당 변경] [취소]; a task someone
-    gave themselves goes to its owner with [기한 변경]. At most one DM per task a day (state db)."""
+    gave themselves goes to its owner with [기한 변경]. At most one DM per task a day (state db).
+    `held(handle)`: the recipient's quiet hours (person_settings.py); the DM waits for a later run."""
     sent = []
     for task in store.all_of("task"):
         if task.get("status") not in LATE or due_of(task, today) >= today:
@@ -465,7 +466,7 @@ def remind_overdue(store: RecordStore, people: People, state: State, send: Calla
         else:
             to, card = owner, cards.task_card(task, body, header="기한 지남")
         user = people.user_for(to)
-        if not user:
+        if not user or held(to):
             continue
         send(user, card)
         state.mark_sent(key)

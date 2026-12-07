@@ -4,7 +4,7 @@ Each handler first checks, against INV-PEOPLE's user id column of the running pl
 (`Slack ID`), that the person who pressed is the one allowed to: the spender for an
 expense, the approver for an approval, the owner for a task (its requester for the
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
-items (triage.py). Anyone else gets a
+items (triage.py), the person themselves for their own settings (person_settings.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -20,7 +20,7 @@ import datetime as dt
 import logging
 from typing import Callable
 
-from . import approvals, cards, expense_chase, expense_checks, triage
+from . import approvals, cards, expense_chase, expense_checks, person_settings, triage
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
@@ -45,6 +45,7 @@ class Actions:
         self.clock = clock or (lambda: self.config().now())
         self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
         self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.send_card)
+        self.prefs = person_settings.SettingsDB(state.path)   # per-person settings, never in the records
 
     # ------------------------------------------------------------------ sending
 
@@ -149,6 +150,7 @@ class Actions:
             cards.EXPENSE_NO_RECEIPT: self.expense_no_receipt,
             cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
+            **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid)
         if handler is None:
             return "invalid"
@@ -588,3 +590,42 @@ class Actions:
                                             card_click.channel, card_click.message,
                                             due_text="" if words == due.isoformat() else words)
         return self._invalid(card_click, errors) if outcome == "invalid" else outcome
+
+    # ------------------------------------------------------------------ personal settings
+
+    def setting_click(self, value: str, click: Click) -> str:
+        """[저장] / [건너뛰기] on a proposed setting, [지우기] on 내 설정: only the person the setting belongs to.
+        Settings live in the state db only; the log names the key, never the value."""
+        default = self.config().brief.time
+        if click.action_id == cards.SETTING_RESET:
+            handle, _, key = value.partition(person_settings.SEP)
+            if key not in person_settings.KEYS:
+                return "invalid"
+            if not self.people.is_person(click.user, handle):
+                return self._deny(click, handle, "본인 설정")
+            cleared = self.prefs.clear(handle, key)
+            if click.channel and click.message:
+                note = f"{person_settings.KEYS[key]}을(를) 지웠어요" if cleared else "이미 지워져 있어요"
+                card = person_settings.settings_card(handle, self.prefs.get(handle), default)
+                self.messenger.update(click.channel, click.message, card.noted(f"{note} — {self._stamp()}"))
+            log.info("setting %s cleared for %s", key, handle)
+            return "ok" if cleared else "stale"
+        p = self.prefs.proposal(value)
+        if p is None:
+            self.messenger.reply_private(click, "이 설정 제안을 찾을 수 없어요.")
+            return "missing"
+        if not self.people.is_person(click.user, p.handle):
+            return self._deny(click, p.handle, "본인 설정")
+        if p.state != "open":
+            self.messenger.reply_private(click, "이미 처리한 제안이에요.")
+            return "stale"
+        before = self.prefs.get(p.handle)
+        if click.action_id == cards.SETTING_SAVE:
+            self.prefs.set(p.handle, p.key, p.value)
+        state = "saved" if click.action_id == cards.SETTING_SAVE else "skipped"
+        self.prefs.close(p.id, state)
+        card = person_settings.proposal_card(p.id, p.key, p.value, before, default, buttons=False)
+        note = "저장했어요. `내 설정`으로 보고 지울 수 있어요" if state == "saved" else "건너뛰었어요"
+        self._close_card(click.channel, click.message, card, f"{note} — {self._stamp()}")
+        log.info("setting %s %s for %s", p.key, state, p.handle)
+        return "ok"

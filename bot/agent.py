@@ -10,6 +10,7 @@ in-process MCP tools defined here, and those go through `store.py`:
   ask_user         ask the person in chat and wait for the answer
   list_open_items  a meeting's action items without owner or deadline, for the triage card
   write_draft      a mail or SMS draft under drafts/ (the code picks the path; nothing is sent)
+  propose_setting  one of the person's own settings (brief time, quiet hours, mail tone); they save it with a button
 
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
@@ -31,7 +32,7 @@ from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
-from . import drafts
+from . import drafts, person_settings
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -39,7 +40,7 @@ log = logging.getLogger(__name__)
 
 SERVER = "aljal"
 TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user", "list_open_items",
-              "write_draft")
+              "write_draft", "propose_setting")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
@@ -93,6 +94,9 @@ the payment method of the card. Use it wherever a skill runs scripts/suggest.py.
 the deadline was missing; the bot then asks the person to pick them with buttons.
 - write_draft: writes a mail or SMS draft under drafts/ (the bot picks the file name). Use it wherever a skill \
 says to write drafts/…; pass the whole file, frontmatter and body, as the skill shows it.
+- propose_setting: when the person tells you how the bot should work for them (when to get their weekday brief, \
+hours with no DMs, the tone of their mail drafts), propose that setting; the bot asks them to save it with a \
+button. These three are the only things kept about a person; they see and clear them by typing `내 설정`.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
 
@@ -151,7 +155,8 @@ missing first.""",
     "ask": """{who} wrote to you in {platform} on {today} ({weekday}, KST): «{text}»
 If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, Grep, Read) and
 cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
-approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead.""",
+approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead. If they tell you when to
+get their brief, when not to be contacted, or how their mail drafts should sound, call propose_setting.""",
 }
 
 
@@ -225,6 +230,7 @@ class RunContext:
     updated: list[str] = field(default_factory=list)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
+    settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
 
 
 def _result(text: str, error: bool = False) -> dict:
@@ -455,6 +461,12 @@ class Toolbox:
         return _result(f"wrote {rel}" + (" and committed" if committed else "") + ". It is a draft: nothing was "
                        "sent. Tell the person to read it, fix it and send it themselves.")
 
+    # ---------------------------------------------------------------- propose_setting
+
+    def propose_setting(self, args: dict) -> dict:
+        text, error = person_settings.propose(self.ctx, args)
+        return _result(text, error)
+
     # ---------------------------------------------------------------- search
 
     def search(self, args: dict) -> dict:
@@ -640,7 +652,12 @@ def build_tools(toolbox: Toolbox) -> list:
     async def write_draft(args):
         return await asyncio.to_thread(toolbox.write_draft, args)
 
-    return [create_record, update_record, search, suggest, ask_user, list_open_items, write_draft]
+    @tool("propose_setting", "Propose one of the person's own settings (brief time, quiet hours, mail tone); "
+          "they save it with a button.", person_settings.TOOL_SCHEMA)
+    async def propose_setting(args):
+        return await asyncio.to_thread(toolbox.propose_setting, args)
+
+    return [create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, propose_setting]
 
 
 def build_server(toolbox: Toolbox):
