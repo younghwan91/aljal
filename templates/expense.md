@@ -15,10 +15,12 @@ counterparty: "{{거래처 회사 (이름 직함), 기업업무추진비가 아�
 payment_method: "{{corp_card|personal_card|transfer|cash}}"
 card_last4: "{{카드 끝 4자리, 없으면 줄 삭제}}"
 approval_no: "{{카드 승인번호, 없으면 줄 삭제}}"
+invoice_no: "{{세금계산서 승인번호나 인보이스 번호, 없으면 줄 삭제}}"
 time: "{{HH:MM 결제 시각, 없으면 줄 삭제}}"
-evidence: "{{card_slip|tax_invoice|cash_receipt|simple|none}}"
+evidence: "{{card_slip|tax_invoice|cash_receipt|invoice|simple|none}}"
 category: "{{계정 13개 중 하나}}"
 approval: "{{APR-NNNN 연결된 품의, 없으면 줄 삭제}}"
+service: "{{INV-SAAS의 서비스 이름, 서비스 인보이스·세금계산서가 아니면 줄 삭제}}"
 attendees: ["{{@함께한 사람, 식대·회의비가 아니면 줄 삭제}}"]
 attachment: "{{영수증 이미지 경로, 없으면 줄 삭제}}"
 sha256: "{{이미지 해시, 없으면 줄 삭제}}"
@@ -41,6 +43,10 @@ match_ref: ""
 - 에이전트는 needs_info로만 만든다. 쓴 사람이 [맞아요]를 누르면 봇이 recorded로 바꾸고 reviewed_by를 채운다.
 - match_state, match_ref는 scripts/match.py가 카드 내역과 대조해 쓴다. 손으로 고치지 않는다.
 - 같은 영수증 이미지(sha256)나 같은 카드 승인(approval_no + card_last4)이 이미 있으면 validate.py가 거부한다.
+- 세금계산서·서비스 인보이스는 evidence를 tax_invoice·invoice로, 문서의 번호를 invoice_no(따옴표)로 적는다.
+  같은 국세청 승인번호, 또는 같은 가맹점의 같은 인보이스 번호가 이미 있으면 validate.py가 거부한다.
+- service는 INV-SAAS 목록의 서비스 이름 그대로. 그 서비스 관리자가 owner다. 목록에 없거나 관리자가 여럿이면 묻는다.
+- 문서에 있는 것만 적는다. 공제 여부 같은 세무 판단은 적지 않는다.
 -->
 
 # {{가맹점 · 무엇}}

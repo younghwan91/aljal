@@ -31,7 +31,9 @@ metadata:
    | `card_last4` | 카드번호 끝 4자리 |
    | `approval_no` | 승인번호 |
    | `time` | 거래일시의 시각 `"HH:MM"` (따옴표) |
-   | `evidence` | 카드전표·카드영수증 `card_slip`, 세금계산서 `tax_invoice`, 현금영수증 `cash_receipt`, 간이영수증 `simple`, 증빙 없음 `none` |
+   | `evidence` | 카드전표·카드영수증 `card_slip`, 세금계산서 `tax_invoice`, 현금영수증 `cash_receipt`, 서비스 인보이스 `invoice`, 간이영수증 `simple`, 증빙 없음 `none` |
+
+   세금계산서·서비스 인보이스(PDF나 메일)는 `skills/invoice/SKILL.md`를 따른다. 승인번호·인보이스 번호(`invoice_no`)와 INV-SAAS 서비스(`service`)를 적고, owner는 그 서비스의 관리자다.
 
 2. **쓴 사람**: `owner`는 영수증을 올린 사람이다. 대신 올렸다고 하면 실제로 쓴 사람이다. 핸들은 INV-PEOPLE로 찾는다.
 3. **지난 확정 기록 보기**: 묻기 전에 먼저 돌린다. 모르는 값의 옵션은 뺀다.

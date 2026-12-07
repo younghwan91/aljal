@@ -22,6 +22,7 @@ rules:
       - 채팅 한 줄이나 회의의 할 일을 업무 지시(TASK)로 proposed 상태로 만들기
       - 품의서(APR)를 draft로 쓰고, 요청자가 올려 달라고 하면 requested로 바꾸기
       - 영수증 사진을 읽어 지출(EXP)을 needs_info 상태로 기록하기
+      - 세금계산서·인보이스 PDF와 홈택스 세금계산서 목록을 읽어 지출을 needs_info로 기록하거나, 같은 결제인 지출에 invoice_no 잇기
       - scripts/match.py로 카드 내역 대조 결과(match_state, match_ref)를 지출에 쓰기
       - scripts/validate.py 실행하고 오류 고치기
     limits:

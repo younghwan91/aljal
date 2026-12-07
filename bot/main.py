@@ -25,6 +25,7 @@ from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .expense_chase import ExpenseChase
+from .invoices import Invoices
 from .messenger import MENTION, FileRef, Incoming, Messenger
 from .people import People
 from .router import Route, classify
@@ -36,6 +37,8 @@ log = logging.getLogger("aljal")
 MAX_FILES = 5
 HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 보이지 않고, 회사에 낼 것만 기록으로 올려요.\n"
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
+        "• 세금계산서·인보이스 PDF나 그 메일(.eml로 저장)을 보내면 지출로 적고, INV-SAAS의 서비스 관리자에게 확인을 받아요. "
+        "홈택스 세금계산서 목록(.csv .xlsx)도 받아요.\n"
         "• `노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게만 보내요.\n"
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
@@ -94,6 +97,7 @@ class Secretary:
         self._seen_lock = threading.Lock()
         actions.on_fix = self.fix_expense
         self.chase = ExpenseChase(self)
+        self.invoices = Invoices(self)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -220,8 +224,8 @@ class Secretary:
         self.say(route, HELP)
 
     def flow_unsupported(self, route: Route) -> None:
-        self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진(또는 PDF), 회의 녹취(.txt .vtt .srt), "
-                        "카드 이용내역(.csv)을 올려 주세요.")
+        self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진, 세금계산서·인보이스 PDF나 메일(.eml), "
+                        "회의 녹취(.txt .vtt .srt), 카드 이용내역·홈택스 세금계산서 목록(.csv)을 올려 주세요.")
 
     def find_expense_by_sha(self, sha: str) -> str | None:
         return next((e.get("id") for e in self.store.all_of("expense") if e.get("sha256") == sha), None)
@@ -260,12 +264,19 @@ class Secretary:
             self.finish(route, ctx, outcome)
 
     def flow_card_statement(self, route: Route) -> None:
-        """A card statement by DM: drafts for card payments without a receipt, one card each (expense_chase.py)."""
+        """A card statement by DM: drafts for card payments without a receipt, one card each (expense_chase.py).
+        A Hometax tax invoice list goes to invoices.py instead."""
         person = self._who(route)
         if not person:
             return
         self._react(route)
-        self.chase.statement(route, person)
+        handled, data = self.invoices.tax_list(route, person)
+        if not handled:
+            self.chase.statement(route, person, data=data)
+
+    def flow_invoice(self, route: Route) -> None:
+        """Tax invoice and service invoice PDFs, or a forwarded mail (.eml) with them (invoices.py)."""
+        self.invoices.flow(route)
 
     def flow_transcript(self, route: Route, text: str | None = None, name: str | None = None) -> None:
         person = self._who(route)

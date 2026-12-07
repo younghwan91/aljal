@@ -49,7 +49,7 @@ VIEW_TRIAGE_DUE = "triage_due_text"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
-            "simple": "간이영수증", "none": "증빙 없음"}
+            "invoice": "인보이스", "simple": "간이영수증", "none": "증빙 없음"}
 TASK_STATUS = {"proposed": "수락 대기", "open": "진행 전", "doing": "진행 중", "blocked": "막힘",
                "done": "완료", "dropped": "취소"}
 
@@ -107,6 +107,10 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
         lines.append("함께한 사람: " + ", ".join(str(a) for a in doc["attendees"]))
     if doc.get("counterparty"):
         lines.append(f"거래처: {doc['counterparty']}")
+    invoice = ([f"서비스: {doc['service']}"] if doc.get("service") else []) + (
+        [f"문서 번호: {doc['invoice_no']}"] if doc.get("invoice_no") else [])   # from an invoice (invoices.py)
+    if invoice:
+        lines.append("   ".join(invoice))
     purpose = section(body, "용도", 200)
     if purpose:
         lines.append(f"용도: {purpose}")
