@@ -27,7 +27,7 @@ from typing import Callable
 from . import cards
 from .messenger import Button, Card, Form, Messenger
 from .people import People
-from .store import RecordStore
+from .store import Change, RecordStore
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +124,35 @@ def add_action_item(body: str, line: str) -> str:
     return "\n".join(lines[:start + 1] + section + rest) + "\n"
 
 
+def clean_item(it, i: int, people: People, today: dt.date | None = None,
+               unknown: str = "leave owner out when nobody in the team took it") -> dict:
+    """One action item the agent listed: title, detail, quote, owner (a current member's handle or ""),
+    due (YYYY-MM-DD or "") and due_text. Raises ValueError with a message for the agent.
+    `today`: refuse deadlines before it. `unknown`: what to tell the agent about a handle not in INV-PEOPLE."""
+    it = it if isinstance(it, dict) else {"title": str(it)}
+    title = " ".join(str(it.get("title") or "").split())[:120]
+    if not title:
+        raise ValueError(f"item {i}: title is required")
+    owner = str(it.get("owner") or "").strip()
+    if owner:
+        person = people.by_handle(owner)
+        if person is None or not person.active:
+            raise ValueError(f"item {i}: {owner} is not a current member in INV-PEOPLE; {unknown}")
+        owner = person.handle
+    due = str(it.get("due") or "").strip()
+    if due:
+        try:
+            day = dt.date.fromisoformat(due)
+        except ValueError:
+            raise ValueError(f"item {i}: due must be YYYY-MM-DD, got {due!r}") from None
+        if today and day < today:
+            raise ValueError(f"item {i}: due {due} is before today ({today}); count the deadline from the day "
+                             "the message was written, or leave due out")
+    return {"title": title, "detail": " ".join(str(it.get("detail") or "").split())[:500],
+            "quote": " ".join(str(it.get("quote") or "").split())[:300], "owner": owner, "due": due,
+            "due_text": str(it.get("due_text") or "").strip()[:100]}
+
+
 def clean_open_items(args: dict, store: RecordStore, people: People, made: list[str]) -> tuple[str, list[dict]]:
     """Check the agent's `list_open_items` arguments. Raises ValueError with a message for the agent."""
     meeting = str(args.get("meeting", "")).strip()
@@ -141,29 +170,29 @@ def clean_open_items(args: dict, store: RecordStore, people: People, made: list[
         raise ValueError(f"at most {MAX_ITEMS} items; keep the ones that are real work for one person")
     out = []
     for i, it in enumerate(raw, 1):
-        it = it if isinstance(it, dict) else {"title": str(it)}
-        title = " ".join(str(it.get("title") or "").split())[:120]
-        if not title:
-            raise ValueError(f"item {i}: title is required")
-        owner = str(it.get("owner") or "").strip()
-        if owner:
-            person = people.by_handle(owner)
-            if person is None or not person.active:
-                raise ValueError(f"item {i}: {owner} is not a current member in INV-PEOPLE; leave owner out "
-                                 "when nobody in the team took it")
-            owner = person.handle
-        due = str(it.get("due") or "").strip()
-        if due:
-            try:
-                dt.date.fromisoformat(due)
-            except ValueError:
-                raise ValueError(f"item {i}: due must be YYYY-MM-DD, got {due!r}") from None
-        if owner and due:
+        item = clean_item(it, i, people)
+        if item["owner"] and item["due"]:
             raise ValueError(f"item {i} has both an owner and a due date: create a task for it instead")
-        out.append({"title": title, "detail": " ".join(str(it.get("detail") or "").split())[:500],
-                    "quote": " ".join(str(it.get("quote") or "").split())[:300], "volunteer": owner,
-                    "owner": owner, "due": due, "due_text": str(it.get("due_text") or "").strip()[:100]})
+        out.append({**item, "volunteer": item["owner"]})
     return meeting, out
+
+
+def task_change(*, title: str, owner: str, due: str, source: str, date: str, clicker: str, due_text: str = "",
+                quote: str = "", detail: str = "") -> Change:
+    """The TASK a person's click makes from an item the agent listed: status proposed, `requested_by` the
+    clicker, written by the bot's code (created_by agent, as the words are the agent's)."""
+    fields = {"status": "proposed", "requested_by": clicker, "due": due, "due_text": due_text or None,
+              "source": source, "quote": quote or None}
+    body = f"## 할 일\n\n{detail or title}\n\n## 완료 기준\n\n- {title} (확인 필요)\n"
+    return Change(fields=fields, body=body,
+                  create={"type": "task", "title": title, "owner": owner, "date": date, "by": "agent"})
+
+
+def sent_note(task: str, owner: str, sent: str, id_column: str) -> str:
+    """What happened to the owner's task card, from `Actions.send_card`'s result."""
+    if sent.startswith("no_id:"):
+        return f"`{task}`를 만들었어요. {owner}의 {id_column}가 INV-PEOPLE에 없어 업무 카드는 보내지 못했어요."
+    return f"`{task}`를 만들어 {owner}에게 보냈어요."
 
 
 def due_form(item: Item, channel: str, message: str) -> Form:
@@ -356,15 +385,11 @@ class Triage:
         """Create the TASK, link it to the meeting, send the owner the task card."""
         loaded = self.store.read(item.meeting)
         meeting, body = loaded if loaded else ({}, "")
-        fields_ = {"status": "proposed", "requested_by": clicker, "due": item.due, "due_text": item.due_text or None,
-                   "source": item.meeting, "quote": item.quote or None}
-        task_body = (f"## 할 일\n\n{item.detail or item.title}\n\n"
-                     f"## 완료 기준\n\n- {item.title} (확인 필요)\n")
-        res = self.store.create("task", title=item.title, owner=item.owner,
-                                date=str(meeting.get("date") or self.clock().date().isoformat()),
-                                fields=fields_, body=task_body, by="agent",
-                                message=f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
-                                        f"by {clicker}")
+        change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,
+                             quote=item.quote, detail=item.detail, source=item.meeting, clicker=clicker,
+                             date=str(meeting.get("date") or self.clock().date().isoformat()))
+        res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
+                                         f"by {clicker}")
         if not res.ok:
             return res.errors, ""
         task = res.id
@@ -378,10 +403,5 @@ class Triage:
                 log.warning("could not link %s to %s: %s", task, item.meeting, linked.errors)
                 notes.append(f"회의록에 `{task}`를 잇지 못했어요 ({'; '.join(linked.errors)[:200]}).")
         self.book.update(item, state="done", task=task)
-        sent = self.send_card(task, new=True)
-        if sent.startswith("no_id:"):
-            notes.insert(0, f"`{task}`를 만들었어요. {item.owner}의 {self.messenger.id_column}가 INV-PEOPLE에 없어 "
-                            "업무 카드는 보내지 못했어요.")
-        else:
-            notes.insert(0, f"`{task}`를 만들어 {item.owner}에게 보냈어요.")
+        notes.insert(0, sent_note(task, item.owner, self.send_card(task, new=True), self.messenger.id_column))
         return [], " ".join(notes)

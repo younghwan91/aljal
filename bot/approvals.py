@@ -20,6 +20,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import cards
 from .config import ApprovalRules
@@ -141,8 +142,9 @@ def waiting_since(state: State, doc: dict, tz: dt.tzinfo) -> dt.datetime | None:
 
 
 def remind_waiting(store: RecordStore, people: People, messenger: Messenger, state: State,
-                   now: dt.datetime) -> list[str]:
-    """Send the card again to approvers of approvals waiting 24 hours or more, once per approval a day."""
+                   now: dt.datetime, held: Callable[[str], bool] = lambda handle: False) -> list[str]:
+    """Send the card again to approvers of approvals waiting 24 hours or more, once per approval a day.
+    `held(approver)`: their quiet hours (person_settings.py); the card waits for a later run."""
     sent = []
     for doc in store.all_of("approval"):
         doc_id = doc.get("id")
@@ -152,7 +154,7 @@ def remind_waiting(store: RecordStore, people: People, messenger: Messenger, sta
         if state.was_sent(key):
             continue
         since = waiting_since(state, doc, now.tzinfo)
-        if since is None or now - since < REMIND_AFTER:
+        if since is None or now - since < REMIND_AFTER or held(doc.get("approver")):
             continue
         try:
             with store.lock:   # a click on the card is either done before this or sees the new card

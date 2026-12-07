@@ -55,6 +55,8 @@ DEFAULTS: dict = {
     },
     # company rules: matching expenses get a warning on the confirm card and in the brief, never a block
     "expense_rules": {"weekend": False, "late_night": [], "per_person": {}},
+    # the bot asks "답장 왔나요?" this many business days (Mon-Fri) after a person marked a mail draft sent
+    "mail_followup": {"days": 3},
 }
 
 
@@ -108,6 +110,9 @@ def _check(cfg: dict) -> dict:
     for category, limit in r["per_person"].items():
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ConfigError(f"expense_rules.per_person.{category}: must be a whole number of won, got {limit!r}")
+    days = cfg["mail_followup"]["days"]
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ConfigError(f"mail_followup.days: must be a whole number of business days from 1 to 30, got {days!r}")
     for table in ("card_csv", "tax_invoice_csv"):
         for key, names in cfg[table].items():
             if isinstance(names, str):
