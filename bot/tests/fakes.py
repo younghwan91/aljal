@@ -328,6 +328,9 @@ class FakeSlack:
     def reactions_add(self, **kw):
         return self._record("reactions_add", kw)
 
+    def views_publish(self, **kw):
+        return self._record("views_publish", kw)
+
     def conversations_replies(self, **kw):
         """Two messages a page, so the adapter's paging is exercised."""
         self._record("conversations_replies", kw)

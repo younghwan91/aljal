@@ -303,6 +303,9 @@ class DiscordMessenger(Messenger):
         msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
         await msg.edit(embed=embed, view=view)
 
+    async def _pin(self, channel: str, message: str) -> None:
+        await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).pin()
+
     async def _react(self, channel: str, message: str, emoji: str) -> None:
         await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).add_reaction(emoji)
 
@@ -359,6 +362,10 @@ class DiscordMessenger(Messenger):
 
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         self._call(self._react, channel, message, EMOJI.get(name, name))
+
+    def pin(self, channel: str, message: str) -> None:
+        """Pin a message (the person's 내 할 일 view in their DM, mywork.py)."""
+        self._call(self._pin, channel, message)
 
     def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
         """Needs the Read Message History permission in that channel."""

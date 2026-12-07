@@ -9,6 +9,7 @@
     thread_tasks  "정리" said to the bot inside a thread or reply chain (thread_tasks.py)
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
+    mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     ask         anything else said to the bot
     help        an empty mention
 
@@ -33,6 +34,7 @@ APPROVAL_WORDS = re.compile(r"품의|구매\s*(요청|승인|품의)|결제\s*�
                             r"구입\s*(요청|해도)")
 DEADLINE_WORDS = re.compile(r"까지|마감|기한|데드라인|\d{1,2}\s*[/.]\s*\d{1,2}|\d{1,2}\s*월\s*\d{1,2}\s*일|"
                             r"오늘\s*중|내일|모레|이번\s*주|다음\s*주|[월화수목금토일]요일")
+MYWORK_WORDS = re.compile(r"^내\s*(할\s*일|업무)\s*(보여\s*줘|뭐야|뭐\s*있어|목록)?\s*[?.!]*$")
 SETTINGS_WORDS = re.compile(r"^(내\s*설정|설정\s*(보기|보여\s*줘)?)\s*(보여\s*줘|볼래)?\s*[?.!]*$")
 THREAD_WORDS = re.compile(r"정리")
 
@@ -102,6 +104,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "help"
     elif SETTINGS_WORDS.match(msg.text.strip()):
         route.kind = "settings"
+    elif MYWORK_WORDS.match(msg.text.strip()):
+        route.kind = "mywork"
     elif APPROVAL_WORDS.search(msg.text):
         route.kind = "approval"
     elif msg.mentions and DEADLINE_WORDS.search(msg.text):

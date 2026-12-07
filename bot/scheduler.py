@@ -3,7 +3,10 @@
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
   is set. Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
   default [brief].time), only when they have something. Checked every minute; a brief a restart
-  missed still goes out within BRIEF_LATE.
+  missed still goes out within BRIEF_LATE. On Mondays the weekly summary (`scripts/mywork.py --weekly`:
+  overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
+- Every 30 minutes, Discord: each person's pinned 내 할 일 DM is edited in place (bot/mywork.py).
+  Slack shows the same view in the App Home tab when it is opened.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
@@ -25,6 +28,7 @@ import logging
 from typing import Callable
 
 from . import approvals, cards, mail_followup, person_settings, task_followups
+from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
 from .people import People
@@ -56,6 +60,7 @@ class Scheduler:
         self.config = config
         self.clock = clock or (lambda: self.config().now())
         self.prefs = person_settings.SettingsDB(state.path)
+        self.mywork = MyWork(store, people, messenger, state.path, lambda: self.clock())
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -87,12 +92,11 @@ class Scheduler:
             return 0
         sent = 0
         cfg = self.config()
-        fmt = self.messenger.name
         team_key = f"brief:{today.isoformat()}:team"
         team_at = dt.datetime.combine(today, dt.time(*cfg.brief.hour_minute), now.tzinfo)
         if cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
-            team = self._report("--format", fmt)
+            team = self._report("--format", self.messenger.name)
             if team:
                 try:
                     self.messenger.post(cfg.brief.channel, team)
@@ -108,21 +112,48 @@ class Scheduler:
                     or prefs.quiet_at(now.time()):
                 continue
             self.state.mark_sent(key)   # one try a day, like the team post
-            try:
-                sent += self._brief_dm(person, fmt)
-            except (json.JSONDecodeError, ScriptError) as e:
-                log.warning("brief for %s skipped: %s", person.handle, e)
-            except Exception:  # one failed DM must not keep the others from theirs
-                log.exception("brief for %s failed", person.handle)
+            for job in ([self._weekly_dm] if today.weekday() == 0 else []) + [self._brief_dm]:
+                try:
+                    sent += job(person)
+                except (json.JSONDecodeError, ScriptError) as e:
+                    log.warning("%s for %s skipped: %s", job.__name__, person.handle, e)
+                except Exception:  # one failed DM must not keep the others from theirs
+                    log.exception("%s for %s failed", job.__name__, person.handle)
         return sent
 
-    def _brief_dm(self, person, fmt: str) -> int:
+    def _brief_dm(self, person) -> int:
         data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")
-        mine = self._report("--format", fmt, "--owner", person.handle) if has_items(data) else ""
+        mine = self._report("--format", self.messenger.name, "--owner", person.handle) if has_items(data) else ""
         if not mine:
             return 0
         self._dm(person.user_id(self.people.platform), mine)
         return 1
+
+    def _weekly_dm(self, person) -> int:
+        text = self.mywork.weekly(person.handle)
+        if not text:
+            return 0
+        self._dm(person.user_id(self.people.platform), text)
+        return 1
+
+    def refresh_homes(self) -> list[str]:
+        """Discord: edit each person's pinned 내 할 일 DM (bot/mywork.py). Sending the first one is a DM, so that
+        waits for daytime and the person's quiet hours. Slack keeps the view in its App Home tab instead."""
+        if self.messenger.home_tab or not self.mywork.installed:
+            return []
+        now = self.clock()
+        daytime = QUIET_BEFORE <= now.hour < QUIET_FROM
+        done = []
+        for person in self.people.reachable():
+            try:
+                result = self.mywork.refresh(person.handle, person.user_id(self.people.platform),
+                                             create=daytime and not self.quiet(person.handle, now))
+            except Exception:  # one person's view must not keep the others from theirs
+                log.exception("home view of %s failed", person.handle)
+                continue
+            if result != "skipped":
+                done.append(f"{result}:{person.handle}")
+        return done
 
     def remind_due(self) -> list[str]:
         """DM owners of open tasks due today or tomorrow, once per task, due date and kind."""
@@ -203,6 +234,9 @@ class Scheduler:
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=2))
         sched.add_job(self._safe(self.remind_approvals), IntervalTrigger(minutes=30, timezone=tz), id="approvals",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=2))
+        if not self.messenger.home_tab:
+            sched.add_job(self._safe(self.refresh_homes), IntervalTrigger(minutes=30, timezone=tz), id="home",
+                          next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=3))
         sched.add_job(self._safe(self.remind_mail_replies), IntervalTrigger(minutes=30, timezone=tz),
                       id="mail_replies", next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=3))
         sched.start()

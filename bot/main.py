@@ -27,6 +27,7 @@ from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, week
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .expense_chase import ExpenseChase
 from .messenger import MENTION, FileRef, Incoming, Messenger
+from .mywork import MyWork
 from .people import People
 from .router import Route, classify
 from .scheduler import Scheduler
@@ -46,7 +47,8 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `한빛정밀 미팅 준비해줘` 처럼 말하면 지난 미팅·유효한 결정·열린 약속을 기록에서 모아요.\n"
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.\n"
         "• `아침 9시 반에 브리핑 줘`, `밤 10시 이후엔 연락하지 마`, `메일은 간결하게`처럼 말하면 저장할지 물어봐요. "
-        "`내 설정`으로 보고 지울 수 있어요.")
+        "`내 설정`으로 보고 지울 수 있어요.\n"
+        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.")
 
 
 def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
@@ -102,6 +104,7 @@ class Secretary:
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
         self.chase = ExpenseChase(self)
+        self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
 
     # ------------------------------------------------------------------ plumbing
 
@@ -284,6 +287,23 @@ class Secretary:
         self.messenger.send_dm(route.user, person_settings.settings_card(person.handle, prefs, self.config().brief.time))
         if not route.is_dm:
             self.say(route, "설정은 DM으로 보냈어요.")
+
+    def flow_mywork(self, route: Route) -> None:
+        """`내 할 일`: the person's view as a message here, and their home tab or pinned DM refreshed (mywork.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        self._react(route)
+        view = self.mywork.view(person.handle)
+        if route.is_dm:
+            self.messenger.post(route.channel, view, route.reply_to)
+        else:
+            self.messenger.send_dm(route.user, view)
+            self.say(route, "내 할 일은 DM으로 보냈어요.")
+        try:
+            self.mywork.refresh(person.handle, route.user, create=False)
+        except Exception:  # the answer went out; the home view catches up on its next refresh
+            log.exception("home view of %s failed", person.handle)
 
     def flow_unsupported(self, route: Route) -> None:
         self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진(또는 PDF), 회의 녹취(.txt .vtt .srt), "
