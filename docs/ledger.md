@@ -69,13 +69,21 @@ user's request ("난 비서가 필요했던거야").
   (PR #37, reopened from #33 after its stacked base was deleted), #22 transcription vocabulary and
   speaker check (PR #34), #14 missing-receipt chase from card CSV (PR #35), #23 category-required
   fields and company-rule warnings (PR #36).
+- 2026-12-08: benchmark wave 2 merged, so every benchmark issue (#14–#28) is closed. Done criteria for
+  this wave: each issue closed by a merged PR with tests, and main passing record tests, bot tests,
+  ruff and validate. PRs: #20 pre-meeting brief (#39), #24 thread into several tasks (#41), #25
+  sent-mail follow-up (#43), #27 per-person settings kept only in the bot's state DB (#40), #21 weekly
+  DM, Slack home tab and pinned Discord view (#45), #26 invoice PDFs, forwarded .eml and Hometax list
+  (#44), #28 read-only calendar via the secret iCal address, stored like a password (#46).
+  Glue added while merging: the reply question of a sent mail waits out a person's quiet hours, the
+  follow-up draft uses their mail tone, and the my-work view lists chat drafts by their owner.
 
 ## Open
 
-- Benchmark wave 2, not started: #20 pre-meeting brief, #21 weekly DM and home view, #24 one
-  thread into several tasks, #25 sent-mail follow-up, #26 invoice PDFs by email.
-- Needs the user's decision first: #27 per-person settings (stores personal preferences),
-  #28 calendar read access.
+- Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
+  live: Slack home tab (re-apply deploy/slack-manifest.yaml), thread reading scopes, Google's secret
+  iCal address (a Workspace admin may disable it), real Hometax export column names, a real model
+  reading invoice PDFs.
 - Discord: MESSENGER=discord runs every flow (receipt, approval, task, transcript, ask, brief, buttons with
   permission checks) through the same core as Slack; tests with fake clients for both platforms pass; live
   server check pending tokens.
