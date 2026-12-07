@@ -11,6 +11,7 @@ import collections
 import datetime as dt
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards, drafts, transcripts
+from . import cards, drafts, thread_tasks, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -38,6 +39,7 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
         "• `노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게만 보내요.\n"
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
+        "• 스레드에서 저를 불러 `정리`라고 하면 대화 속 할 일을 한 장으로 보여 주고, [모두 만들기]를 누르면 만들어요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
@@ -93,6 +95,7 @@ class Secretary:
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
         actions.on_fix = self.fix_expense
+        actions.threads.redo = self.redo_thread_tasks
         self.chase = ExpenseChase(self)
 
     # ------------------------------------------------------------------ plumbing
@@ -337,6 +340,54 @@ class Secretary:
                      + ", ".join(f"{self.messenger.mention(u)} (`{u}`)" for u in unknown) + ". 등록하고 다시 말해 주세요.")
             return
         self._text_flow(route, "task")
+
+    def flow_thread_tasks(self, route: Route) -> None:
+        """"정리" in a thread: read it back, the agent lists its tasks, one preview card in the thread (thread_tasks.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        self._react(route)
+        thread = self._read_thread(route.channel, route.conversation or "", skip=route.id)
+        if thread is None:
+            self.say(route, "이 스레드를 읽지 못했어요. 봇이 이 채널에 들어와 있는지 확인해 주세요.")
+            return
+        if not thread.strip():
+            self.say(route, "이 스레드에는 정리할 말이 없어요.")
+            return
+        ctx = self._ctx(route, person, "thread_tasks")
+        prompt = self._prompt("thread_tasks", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              text=self._handles(route.text), thread=thread)
+        outcome = self.agent.run(prompt, ctx)
+        self.say(route, outcome.text)
+        if ctx.proposed:
+            self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
+                                       route.reply_to, ctx.proposed)
+
+    def _read_thread(self, channel: str, conversation: str, skip: str = "") -> str | None:
+        try:
+            said = self.messenger.read_conversation(channel, conversation, thread_tasks.MAX_MESSAGES)
+        except Exception:  # missing scope or permission: say so instead of guessing from nothing
+            log.exception("could not read conversation %s in %s", conversation, channel)
+            return None
+        return thread_tasks.transcript(said, self.people, self.config().tz, skip=skip)
+
+    def redo_thread_tasks(self, preview: dict, user: str, text: str) -> list[dict] | None:
+        """[고치기] submitted: the agent redoes the list from the person's words and the thread, read again."""
+        person = self.people.by_user(user)
+        thread = self._read_thread(preview["channel"], preview["conversation"])
+        if person is None or thread is None:
+            return None
+        channel, reply_to = preview["channel"], preview["reply_to"] or None
+        ctx = RunContext(flow="thread_tasks_fix", requester=person.handle, requester_user=user, channel=channel,
+                         thread=preview["thread"] or None, today=self.config().today(), platform=self.messenger.name,
+                         say=lambda t: self.say(channel, t, reply_to))
+        items = [{k: it.get(k) for k in ("title", "owner", "owner_name", "due", "due_text", "quote")}
+                 for it in preview["items"]]
+        prompt = self._prompt("thread_tasks_fix", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              text=self._handles(text), items=json.dumps(items, ensure_ascii=False), thread=thread)
+        outcome = self.agent.run(prompt, ctx)
+        self.say(channel, outcome.text, reply_to)
+        return ctx.proposed
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")
