@@ -5,6 +5,8 @@
     card_statement  card statement .csv (or a spreadsheet, which the flow asks to save as CSV)
     transcript  .txt / .vtt / .srt file
     audio       audio file (transcribed only if faster-whisper is installed)
+    calendar    a calendar address (.ics, webcal://): checked first, so a secret address never becomes an
+                `answer` or reaches the agent (calendars.py); also `캘린더` alone (how to connect)
     answer      reply to a question the agent is waiting on (ask_user)
     approval    purchase request wording ("품의", "사도 될까요", "구매 요청" ...)
     thread_tasks  "정리" said to the bot inside a thread or reply chain (thread_tasks.py)
@@ -23,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif"}
@@ -40,6 +43,7 @@ DEADLINE_WORDS = re.compile(r"까지|마감|기한|데드라인|\d{1,2}\s*[/.]\s
 MYWORK_WORDS = re.compile(r"^내\s*(할\s*일|업무)\s*(보여\s*줘|뭐야|뭐\s*있어|목록)?\s*[?.!]*$")
 SETTINGS_WORDS = re.compile(r"^(내\s*설정|설정\s*(보기|보여\s*줘)?)\s*(보여\s*줘|볼래)?\s*[?.!]*$")
 THREAD_WORDS = re.compile(r"정리")
+CALENDAR_WORDS = re.compile(r"^(내\s*)?캘린더(\s*(연결|등록|끊기|해제|설정|보기|어떻게\s*연결해|연결\s*방법))?\s*[?.!]*$")
 
 __all__ = ["MENTION", "Route", "classify", "file_kind"]
 
@@ -86,7 +90,14 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
                   reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
                   mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
 
-    if waiting(msg.channel, msg.in_thread, msg.user):
+    asked = waiting(msg.channel, msg.in_thread, msg.user)
+    if address_in(msg.text):   # a secret calendar address: code only, before anything could hand it to the agent
+        if not (msg.is_dm or msg.addressed or asked or msg.channel in receipt_channels):
+            return None
+        route.kind = "calendar"
+        route.files = []
+        return route
+    if asked:
         route.kind = "answer"
         return route
     if not msg.is_dm and not msg.addressed:
@@ -116,6 +127,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "help"
     elif SETTINGS_WORDS.match(msg.text.strip()):
         route.kind = "settings"
+    elif CALENDAR_WORDS.match(msg.text.strip()):
+        route.kind = "calendar"
     elif MYWORK_WORDS.match(msg.text.strip()):
         route.kind = "mywork"
     elif APPROVAL_WORDS.search(msg.text):

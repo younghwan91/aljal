@@ -49,7 +49,10 @@ FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFet
 # Read is the agent's only window on the machine: keep it off process environments and secrets
 DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run/secrets/**)",
               "Read(~/.claude/**)", "Read(~/.ssh/**)", "Read(~/.config/**)", "Read(./.env)", "Read(./**/.env)",
-              "Read(./.aljal/state.db)", "Read(./.aljal/state-discord.db)", "Read(./.git/config)"]
+              "Read(./.aljal/state.db)", "Read(./.aljal/state-discord.db)", "Read(./.git/config)",
+              # sqlite's side files of the state db (it holds the secret calendar addresses, calendars.py)
+              "Read(./.aljal/state.db-journal)", "Read(./.aljal/state.db-wal)",
+              "Read(./.aljal/state-discord.db-journal)", "Read(./.aljal/state-discord.db-wal)"]
 
 # statuses the agent may create or keep; anything else is a person's decision (buttons)
 AGENT_STATUSES = {

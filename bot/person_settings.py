@@ -218,12 +218,19 @@ def proposal_card(pid: str, key: str, value: str, prefs: Prefs, default_brief: s
     return Card(f"설정 저장할까요? {label} {describe(key, value)}", "**설정을 바꿀까요?**", lines, row)
 
 
-def settings_card(handle: str, prefs: Prefs, default_brief: str) -> Card:
+def settings_card(handle: str, prefs: Prefs, default_brief: str, calendar: bool | None = None) -> Card:
+    """`calendar`: whether the person connected a calendar (calendars.py); None leaves the line out.
+    The card never shows the calendar's address, only that it is connected."""
     lines = tuple(f"{label}: {current(key, prefs, default_brief)}" for key, label in KEYS.items())
+    if calendar is not None:
+        lines += ("캘린더: 연결됨 (읽기만 해요)" if calendar else
+                  "캘린더: 연결 안 됨 (`캘린더`라고 말하면 연결 방법을 알려 드려요)",)
     lines += ("바꾸려면 `아침 9시 반에 브리핑 줘`, `밤 10시부터 아침 8시까지 연락하지 마`, `메일은 간결하게 써줘`처럼 "
               "말해 주세요.", PRIVATE)
     row = tuple(Button(f"{label} 지우기", cards.SETTING_RESET, f"{handle}{SEP}{key}")
                 for key, label in KEYS.items() if getattr(prefs, key))
+    if calendar:
+        row += (Button("캘린더 끊기", cards.CALENDAR_DISCONNECT, handle),)
     return Card(f"내 설정 {handle}", f"**내 설정** {handle}", lines, row)
 
 

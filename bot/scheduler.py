@@ -5,6 +5,8 @@
   default [brief].time), only when they have something. Checked every minute; a brief a restart
   missed still goes out within BRIEF_LATE. On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
+  A person who connected a calendar (calendars.py) then gets the pre-meeting brief (scripts/prep.py) of each
+  external meeting still ahead today that the records know about, one card each, at most two.
 - Every 30 minutes, Discord: each person's pinned 내 할 일 DM is edited in place (bot/mywork.py).
   Slack shows the same view in the App Home tab when it is opened.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
@@ -27,7 +29,7 @@ import json
 import logging
 from typing import Callable
 
-from . import approvals, cards, mail_followup, person_settings, task_followups
+from . import approvals, calendars, cards, mail_followup, person_settings, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -61,6 +63,7 @@ class Scheduler:
         self.clock = clock or (lambda: self.config().now())
         self.prefs = person_settings.SettingsDB(state.path)
         self.mywork = MyWork(store, people, messenger, state.path, lambda: self.clock())
+        self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -112,7 +115,7 @@ class Scheduler:
                     or prefs.quiet_at(now.time()):
                 continue
             self.state.mark_sent(key)   # one try a day, like the team post
-            for job in ([self._weekly_dm] if today.weekday() == 0 else []) + [self._brief_dm]:
+            for job in ([self._weekly_dm] if today.weekday() == 0 else []) + [self._brief_dm, self._meeting_prep_dm]:
                 try:
                     sent += job(person)
                 except (json.JSONDecodeError, ScriptError) as e:
@@ -128,6 +131,13 @@ class Scheduler:
             return 0
         self._dm(person.user_id(self.people.platform), mine)
         return 1
+
+    def _meeting_prep_dm(self, person) -> int:
+        """Today's external meetings on the person's calendar: the pre-meeting brief of each (calendars.py)."""
+        found = calendars.meeting_preps(self.calendars, self.store, person.handle, self.clock())
+        for card in found:
+            self._dm(person.user_id(self.people.platform), card)
+        return len(found)
 
     def _weekly_dm(self, person) -> int:
         text = self.mywork.weekly(person.handle)

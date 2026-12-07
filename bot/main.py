@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards, drafts, person_settings, thread_tasks, transcripts
+from . import calendars, cards, drafts, person_settings, thread_tasks, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -51,6 +51,9 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.\n"
         "• `아침 9시 반에 브리핑 줘`, `밤 10시 이후엔 연락하지 마`, `메일은 간결하게`처럼 말하면 저장할지 물어봐요. "
         "`내 설정`으로 보고 지울 수 있어요.\n"
+        "• Google 캘린더의 'iCal 형식의 비공개 주소'를 DM으로 보내면 캘린더를 읽기만 하며 연결해요. 영수증 시각 근처 "
+        "일정으로 용도·함께한 사람을 제안하고, 오늘 외부 미팅이 있으면 아침 브리핑에 미팅 전 브리프를 붙여요. "
+        "`캘린더`라고 하면 방법을 알려 드려요.\n"
         "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.")
 
 
@@ -288,9 +291,14 @@ class Secretary:
         if not person:
             return
         prefs = self.actions.prefs.get(person.handle)
-        self.messenger.send_dm(route.user, person_settings.settings_card(person.handle, prefs, self.config().brief.time))
+        self.messenger.send_dm(route.user, person_settings.settings_card(
+            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.connected(person.handle)))
         if not route.is_dm:
             self.say(route, "설정은 DM으로 보냈어요.")
+
+    def flow_calendar(self, route: Route) -> None:
+        """A secret iCal address, or `캘린더`: code only, the message never reaches the agent (calendars.py)."""
+        calendars.on_message(self, route)
 
     def flow_mywork(self, route: Route) -> None:
         """`내 할 일`: the person's view as a message here, and their home tab or pinned DM refreshed (mywork.py)."""
@@ -463,7 +471,8 @@ class Secretary:
         except Exception:  # missing scope or permission: say so instead of guessing from nothing
             log.exception("could not read conversation %s in %s", conversation, channel)
             return None
-        return thread_tasks.transcript(said, self.people, self.config().tz, skip=skip)
+        # a calendar address someone posted in the thread (or a DM reply chain) never goes to the agent
+        return calendars.redact(thread_tasks.transcript(said, self.people, self.config().tz, skip=skip))
 
     def redo_thread_tasks(self, preview: dict, user: str, text: str) -> list[dict] | None:
         """[고치기] submitted: the agent redoes the list from the person's words and the thread, read again."""
@@ -543,6 +552,7 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
     if settings.messenger == "discord":

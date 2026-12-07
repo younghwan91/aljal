@@ -301,3 +301,12 @@ DRAFT_REPLIED = "draft_replied"
 DRAFT_FOLLOWUP = "draft_followup"
 DRAFT_IDS = (DRAFT_SENT, DRAFT_REPLIED, DRAFT_FOLLOWUP)
 ACTION_IDS += DRAFT_IDS
+
+
+# --------------------------------------------------------------------------- calendar (calendars.py)
+
+# [일정대로 채우기] on an expense card (value "EXP-…|<event key>"), [캘린더 끊기] on 내 설정 (value: the handle)
+CALENDAR_FILL = "calendar_fill"
+CALENDAR_DISCONNECT = "calendar_disconnect"
+CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
+ACTION_IDS += CALENDAR_IDS
