@@ -5,8 +5,8 @@ A mail draft the agent wrote (write_draft) reaches the person it was written for
 (`status: sent`, `sent_at`). After [mail_followup] days business days (aljal.toml, default 3) the
 scheduler asks once by DM, "답장 왔나요?", with:
 - [왔어요]: `status: replied`, `replied_at`. Nothing more to follow.
-- [후속 초안]: the agent writes a short, tone-neutral follow-up draft in drafts/ (the only LLM call
-  here); the first draft becomes `followed_up` with `followup` naming it, the follow-up gets
+- [후속 초안]: the agent writes a short follow-up draft in drafts/, in the person's mail tone when they
+  set one (person_settings.py) (the only LLM call here); the first draft becomes `followed_up` with `followup` naming it, the follow-up gets
   `follows`, and it comes back as a new draft card with its own [보냄].
 
 Every button is pressed by the draft's `owner` only, checked here in code; the draft status values
@@ -175,8 +175,9 @@ class MailFollowups:
 # --------------------------------------------------------------------------- the scheduler's job
 
 def remind(store: RecordStore, people: People, state: State, send: Callable[[str, Card], None], today: dt.date,
-           days: int) -> list[str]:
-    """Ask "답장 왔나요?" about each mail marked sent `days` business days ago or more, once per draft."""
+           days: int, held: Callable[[str | None], bool] = lambda handle: False) -> list[str]:
+    """Ask "답장 왔나요?" about each mail marked sent `days` business days ago or more, once per draft.
+    `held(handle)`: the person's own quiet hours hold the question; it goes out on a later run."""
     out = []
     for rel, meta in drafts.all_mail(store.root):
         when = sent_day(meta)
@@ -186,7 +187,7 @@ def remind(store: RecordStore, people: People, state: State, send: Callable[[str
         if state.was_sent(key):
             continue
         user = people.user_for(meta.get("owner"))
-        if not user:
+        if not user or held(meta.get("owner")):
             continue
         send(user, ask_card(meta, rel, days))
         state.mark_sent(key)

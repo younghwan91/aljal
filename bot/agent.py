@@ -10,6 +10,7 @@ in-process MCP tools defined here, and those go through `store.py`:
   ask_user         ask the person in chat and wait for the answer
   list_open_items  a meeting's action items without owner or deadline, for the triage card
   write_draft      a mail or SMS draft under drafts/ (the code picks the path; nothing is sent)
+  propose_setting  one of the person's own settings (brief time, quiet hours, mail tone); they save it with a button
   prep_meeting     scripts/prep.py (pre-meeting brief: past meetings, decisions in force, open promises)
   propose_tasks    the tasks of a chat thread, for the preview card (the bot creates them on a click)
 
@@ -33,7 +34,7 @@ from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
-from . import drafts, thread_tasks
+from . import drafts, person_settings, thread_tasks
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -41,7 +42,7 @@ log = logging.getLogger(__name__)
 
 SERVER = "aljal"
 TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user", "list_open_items",
-              "write_draft", "prep_meeting", "propose_tasks")
+              "write_draft", "prep_meeting", "propose_tasks", "propose_setting")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
@@ -100,6 +101,9 @@ says to write drafts/…; pass the whole file, frontmatter and body, as the skil
 still in force, open tasks and promises, with record ids. Use it wherever a skill runs scripts/prep.py.
 - propose_tasks: only when asked to turn a chat thread into tasks: list them; the bot shows the person one \
 preview card and creates the tasks only when they confirm.
+- propose_setting: when the person tells you how the bot should work for them (when to get their weekday brief, \
+hours with no DMs, the tone of their mail drafts), propose that setting; the bot asks them to save it with a \
+button. These three are the only things kept about a person; they see and clear them by typing `내 설정`.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
 
@@ -159,7 +163,8 @@ missing first.""",
 If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, Grep, Read) and
 cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
 approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead. If they ask you to get
-them ready for a meeting ("한빛정밀 미팅 준비해줘"), follow skills/meeting-prep/SKILL.md.""",
+them ready for a meeting ("한빛정밀 미팅 준비해줘"), follow skills/meeting-prep/SKILL.md. If they tell you when to
+get their brief, when not to be contacted, or how their mail drafts should sound, call propose_setting.""",
     "mail_followup": """{who} sent the mail in `{path}` on {sent_at} and has had no reply for {days} business days.
 Today is {today} ({weekday}, KST). Write the follow-up mail as a draft: follow skills/mail-draft/SKILL.md (답장이 없을 때
 후속 메일) and call write_draft once with source {draft_source}{name_rule} and kind mail. Read the first mail and the
@@ -262,6 +267,7 @@ class RunContext:
     updated: list[str] = field(default_factory=list)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
+    settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
 
 
@@ -520,6 +526,12 @@ class Toolbox:
         return _result(f"wrote {rel}" + (" and committed" if committed else "") + ". It is a draft: nothing was "
                        "sent. Tell the person to read it, fix it and send it themselves.")
 
+    # ---------------------------------------------------------------- propose_setting
+
+    def propose_setting(self, args: dict) -> dict:
+        text, error = person_settings.propose(self.ctx, args)
+        return _result(text, error)
+
     # ---------------------------------------------------------------- search
 
     def search(self, args: dict) -> dict:
@@ -771,8 +783,13 @@ def build_tools(toolbox: Toolbox) -> list:
     async def propose_tasks(args):
         return await asyncio.to_thread(toolbox.propose_tasks, args)
 
+    @tool("propose_setting", "Propose one of the person's own settings (brief time, quiet hours, mail tone); "
+          "they save it with a button.", person_settings.TOOL_SCHEMA)
+    async def propose_setting(args):
+        return await asyncio.to_thread(toolbox.propose_setting, args)
+
     return [create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting,
-            propose_tasks]
+            propose_tasks, propose_setting]
 
 
 def build_server(toolbox: Toolbox):

@@ -12,6 +12,7 @@ from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.people import People
+from bot.person_settings import SettingsDB
 from bot.scheduler import Scheduler
 from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State, parse
@@ -186,6 +187,12 @@ class SlackMailTests(unittest.TestCase):
         self.assertIn("2026-12-08 10:00에 보냈다고 하셨어요. 3영업일이 지났어요.", ask["blocks"][0]["text"]["text"])
         self.assertEqual([(e["text"]["text"], e["action_id"]) for e in ask["blocks"][1]["elements"]],
                          [("왔어요", "draft_replied"), ("후속 초안", "draft_followup")])
+
+    def test_the_question_waits_out_the_persons_quiet_hours(self):
+        self.mark_sent()
+        SettingsDB(self.state.path).set("@minji", "quiet_hours", "08:00-12:00")
+        self.assertEqual(self.scheduler(day=11, hour=9).remind_mail_replies(), [])     # minji's quiet hours
+        self.assertEqual(self.scheduler(day=11, hour=13).remind_mail_replies(), [f"mail_reply:{self.stem}"])
 
     def test_weekends_and_a_longer_wait(self):
         self.mark_sent()

@@ -176,6 +176,16 @@ def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tup
                 {"id": doc_id, "channel": channel, "ts": ts})
 
 
+# --------------------------------------------------------------------------- personal settings
+
+# person_settings.py: [저장] [건너뛰기] on a proposal (value: its id), [지우기] on 내 설정
+SETTING_SAVE = "setting_save"
+SETTING_SKIP = "setting_skip"
+SETTING_RESET = "setting_reset"
+SETTING_IDS = (SETTING_SAVE, SETTING_SKIP, SETTING_RESET)
+ACTION_IDS += SETTING_IDS
+
+
 # --------------------------------------------------------------------------- approval
 
 def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",

@@ -1,7 +1,9 @@
 """Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
-  is set, then each person's own part (`--owner @x`) by DM, only when they have something.
+  is set. Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
+  default [brief].time), only when they have something. Checked every minute; a brief a restart
+  missed still goes out within BRIEF_LATE.
 - Every 30 minutes: tasks due today or tomorrow that are not done get one DM to the
   owner. What was sent is kept in .aljal/state.db, so restarts never repeat it.
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
@@ -10,7 +12,8 @@
   the card again, once a day, to the approver (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
-- Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE).
+- Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE). A person's own quiet hours
+  (person_settings.py) hold every scheduler DM to them, brief included, until they end.
 
 No job calls the LLM: they read records, drafts and scripts output only, so a quiet day costs nothing.
 """
@@ -21,7 +24,7 @@ import json
 import logging
 from typing import Callable
 
-from . import approvals, cards, mail_followup, task_followups
+from . import approvals, cards, mail_followup, person_settings, task_followups
 from .config import AppConfig
 from .messenger import Card, Messenger
 from .people import People
@@ -31,6 +34,7 @@ log = logging.getLogger(__name__)
 
 OPEN_TASK = ("proposed", "open", "doing", "blocked")
 QUIET_BEFORE, QUIET_FROM = 8, 21   # no reminder DMs at night; they go out at 08:00
+BRIEF_LATE = dt.timedelta(hours=2)  # a brief missed (bot down, quiet hours) still goes out this long after
 
 
 def has_items(data) -> bool:
@@ -51,6 +55,7 @@ class Scheduler:
         self.state = state
         self.config = config
         self.clock = clock or (lambda: self.config().now())
+        self.prefs = person_settings.SettingsDB(state.path)
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -64,36 +69,60 @@ class Scheduler:
     def _dm(self, user: str, content: str | Card) -> None:
         self.messenger.send_dm(user, content)
 
+    def quiet(self, handle: str | None, now: dt.datetime) -> bool:
+        """True while `handle`'s own quiet hours hold scheduler DMs to them (person_settings.py)."""
+        return self.prefs.get(handle).quiet_at(now.time())
+
+    @staticmethod
+    def _due(at: dt.datetime, now: dt.datetime) -> bool:
+        return at <= now < at + BRIEF_LATE
+
     def morning_brief(self) -> int:
-        """Post the team brief and personal DMs. Returns the number of messages sent."""
-        today = self.clock().date()
-        key = f"brief:{today.isoformat()}"
-        if today.weekday() >= 5 or self.state.was_sent(key):
+        """Weekdays: the team brief at [brief].time, and each person's DM at their own brief time once their
+        quiet hours are over. Each goes out once a day. Returns the number of messages sent."""
+        now = self.clock()
+        today = now.date()
+        # `brief:<day>` alone is what an older version wrote after sending everything that day
+        if today.weekday() >= 5 or self.state.was_sent(f"brief:{today.isoformat()}"):
             return 0
         sent = 0
         cfg = self.config()
         fmt = self.messenger.name
-        team = self._report("--format", fmt) if cfg.brief.channel else ""
-        if team:
-            try:
-                self.messenger.post(cfg.brief.channel, team)
-                sent += 1
-            except Exception:  # a wrong channel must not keep people from their own brief
-                log.exception("team brief to %s failed", cfg.brief.channel)
+        team_key = f"brief:{today.isoformat()}:team"
+        team_at = dt.datetime.combine(today, dt.time(*cfg.brief.hour_minute), now.tzinfo)
+        if cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
+            self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
+            team = self._report("--format", fmt)
+            if team:
+                try:
+                    self.messenger.post(cfg.brief.channel, team)
+                    sent += 1
+                except Exception:  # a wrong channel must not keep people from their own brief
+                    log.exception("team brief to %s failed", cfg.brief.channel)
         for person in self.people.reachable():
+            key = f"brief:{today.isoformat()}:{person.handle}"
+            if self.state.was_sent(key):
+                continue
+            prefs = self.prefs.get(person.handle)
+            if not self._due(person_settings.brief_due(today, prefs, cfg.brief.time, now.tzinfo), now) \
+                    or prefs.quiet_at(now.time()):
+                continue
+            self.state.mark_sent(key)   # one try a day, like the team post
             try:
-                data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")
+                sent += self._brief_dm(person, fmt)
             except (json.JSONDecodeError, ScriptError) as e:
                 log.warning("brief for %s skipped: %s", person.handle, e)
-                continue
-            if not has_items(data):
-                continue
-            mine = self._report("--format", fmt, "--owner", person.handle)
-            if mine:
-                self._dm(person.user_id(self.people.platform), mine)
-                sent += 1
-        self.state.mark_sent(key)
+            except Exception:  # one failed DM must not keep the others from theirs
+                log.exception("brief for %s failed", person.handle)
         return sent
+
+    def _brief_dm(self, person, fmt: str) -> int:
+        data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")
+        mine = self._report("--format", fmt, "--owner", person.handle) if has_items(data) else ""
+        if not mine:
+            return 0
+        self._dm(person.user_id(self.people.platform), mine)
+        return 1
 
     def remind_due(self) -> list[str]:
         """DM owners of open tasks due today or tomorrow, once per task, due date and kind."""
@@ -111,7 +140,7 @@ class Scheduler:
             if self.state.was_sent(key):
                 continue
             user = self.people.user_for(task.get("owner"))
-            if not user:
+            if not user or self.quiet(task.get("owner"), now):
                 continue
             loaded = self.store.read(task["id"])
             body = loaded[1] if loaded else ""
@@ -126,14 +155,16 @@ class Scheduler:
         now = self.clock()
         if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
-        return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now)
+        return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now,
+                                        held=lambda handle: self.quiet(handle, now))
 
     def remind_overdue(self) -> list[str]:
         """DM requesters of open tasks past due, at most once per task a day."""
         now = self.clock()
         if not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
-        return task_followups.remind_overdue(self.store, self.people, self.state, self._dm, now.date())
+        return task_followups.remind_overdue(self.store, self.people, self.state, self._dm, now.date(),
+                                             held=lambda handle: self.quiet(handle, now))
 
     def remind_mail_replies(self) -> list[str]:
         """Ask "답장 왔나요?" about mail drafts marked sent N business days ago, once each, on weekdays."""
@@ -141,7 +172,7 @@ class Scheduler:
         if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
         return mail_followup.remind(self.store, self.people, self.state, self._dm, now.date(),
-                                    self.config().mail_followup_days)
+                                    self.config().mail_followup_days, held=lambda handle: self.quiet(handle, now))
 
     def _safe(self, job: Callable) -> Callable:
         def run():
@@ -161,12 +192,11 @@ class Scheduler:
 
         cfg = self.config()
         tz = cfg.tz
-        hour, minute = cfg.brief.hour_minute
         sched = BackgroundScheduler(timezone=tz, job_defaults={"coalesce": True, "max_instances": 1,
                                                                "misfire_grace_time": 600})
-        sched.add_job(self._safe(self.morning_brief), CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute,
-                                                                  timezone=tz),
-                      id="brief", misfire_grace_time=3600)
+        # every minute on weekdays: each person has their own brief time (person_settings.py)
+        sched.add_job(self._safe(self.morning_brief), CronTrigger(day_of_week="mon-fri", minute="*", timezone=tz),
+                      id="brief", misfire_grace_time=60)
         sched.add_job(self._safe(self.remind_due), IntervalTrigger(minutes=30, timezone=tz), id="due",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=1))
         sched.add_job(self._safe(self.remind_overdue), IntervalTrigger(minutes=30, timezone=tz), id="overdue",
@@ -177,9 +207,9 @@ class Scheduler:
                       id="mail_replies", next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=3))
         sched.start()
         self._scheduler = sched
-        log.info("scheduler started: brief %s on weekdays to %s, due, overdue, approval and mail-reply checks "
-                 "every 30 minutes",
-                 cfg.brief.time, cfg.brief.channel or "each person's DM only")
+        log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "
+                 "approval and mail-reply checks every 30 minutes", cfg.brief.time,
+                 cfg.brief.channel or "each person's DM only")
         return sched
 
     def stop(self) -> None:

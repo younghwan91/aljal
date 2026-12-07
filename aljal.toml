@@ -8,7 +8,7 @@ second_approver = ""        # 비우면 1단계
 second_over = 3000000       # 이 금액 이상이면 second_approver도
 
 [brief]
-time = "08:30"              # 평일. 각자 챙길 일이 있으면 DM으로 받습니다
+time = "08:30"              # 평일. 각자 챙길 일이 있으면 DM으로 받습니다 (사람마다 봇에게 말해 자기 시각을 정할 수 있음)
 channel = ""                # 팀 전체 브리핑도 채널에 올리려면 "#ops"처럼 적습니다
 
 [mail_followup]
