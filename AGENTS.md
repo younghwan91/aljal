@@ -28,7 +28,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
-| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only) |
+| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only), business days before the bot asks whether a sent mail got a reply |
 | `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |

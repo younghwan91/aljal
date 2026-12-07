@@ -188,6 +188,9 @@ approval_no = ["승인번호"]
 card = ["카드번호", "이용카드"]
 time = ["승인시간", "이용시간", "승인시각"]   # 결제 시각 (날짜 칸에 시각이 같이 있어도 읽음)
 
+[mail_followup]
+days = 3                    # 메일 초안에 [보냄]을 누른 뒤 이 영업일(월~금)이 지나면 "답장 왔나요?" DM (1~30)
+
 [expense_rules]             # 선택. 걸리면 확인 카드와 브리핑에 경고만 (확인을 막지 않고, 세무 판단은 하지 않음)
 weekend = false             # true: 토·일 결제를 표시
 late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 표시
@@ -217,6 +220,16 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 외부 미팅 회신 초안: 에이전트가 `external-meeting` 기록을 만들면 같은 세션에서 mail-draft 스킬의 '외부 미팅 회신'대로 `drafts/<EXT ID>-mail.md`를 쓴다. 쓰지 않았으면 봇이 회신 초안만 쓰는 세션(`reply_draft`)을 한 번 더 돌린다.
 내용은 요약, 정한 것, 우리가 약속한 것(날짜), 상대의 다음 단계다. 끝나면 녹취를 올린 사람에게 DM으로 초안 경로와 받는 사람·제목·본문을 보낸다. 보내기는 사람이 자기 메일함에서 한다.
 
+보낸 메일 후속 (`bot/mail_followup.py`). 받은편지함은 보지 않고, 사람이 버튼으로 알려 준 상태로만 움직인다. 봇은 여전히 보내지 않는다.
+
+- 에이전트가 쓴 메일 초안(외부 미팅 회신이든 대화로 부탁한 초안이든)은 부탁한 사람에게 DM 카드로 간다: 경로, 받는 사람·제목·본문, [보냄]. `write_draft`가 초안에 `owner`(부탁한 사람)를 적고, 버튼은 그 사람만 누를 수 있다.
+- [보냄]: 직접 보낸 뒤 누른다. `status: sent`, `sent_at`(KST `YYYY-MM-DD HH:MM`)을 적고 커밋한다.
+- `aljal.toml [mail_followup] days`(기본 3) 영업일(월~금, 공휴일은 모름)이 지나면 스케줄러가 평일 낮에 "답장 왔나요?" DM을 한 번 보낸다(`mail_reply:<파일 이름>`, state db). LLM을 부르지 않는다.
+  - [왔어요]: `status: replied`, `replied_at`. 끝.
+  - [후속 초안]: 에이전트가 같은 `drafts/`에 후속 메일 초안을 쓴다(skills/mail-draft '답장이 없을 때 후속 메일', 말투는 중립). 처음 초안은 `status: followed_up`과 `followup: drafts/…`, 후속 초안은 `follows: drafts/…`를 받고, 후속 초안이 [보냄]이 달린 새 카드로 온다. 이 버튼만 LLM을 부른다.
+
+메일 초안의 `status` 값: `draft`(에이전트가 씀, 보내지 않음) → `sent`([보냄]) → `replied`([왔어요]) 또는 `followed_up`([후속 초안]). `draft` 말고는 버튼을 받은 봇 코드만 쓰고, 에이전트가 넘긴 `status`·`sent_at`·`replied_at`·`followup`·`follows`는 `write_draft`가 지운다.
+
 ## 6. 봇 (`bot/`)
 
 | 파일 | 하는 일 |
@@ -238,8 +251,9 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/triage.py` | 회의 할 일 정리 카드: 담당·기한이 빠진 항목을 하나씩 버튼으로 정하고, 다 정해지면 TASK를 만들어 회의록에 잇는다 |
 | `bot/thread_tasks.py` | 스레드 정리: 대화를 읽어 할 일 목록 미리보기 한 장, [모두 만들기]로 TASK 여러 개, [고치기]로 에이전트가 다시 정리 (§2) |
 | `bot/transcripts.py` | 녹음 받아 적기용 이름 사전(`initial_prompt`, 지원하면 `hotwords`)과 녹취의 화자 표시 판별 |
-| `bot/drafts.py` | `drafts/` 아래 메일·문자 초안 쓰기(경로·`source`·`status: draft`는 코드가 정함)와 DM용 요약. 보내는 코드는 없다 |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮). 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
+| `bot/drafts.py` | `drafts/` 아래 메일·문자 초안 쓰기(경로·`source`·`status: draft`·`owner`는 코드가 정함), DM용 요약, 초안 상태 값과 영업일 계산. 보내는 코드는 없다 |
+| `bot/mail_followup.py` | 메일 초안 카드의 [보냄], N영업일 뒤 "답장 왔나요?"와 [왔어요]·[후속 초안] (§5) |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑, 30분마다 마감 확인, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮). 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고, 없으면 녹취 텍스트를 달라고 한다.
@@ -253,6 +267,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - 업무 카드 버튼은 owner만, 요청자 카드 버튼([3일 연장] [담당 변경] [취소])은 requested_by만 누를 수 있다. 폼 제출도 다시 확인한다.
 - 회의 할 일 정리 카드의 버튼은 녹취를 올린 사람과 회의 진행자만 누를 수 있고, TASK는 버튼으로 담당과 기한이 다 정해졌을 때만 생긴다.
 - 스레드 정리 미리보기의 버튼은 정리를 부른 사람만 누를 수 있다. 에이전트는 그 흐름에서 기록을 만들 수 없고, TASK는 [모두 만들기]를 받은 코드가 만든다.
+- 메일 초안의 [보냄]·[왔어요]·[후속 초안]은 초안을 부탁한 사람(`owner`)만 누를 수 있다. [보냄]은 사람이 직접 보냈다는 기록일 뿐 봇은 메일을 보내지 않는다.
 - 에이전트 도구 목록에 결제·발송·삭제가 없다.
 - 모든 쓰기는 validate.py 통과 후에만 커밋한다.
 - 비밀값은 .env에만. 기록에 카드 전체 번호·주민번호를 쓰지 않는다(카드는 끝 4자리).

@@ -277,3 +277,13 @@ VIEW_THREAD_FIX = "thread_fix_text"
 THREAD_IDS = (THREAD_CREATE, THREAD_FIX, THREAD_DROP)
 ACTION_IDS += THREAD_IDS
 FORM_ACTIONS += (THREAD_FIX,)
+
+
+# --------------------------------------------------------------------------- sent-mail follow-up (mail_followup.py)
+
+# the mail draft card and "답장 왔나요?"; value: the draft's file name without .md
+DRAFT_SENT = "draft_sent"
+DRAFT_REPLIED = "draft_replied"
+DRAFT_FOLLOWUP = "draft_followup"
+DRAFT_IDS = (DRAFT_SENT, DRAFT_REPLIED, DRAFT_FOLLOWUP)
+ACTION_IDS += DRAFT_IDS

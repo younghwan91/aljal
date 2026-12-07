@@ -41,6 +41,7 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 스레드에서 저를 불러 `정리`라고 하면 대화 속 할 일을 한 장으로 보여 주고, [모두 만들기]를 누르면 만들어요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
+        "• 메일 초안은 DM 카드로 드려요. 직접 보낸 뒤 [보냄]을 누르면, 며칠 뒤 답장이 왔는지 물어보고 후속 초안도 써요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
         "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
 
@@ -96,6 +97,7 @@ class Secretary:
         self._seen_lock = threading.Lock()
         actions.on_fix = self.fix_expense
         actions.threads.redo = self.redo_thread_tasks
+        actions.mail.write = self.write_followup
         self.chase = ExpenseChase(self)
 
     # ------------------------------------------------------------------ plumbing
@@ -157,7 +159,7 @@ class Secretary:
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
         self.offer_open_items(ctx)
-        self.reply_drafts(ctx)
+        self.offer_drafts(ctx, self.reply_drafts(ctx))
 
     def offer_open_items(self, ctx: RunContext) -> None:
         """DM the person the agent worked for one triage card per meeting it left items open in."""
@@ -167,8 +169,10 @@ class Secretary:
             except Exception:  # the minutes are saved; a failed card only loses the buttons
                 log.exception("triage card for %s failed", meeting)
 
-    def reply_drafts(self, ctx: RunContext) -> None:
-        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM saying where."""
+    def reply_drafts(self, ctx: RunContext) -> set[str]:
+        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM card saying
+        where, with [보냄]. Returns the drafts it sent a card for."""
+        carded: set[str] = set()
         for doc_id in dict.fromkeys(ctx.created):
             loaded = self.store.read(doc_id)
             if not loaded or loaded[0].get("type") != "external-meeting":
@@ -183,20 +187,53 @@ class Secretary:
                                       attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
                 self.agent.run(prompt, follow)
                 written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            for rel in written:
+                self._draft_card(ctx, rel, f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                           "읽고 고친 뒤 직접 보내 주세요.")
+                carded.add(rel)
             if written:
-                lines = []
-                for rel in written:
-                    lines.append(f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
-                                 "읽고 고친 뒤 직접 보내 주세요.")
-                    lines += drafts.summary(self.store.root, rel)
-                text = "\n".join(lines)
-            else:
-                text = (f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 `{doc_id} 회신 메일 초안 써줘`라고 "
-                        "말해 주세요.")
+                continue
             try:
-                self.messenger.send_dm(ctx.requester_user, text)
-            except Exception:  # the draft is saved; only the note is lost
+                self.messenger.send_dm(ctx.requester_user, f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 "
+                                                           f"`{doc_id} 회신 메일 초안 써줘`라고 말해 주세요.")
+            except Exception:  # only the note is lost
                 log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
+        return carded
+
+    def offer_drafts(self, ctx: RunContext, done: set[str]) -> None:
+        """A DM card with [보냄] for every other mail draft the agent wrote in this run (mail_followup.py)."""
+        for rel in dict.fromkeys(ctx.drafts):
+            if rel not in done and drafts.is_mail(rel):
+                self._draft_card(ctx, rel, f"메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                           "읽고 고친 뒤 직접 보내 주세요.")
+
+    def _draft_card(self, ctx: RunContext, rel: str, intro: str) -> None:
+        try:
+            self.actions.mail.offer(ctx.requester_user, rel, intro)
+        except Exception:  # the draft is saved; only the card is lost
+            log.exception("could not send %s the card of %s", ctx.requester, rel)
+
+    def write_followup(self, rel: str, meta: dict, user: str, channel: str) -> str | None:
+        """[후속 초안] pressed: the agent writes a follow-up of a sent mail in drafts/. Returns its path."""
+        person = self.people.by_user(user)
+        if person is None:
+            return None
+        cfg = self.config()
+        source = str(meta.get("source") or "")
+        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+            source = self.messenger.name
+        name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
+        ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
+                         thread=None, today=cfg.today(), platform=self.messenger.name,
+                         say=lambda t: self.messenger.send_dm(user, t))
+        prompt = self._prompt("mail_followup", who=person.handle, path=self.store.root / rel,
+                              sent_at=meta.get("sent_at") or "-", days=cfg.mail_followup_days, today=ctx.today,
+                              weekday=weekday(ctx.today), draft_source=source, name_rule=name_rule)
+        outcome = self.agent.run(prompt, ctx)
+        written = [p for p in ctx.drafts if drafts.is_mail(p)]
+        if not written:
+            log.warning("no follow-up draft for %s: %s", rel, outcome.text[:300])
+        return written[0] if written else None
 
     # ------------------------------------------------------------------ entry
 

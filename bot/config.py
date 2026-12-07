@@ -137,6 +137,7 @@ class AppConfig:
     timezone: str = "Asia/Seoul"
     approval: ApprovalRules = field(default_factory=ApprovalRules)
     brief: Brief = field(default_factory=Brief)
+    mail_followup_days: int = 3   # [mail_followup] days: business days after a sent mail before "답장 왔나요?"
 
     @property
     def tz(self) -> dt.tzinfo:
@@ -170,4 +171,5 @@ def load_app_config(records_dir: Path) -> AppConfig:
             second_over=int(a.get("second_over", defaults.second_over)),
         ),
         brief=Brief(time=b.get("time", "08:30"), channel=b.get("channel", "") or ""),
+        mail_followup_days=max(1, int(data.get("mail_followup", {}).get("days", 3))),
     )
