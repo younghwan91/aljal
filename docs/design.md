@@ -1,12 +1,27 @@
 # aljal 설계 (v0.1)
 
-알잘딱깔센 스타트업 AI 비서. 사람은 Slack에 사진을 올리거나 한마디 하고 버튼을 누른다. 기록·추적·알림은 비서가 한다.
+처음이라면 [README](../README.md)부터.
+
+알잘딱깔센 스타트업 AI 비서. 사람은 Slack이나 Discord에 사진을 올리거나 한마디 하고 버튼을 누른다. 기록·추적·알림은 비서가 한다.
 범위 밖: 법률·세무·노무 판단, 법정 기한, 세무사 전달, 1:1·회고·RFC 같은 관리 의식.
 
 ## 1. 구성
 
+```mermaid
+flowchart LR
+  S["Slack · Discord"] <-- Socket Mode / Gateway --> B
+  subgraph B["bot/ (Python 프로세스 1개)"]
+    R["router<br/>이벤트 분류"] --> A["agent<br/>Claude Agent SDK"] & X["actions<br/>버튼 처리"]
+    A & X --> W["store<br/>검증 후 커밋"]
+    C["scheduler<br/>브리핑·리마인드"]
+  end
+  W --> G[("기록 레포<br/>Markdown + YAML")] --> I[("SQLite 인덱스<br/>.aljal/index.db")]
+  I -. 검색 .-> A
+  K["Claude Code"] -. 같은 skills·scripts .-> G
 ```
-Slack ──(Socket Mode)──▶ bot/ (Python 프로세스 1개)
+
+```
+Slack · Discord ──(Socket Mode / Gateway)──▶ bot/ (Python 프로세스 1개)
                            ├─ router: 코드로 분기 (이미지→영수증, 카드 내역 CSV→소명, 녹취→회의록, 버튼→승인/상태, 멘션→에이전트)
                            ├─ agent: Claude Agent SDK, cwd=기록 레포, 레포 skills 사용, Bash 금지
                            ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
@@ -242,10 +257,12 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 ## 7. 가드레일 (코드로)
 
+가드레일은 프롬프트가 아니라 코드에 있다.
+
 - 승인 버튼은 approver의 Slack ID(Discord면 Discord ID)만 누를 수 있다. 다른 사람이 누르면 거절 메시지. 두 메신저 모두 같은 `actions.py` 처리기를 지난다.
 - [사후 품의 올리기]는 지출을 쓴 사람만 누를 수 있다. 품의를 만드는 것도, `requested`로 올리는 것도 그 클릭을 받은 코드가 하고, 승인은 여전히 승인자의 버튼으로만 한다.
 - 업무 카드 버튼은 owner만, 요청자 카드 버튼([3일 연장] [담당 변경] [취소])은 requested_by만 누를 수 있다. 폼 제출도 다시 확인한다.
 - 회의 할 일 정리 카드의 버튼은 녹취를 올린 사람과 회의 진행자만 누를 수 있고, TASK는 버튼으로 담당과 기한이 다 정해졌을 때만 생긴다.
-- 에이전트 도구 목록에 결제·발송·삭제가 없다.
-- 모든 쓰기는 validate.py 통과 후에만 커밋한다.
-- 비밀값은 .env에만. 기록에 카드 전체 번호·주민번호를 쓰지 않는다(카드는 끝 4자리).
+- 에이전트 도구 목록에 결제·발송·삭제가 없다. Bash도 쓰지 못한다.
+- 모든 쓰기는 `scripts/validate.py` 통과 후에만 커밋한다.
+- 비밀값은 `.env`에만 둔다. 기록에 카드 전체 번호·주민등록번호를 쓰지 않는다(카드는 끝 4자리).
