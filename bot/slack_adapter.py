@@ -75,6 +75,22 @@ def blocks(card: Card) -> list[dict]:
     return out
 
 
+def home_view(card: Card) -> dict:
+    """The App Home tab: the title as a header, one section per paragraph (Slack caps a section at 3000)."""
+    header = re.sub(r"\s*·?\s*<@[^>]+>|\*+|`", "", card.title).strip()   # a plain-text header shows no mentions
+    out = [{"type": "header", "text": {"type": "plain_text", "text": header[:150] or "aljal"}}]
+    paragraphs: list[list[str]] = [[]]
+    for line in card.lines:
+        if line.strip():
+            paragraphs[-1].append(line)
+        elif paragraphs[-1]:
+            paragraphs.append([])
+    out += [_md(mrkdwn("\n".join(p))) for p in paragraphs if p]
+    if card.footer:
+        out.append(context(card.footer))
+    return {"type": "home", "blocks": out[:100]}
+
+
 def modal_view(form: Form) -> dict:
     return {
         "type": "modal",
@@ -166,6 +182,7 @@ class SlackMessenger(Messenger):
     label = "Slack"
     id_column = "Slack ID"
     card_field = "slack_ts"
+    home_tab = True
 
     def __init__(self, client, bot_user_id: str = "", token: str = "", fetch=None):
         self.client = client
@@ -202,6 +219,9 @@ class SlackMessenger(Messenger):
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         self.client.reactions_add(channel=channel, timestamp=message, name=name)
 
+    def publish_home(self, user: str, card: Card) -> None:
+        self.client.views_publish(user_id=user, view=home_view(card))
+
     def download(self, file: FileRef) -> bytes:
         url = file.url
         if not url and file.id:
@@ -224,6 +244,11 @@ def register(app, bot, messenger: SlackMessenger) -> None:
     @app.event("message")
     def on_message(event):
         bot.secretary.on_message(messenger.incoming(event))
+
+    @app.event("app_home_opened")
+    def on_home(event):
+        if event.get("tab") == "home" and event.get("user"):
+            bot.secretary.mywork.home_opened(event["user"])
 
     @app.action(re.compile("^(" + "|".join(cards.ACTION_IDS) + r")(\.\d+)?$"))
     def on_button(ack, body):

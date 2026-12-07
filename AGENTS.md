@@ -38,6 +38,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
 

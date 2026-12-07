@@ -96,7 +96,12 @@ class PartialMessage:
         self.client, self.channel, self.id = client, channel_id, message_id
 
     async def edit(self, *, embed=None, view=None):
+        if self.id in self.client.deleted:
+            raise NotFound(f"message {self.id}")
         self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view))
+
+    async def pin(self):
+        self.client.pins.append((self.channel, self.id))
 
     async def add_reaction(self, emoji):
         self.client.reactions.append((self.channel, self.id, emoji))
@@ -116,9 +121,14 @@ def dm_of(user_id) -> str:
     return "9" + str(user_id)
 
 
+class NotFound(Exception):
+    """discord.NotFound: the message was deleted."""
+
+
 class FakeClient:
     def __init__(self):
-        self.sent, self.edits, self.reactions = [], [], []
+        self.sent, self.edits, self.reactions, self.pins = [], [], [], []
+        self.deleted: set[int] = set()     # message ids a person deleted
         self._users: dict[int, User] = {}
 
     def get_user(self, user_id):

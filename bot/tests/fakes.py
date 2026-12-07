@@ -327,6 +327,9 @@ class FakeSlack:
     def reactions_add(self, **kw):
         return self._record("reactions_add", kw)
 
+    def views_publish(self, **kw):
+        return self._record("views_publish", kw)
+
     def files_info(self, **kw):
         self._record("files_info", kw)
         return {"file": {"id": kw["file"], "url_private": f"https://files.example/{kw['file']}"}}

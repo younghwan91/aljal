@@ -9,7 +9,7 @@ display_information:
   background_color: "#2c2d30"
 features:
   app_home:
-    home_tab_enabled: false
+    home_tab_enabled: true        # 내 할 일: today, this week, approvals, drafts (bot/mywork.py)
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
@@ -31,6 +31,7 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - app_home_opened     # the Home tab was opened: publish that person's 내 할 일
       - message.channels
       - message.groups
       - message.im
