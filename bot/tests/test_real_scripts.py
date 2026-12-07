@@ -208,6 +208,20 @@ class RealWritePathTests(unittest.TestCase):
             {"merchant": "카페 오후 역삼점"})))
         self.assertEqual(other["precedents"], 0)
 
+    def test_prep_meeting_tool_briefs_from_the_real_scripts(self):
+        import shutil
+        for d in ("external-meetings", "meetings", "decisions", "tasks"):
+            shutil.copytree(fakes.REPO / "examples" / "records" / d, self.root / "records" / d)
+        brief = json.loads(self.ok(self.box().prep_meeting({"counterpart": "박팀장"})))
+        self.assertEqual((brief["today"], brief["companies"]), ("2026-12-07", ["한빛정밀"]))
+        self.assertEqual([(m["id"], m["match"]) for m in brief["meetings"]],
+                         [("MTG-20261207-01", "mention"), ("EXT-20261203-01", "direct")])
+        self.assertEqual([d["id"] for d in brief["proposed"]], ["DEC-0003"])
+        self.assertIn("데이터 보관·삭제 기준 문서", [x["what"] for x in brief["action_items"]])
+        # a name that starts like an option is still a name
+        nothing = json.loads(self.ok(self.box().prep_meeting({"counterpart": "--하늘전자", "days": 30})))
+        self.assertEqual((nothing["found"], nothing["days"]), (False, 30))
+
 
 if __name__ == "__main__":
     unittest.main()
