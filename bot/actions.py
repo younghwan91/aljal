@@ -5,7 +5,8 @@ Each handler first checks, against INV-PEOPLE's user id column of the running pl
 expense, the approver for an approval, the owner for a task (its requester for the
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
-thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py). Anyone else gets a
+thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
+[일정대로 채우기] and the person themselves for [캘린더 끊기] (calendars.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -22,7 +23,7 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, cards, expense_chase, expense_checks, person_settings, triage
+from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, triage
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
@@ -52,6 +53,9 @@ class Actions:
         self.prefs = person_settings.SettingsDB(state.path)   # per-person settings, never in the records
         self.threads = ThreadTasks(self)       # a thread's tasks on one preview card (thread_tasks.py)
         self.mail = MailFollowups(self)        # [보냄] on mail drafts, then "답장 왔나요?" (mail_followup.py)
+        # secret iCal addresses (state db only) and the [일정대로 채우기] / [캘린더 끊기] buttons (calendars.py)
+        self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())
+        self.calendar_buttons = calendars.Buttons(self)
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -167,7 +171,8 @@ class Actions:
             cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
-        }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid)
+        }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
+            or self.calendar_buttons.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once
@@ -310,11 +315,13 @@ class Actions:
     def expense_view(self, doc: dict, body: str, buttons: bool = True) -> tuple[Card, list[str]]:
         """The card of an expense waiting for its owner, with company-rule warnings, and what it still misses."""
         checks = expense_checks.check(self.store, doc.get("id", ""))
+        # the owner's calendar event near the payment time, with [일정대로 채우기] (calendars.py)
+        hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return cards.chase_card(doc, body, left, buttons, checks.warnings), left
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings)), left
         late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
-        return (cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late),
+        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
                 list(checks.missing))
 
     # ------------------------------------------------------------------ expense: card payment without a receipt
@@ -624,7 +631,8 @@ class Actions:
             cleared = self.prefs.clear(handle, key)
             if click.channel and click.message:
                 note = f"{person_settings.KEYS[key]}을(를) 지웠어요" if cleared else "이미 지워져 있어요"
-                card = person_settings.settings_card(handle, self.prefs.get(handle), default)
+                card = person_settings.settings_card(handle, self.prefs.get(handle), default,
+                                                     calendar=self.calendars.connected(handle))
                 self.messenger.update(click.channel, click.message, card.noted(f"{note} — {self._stamp()}"))
             log.info("setting %s cleared for %s", key, handle)
             return "ok" if cleared else "stale"
