@@ -19,6 +19,10 @@ private follow-ups.
 
 DMs have no threads, so a question the agent asks waits for the person's next message in
 that DM (in a server channel, their next message in that channel).
+
+A message in a Discord thread, or a reply, is part of a conversation (`Incoming.conversation`:
+`thread:<parent channel id>` or `reply:<message id>`) that `read_conversation` reads back: the
+thread's starter message and history, or the chain of replies.
 """
 from __future__ import annotations
 
@@ -30,8 +34,8 @@ import threading
 from typing import Callable
 
 from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Sent,
-                        Submission, fetch_url)
+from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
+                        Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +46,7 @@ STYLES = {"primary": "success", "danger": "danger", None: "secondary"}
 EMOJI = {"eyes": "\N{EYES}"}
 ANSWER_WITHIN = 2.5     # seconds before an unanswered interaction is deferred
 USER_MESSAGE_TYPES = ("default", "reply")
+THREAD_TYPES = ("public_thread", "private_thread", "news_thread")
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -132,7 +137,28 @@ def incoming(message, bot_user_id: str) -> Incoming | None:
     return Incoming(user=str(author.id), channel=str(message.channel.id), id=str(message.id), text=clean,
                     is_dm=is_dm, addressed=bot_user_id in ids or pinged, in_thread=None, thread=None,
                     reply_to=None if is_dm else str(message.id), mentions=[u for u in ids if u != bot_user_id],
-                    files=files, time=created.timestamp() if created else None)
+                    files=files, time=created.timestamp() if created else None, conversation=conversation(message))
+
+
+def conversation(message) -> str | None:
+    """`thread:<parent id>` for a message in a thread, `reply:<message id>` for a reply, else None."""
+    channel = message.channel
+    if getattr(getattr(channel, "type", None), "name", "") in THREAD_TYPES:
+        return f"thread:{getattr(channel, 'parent_id', None) or ''}"
+    ref = getattr(message, "reference", None)
+    if ref is not None and getattr(ref, "message_id", None):
+        return f"reply:{ref.message_id}"
+    return None
+
+
+def said(message, bot_user_id: str) -> Said:
+    """A discord.Message read back from a conversation."""
+    author = message.author
+    text = DISCORD_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>",
+                               message.content or "").strip()
+    created = getattr(message, "created_at", None)
+    return Said(id=str(message.id), user=str(author.id), text=text, time=created.timestamp() if created else None,
+                bot=bool(getattr(author, "bot", False)) or str(author.id) == bot_user_id)
 
 
 # --------------------------------------------------------------------------- answering an interaction
@@ -280,6 +306,32 @@ class DiscordMessenger(Messenger):
     async def _react(self, channel: str, message: str, emoji: str) -> None:
         await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).add_reaction(emoji)
 
+    async def _read(self, channel: str, conversation: str, limit: int) -> list[Said]:
+        kind, _, ref = conversation.partition(":")
+        here = self.client.get_partial_messageable(int(channel))
+        found = []
+        if kind == "thread":
+            if ref.isdigit():   # the message the thread was started from sits in the parent channel
+                try:
+                    found.append(await self.client.get_partial_messageable(int(ref)).fetch_message(int(channel)))
+                except Exception:  # a thread not started from a message (forum post, "create thread")
+                    log.debug("no starter message for thread %s", channel, exc_info=True)
+            async for m in here.history(limit=limit, oldest_first=True):
+                if not found or m.id != found[0].id:
+                    found.append(m)
+        elif kind == "reply" and ref.isdigit():
+            next_id = int(ref)
+            while next_id and len(found) < limit:
+                try:
+                    m = await here.fetch_message(next_id)
+                except Exception:  # deleted or out of reach: the chain ends here
+                    break
+                found.append(m)
+                r = getattr(m, "reference", None)
+                next_id = int(r.message_id) if r is not None and getattr(r, "message_id", None) else 0
+            found.reverse()
+        return [said(m, self.bot_user_id) for m in found[:limit]]
+
     # ---------------------------------------------------------------- the Messenger calls (worker threads)
 
     def incoming(self, message) -> Incoming | None:
@@ -307,6 +359,10 @@ class DiscordMessenger(Messenger):
 
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         self._call(self._react, channel, message, EMOJI.get(name, name))
+
+    def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
+        """Needs the Read Message History permission in that channel."""
+        return self._call(self._read, channel, conversation, limit)
 
     def download(self, file: FileRef) -> bytes:
         if file.size and file.size > MAX_FILE_BYTES:

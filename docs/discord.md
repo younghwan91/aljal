@@ -25,7 +25,7 @@ https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permis
 | View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`를 봅니다 |
 | Send Messages, Send Messages in Threads | 답장, 팀 브리핑을 올립니다 |
 | Embed Links | 카드(임베드)를 보냅니다 |
-| Read Message History | 부른 메시지에 답장으로 붙입니다 |
+| Read Message History | 부른 메시지에 답장으로 붙이고, `정리`를 부른 스레드나 답장 사슬을 읽어 옵니다 |
 | Add Reactions | 받은 메시지에 👀를 답니다 |
 
 DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 멤버 목록에서 알잘을 눌러 *메시지 보내기*로 DM을 엽니다. 서버 설정에서 "서버 멤버가 보내는 다이렉트 메시지 허용"을 끈 사람에게는 봇이 카드나 브리핑을 보낼 수 없습니다.

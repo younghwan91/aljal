@@ -1,0 +1,337 @@
+"""Thread -> several tasks at once.
+
+Someone mentions the bot with "정리" inside a thread (a Slack thread; a Discord thread or reply
+chain). The bot reads that conversation back (`Messenger.read_conversation`), and the agent lists
+the tasks in it with its `propose_tasks` tool: what, the owner as an INV-PEOPLE handle, the due
+date. A name the agent cannot match is asked about (`ask_user`), never guessed; if it stays unknown,
+the item keeps the name as written (`owner_name`) and no owner. The bot then posts ONE preview card
+in the thread: every item, and [모두 만들기] [고치기] [버림].
+
+Only the person who asked may press them (checked here, in code, like every handler in actions.py):
+- [모두 만들기], shown only when every item has an owner and a due date: the code creates every TASK
+  in one commit (status proposed, `requested_by` the clicker, `source` the platform, `quote` the
+  message it came from), and each owner gets the usual task card.
+- [고치기] (form): the agent redoes the list from the person's words and the same thread (a fresh
+  read), and the card is redrawn in place.
+- [버림]: nothing is created.
+
+The meeting triage card (triage.py) shares the item checks (`clean_item`) and the TASK it writes
+(`task_change`). A preview is bookkeeping in the bot's state db (`thread_previews`), not a record.
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import logging
+import sqlite3
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+from . import cards, triage
+from .messenger import MENTION, Button, Card, Click, Form, Said, Submission
+from .people import People
+
+if TYPE_CHECKING:
+    from .actions import Actions
+
+log = logging.getLogger(__name__)
+
+MAX_ITEMS = triage.MAX_ITEMS
+MAX_MESSAGES = 200        # read at most this many messages of a thread
+MAX_CHARS = 20000         # and give the agent at most this much of it (the first message, then the latest)
+STATES = {"open": "", "fixing": "고치는 중이에요", "created": "이미 만들었어요", "dropped": "이미 버렸어요"}
+
+
+# --------------------------------------------------------------------------- the conversation as text
+
+def transcript(said: list[Said], people: People, tz: dt.tzinfo, skip: str = "") -> str:
+    """The conversation for the agent, oldest first: `[12/07 14:03] @jun: 견적서는 제가 금요일까지 보낼게요`.
+    People are INV-PEOPLE handles where known; bot messages and the message `skip` (the request) are left out."""
+    def who(user: str) -> str:
+        return people.handle_for(user) or f"<@{user}>(INV-PEOPLE에 없음)"
+
+    lines = []
+    for m in said if len(said) <= MAX_MESSAGES else [said[0], *said[-(MAX_MESSAGES - 1):]]:
+        if m.bot or (skip and m.id == skip) or not m.text.strip():
+            continue
+        when = dt.datetime.fromtimestamp(m.time, tz).strftime("%m/%d %H:%M") if m.time else "--/-- --:--"
+        text = " ".join(MENTION.sub(lambda x: who(x.group(1)), m.text).split())
+        lines.append(f"[{when}] {who(m.user)}: {text}")
+    if sum(len(x) + 1 for x in lines) <= MAX_CHARS:
+        return "\n".join(lines)
+    keep, size = [], len(lines[0]) + 40
+    for line in reversed(lines[1:]):
+        if size + len(line) + 1 > MAX_CHARS:
+            break
+        keep.append(line)
+        size += len(line) + 1
+    cut = len(lines) - 1 - len(keep)
+    return "\n".join([lines[0], f"(… 중간 메시지 {cut}개 생략 …)", *reversed(keep)])
+
+
+# --------------------------------------------------------------------------- the agent's list
+
+def clean_items(args: dict, people: People, today: dt.date) -> list[dict]:
+    """Check the agent's `propose_tasks` arguments. Raises ValueError with a message for the agent."""
+    raw = args.get("items")
+    if not isinstance(raw, list):
+        raise ValueError("items must be a list (an empty list when the thread has no tasks)")
+    if len(raw) > MAX_ITEMS:
+        raise ValueError(f"at most {MAX_ITEMS} items; keep the ones that are real work for one person")
+    out = []
+    for i, it in enumerate(raw, 1):
+        item = triage.clean_item(it, i, people, today, unknown="ask_user who it is, or pass the name as written "
+                                                                "in owner_name and leave owner out")
+        name = " ".join(str((it if isinstance(it, dict) else {}).get("owner_name") or "").split())[:40]
+        if item["owner"]:
+            name = ""
+        elif name:
+            known = [p for p in people.all() if p.active and name.lstrip("@") in (p.handle.lstrip("@"), p.name,
+                                                                                  *p.called)]
+            if len(known) == 1:
+                raise ValueError(f"item {i}: {name} is {known[0].handle} in INV-PEOPLE; put that in owner")
+        out.append({**item, "owner_name": name, "task": ""})
+    return out
+
+
+def missing(items: list[dict], people: People, today: dt.date) -> list[str]:
+    """What keeps [모두 만들기] from creating the items as they are, one line each ([] when nothing)."""
+    out = []
+    for n, it in enumerate(items, 1):
+        person = people.by_handle(it.get("owner"))
+        if not it.get("owner"):
+            out.append(f"{n}번 담당" + (f" ({it['owner_name']}?)" if it.get("owner_name") else ""))
+        elif person is None or not person.active:
+            out.append(f"{n}번 담당 {it['owner']}은(는) 지금 구성원이 아니에요")
+        if not it.get("due"):
+            out.append(f"{n}번 기한")
+        elif it["due"] < today.isoformat():
+            out.append(f"{n}번 기한 {it['due']}이 지났어요")
+    return out
+
+
+# --------------------------------------------------------------------------- the card
+
+def _item_line(n: int, it: dict) -> str:
+    if it.get("task"):
+        return f"{n}. {it['title']} → `{it['task']}` {it['owner']}, ~{it['due']}"
+    owner = it.get("owner") or (f"{it['owner_name']}? (INV-PEOPLE에 없음)" if it.get("owner_name") else "담당 ?")
+    due = (f"~{it['due']}" + (f" ({it['due_text']})" if it.get("due_text") else "")) if it.get("due") else "기한 ?"
+    return f"{n}. **{it['title']}** — {owner}, {due}"
+
+
+def preview_card(preview: dict, today: dt.date, people: People, footer: str = "") -> Card:
+    """Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
+    items, state, pid = preview["items"], preview["state"], str(preview["id"])
+    gaps = missing(items, people, today) if state in ("open", "fixing") else []
+    if state == "created":
+        head = "업무 지시(TASK)를 만들어 담당자에게 보냈어요."
+    elif state == "dropped":
+        head = "버린 미리보기예요. 아무것도 만들지 않았어요."
+    elif not items:
+        head = "할 일을 찾지 못했어요. 빠진 게 있으면 [고치기]로 알려 주세요."
+    elif gaps:
+        head = f"채울 것: {', '.join(gaps)}. [고치기]로 알려 주시면 다시 정리해요."
+    else:
+        head = "[모두 만들기]를 누르면 업무 지시(TASK)를 만들어 담당자에게 보내요. 틀린 곳은 [고치기]로 알려 주세요."
+    lines = [head]
+    for n, it in enumerate(items, 1):
+        lines.append(_item_line(n, it))
+        if it.get("quote") and not it.get("task") and state != "dropped":
+            lines.append(f"> {it['quote'][:100]}")
+    buttons: tuple[Button, ...] = ()
+    if state == "open":
+        buttons = ((() if gaps or not items else (Button("모두 만들기", cards.THREAD_CREATE, pid, "primary"),))
+                   + (Button("고치기", cards.THREAD_FIX, pid), Button("버림", cards.THREAD_DROP, pid, "danger")))
+    title = f"**스레드에서 찾은 할 일 {len(items)}개**" + (f" (요청: {preview['asker']})" if preview.get("asker") else "")
+    return Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer)
+
+
+def fix_form(pid: str, channel: str, message: str) -> Form:
+    return Form(cards.VIEW_THREAD_FIX, "무엇을 고칠까요?", "고칠 내용", "예: 2번 담당은 @seoyeon, 기한은 다음 주 수요일. 3번은 빼 주세요",
+                {"id": pid, "channel": channel, "ts": message})
+
+
+# --------------------------------------------------------------------------- bookkeeping
+
+class ThreadBook:
+    """Previews in the bot's state db (never committed, like `store.State`)."""
+
+    COLUMNS = ("id", "asker", "channel", "conversation", "thread", "reply_to", "card_channel", "card_message",
+               "state", "items")
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS thread_previews (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "asker TEXT NOT NULL, channel TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT, "
+                       "reply_to TEXT, card_channel TEXT NOT NULL DEFAULT '', card_message TEXT NOT NULL DEFAULT '', "
+                       "state TEXT NOT NULL, items TEXT NOT NULL, at TEXT NOT NULL)")
+
+    @contextlib.contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def add(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
+            items: list[dict]) -> int:
+        with self._db() as db:
+            cur = db.execute("INSERT INTO thread_previews (asker, channel, conversation, thread, reply_to, state, "
+                             "items, at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+                             (asker, channel, conversation, thread or "", reply_to or "",
+                              json.dumps(items, ensure_ascii=False),
+                              dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")))
+            return int(cur.lastrowid)
+
+    def get(self, pid: str | int) -> dict | None:
+        if not str(pid).isdigit():
+            return None
+        with self._db() as db:
+            row = db.execute(f"SELECT {', '.join(self.COLUMNS)} FROM thread_previews WHERE id = ?",
+                             (int(pid),)).fetchone()
+        if not row:
+            return None
+        out = dict(zip(self.COLUMNS, row))
+        out["items"] = json.loads(out["items"])
+        return out
+
+    def set(self, pid: str | int, **changes) -> None:
+        if "items" in changes:
+            changes["items"] = json.dumps(changes["items"], ensure_ascii=False)
+        with self._db() as db:
+            db.execute(f"UPDATE thread_previews SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
+                       (*changes.values(), int(pid)))
+
+
+# --------------------------------------------------------------------------- the buttons
+
+Redo = Callable[[dict, str, str], "list[dict] | None"]   # (preview, user id, the correction) -> new items
+
+
+class ThreadTasks:
+    """Posts the preview and handles its three buttons, on Actions' helpers (refusals, cards, lock)."""
+
+    def __init__(self, actions: Actions):
+        self.a = actions
+        self.book = ThreadBook(actions.state.path)
+        self.redo: Redo | None = None   # main.Secretary: the agent run behind [고치기]
+
+    def clicks(self) -> dict[str, Callable[[str, Click], str]]:
+        return {cards.THREAD_CREATE: self.create_all, cards.THREAD_FIX: self.ask_fix, cards.THREAD_DROP: self.drop}
+
+    def forms(self) -> dict[str, Callable[[Submission, str], str]]:
+        return {cards.VIEW_THREAD_FIX: self.fix_submit}
+
+    def _today(self) -> dt.date:
+        return self.a.clock().date()
+
+    def card(self, preview: dict, footer: str = "") -> Card:
+        return preview_card(preview, self._today(), self.a.people, footer)
+
+    def offer(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
+              items: list[dict]) -> str:
+        """Post the preview where the request was (the thread). Returns its number."""
+        pid = self.book.add(asker, channel, conversation, thread, reply_to, items)
+        sent = self.a.messenger.post(channel, self.card(self.book.get(pid)), reply_to)
+        self.book.set(pid, card_channel=sent.channel, card_message=sent.message)
+        return str(pid)
+
+    def _check(self, value: str, user: str, refuse: Callable[[str], None]):
+        """(outcome, None) unless `user` asked for this open preview, else (None, preview)."""
+        preview = self.book.get(value)
+        if preview is None:
+            refuse("이 미리보기를 찾을 수 없어요 (오래된 카드일 수 있어요).")
+            return "missing", None
+        if not self.a.people.is_person(user, preview["asker"]):
+            refuse(f"이 버튼은 {preview['asker']}만 누를 수 있어요 (정리를 부탁한 사람).")
+            return "denied", None
+        if preview["state"] != "open":
+            refuse(f"이 미리보기는 {STATES.get(preview['state'], preview['state'])}.")
+            return "stale", None
+        return None, preview
+
+    def _redraw(self, preview: dict, footer: str, close: bool = False) -> None:
+        """Redraw the preview where it was posted (never where a click or form says it is)."""
+        if preview["card_channel"] and preview["card_message"]:
+            card = self.card(preview)
+            self.a.messenger.update(preview["card_channel"], preview["card_message"],
+                                    card.closed(footer) if close else card.noted(footer))
+
+    def create_all(self, value: str, click: Click) -> str:
+        outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
+        if outcome:
+            return outcome
+        items, today = preview["items"], self._today()
+        gaps = missing(items, self.a.people, today)
+        if gaps or not items:
+            self.a.messenger.reply_private(click, f"아직 만들 수 없어요. 채울 것: {', '.join(gaps) or '할 일'}. "
+                                                  "[고치기]로 알려 주세요.")
+            return "invalid"
+        clicker = self.a.people.handle_for(click.user)
+        changes = [triage.task_change(title=it["title"], owner=it["owner"], due=it["due"], due_text=it["due_text"],
+                                      quote=it["quote"], detail=it["detail"], source=self.a.messenger.name,
+                                      date=today.isoformat(), clicker=clicker) for it in items]
+        res = self.a.store.write(changes, f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
+                                          f"confirmed by {clicker}")
+        if not res.ok:
+            return self.a._invalid(click, res.errors)
+        notes = []
+        for it, task in zip(items, res.ids):
+            it["task"] = task
+            sent = self.a.send_card(task, new=True)
+            if sent.startswith("no_id:"):
+                notes.append(triage.sent_note(task, it["owner"], sent, self.a.messenger.id_column))
+        self.book.set(preview["id"], state="created", items=items)
+        preview.update(state="created", items=items)
+        self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
+        return "ok"
+
+    def drop(self, value: str, click: Click) -> str:
+        outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
+        if outcome:
+            return outcome
+        self.book.set(preview["id"], state="dropped")
+        preview["state"] = "dropped"
+        self._redraw(preview, f"버림 — {self.a.people.handle_for(click.user)}, {self.a._stamp()}", close=True)
+        return "ok"
+
+    def ask_fix(self, value: str, click: Click) -> str:
+        outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
+        if outcome:
+            return outcome
+        self.a.messenger.open_form(click, fix_form(str(preview["id"]), click.channel, click.message))
+        return "modal"
+
+    def fix_submit(self, sub: Submission, text: str) -> str:
+        with self.a.store.lock:   # check and mark as one step; the agent's run goes to the background
+            outcome, preview = self._check(sub.meta.get("id", ""), sub.user, sub.reject)
+            if outcome:
+                return outcome
+            if self.redo is None:
+                sub.reject("지금은 고칠 수 없어요. 잠시 뒤에 다시 해 주세요.")
+                return "invalid"
+            sub.accept()
+            self.book.set(preview["id"], state="fixing")
+        words = " ".join(text.split())[:500]
+        preview["state"] = "fixing"
+        self._redraw(preview, f"고치는 중: {words[:200]}")
+        self.a.background(lambda: self._redo(preview, sub.user, words))
+        return "ok"
+
+    def _redo(self, preview: dict, user: str, words: str) -> None:
+        items, note = None, "고치지 못했어요. 다시 [고치기]를 눌러 주세요."
+        try:
+            items = self.redo(preview, user, words)
+        except Exception:  # the old list stays usable
+            log.exception("redoing thread preview %s failed", preview["id"])
+        if items is not None:
+            note = f"고쳤어요 — {self.a._stamp()}"
+        preview.update(state="open", items=items if items is not None else preview["items"])
+        self.book.set(preview["id"], state="open", items=preview["items"])
+        self._redraw(preview, note)

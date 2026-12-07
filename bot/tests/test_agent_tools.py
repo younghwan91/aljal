@@ -211,7 +211,8 @@ class SdkWiringTests(unittest.TestCase):
         self.assertEqual(set(opts.allowed_tools), set(BUILTIN_TOOLS) | {
             "mcp__aljal__create_record", "mcp__aljal__update_record", "mcp__aljal__search",
             "mcp__aljal__suggest", "mcp__aljal__ask_user", "mcp__aljal__list_open_items",
-            "mcp__aljal__write_draft", "mcp__aljal__prep_meeting"})
+            "mcp__aljal__write_draft", "mcp__aljal__prep_meeting",
+             "mcp__aljal__propose_tasks"})
         for t in ("Bash", "Write", "Edit", "WebFetch", "WebSearch"):
             self.assertIn(t, FORBIDDEN_TOOLS)
             self.assertNotIn(t, opts.allowed_tools)
@@ -239,7 +240,7 @@ class SdkWiringTests(unittest.TestCase):
         from bot.agent import build_tools
         tools = {t.name: t for t in build_tools(self.tb)}
         self.assertEqual(set(tools), {"create_record", "update_record", "search", "suggest", "ask_user",
-                                      "list_open_items", "write_draft", "prep_meeting"})
+                                      "list_open_items", "write_draft", "prep_meeting", "propose_tasks"})
         args = {"type": "task", "title": "견적서", "owner": "@seoyeon", "date": "2026-12-07",
                 "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적"}
         jsonschema.validate(args, tools["create_record"].input_schema)

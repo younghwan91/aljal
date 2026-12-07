@@ -265,3 +265,15 @@ def reject_form(doc_id: str, channel: str, ts: str) -> Form:
 def fix_form(doc_id: str, channel: str, ts: str) -> Form:
     return Form(VIEW_EXPENSE_FIX, "무엇을 고칠까요?", f"{doc_id} 고칠 내용", "예: 금액은 12,000원, 계정은 회의비",
                 {"id": doc_id, "channel": channel, "ts": ts})
+
+
+# --------------------------------------------------------------------------- thread -> tasks (thread_tasks.py)
+
+# the preview card of a thread's tasks; value: the preview's number in the state db
+THREAD_CREATE = "thread_create"
+THREAD_FIX = "thread_fix"
+THREAD_DROP = "thread_drop"
+VIEW_THREAD_FIX = "thread_fix_text"
+THREAD_IDS = (THREAD_CREATE, THREAD_FIX, THREAD_DROP)
+ACTION_IDS += THREAD_IDS
+FORM_ACTIONS += (THREAD_FIX,)
