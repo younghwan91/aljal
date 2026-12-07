@@ -86,6 +86,15 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(config.ConfigError):
                     config.load(start=self.dir)
 
+    def test_mail_followup_days(self):
+        self.write("[mail_followup]\ndays = 5\n")
+        self.assertEqual(config.load(start=self.dir)["mail_followup"], {"days": 5})
+        for text in ('days = "3일"', "days = 0", "days = 31", "days = true"):
+            with self.subTest(text=text):
+                self.write(f"[mail_followup]\n{text}\n")
+                with self.assertRaises(config.ConfigError):
+                    config.load(start=self.dir)
+
     def test_single_column_name_becomes_a_list(self):
         self.write('[card_csv]\ndate = "거래일"\n')
         self.assertEqual(config.load(start=self.dir)["card_csv"]["date"], ["거래일"])

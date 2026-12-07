@@ -34,7 +34,7 @@ TONE_NOTES = {
     "brief": "short: still 습니다체, a one-line greeting, the point in the first sentence, at most about five "
              "lines of body, no extra pleasantries",
 }
-TONE_FLOWS = ("ask", "transcript", "reply_draft")   # agent runs that may write a mail draft
+TONE_FLOWS = ("ask", "transcript", "reply_draft", "mail_followup")   # agent runs that may write a mail draft
 MAX_PROPOSALS = 3                                    # per agent run
 SEP = "|"                                            # inside button values (Discord custom ids use ':')
 TIME = re.compile(r"^([01]?\d|2[0-3])[:시]\s*([0-5]\d)?분?$")

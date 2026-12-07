@@ -68,6 +68,9 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(person_settings.tone_note("@jun", "normal"), "")
         self.assertEqual(person_settings.tone_note("@jun", ""), "")
 
+    def test_follow_up_mail_drafts_get_the_tone_too(self):
+        self.assertIn("mail_followup", person_settings.TONE_FLOWS)
+
 
 class RouteTests(unittest.TestCase):
     def test_my_settings_words(self):

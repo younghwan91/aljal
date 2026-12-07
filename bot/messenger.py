@@ -92,6 +92,17 @@ class Incoming:
     mentions: list[str] = field(default_factory=list)   # other people mentioned (user ids)
     files: list[FileRef] = field(default_factory=list)
     time: float | None = None     # sent at, unix seconds
+    conversation: str | None = None   # the thread or reply chain it is part of, for read_conversation (opaque)
+
+
+@dataclass(frozen=True)
+class Said:
+    """One message of a conversation the bot read back (`Messenger.read_conversation`)."""
+    id: str
+    user: str                     # platform user id
+    text: str                     # the bot's mention removed; other mentions as <@id>
+    time: float | None = None     # unix seconds
+    bot: bool = False             # written by a bot (this one included)
 
 
 @dataclass
@@ -154,6 +165,10 @@ class Messenger:
         raise NotImplementedError
 
     def download(self, file: FileRef) -> bytes:
+        raise NotImplementedError
+
+    def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
+        """The messages of `Incoming.conversation` (a thread, or a reply chain), oldest first."""
         raise NotImplementedError
 
 
