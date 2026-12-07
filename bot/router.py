@@ -1,6 +1,7 @@
 """Classify incoming messages into flows with plain code (no LLM).
 
-    receipt     image or PDF in a DM, a mention, or a RECEIPT_CHANNELS channel
+    receipt     image in a DM, a mention, or a RECEIPT_CHANNELS channel
+    invoice     PDF (tax invoice, service invoice, PDF receipt) or forwarded mail (.eml), with any photos sent along
     card_statement  card statement .csv (or a spreadsheet, which the flow asks to save as CSV)
     transcript  .txt / .vtt / .srt file
     audio       audio file (transcribed only if faster-whisper is installed)
@@ -24,7 +25,9 @@ from typing import Callable
 
 from .messenger import MENTION, FileRef, Incoming
 
-IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "pdf"}
+IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif"}
+DOCUMENT_EXT = {"pdf", "eml"}
+DOCUMENT_MIME = {"application/pdf", "message/rfc822"}
 TRANSCRIPT_EXT = {"txt", "vtt", "srt"}
 STATEMENT_EXT = {"csv", "xlsx", "xls"}
 STATEMENT_MIME = {"text/csv", "application/csv", "text/comma-separated-values", "application/vnd.ms-excel",
@@ -60,7 +63,10 @@ class Route:
 def file_kind(f: FileRef) -> str:
     ext = (f.filetype or f.name.rsplit(".", 1)[-1]).lower()
     mime = (f.mimetype or "").lower()
-    if mime.startswith("image/") or ext in IMAGE_EXT or mime == "application/pdf":
+    name_ext = f.name.rsplit(".", 1)[-1].lower() if "." in (f.name or "") else ""
+    if ext in DOCUMENT_EXT or name_ext in DOCUMENT_EXT or mime in DOCUMENT_MIME or ext == "email":
+        return "invoice"
+    if mime.startswith("image/") or ext in IMAGE_EXT:
         return "receipt"
     if ext in STATEMENT_EXT or mime in STATEMENT_MIME:
         return "card_statement"
@@ -84,13 +90,19 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "answer"
         return route
     if not msg.is_dm and not msg.addressed:
-        if msg.channel in receipt_channels and any(file_kind(f) == "receipt" for f in route.files):
-            route.kind = "receipt"
+        kinds = [file_kind(f) for f in route.files]
+        if msg.channel in receipt_channels and ("receipt" in kinds or "invoice" in kinds):
+            route.kind = "invoice" if "invoice" in kinds else "receipt"
+            route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
             return route
         return None
 
     if route.files:
         kinds = [file_kind(f) for f in route.files]
+        if "invoice" in kinds:   # documents, and the photos sent with them (the invoice flow hands those on)
+            route.kind = "invoice"
+            route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
+            return route
         for kind in ("receipt", "card_statement", "transcript", "audio"):
             if kind in kinds:
                 route.kind = kind

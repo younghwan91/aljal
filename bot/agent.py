@@ -16,8 +16,8 @@ in-process MCP tools defined here, and those go through `store.py`:
 
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
-expense per receipt image, duplicate receipts refused. Buttons (actions.py) do
-the rest.
+expense per receipt image or invoice PDF, duplicate receipts and invoice numbers
+refused. Buttons (actions.py) do the rest.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
-from . import drafts, person_settings, thread_tasks
+from . import drafts, invoices, person_settings, thread_tasks
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -124,6 +124,18 @@ Follow skills/receipt/SKILL.md (read it first). Read the image and create exactl
 and match_state. Purchases of {threshold} or more need an approval: if exactly one approved APR of the same owner
 fits (vendor, amount), put its id in `approval`; if none fits, say so. If the image is not a receipt, create
 nothing and say so.""",
+    "invoice": """{who} sent a document in {platform} on {today} ({weekday}, KST): «{name}», saved at `{attachment}`.{mail}
+Their message: «{text}»
+Read it (Read opens PDFs) and follow skills/invoice/SKILL.md (read it first). Create exactly one expense record
+(status needs_info); the bot fills sha256, attachment and match_state. A tax invoice (세금계산서) or a service's
+invoice or payment receipt: evidence tax_invoice or invoice, invoice_no as printed, merchant as the supplier prints
+it, `service` the name from the list below. The owner is the one the list names for that service. When the list
+says the owner is unclear, the service is not listed, or the document is not for a service, ask_user {who} whose
+expense it is, unless their message says. Never guess the owner. A plain receipt: follow skills/receipt/SKILL.md
+(owner {who} unless the message says someone else paid). Record only what the document says and mark guesses
+(확인 필요); no tax advice (VAT deduction, expense treatment). {threshold} or more: link an approval as
+skills/receipt/SKILL.md says. Not a receipt or an invoice: create nothing and say so.
+{services}""",
     "receipt_attach": """{who} sent the receipt image `{attachment}` for expense {doc_id}, a card payment the bot drafted
 from a card statement line. Their message: «{text}»
 Read `{path}` and the image, and follow skills/receipt/SKILL.md for reading it. Then call update_record on {doc_id}
@@ -323,6 +335,8 @@ class Toolbox:
                 continue
             if fields.get("sha256") and e.get("sha256") == fields["sha256"]:
                 errors.append(f"this receipt image is already recorded as {e.get('id')}")
+            if invoices.same_invoice(fields, e):
+                errors.append(f"invoice {fields['invoice_no']} is already recorded as {e.get('id')}")
             if (fields.get("approval_no") and fields.get("card_last4")
                     and str(e.get("approval_no")) == str(fields["approval_no"])
                     and str(e.get("card_last4")) == str(fields["card_last4"])):
@@ -384,6 +398,9 @@ class Toolbox:
             errors, warnings = self._expense_conflicts({**fields, "date": date})
             if errors:
                 return _result("not created: " + "; ".join(errors), True)
+            if fields.get("service"):
+                note = invoices.owner_warning(self.store.root, self.people, str(fields["service"]), owner)
+                warnings += [note] if note else []
         elif t == "approval":
             if fields.get("amount") in (None, ""):
                 return _result("approval needs amount (won, VAT included); ask_user if unknown", True)
