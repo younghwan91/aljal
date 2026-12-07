@@ -301,6 +301,7 @@ class FakeSlack:
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
         self._ts = 1000
+        self.threads: dict[tuple[str, str], list[dict]] = {}   # (channel, thread ts) -> messages, for replies
 
     def _record(self, name: str, kwargs: dict) -> dict:
         self.calls.append((name, kwargs))
@@ -329,6 +330,15 @@ class FakeSlack:
 
     def views_publish(self, **kw):
         return self._record("views_publish", kw)
+
+    def conversations_replies(self, **kw):
+        """Two messages a page, so the adapter's paging is exercised."""
+        self._record("conversations_replies", kw)
+        msgs = self.threads.get((kw["channel"], kw["ts"]), [])
+        start = int(kw.get("cursor") or 0)
+        page = msgs[start:start + min(2, kw.get("limit", 200))]
+        more = start + len(page) < len(msgs)
+        return {"messages": page, "response_metadata": {"next_cursor": str(start + len(page)) if more else ""}}
 
     def files_info(self, **kw):
         self._record("files_info", kw)

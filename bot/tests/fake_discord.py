@@ -90,6 +90,18 @@ class Channel:
     def get_partial_message(self, message_id):
         return PartialMessage(self.client, self.id, int(message_id))
 
+    async def fetch_message(self, message_id):
+        for m in self.client.history.get(self.id, []):
+            if m.id == int(message_id):
+                return m
+        raise LookupError(f"no message {message_id} in {self.id}")   # discord.NotFound
+
+    def history(self, *, limit=100, oldest_first=None):
+        async def gen():
+            for m in self.client.history.get(self.id, [])[:limit]:
+                yield m
+        return gen()
+
 
 class PartialMessage:
     def __init__(self, client, channel_id, message_id):
@@ -130,6 +142,12 @@ class FakeClient:
         self.sent, self.edits, self.reactions, self.pins = [], [], [], []
         self.deleted: set[int] = set()     # message ids a person deleted
         self._users: dict[int, User] = {}
+        self.history: dict[int, list] = {}    # channel id -> messages already there (oldest first), to read back
+
+    def said(self, msg):
+        """Put a received message into its channel's history."""
+        self.history.setdefault(int(msg.channel.id), []).append(msg)
+        return msg
 
     def get_user(self, user_id):
         return self._users.get(int(user_id))
@@ -145,12 +163,19 @@ class FakeClient:
 
 
 def message(user, content="", *, channel="300000000000000001", guild=False, attachments=(), bot=False,
-            mentions=(), kind="default", when=dt.datetime(2026, 12, 7, 1, 0, tzinfo=dt.timezone.utc)):
-    """A received discord.Message (DM unless guild=True)."""
+            mentions=(), kind="default", when=dt.datetime(2026, 12, 7, 1, 0, tzinfo=dt.timezone.utc),
+            thread_of=None, reply_to=None):
+    """A received discord.Message (DM unless guild=True). `thread_of`: the parent channel of the thread
+    `channel` is; `reply_to`: the message id it replies to."""
+    where = SimpleNamespace(id=int(channel))
+    if thread_of:
+        where.type, where.parent_id = SimpleNamespace(name="public_thread"), int(thread_of)
     return SimpleNamespace(id=next(_ids), author=SimpleNamespace(id=int(user), bot=bot), content=content,
-                           guild=SimpleNamespace(id=1) if guild else None, channel=SimpleNamespace(id=int(channel)),
+                           guild=SimpleNamespace(id=1) if guild else None, channel=where,
                            attachments=list(attachments), mentions=[SimpleNamespace(id=int(m)) for m in mentions],
-                           type=SimpleNamespace(name=kind), created_at=when)
+                           type=SimpleNamespace(name="reply" if reply_to and kind == "default" else kind),
+                           created_at=when,
+                           reference=SimpleNamespace(message_id=int(reply_to)) if reply_to else None)
 
 
 def attachment(name, content_type, url="https://cdn.discordapp.com/attachments/1/2/x?ex=1&is=2&hm=3", size=1000):

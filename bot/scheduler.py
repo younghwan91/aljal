@@ -13,10 +13,12 @@
   (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
 - Every 30 minutes on weekdays: approvals still `requested` 24 hours after their card went out get
   the card again, once a day, to the approver (bot/approvals.py).
+- Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
+  get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
 - Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE). A person's own quiet hours
   (person_settings.py) hold every scheduler DM to them, brief included, until they end.
 
-No job calls the LLM: they read records and scripts output only, so a quiet day costs nothing.
+No job calls the LLM: they read records, drafts and scripts output only, so a quiet day costs nothing.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ import json
 import logging
 from typing import Callable
 
-from . import approvals, cards, person_settings, task_followups
+from . import approvals, cards, mail_followup, person_settings, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -195,6 +197,14 @@ class Scheduler:
         return task_followups.remind_overdue(self.store, self.people, self.state, self._dm, now.date(),
                                              held=lambda handle: self.quiet(handle, now))
 
+    def remind_mail_replies(self) -> list[str]:
+        """Ask "답장 왔나요?" about mail drafts marked sent N business days ago, once each, on weekdays."""
+        now = self.clock()
+        if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
+            return []
+        return mail_followup.remind(self.store, self.people, self.state, self._dm, now.date(),
+                                    self.config().mail_followup_days, held=lambda handle: self.quiet(handle, now))
+
     def _safe(self, job: Callable) -> Callable:
         def run():
             try:
@@ -227,10 +237,13 @@ class Scheduler:
         if not self.messenger.home_tab:
             sched.add_job(self._safe(self.refresh_homes), IntervalTrigger(minutes=30, timezone=tz), id="home",
                           next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=3))
+        sched.add_job(self._safe(self.remind_mail_replies), IntervalTrigger(minutes=30, timezone=tz),
+                      id="mail_replies", next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=3))
         sched.start()
         self._scheduler = sched
-        log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue and "
-                 "approval checks every 30 minutes", cfg.brief.time, cfg.brief.channel or "each person's DM only")
+        log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "
+                 "approval and mail-reply checks every 30 minutes", cfg.brief.time,
+                 cfg.brief.channel or "each person's DM only")
         return sched
 
     def stop(self) -> None:

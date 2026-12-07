@@ -4,7 +4,8 @@ Each handler first checks, against INV-PEOPLE's user id column of the running pl
 (`Slack ID`), that the person who pressed is the one allowed to: the spender for an
 expense, the approver for an approval, the owner for a task (its requester for the
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
-items (triage.py), the person themselves for their own settings (person_settings.py). Anyone else gets a
+items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
+thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -18,14 +19,17 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import threading
 from typing import Callable
 
 from . import approvals, cards, expense_chase, expense_checks, person_settings, triage
+from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .store import Change, RecordStore, State
 from .task_followups import TaskFollowups, requester_buttons
+from .thread_tasks import ThreadTasks
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +50,18 @@ class Actions:
         self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
         self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.send_card)
         self.prefs = person_settings.SettingsDB(state.path)   # per-person settings, never in the records
+        self.threads = ThreadTasks(self)       # a thread's tasks on one preview card (thread_tasks.py)
+        self.mail = MailFollowups(self)        # [보냄] on mail drafts, then "답장 왔나요?" (mail_followup.py)
+
+    @staticmethod
+    def background(job: Callable[[], None]) -> None:
+        """Run an agent run a click asked for off the click's thread and the store lock (tests run it inline)."""
+        def run():
+            try:
+                job()
+            except Exception:  # the card says what is still open; the details go to the log
+                log.exception("background job after a click failed")
+        threading.Thread(target=run, daemon=True, name="aljal-after-click").start()
 
     # ------------------------------------------------------------------ sending
 
@@ -151,7 +167,7 @@ class Actions:
             cards.EXPENSE_LATE_APPROVAL: self.expense_late_approval,
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
-        }.get(aid) or self.followups.clicks().get(aid)
+        }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once
@@ -180,6 +196,8 @@ class Actions:
         if sub.form == cards.VIEW_TRIAGE_DUE:
             with self.store.lock:
                 return self.triage_due_submit(sub, text)
+        if thread_form := self.threads.forms().get(sub.form):
+            return thread_form(sub, text)   # the agent's run goes to the background, off the lock
         sub.accept()
         return "invalid"
 

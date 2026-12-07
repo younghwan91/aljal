@@ -28,7 +28,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
-| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only) |
+| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only), business days before the bot asks whether a sent mail got a reply |
 | `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
@@ -40,6 +40,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
+| `scripts/prep.py` | Read-only pre-meeting brief from the index: `prep.py 한빛정밀` (recent meetings, decisions in force, open tasks and promises, with ids) |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
 
 ## Document types

@@ -71,6 +71,7 @@ class WriteDraftToolTests(unittest.TestCase):
         self.assertEqual(self.tb.ctx.drafts, ["drafts/EXT-20261207-01-mail.md"])
         meta, body = parse((self.root / "drafts/EXT-20261207-01-mail.md").read_text(encoding="utf-8"))
         self.assertEqual((meta["source"], meta["status"]), ("EXT-20261207-01", "draft"))   # never "sent"
+        self.assertEqual(meta["owner"], "@minji")                       # who may press [보냄]
         self.assertIn("12월 10일(목)까지", body)
         self.assertIn("drafts: mail for EXT-20261207-01 via Slack for @minji", fakes.git_log(self.root)[0])
         self.assertEqual(fakes.git_status(self.root), "")
@@ -126,7 +127,9 @@ class ReplyFlowTests(unittest.TestCase):
         self.assertEqual(self.sec.on_message(self.messenger.incoming(e)), "transcript")
 
     def note(self) -> str:
-        return self.slack.posts_to("DU0MINJI")[-1]["text"]
+        """The last DM to the uploader: a draft card's text, or a plain note."""
+        post = self.slack.posts_to("DU0MINJI")[-1]
+        return post["blocks"][0]["text"]["text"] if post.get("blocks") else post["text"]
 
     def test_written_in_the_same_run(self):
         self.agent.behaviour = lambda tb: (external_meeting(tb), reply(tb))
@@ -138,6 +141,10 @@ class ReplyFlowTests(unittest.TestCase):
         self.assertIn("보내지는 않았어요", note)
         self.assertIn("제목: [알잘] 12/7 미팅 감사드리며", note)
         self.assertIn("```\n박상훈 팀장님, 안녕하세요.", note)
+        card = self.slack.posts_to("DU0MINJI")[-1]
+        self.assertEqual(card["text"], "메일 초안: drafts/EXT-20261207-01-mail.md")
+        self.assertEqual([(e["action_id"], e["value"]) for e in card["blocks"][1]["elements"]],
+                         [("draft_sent", "EXT-20261207-01-mail")])               # [보냄] (bot/mail_followup.py)
         self.assertEqual(fakes.git_status(self.root), "")
 
     def test_written_in_a_follow_up_run_when_missing(self):
@@ -182,8 +189,9 @@ class DiscordReplyTests(DiscordBase):
         msg = fd.message(fakes.D_MINJI, "한빛정밀 미팅", attachments=[fd.attachment("hanbit.txt", "text/plain")])
         self.assertEqual(sec.on_message(self.messenger.incoming(msg)), "transcript")
         dm = fd.dm_of(fakes.D_MINJI)
-        texts = [m.content for m in self.client.posts_to(dm) if m.content]
-        self.assertTrue(any("drafts/EXT-20261207-01-mail.md" in t for t in texts), texts)
+        cards_ = [m for m in self.client.posts_to(dm) if m.embed and "메일 초안" in m.embed.title]
+        self.assertIn("drafts/EXT-20261207-01-mail.md", cards_[-1].embed.description)
+        self.assertEqual([b.custom_id for b in cards_[-1].view.children], ["aljal:draft_sent:EXT-20261207-01-mail"])
         self.assertIn("via Discord for @minji", fakes.git_log(self.root)[0])
 
 

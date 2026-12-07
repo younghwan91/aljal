@@ -6,6 +6,7 @@
     audio       audio file (transcribed only if faster-whisper is installed)
     answer      reply to a question the agent is waiting on (ask_user)
     approval    purchase request wording ("품의", "사도 될까요", "구매 요청" ...)
+    thread_tasks  "정리" said to the bot inside a thread or reply chain (thread_tasks.py)
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
@@ -35,6 +36,7 @@ DEADLINE_WORDS = re.compile(r"까지|마감|기한|데드라인|\d{1,2}\s*[/.]\s
                             r"오늘\s*중|내일|모레|이번\s*주|다음\s*주|[월화수목금토일]요일")
 MYWORK_WORDS = re.compile(r"^내\s*(할\s*일|업무)\s*(보여\s*줘|뭐야|뭐\s*있어|목록)?\s*[?.!]*$")
 SETTINGS_WORDS = re.compile(r"^(내\s*설정|설정\s*(보기|보여\s*줘)?)\s*(보여\s*줘|볼래)?\s*[?.!]*$")
+THREAD_WORDS = re.compile(r"정리")
 
 __all__ = ["MENTION", "Route", "classify", "file_kind"]
 
@@ -52,6 +54,7 @@ class Route:
     is_dm: bool = False
     mentions: list[str] = field(default_factory=list)  # other people mentioned (user ids)
     time: float | None = None     # sent at, unix seconds
+    conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
 
 
 def file_kind(f: FileRef) -> str:
@@ -75,7 +78,7 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
     """Return the flow for a message, or None to ignore it."""
     route = Route(kind="", channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
                   reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
-                  mentions=list(msg.mentions), time=msg.time)
+                  mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
 
     if waiting(msg.channel, msg.in_thread, msg.user):
         route.kind = "answer"
@@ -95,7 +98,9 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
                 return route
         route.kind = "unsupported"
         return route
-    if not msg.text:
+    if msg.conversation and THREAD_WORDS.search(msg.text):
+        route.kind = "thread_tasks"
+    elif not msg.text:
         route.kind = "help"
     elif SETTINGS_WORDS.match(msg.text.strip()):
         route.kind = "settings"

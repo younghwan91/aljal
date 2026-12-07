@@ -142,9 +142,12 @@ class ViewTests(unittest.TestCase):
                                                   encoding="utf-8")
         (drafts / "slack-20261201-old-mail.md").write_text(head.format(src="slack", subject="옛날", status="draft"),
                                                            encoding="utf-8")
+        chat = head.format(src="slack-20261211-quote", subject="견적", status="draft").replace("---\n\n", 'owner: "@jun"\n---\n\n')
+        (drafts / "slack-20261211-quote-mail.md").write_text(chat, encoding="utf-8")   # asked in chat, no record
         docs = report.load(tmp / "records")
         jun = mywork.build(docs, MONDAY, "@jun", tmp / "records")["mail_drafts"]
-        self.assertEqual([x["path"] for x in jun], ["drafts/TASK-0002-mail.md"])   # its record is @jun's, 12/7
+        self.assertEqual([x["path"] for x in jun],    # its record is @jun's (12/7); the chat draft names @jun
+                         ["drafts/TASK-0002-mail.md", "drafts/slack-20261211-quote-mail.md"])
         minji = mywork.build(docs, MONDAY, "@minji", tmp / "records")["mail_drafts"]
         self.assertEqual([x["subject"] for x in minji], ["미팅 감사"])     # the EXT of 12/3 is @minji's
         later = mywork.build(docs, dt.date(2026, 12, 18), "@minji", tmp / "records")["mail_drafts"]

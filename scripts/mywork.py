@@ -13,7 +13,8 @@ Weeks start on Monday: 이번 주 is today to Sunday, 지난주 the Monday to Su
   - 이번 주: tasks due after today until Sunday; external-meeting follow-up dates this week
   - 승인할 것: approvals waiting for this person as approver
   - 남은 초안: agent-written records waiting for this person's review, and mail/SMS drafts under
-    drafts/ made from this person's records in the last DRAFT_DAYS days
+    drafts/ written for this person (their `owner`, else the owner of the record they came from)
+    in the last DRAFT_DAYS days
 주간 정리 (`--weekly`):
   - 밀린 업무: open tasks past due
   - 이번 주 약속: what we promised outside, due today to Sunday: action lines of external meetings,
@@ -123,7 +124,7 @@ def decisions(docs: list[dict], today: dt.date) -> list[dict]:
 
 
 def mail_drafts(root: Path, docs: list[dict], today: dt.date, owner: str | None) -> list[dict]:
-    """Drafts under drafts/ (status draft) made from `owner`'s records in the last DRAFT_DAYS days."""
+    """Drafts under drafts/ (status draft) written for `owner` in the last DRAFT_DAYS days."""
     folder = root.resolve().parent / "drafts"
     if not folder.is_dir():
         return []
@@ -137,12 +138,12 @@ def mail_drafts(root: Path, docs: list[dict], today: dt.date, owner: str | None)
         if data.get("status") != "draft":
             continue
         source = by_id.get(str(data.get("source") or ""), {})
+        who = data.get("owner") or source.get("owner")   # who it was written for (write_draft), else the record's
         m = FILE_DATE.search(f.name)
         made = (dt.datetime.strptime(m.group(1), "%Y%m%d").date() if m else report._date(source.get("date")))
-        if not source or owner not in (None, source.get("owner")) or not made \
-                or (today - made).days > DRAFT_DAYS:
+        if not who or owner not in (None, who) or not made or (today - made).days > DRAFT_DAYS:
             continue
-        out.append({"doc": str(data.get("source")), "path": f"drafts/{f.name}", "owner": source.get("owner"),
+        out.append({"doc": str(data.get("source")), "path": f"drafts/{f.name}", "owner": who,
                     "to": data.get("to"), "subject": data.get("subject"), "date": made.isoformat()})
     return out
 

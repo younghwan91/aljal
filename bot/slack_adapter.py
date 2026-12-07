@@ -12,8 +12,8 @@ import logging
 import re
 
 from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Sent,
-                        Submission, fetch_url)
+from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
+                        Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -147,7 +147,21 @@ def incoming(event: dict, bot_user_id: str) -> Incoming | None:
         sent_at = None
     return Incoming(user=user, channel=channel, id=ts, text=clean, is_dm=is_dm, addressed=is_mention_event,
                     in_thread=thread, thread=reply_ts, reply_to=reply_ts, mentions=list(dict.fromkeys(others)),
-                    files=[file_ref(f) for f in event.get("files") or []], time=sent_at)
+                    files=[file_ref(f) for f in event.get("files") or []], time=sent_at, conversation=thread)
+
+
+def said(message: dict, bot_user_id: str) -> Said:
+    """One message of conversations.replies as a neutral message read back."""
+    ts = message.get("ts", "")
+    try:
+        sent_at = float(ts) if ts else None
+    except ValueError:
+        sent_at = None
+    text = SLACK_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>",
+                             message.get("text") or "").strip()
+    user = message.get("user") or ""
+    bot = bool(message.get("bot_id")) or message.get("subtype") == "bot_message" or user == bot_user_id
+    return Said(id=ts, user=user, text=text, time=sent_at, bot=bot)
 
 
 def click(body: dict) -> Click:
@@ -231,6 +245,20 @@ class SlackMessenger(Messenger):
             raise ValueError("Slack did not give a download URL for this file")
         return self.fetch(url)
 
+    def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
+        """A thread's parent and replies (conversations.replies: channels:history, groups:history, im:history)."""
+        out: list[Said] = []
+        cursor = None
+        while len(out) < limit:
+            kwargs = {"cursor": cursor} if cursor else {}
+            resp = self.client.conversations_replies(channel=channel, ts=conversation,
+                                                     limit=min(200, limit - len(out)), **kwargs)
+            out += [said(m, self.bot_user_id) for m in resp.get("messages") or []]
+            cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
+        return out[:limit]
+
 
 # --------------------------------------------------------------------------- Bolt
 
@@ -277,6 +305,10 @@ def register(app, bot, messenger: SlackMessenger) -> None:
 
     @app.view(cards.VIEW_NO_RECEIPT)
     def on_no_receipt(ack, body):
+        bot.actions.on_form(submission(body, ack))
+
+    @app.view(cards.VIEW_THREAD_FIX)
+    def on_thread_fix(ack, body):
         bot.actions.on_form(submission(body, ack))
 
 
