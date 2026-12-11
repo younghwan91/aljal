@@ -64,6 +64,11 @@
       "pattern": "^[0-9A-Za-z-]+$",
       "description": "카드 승인번호. 따옴표로 감싼다."
     },
+    "invoice_no": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z][0-9A-Za-z._/-]*$",
+      "description": "세금계산서 승인번호나 인보이스 번호. 따옴표로 감싼다. 같은 국세청 승인번호, 또는 같은 가맹점의 같은 번호가 이미 있으면 중복으로 거부한다."
+    },
     "time": {
       "type": "string",
       "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
@@ -75,10 +80,11 @@
         "card_slip",
         "tax_invoice",
         "cash_receipt",
+        "invoice",
         "simple",
         "none"
       ],
-      "description": "증빙 종류."
+      "description": "증빙 종류. invoice는 서비스 인보이스·결제 영수증 (해외 SaaS 등, 세금계산서가 아닌 것)."
     },
     "category": {
       "type": "string",
@@ -103,6 +109,10 @@
       "type": "string",
       "pattern": "^APR-\\d{4}$",
       "description": "연결된 품의."
+    },
+    "service": {
+      "type": "string",
+      "description": "INV-SAAS의 서비스 이름 (그 서비스의 인보이스·세금계산서로 만든 지출). INV-SAAS 관리자가 확인한다."
     },
     "attendees": {
       "type": "array",

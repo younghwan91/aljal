@@ -92,6 +92,17 @@ class Incoming:
     mentions: list[str] = field(default_factory=list)   # other people mentioned (user ids)
     files: list[FileRef] = field(default_factory=list)
     time: float | None = None     # sent at, unix seconds
+    conversation: str | None = None   # the thread or reply chain it is part of, for read_conversation (opaque)
+
+
+@dataclass(frozen=True)
+class Said:
+    """One message of a conversation the bot read back (`Messenger.read_conversation`)."""
+    id: str
+    user: str                     # platform user id
+    text: str                     # the bot's mention removed; other mentions as <@id>
+    time: float | None = None     # unix seconds
+    bot: bool = False             # written by a bot (this one included)
 
 
 @dataclass
@@ -130,6 +141,7 @@ class Messenger:
     label = ""           # "Slack", for messages to people and the agent prompt
     id_column = ""       # INV-PEOPLE column holding this platform's user ids
     card_field: str | None = None   # record field noting the card message, if the platform keeps one
+    home_tab = False     # a per-person home view the bot publishes (Slack App Home); else a pinned DM (mywork.py)
 
     def mention(self, user: str) -> str:
         return f"<@{user}>"
@@ -154,6 +166,17 @@ class Messenger:
         raise NotImplementedError
 
     def download(self, file: FileRef) -> bytes:
+        raise NotImplementedError
+
+    def publish_home(self, user: str, card: Card) -> None:
+        """Replace the person's home view (platforms with `home_tab`)."""
+        raise NotImplementedError
+
+    def pin(self, channel: str, message: str) -> None:
+        raise NotImplementedError
+
+    def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
+        """The messages of `Incoming.conversation` (a thread, or a reply chain), oldest first."""
         raise NotImplementedError
 
 

@@ -49,7 +49,7 @@ VIEW_TRIAGE_DUE = "triage_due_text"
 
 PAYMENT = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}
 EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash_receipt": "현금영수증",
-            "simple": "간이영수증", "none": "증빙 없음"}
+            "invoice": "인보이스", "simple": "간이영수증", "none": "증빙 없음"}
 TASK_STATUS = {"proposed": "수락 대기", "open": "진행 전", "doing": "진행 중", "blocked": "막힘",
                "done": "완료", "dropped": "취소"}
 
@@ -107,6 +107,10 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
         lines.append("함께한 사람: " + ", ".join(str(a) for a in doc["attendees"]))
     if doc.get("counterparty"):
         lines.append(f"거래처: {doc['counterparty']}")
+    invoice = ([f"서비스: {doc['service']}"] if doc.get("service") else []) + (
+        [f"문서 번호: {doc['invoice_no']}"] if doc.get("invoice_no") else [])   # from an invoice (invoices.py)
+    if invoice:
+        lines.append("   ".join(invoice))
     purpose = section(body, "용도", 200)
     if purpose:
         lines.append(f"용도: {purpose}")
@@ -174,6 +178,16 @@ def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tup
     label = f"{doc_id} 영수증이 없는 이유" + (f" (그리고 {', '.join(missing)})" if missing else "")
     return Form(VIEW_NO_RECEIPT, "영수증이 없나요?", label, "예: 분실했어요. 한빛정밀 박상훈 팀장과 점심",
                 {"id": doc_id, "channel": channel, "ts": ts})
+
+
+# --------------------------------------------------------------------------- personal settings
+
+# person_settings.py: [저장] [건너뛰기] on a proposal (value: its id), [지우기] on 내 설정
+SETTING_SAVE = "setting_save"
+SETTING_SKIP = "setting_skip"
+SETTING_RESET = "setting_reset"
+SETTING_IDS = (SETTING_SAVE, SETTING_SKIP, SETTING_RESET)
+ACTION_IDS += SETTING_IDS
 
 
 # --------------------------------------------------------------------------- approval
@@ -265,3 +279,34 @@ def reject_form(doc_id: str, channel: str, ts: str) -> Form:
 def fix_form(doc_id: str, channel: str, ts: str) -> Form:
     return Form(VIEW_EXPENSE_FIX, "무엇을 고칠까요?", f"{doc_id} 고칠 내용", "예: 금액은 12,000원, 계정은 회의비",
                 {"id": doc_id, "channel": channel, "ts": ts})
+
+
+# --------------------------------------------------------------------------- thread -> tasks (thread_tasks.py)
+
+# the preview card of a thread's tasks; value: the preview's number in the state db
+THREAD_CREATE = "thread_create"
+THREAD_FIX = "thread_fix"
+THREAD_DROP = "thread_drop"
+VIEW_THREAD_FIX = "thread_fix_text"
+THREAD_IDS = (THREAD_CREATE, THREAD_FIX, THREAD_DROP)
+ACTION_IDS += THREAD_IDS
+FORM_ACTIONS += (THREAD_FIX,)
+
+
+# --------------------------------------------------------------------------- sent-mail follow-up (mail_followup.py)
+
+# the mail draft card and "답장 왔나요?"; value: the draft's file name without .md
+DRAFT_SENT = "draft_sent"
+DRAFT_REPLIED = "draft_replied"
+DRAFT_FOLLOWUP = "draft_followup"
+DRAFT_IDS = (DRAFT_SENT, DRAFT_REPLIED, DRAFT_FOLLOWUP)
+ACTION_IDS += DRAFT_IDS
+
+
+# --------------------------------------------------------------------------- calendar (calendars.py)
+
+# [일정대로 채우기] on an expense card (value "EXP-…|<event key>"), [캘린더 끊기] on 내 설정 (value: the handle)
+CALENDAR_FILL = "calendar_fill"
+CALENDAR_DISCONNECT = "calendar_disconnect"
+CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
+ACTION_IDS += CALENDAR_IDS

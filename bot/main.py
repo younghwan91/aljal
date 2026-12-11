@@ -11,6 +11,7 @@ import collections
 import datetime as dt
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -20,12 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import cards, drafts, transcripts
+from . import calendars, cards, drafts, person_settings, thread_tasks, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .expense_chase import ExpenseChase
+from .invoices import Invoices
 from .messenger import MENTION, FileRef, Incoming, Messenger
+from .mywork import MyWork
 from .people import People
 from .router import Route, classify
 from .scheduler import Scheduler
@@ -36,12 +39,22 @@ log = logging.getLogger("aljal")
 MAX_FILES = 5
 HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 보이지 않고, 회사에 낼 것만 기록으로 올려요.\n"
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
+        "• 세금계산서·인보이스 PDF나 그 메일(.eml로 저장)을 보내면 지출로 적고, INV-SAAS의 서비스 관리자에게 확인을 받아요. "
+        "홈택스 세금계산서 목록(.csv .xlsx)도 받아요.\n"
         "• `노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게만 보내요.\n"
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
+        "• 스레드에서 저를 불러 `정리`라고 하면 대화 속 할 일을 한 장으로 보여 주고, [모두 만들기]를 누르면 만들어요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
+        "• 메일 초안은 DM 카드로 드려요. 직접 보낸 뒤 [보냄]을 누르면, 며칠 뒤 답장이 왔는지 물어보고 후속 초안도 써요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
         "• `한빛정밀 미팅 준비해줘` 처럼 말하면 지난 미팅·유효한 결정·열린 약속을 기록에서 모아요.\n"
-        "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.")
+        "• 그 밖의 질문은 지금까지의 기록에서 찾아 답해요.\n"
+        "• `아침 9시 반에 브리핑 줘`, `밤 10시 이후엔 연락하지 마`, `메일은 간결하게`처럼 말하면 저장할지 물어봐요. "
+        "`내 설정`으로 보고 지울 수 있어요.\n"
+        "• Google 캘린더의 'iCal 형식의 비공개 주소'를 DM으로 보내면 캘린더를 읽기만 하며 연결해요. 영수증 시각 근처 "
+        "일정으로 용도·함께한 사람을 제안하고, 오늘 외부 미팅이 있으면 아침 브리핑에 미팅 전 브리프를 붙여요. "
+        "`캘린더`라고 하면 방법을 알려 드려요.\n"
+        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.")
 
 
 def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
@@ -94,7 +107,11 @@ class Secretary:
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
         actions.on_fix = self.fix_expense
+        actions.threads.redo = self.redo_thread_tasks
+        actions.mail.write = self.write_followup
         self.chase = ExpenseChase(self)
+        self.invoices = Invoices(self)
+        self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
 
     # ------------------------------------------------------------------ plumbing
 
@@ -141,7 +158,11 @@ class Secretary:
                           say=lambda text: self.say(route, text), **kw)
 
     def _prompt(self, flow: str, **values) -> str:
-        return build_prompt(flow, platform=self.messenger.name, **values)
+        prompt = build_prompt(flow, platform=self.messenger.name, **values)
+        if flow in person_settings.TONE_FLOWS:   # the person's mail tone (person_settings.py)
+            who = values.get("who")
+            prompt += person_settings.tone_note(who, self.actions.prefs.get(who).mail_tone)
+        return prompt
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply."""
@@ -155,7 +176,8 @@ class Secretary:
         text = "\n".join([outcome.text] + notes)
         self.say(route, text)
         self.offer_open_items(ctx)
-        self.reply_drafts(ctx)
+        self.offer_settings(ctx)
+        self.offer_drafts(ctx, self.reply_drafts(ctx))
 
     def offer_open_items(self, ctx: RunContext) -> None:
         """DM the person the agent worked for one triage card per meeting it left items open in."""
@@ -165,8 +187,18 @@ class Secretary:
             except Exception:  # the minutes are saved; a failed card only loses the buttons
                 log.exception("triage card for %s failed", meeting)
 
-    def reply_drafts(self, ctx: RunContext) -> None:
-        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM saying where."""
+    def offer_settings(self, ctx: RunContext) -> None:
+        """DM the person a [저장] [건너뛰기] card for each setting the agent proposed (person_settings.py)."""
+        try:
+            person_settings.offer(self.actions.prefs, self.messenger, ctx.requester, ctx.requester_user, ctx.settings,
+                                  self.config().brief.time)
+        except Exception:  # the answer went out; only the card is lost
+            log.exception("settings card for %s failed", ctx.requester)
+
+    def reply_drafts(self, ctx: RunContext) -> set[str]:
+        """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM card saying
+        where, with [보냄]. Returns the drafts it sent a card for."""
+        carded: set[str] = set()
         for doc_id in dict.fromkeys(ctx.created):
             loaded = self.store.read(doc_id)
             if not loaded or loaded[0].get("type") != "external-meeting":
@@ -181,20 +213,53 @@ class Secretary:
                                       attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
                 self.agent.run(prompt, follow)
                 written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            for rel in written:
+                self._draft_card(ctx, rel, f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                           "읽고 고친 뒤 직접 보내 주세요.")
+                carded.add(rel)
             if written:
-                lines = []
-                for rel in written:
-                    lines.append(f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
-                                 "읽고 고친 뒤 직접 보내 주세요.")
-                    lines += drafts.summary(self.store.root, rel)
-                text = "\n".join(lines)
-            else:
-                text = (f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 `{doc_id} 회신 메일 초안 써줘`라고 "
-                        "말해 주세요.")
+                continue
             try:
-                self.messenger.send_dm(ctx.requester_user, text)
-            except Exception:  # the draft is saved; only the note is lost
+                self.messenger.send_dm(ctx.requester_user, f"`{doc_id}` 회신 메일 초안은 쓰지 못했어요. 필요하면 "
+                                                           f"`{doc_id} 회신 메일 초안 써줘`라고 말해 주세요.")
+            except Exception:  # only the note is lost
                 log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
+        return carded
+
+    def offer_drafts(self, ctx: RunContext, done: set[str]) -> None:
+        """A DM card with [보냄] for every other mail draft the agent wrote in this run (mail_followup.py)."""
+        for rel in dict.fromkeys(ctx.drafts):
+            if rel not in done and drafts.is_mail(rel):
+                self._draft_card(ctx, rel, f"메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
+                                           "읽고 고친 뒤 직접 보내 주세요.")
+
+    def _draft_card(self, ctx: RunContext, rel: str, intro: str) -> None:
+        try:
+            self.actions.mail.offer(ctx.requester_user, rel, intro)
+        except Exception:  # the draft is saved; only the card is lost
+            log.exception("could not send %s the card of %s", ctx.requester, rel)
+
+    def write_followup(self, rel: str, meta: dict, user: str, channel: str) -> str | None:
+        """[후속 초안] pressed: the agent writes a follow-up of a sent mail in drafts/. Returns its path."""
+        person = self.people.by_user(user)
+        if person is None:
+            return None
+        cfg = self.config()
+        source = str(meta.get("source") or "")
+        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+            source = self.messenger.name
+        name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
+        ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
+                         thread=None, today=cfg.today(), platform=self.messenger.name,
+                         say=lambda t: self.messenger.send_dm(user, t))
+        prompt = self._prompt("mail_followup", who=person.handle, path=self.store.root / rel,
+                              sent_at=meta.get("sent_at") or "-", days=cfg.mail_followup_days, today=ctx.today,
+                              weekday=weekday(ctx.today), draft_source=source, name_rule=name_rule)
+        outcome = self.agent.run(prompt, ctx)
+        written = [p for p in ctx.drafts if drafts.is_mail(p)]
+        if not written:
+            log.warning("no follow-up draft for %s: %s", rel, outcome.text[:300])
+        return written[0] if written else None
 
     # ------------------------------------------------------------------ entry
 
@@ -220,9 +285,41 @@ class Secretary:
     def flow_help(self, route: Route) -> None:
         self.say(route, HELP)
 
+    def flow_settings(self, route: Route) -> None:
+        """`내 설정`: the person's own settings by DM, with a button to clear each (person_settings.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        prefs = self.actions.prefs.get(person.handle)
+        self.messenger.send_dm(route.user, person_settings.settings_card(
+            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.connected(person.handle)))
+        if not route.is_dm:
+            self.say(route, "설정은 DM으로 보냈어요.")
+
+    def flow_calendar(self, route: Route) -> None:
+        """A secret iCal address, or `캘린더`: code only, the message never reaches the agent (calendars.py)."""
+        calendars.on_message(self, route)
+
+    def flow_mywork(self, route: Route) -> None:
+        """`내 할 일`: the person's view as a message here, and their home tab or pinned DM refreshed (mywork.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        self._react(route)
+        view = self.mywork.view(person.handle)
+        if route.is_dm:
+            self.messenger.post(route.channel, view, route.reply_to)
+        else:
+            self.messenger.send_dm(route.user, view)
+            self.say(route, "내 할 일은 DM으로 보냈어요.")
+        try:
+            self.mywork.refresh(person.handle, route.user, create=False)
+        except Exception:  # the answer went out; the home view catches up on its next refresh
+            log.exception("home view of %s failed", person.handle)
+
     def flow_unsupported(self, route: Route) -> None:
-        self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진(또는 PDF), 회의 녹취(.txt .vtt .srt), "
-                        "카드 이용내역(.csv)을 올려 주세요.")
+        self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진, 세금계산서·인보이스 PDF나 메일(.eml), "
+                        "회의 녹취(.txt .vtt .srt), 카드 이용내역·홈택스 세금계산서 목록(.csv)을 올려 주세요.")
 
     def find_expense_by_sha(self, sha: str) -> str | None:
         return next((e.get("id") for e in self.store.all_of("expense") if e.get("sha256") == sha), None)
@@ -261,12 +358,19 @@ class Secretary:
             self.finish(route, ctx, outcome)
 
     def flow_card_statement(self, route: Route) -> None:
-        """A card statement by DM: drafts for card payments without a receipt, one card each (expense_chase.py)."""
+        """A card statement by DM: drafts for card payments without a receipt, one card each (expense_chase.py).
+        A Hometax tax invoice list goes to invoices.py instead."""
         person = self._who(route)
         if not person:
             return
         self._react(route)
-        self.chase.statement(route, person)
+        handled, data = self.invoices.tax_list(route, person)
+        if not handled:
+            self.chase.statement(route, person, data=data)
+
+    def flow_invoice(self, route: Route) -> None:
+        """Tax invoice and service invoice PDFs, or a forwarded mail (.eml) with them (invoices.py)."""
+        self.invoices.flow(route)
 
     def flow_transcript(self, route: Route, text: str | None = None, name: str | None = None) -> None:
         person = self._who(route)
@@ -339,6 +443,55 @@ class Secretary:
             return
         self._text_flow(route, "task")
 
+    def flow_thread_tasks(self, route: Route) -> None:
+        """"정리" in a thread: read it back, the agent lists its tasks, one preview card in the thread (thread_tasks.py)."""
+        person = self._who(route)
+        if not person:
+            return
+        self._react(route)
+        thread = self._read_thread(route.channel, route.conversation or "", skip=route.id)
+        if thread is None:
+            self.say(route, "이 스레드를 읽지 못했어요. 봇이 이 채널에 들어와 있는지 확인해 주세요.")
+            return
+        if not thread.strip():
+            self.say(route, "이 스레드에는 정리할 말이 없어요.")
+            return
+        ctx = self._ctx(route, person, "thread_tasks")
+        prompt = self._prompt("thread_tasks", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              text=self._handles(route.text), thread=thread)
+        outcome = self.agent.run(prompt, ctx)
+        self.say(route, outcome.text)
+        if ctx.proposed:
+            self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
+                                       route.reply_to, ctx.proposed)
+
+    def _read_thread(self, channel: str, conversation: str, skip: str = "") -> str | None:
+        try:
+            said = self.messenger.read_conversation(channel, conversation, thread_tasks.MAX_MESSAGES)
+        except Exception:  # missing scope or permission: say so instead of guessing from nothing
+            log.exception("could not read conversation %s in %s", conversation, channel)
+            return None
+        # a calendar address someone posted in the thread (or a DM reply chain) never goes to the agent
+        return calendars.redact(thread_tasks.transcript(said, self.people, self.config().tz, skip=skip))
+
+    def redo_thread_tasks(self, preview: dict, user: str, text: str) -> list[dict] | None:
+        """[고치기] submitted: the agent redoes the list from the person's words and the thread, read again."""
+        person = self.people.by_user(user)
+        thread = self._read_thread(preview["channel"], preview["conversation"])
+        if person is None or thread is None:
+            return None
+        channel, reply_to = preview["channel"], preview["reply_to"] or None
+        ctx = RunContext(flow="thread_tasks_fix", requester=person.handle, requester_user=user, channel=channel,
+                         thread=preview["thread"] or None, today=self.config().today(), platform=self.messenger.name,
+                         say=lambda t: self.say(channel, t, reply_to))
+        items = [{k: it.get(k) for k in ("title", "owner", "owner_name", "due", "due_text", "quote")}
+                 for it in preview["items"]]
+        prompt = self._prompt("thread_tasks_fix", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              text=self._handles(text), items=json.dumps(items, ensure_ascii=False), thread=thread)
+        outcome = self.agent.run(prompt, ctx)
+        self.say(channel, outcome.text, reply_to)
+        return ctx.proposed
+
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")
 
@@ -399,6 +552,7 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
     if settings.messenger == "discord":

@@ -12,10 +12,12 @@
 | 품의 → 지출 → 카드 대조 | APR-0001 노트북 2대 (@minji 승인, purchased) → EXP-20261205-01 → `cards/card-2026-12.csv` 4행 |
 | 승인 대기 품의 | APR-0002 (requested, @minji 승인 대기) |
 | 영수증 → 지출 | EXP-20261209-01 (recorded, 카드 대조됨), EXP-20261211-01 (needs_info, 쓴 사람 확인 대기), EXP-20261203-01 (기업업무추진비, 거래처·결제 시각, 개인카드) |
+| 세금계산서 → 지출 | EXP-20261125-01 (회계 서비스, INV-SAAS 관리자 @minji 확인), EXP-20261205-01의 `invoice_no` |
 | 고객 미팅 → 결정 초안 | EXT-20261203-01 → DEC-0003 (proposed, 검토 전) |
 | 사람·계정 | ONB-20270104-dohyun, OFF-20261231-hana, INV-SAAS, INV-PEOPLE |
 
 `cards/card-2026-12.csv`는 가상의 법인카드 이용내역입니다. 영수증이 없는 행(3, 7, 8행)과 취소된 승인(9, 10행)이 들어 있습니다.
+`tax-invoices/hometax-2026-12.csv`는 가상의 홈택스 전자세금계산서 목록(매입)입니다. `python3 scripts/tax_invoices.py examples/tax-invoices/hometax-2026-12.csv --root examples/records`로 보면 이미 기록된 것(6행), 새 초안이 될 것(5, 7, 8행), 건너뛸 수정세금계산서(9행)로 나뉩니다.
 `python3 scripts/report.py examples/records --today 2026-12-14`로 이 회사의 아침 브리핑을 볼 수 있습니다.
 
 `transcripts/`는 문서가 아니라 테스트 입력입니다. 2026-12-14 주간 회의 녹취 원문이며, 이것으로 회의록과 결정 기록을 만드는 과정을 시험합니다. 그 결과물은 여기 넣지 않습니다.

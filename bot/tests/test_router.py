@@ -36,6 +36,7 @@ VTT = {"id": "F4", "name": "meet.vtt", "mimetype": "text/vtt", "filetype": "vtt"
 M4A = {"id": "F5", "name": "meet.m4a", "mimetype": "audio/x-m4a", "filetype": "m4a"}
 ZIP = {"id": "F6", "name": "a.zip", "mimetype": "application/zip", "filetype": "zip"}
 CSV = {"id": "F7", "name": "card-2026-12.csv", "mimetype": "text/csv", "filetype": "csv"}
+EML = {"id": "F8", "name": "Fwd 12월 청구서.eml", "mimetype": "message/rfc822", "filetype": "email"}
 
 
 class RouterTests(unittest.TestCase):
@@ -45,7 +46,8 @@ class RouterTests(unittest.TestCase):
 
     def test_files(self):
         self.assertEqual(self.kind(dm(files=[IMG])), "receipt")
-        self.assertEqual(self.kind(dm(files=[PDF])), "receipt")
+        self.assertEqual(self.kind(dm(files=[PDF])), "invoice")
+        self.assertEqual(self.kind(dm(files=[EML])), "invoice")
         self.assertEqual(self.kind(dm(files=[TXT])), "transcript")
         self.assertEqual(self.kind(dm(files=[VTT])), "transcript")
         self.assertEqual(self.kind(dm(files=[M4A])), "audio")
@@ -59,6 +61,20 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(file_kind(FileRef(name="신한.xlsx")), "card_statement")   # the flow asks for CSV
         self.assertEqual(file_kind(FileRef(name="x", mimetype="text/csv")), "card_statement")   # Discord: type only
         self.assertEqual(self.kind(dm(files=[CSV, IMG])), "receipt")
+
+    def test_documents(self):
+        # PDFs and forwarded mail go to the invoice flow, whatever each platform calls them
+        self.assertEqual(file_kind(FileRef(name="세금계산서.pdf")), "invoice")
+        self.assertEqual(file_kind(FileRef(name="x", mimetype="application/pdf")), "invoice")      # Discord
+        self.assertEqual(file_kind(FileRef(name="mail.eml", filetype="text", mimetype="text/plain")), "invoice")
+        self.assertEqual(file_kind(FileRef(name="x", mimetype="message/rfc822")), "invoice")
+        # photos sent with a document ride along; the invoice flow hands them to the receipt flow
+        r = classify(dm(files=[IMG, TXT, PDF]), bot_user_id=BOT)
+        self.assertEqual((r.kind, [f.id for f in r.files]), ("invoice", ["F1", "F2"]))
+        plain = {"type": "message", "subtype": "file_share", "channel": "C1", "channel_type": "channel",
+                 "user": "U0JUN", "text": "", "ts": "3.3", "files": [PDF]}
+        self.assertEqual(self.kind(plain, receipt_channels={"C1"}), "invoice")
+        self.assertIsNone(self.kind(plain))
 
     def test_receipt_wins_and_only_its_files_are_kept(self):
         r = classify(dm(files=[TXT, IMG]), bot_user_id=BOT)

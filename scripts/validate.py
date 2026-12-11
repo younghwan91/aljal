@@ -10,8 +10,9 @@ Checks, for every Markdown file under the given paths:
   - records only: id matches the file name (and the `date` field for date ids),
     no leftover {{placeholders}}, ids are unique, referenced ids exist, an
     agent-written document cannot reach a final status without `reviewed_by`,
-    and no two expenses share a receipt image (sha256) or a card approval
-    (approval_no + card_last4). Same date, amount and merchant is a warning only.
+    and no two expenses share a receipt image (sha256), a card approval
+    (approval_no + card_last4) or an invoice (a 국세청 approval number, or an
+    invoice_no at the same merchant). Same date, amount and merchant is a warning only.
 
 Id uniqueness and references are checked per records root (the nearest
 ancestor directory named `records`), so `examples/records/` and a company's
@@ -449,12 +450,27 @@ def check_references(docs: list[Doc], schemas: dict[str, Schema]) -> dict[Path, 
     return out
 
 
+# 국세청 전자세금계산서 승인번호: YYYYMMDD-NNNNNNNN-XXXXXXXX, unique across all issuers
+NTS_INVOICE_NO = re.compile(r"^\d{8}-?\d{8}-?[0-9A-Za-z]{8}$")
+
+
+def invoice_key(data: dict) -> tuple:
+    """What makes two invoice numbers the same document: a 국세청 approval number alone,
+    any other invoice number together with its merchant (two vendors may both have INV-0001)."""
+    raw = str(data.get("invoice_no") or "").strip()
+    no = re.sub(r"[\s-]", "", raw).upper()
+    if NTS_INVOICE_NO.match(raw):
+        return ("nts", no)
+    merchant = re.sub(r"\(주\)|㈜|주식회사|유한회사|\(유\)", "", str(data.get("merchant") or "").lower())
+    return ("invoice", no, re.sub(r"[^0-9a-z가-힣]", "", merchant))
+
+
 def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
     """(errors, warnings) for expenses that record the same payment twice.
 
-    The same receipt image (sha256) or the same card approval (approval_no + card_last4)
-    is an error. The same date, amount and merchant is only a warning: two coffees
-    on one day are real.
+    The same receipt image (sha256), the same card approval (approval_no + card_last4)
+    or the same invoice (`invoice_key`) is an error. The same date, amount and merchant
+    is only a warning: two coffees on one day are real.
     """
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
@@ -468,6 +484,8 @@ def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]],
         if x.get("approval_no") and x.get("card_last4"):
             keys.append((errors, ("approval", str(x["approval_no"]), str(x["card_last4"])),
                          "the same card approval (approval_no + card_last4) as"))
+        if x.get("invoice_no"):
+            keys.append((errors, invoice_key(x), "the same invoice (invoice_no) as"))
         if x.get("date") and x.get("amount") is not None and x.get("merchant"):
             keys.append((warnings, ("same", x["date"], x["amount"], x["merchant"]),
                          "the same date, amount and merchant as"))

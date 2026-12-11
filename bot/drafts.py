@@ -3,11 +3,21 @@
 The agent hands over the file text (frontmatter and body, as skills/mail-draft and skills/sms-draft
 describe); the code picks the path, `drafts/<source id>-mail.md` (`-sms.md`), or
 `drafts/<platform>-YYYYMMDD-<name>-mail.md` for a request with no record behind it, adding -2, -3
-when the name is taken. `source` and `status: draft` are set here. Nothing in the bot sends
-a draft (policy: external-send): a person reads it, fixes it and sends it from their own mailbox.
+when the name is taken. `source`, `status: draft` and `owner` (the person it was written for) are
+set here. Nothing in the bot sends a draft (policy: external-send): a person reads it, fixes it and
+sends it from their own mailbox.
+
+A mail draft's `status` then follows that person's buttons (bot/mail_followup.py), never the agent:
+
+    draft        written by the agent; nothing sent
+    sent         they pressed [보냄] after sending it themselves (`sent_at`: "YYYY-MM-DD HH:MM", KST)
+    replied      they pressed [왔어요] on "답장 왔나요?" (`replied_at`); nothing more to follow
+    followed_up  they pressed [후속 초안]: `followup` names the follow-up draft, which has `follows`
+                 pointing back and starts again at draft
 """
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
 from pathlib import Path
@@ -17,14 +27,17 @@ from .store import RecordStore, ScriptError, parse, set_fields
 log = logging.getLogger(__name__)
 
 KINDS = ("mail", "sms")
+STATUSES = ("draft", "sent", "replied", "followed_up")   # a mail draft's; see the docstring
+STEM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")  # a drafts/ file name without .md (button values)
+MAIL = re.compile(r"-mail(?:-\d+)?\.md$")
 REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel")}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 # policy `secrets`: never a full card number or a resident registration number in a draft
 SECRETS = (re.compile(r"(?<!\d)(?:\d{4}[- ]?){3}\d{4}(?!\d)"), re.compile(r"(?<!\d)\d{6}-[1-8]\d{6}(?!\d)"))
 
 
-def prepare(text: str, source: str, kind: str) -> tuple[str, list[str]]:
-    """The draft file with `source` and `status: draft` set, or the errors to give back to the agent."""
+def prepare(text: str, source: str, kind: str, owner: str = "") -> tuple[str, list[str]]:
+    """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent."""
     text = (text or "").strip() + "\n"
     try:
         meta, body = parse(text)
@@ -36,7 +49,12 @@ def prepare(text: str, source: str, kind: str) -> tuple[str, list[str]]:
     if any(p.search(text) for p in SECRETS):
         errors.append("the draft holds what looks like a full card number or resident registration number; "
                       "leave it out (card numbers: last 4 digits only)")
-    return set_fields(text, {"source": source, "status": "draft"}), errors
+    fields = {"source": source, "status": "draft"}
+    if owner:
+        fields["owner"] = owner
+    # bookkeeping only a person's button sets (bot/mail_followup.py)
+    fields.update(dict.fromkeys(("sent_at", "replied_at", "followup", "follows")))
+    return set_fields(text, fields), errors
 
 
 def free_path(root: Path, stem: str, kind: str) -> Path:
@@ -75,3 +93,68 @@ def summary(root: Path, rel: str, limit: int = 1500) -> list[str]:
     if len(body) > limit:
         body = body[:limit].rstrip() + "\n…(나머지는 파일에)"
     return out + ["```", body, "```"]
+
+
+# --------------------------------------------------------------------------- a draft after it is written
+
+def is_mail(rel: str) -> bool:
+    return bool(MAIL.search(str(rel)))
+
+
+def stem_of(rel: str) -> str:
+    """The button value of a draft: its file name without `.md`."""
+    return Path(rel).name.removesuffix(".md")
+
+
+def rel_of(stem: str) -> str | None:
+    """`drafts/<stem>.md` for a button value, None for anything that is not a plain file name."""
+    return f"drafts/{stem}.md" if STEM.match(stem or "") and ".." not in stem else None
+
+
+def read(root: Path, rel: str) -> tuple[dict, str] | None:
+    try:
+        return parse((root / rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError, StopIteration, UnicodeDecodeError):
+        return None
+
+
+def update(store: RecordStore, changes: dict[str, dict], message: str) -> bool:
+    """Set frontmatter fields of drafts ({rel: fields}) and commit them together. Returns committed."""
+    with store.lock:
+        for rel, fields in changes.items():
+            path = store.root / rel
+            path.write_text(set_fields(path.read_text(encoding="utf-8"), fields), encoding="utf-8")
+        try:
+            return store.commit(list(changes), message)
+        except ScriptError as e:   # the files are changed; the next commit or a person picks them up
+            log.error("%s", e)
+            return False
+
+
+def all_mail(root: Path) -> list[tuple[str, dict]]:
+    """(repo-relative path, frontmatter) of every mail draft under drafts/."""
+    out = []
+    for path in sorted((root / "drafts").glob("*.md")):
+        rel = f"drafts/{path.name}"
+        loaded = read(root, rel) if is_mail(rel) else None
+        if loaded:
+            out.append((rel, loaded[0]))
+    return out
+
+
+def business_days_after(day: dt.date, n: int) -> dt.date:
+    """The day `n` business days (Monday to Friday; public holidays are not known) after `day`."""
+    while n > 0:
+        day += dt.timedelta(days=1)
+        if day.weekday() < 5:
+            n -= 1
+    return day
+
+
+def followup_name(rel: str) -> str:
+    """The `name` of a follow-up to a draft with no record behind it: `slack-20261207-year-end-thanks-mail`
+    gives `year-end-thanks-followup`."""
+    base = re.sub(r"^(?:slack|discord)-\d{8}-", "", stem_of(rel))
+    base = re.sub(r"(?:-followup)?-mail(?:-\d+)?$", "", base)
+    base = (base if NAME.match(base) else "mail")[:31].rstrip("-")
+    return f"{base}-followup"

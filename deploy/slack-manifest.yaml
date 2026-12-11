@@ -9,7 +9,7 @@ display_information:
   background_color: "#2c2d30"
 features:
   app_home:
-    home_tab_enabled: false
+    home_tab_enabled: true        # 내 할 일: today, this week, approvals, drafts (bot/mywork.py)
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
@@ -19,9 +19,10 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read   # "@aljal ..." in channels
-      - channels:history    # thread replies to the bot's questions, RECEIPT_CHANNELS photos
+      - channels:history    # thread replies to the bot's questions, RECEIPT_CHANNELS photos, and reading back
+                            # the thread someone says "@aljal 정리" in (conversations.replies)
       - groups:history      # the same in private channels
-      - im:history          # DMs to the bot
+      - im:history          # DMs to the bot (and their threads)
       - im:read
       - im:write            # cards and reminders by DM
       - chat:write
@@ -31,6 +32,7 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - app_home_opened     # the Home tab was opened: publish that person's 내 할 일
       - message.channels
       - message.groups
       - message.im

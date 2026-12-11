@@ -28,7 +28,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `records/<dir>/<id>.md` | The company's real documents (in the company's private copy) |
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
-| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV column names, expense rules (warnings only) |
+| `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV and Hometax tax invoice list column names, expense rules (warnings only), business days before the bot asks whether a sent mail got a reply |
 | `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
@@ -37,7 +37,9 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
+| `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
 | `scripts/prep.py` | Read-only pre-meeting brief from the index: `prep.py 한빛정밀` (recent meetings, decisions in force, open tasks and promises, with ids) |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
@@ -57,6 +59,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 - `expense`: one payment, `owner` is who spent, `date` the payment day. Amounts are whole
   won (`54000`, not `"54,000원"`); quote `card_last4`, `approval_no` and `time`. Card numbers: last 4 only.
   `회의비` needs `attendees` and `기업업무추진비` needs `counterparty` before it can be `recorded`.
+  A tax invoice or a service's invoice: `invoice_no` as printed and `service` as INV-SAAS names it; the owner is
+  that service's one admin, otherwise ask. Record what the document says; no tax judgment.
 
 Use INV-PEOPLE to turn names of internal people in transcripts ("민지:") into handles,
 and its `Slack ID` / `Discord ID` columns to turn a chat user into a handle;

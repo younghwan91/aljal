@@ -483,6 +483,25 @@ class NewTypeTests(Base):
             "amount: 3780000", "amount: 1"))
         self.assertTrue(any("approval_no + card_last4" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
 
+    def test_same_invoice_is_rejected(self):
+        # a 국세청 approval number is one document, whatever merchant name each record wrote
+        nts = '"20261205-41000012-5d8e2a71"'
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", f"invoice_no: {nts}\nmatch_state:"))
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(invoice_no='"20261205410000125D8E2A71"').replace(
+            "amount: 3780000", "amount: 1").replace('merchant: "하늘전자"', 'merchant: "하늘전자 용산점"'))
+        self.assertTrue(any("same invoice" in e and "EXP-20261205-01" in e
+                            for e in self.errors()["expenses/EXP-20261205-02.md"]))
+        # any other invoice number counts only at the same merchant
+        self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'invoice_no: "INV-0001"\nmatch_state:'))
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(invoice_no='"INV-0001"').replace(
+            "amount: 3780000", "amount: 1").replace('merchant: "하늘전자"', 'merchant: "다른가게"'))
+        self.assertNotIn("expenses/EXP-20261205-02.md", self.errors())
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(invoice_no='"INV-0001"').replace(
+            "amount: 3780000", "amount: 1"))
+        self.assertTrue(any("same invoice" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
+        self.write("expenses/EXP-20261205-02.md", self.second_expense(invoice_no='"INV 0001!"'))
+        self.assertTrue(any(e.startswith("invoice_no") for e in self.errors()["expenses/EXP-20261205-02.md"]))
+
     def test_same_day_amount_merchant_is_only_a_warning(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE)
         self.write("expenses/EXP-20261205-02.md", self.second_expense())

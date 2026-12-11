@@ -41,8 +41,22 @@ DEFAULTS: dict = {
         "card": ["카드번호", "이용카드"],
         "time": ["승인시간", "이용시간", "승인시각"],
     },
+    # Hometax 전자세금계산서 list export (매입). A name used twice ("상호") means its first column (the supplier).
+    "tax_invoice_csv": {
+        "date": ["작성일자"],
+        "invoice_no": ["승인번호"],
+        "amount": ["합계금액"],
+        "supply": ["공급가액"],
+        "vat": ["세액"],
+        "supplier": ["공급자상호", "공급자 상호", "상호"],
+        "supplier_biz_no": ["공급자사업자등록번호", "공급자 사업자등록번호", "공급자등록번호"],
+        "item": ["품목명"],
+        "receipt_type": ["영수/청구 구분", "영수/청구"],
+    },
     # company rules: matching expenses get a warning on the confirm card and in the brief, never a block
     "expense_rules": {"weekend": False, "late_night": [], "per_person": {}},
+    # the bot asks "답장 왔나요?" this many business days (Mon-Fri) after a person marked a mail draft sent
+    "mail_followup": {"days": 3},
 }
 
 
@@ -96,11 +110,15 @@ def _check(cfg: dict) -> dict:
     for category, limit in r["per_person"].items():
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ConfigError(f"expense_rules.per_person.{category}: must be a whole number of won, got {limit!r}")
-    for key, names in cfg["card_csv"].items():
-        if isinstance(names, str):
-            cfg["card_csv"][key] = names = [names]
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            raise ConfigError(f"card_csv.{key}: must be a list of column names")
+    days = cfg["mail_followup"]["days"]
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ConfigError(f"mail_followup.days: must be a whole number of business days from 1 to 30, got {days!r}")
+    for table in ("card_csv", "tax_invoice_csv"):
+        for key, names in cfg[table].items():
+            if isinstance(names, str):
+                cfg[table][key] = names = [names]
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                raise ConfigError(f"{table}.{key}: must be a list of column names")
     return cfg
 
 

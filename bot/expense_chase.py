@@ -156,7 +156,8 @@ class ExpenseChase:
             (self.store.root / rel).write_bytes(data)
         return rel
 
-    def statement(self, route: Route, person) -> None:
+    def statement(self, route: Route, person, data: bytes | None = None) -> None:
+        """`data`: the file when the caller has downloaded it already (invoices.py looked at it first)."""
         sec = self.sec
         f = route.files[0]
         ext = (f.filetype or f.name.rsplit(".", 1)[-1]).lower()
@@ -167,7 +168,7 @@ class ExpenseChase:
             sec.say(route, "카드 내역은 저한테 DM으로 보내 주세요. 영수증이 없는 결제는 쓴 사람에게 따로 물어볼게요.")
             return
         try:
-            data = self.messenger.download(f)
+            data = self.messenger.download(f) if data is None else data
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return
