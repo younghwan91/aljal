@@ -4,7 +4,7 @@ Run it:  python -m bot.bench.perf           (prints the table, exits 1 when over
          python -m bot.bench.perf --runs 9 --json   (more runs, machine-readable)
 
 What it drives: the core's public entry points (Secretary.on_message, Actions.on_click, Scheduler.morning_brief,
-Toolbox.search) with a fake messenger and a fake agent, on a copy of `examples/records` in a temp git repo with the
+Toolbox.search) with a fake messenger, a fake agent and a fake L1 runner (scripted answers), on a copy of `examples/records` in a temp git repo with the
 real `scripts/`. Nothing leaves the process except the repo scripts it spawns (report.py, index.py, search.py ...).
 Every flow runs on a fresh copy of the repo (cold index, empty state db), so the numbers are the worst case a
 person meets after a restart, not a warm cache.
@@ -132,13 +132,25 @@ class World:
                 world.behaviour(Toolbox(world.store, world.people, config(), ctx, world.questions))
                 return AgentOutcome(True, f"{ctx.flow} 끝", ctx.created, ctx.updated)
 
+        from bot.l1 import L1Runner
+        self.l1_answers: dict[str, dict] = {}   # flow -> the scripted L1 answer (validated into its shape)
+
+        class FakeL1(L1Runner):
+            """The model's stand-in for single structured-output calls: the scripted answer, instantly."""
+            def run(self, flow, prompt, ctx, output, model=None):
+                from bot.l1 import FAILED, L1Error
+                if flow not in world.l1_answers:
+                    raise L1Error(FAILED)
+                return output.model_validate(world.l1_answers[flow])
+
         settings = Settings("xoxb-bench", "xapp-bench", self.root)
         self.settings = settings
         agent = agent_factory(settings, self.store, self.people, config, self.questions) if agent_factory \
             else FakeAgent()
         self.agent = agent
+        self.l1 = L1Runner(settings) if agent_factory else FakeL1(settings)   # live runs use the real model for both
         self.secretary = Secretary(settings, self.store, self.people, self.messenger, agent, self.actions,
-                                   self.questions, config)
+                                   self.questions, config, l1_runner=self.l1)
         self.scheduler = Scheduler(self.store, self.people, self.messenger, self.state, config, clock=lambda: NOW)
 
     def dm(self, text: str, user: str = JUN, files=(), mid: str = "1796605200.000100", mentions=()):
@@ -183,15 +195,17 @@ def flow_click(w: World) -> float:
     return spent
 
 
-def _receipt(tb) -> None:
-    tb.create_record({"type": "expense", "title": "카페", "owner": tb.ctx.requester, "date": "2026-12-07",
-                      "fields": {"amount": 12000, "merchant": "카페", "payment_method": "corp_card",
-                                 "evidence": "card_slip", "category": "회의비"}, "body": "## 용도\n\n회의"})
+# the L1 answer for a receipt photo: a readable card slip (bot/l1.py Expense)
+RECEIPT = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
+           "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+           "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
+           "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
+           "from_message": [], "approval": None, "purpose": "회의", "notes": []}
 
 
 def _receipt_run(w: World) -> tuple[float, float]:
     from bot.messenger import FileRef
-    w.behaviour = _receipt
+    w.l1_answers["receipt"] = RECEIPT
     before = {p.name for p in (w.root / "records" / "expenses").glob("*.md")}
     photo = FileRef(id="F1", name="r.png", mimetype="image/png", filetype="png", url="https://files.example/F1")
     t = time.perf_counter()

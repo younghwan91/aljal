@@ -21,13 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import (calendars, cards, catchup, drafts, person_settings, proactive, routines, team_memory,
+from . import (calendars, cards, catchup, drafts, flows, l1, person_settings, proactive, routines, team_memory,
                thread_tasks, transcripts)
 from .actions import Actions
-from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
+from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
+from .l1 import L1Error, L1Runner
 from .limits import BoundedCache, Gate, GatedAgent, check_size, kind_of
 from .llm import LLM
 from .meter import Meter, log_path
@@ -107,12 +108,13 @@ def decode_text(data: bytes) -> str:
 class Secretary:
     def __init__(self, settings: Settings, store: RecordStore, people: People, messenger: Messenger,
                  agent: AgentRunner, actions: Actions, questions: PendingQuestions, config: Callable[[], AppConfig],
-                 transcriber: Callable[[Path], str] | None = None):
+                 transcriber: Callable[[Path], str] | None = None, l1_runner: L1Runner | None = None):
         self.settings = settings
         self.store = store
         self.people = people
         self.messenger = messenger
         self.agent = agent
+        self.l1 = l1_runner or L1Runner(settings)   # single structured-output calls (bot/l1.py)
         self.actions = actions
         self.questions = questions
         self.config = config
@@ -222,11 +224,36 @@ class Secretary:
                           say=say, progress=progress, **kw)
 
     def _prompt(self, flow: str, **values) -> str:
-        prompt = build_prompt(flow, platform=self.messenger.name, **values)
+        if flows.tier(flow) == flows.L1:
+            prompt = self.l1.prompt(flow, self.messenger.name, **values)
+        else:
+            prompt = build_prompt(flow, platform=self.messenger.name, **values)
         if flow in person_settings.TONE_FLOWS:   # the person's mail tone (person_settings.py)
             who = values.get("who")
             prompt += person_settings.tone_note(who, self.actions.prefs.get(who).mail_tone)
         return prompt
+
+    def toolbox(self, ctx: RunContext) -> Toolbox:
+        """The agent's guarded write tools, for L1 flows that write from a parsed answer."""
+        return Toolbox(self.store, self.people, self.config(), ctx, self.questions, self.settings.ask_timeout)
+
+    def l1_expense(self, ctx: RunContext, prompt: str,
+                   owner_of: Callable[[l1.Expense], str | None]) -> AgentOutcome:
+        """One L1 call reads the receipt or invoice; the code creates the expense draft (or nothing).
+        `owner_of` picks the owner from the answer, and may ask the person (outside the L1 gate); None: no owner."""
+        try:
+            x = self.l1.run(ctx.flow, prompt, ctx, l1.Expense)
+        except L1Error as e:
+            return AgentOutcome(False, str(e), ctx.created, ctx.updated)
+        owner = owner_of(x) if x.is_expense else ctx.requester
+        if owner is None:
+            return AgentOutcome(False, "누구의 지출인지 몰라서 기록하지 않았어요. `@담당 이 증빙 기록해줘`처럼 "
+                                       "말하며 다시 보내 주세요.", ctx.created, ctx.updated)
+        cfg = self.config()
+        _, lines = l1.expense(self.toolbox(ctx), x, owner, approvals=l1.candidate_approvals(self.store, owner),
+                              threshold=cfg.approval.threshold,
+                              suggest=lambda **kw: l1.suggestion(self.store, **kw))
+        return AgentOutcome(bool(ctx.created), "\n".join(lines), ctx.created, ctx.updated)
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply."""
@@ -267,15 +294,9 @@ class Secretary:
             if not loaded or loaded[0].get("type") != "external-meeting":
                 continue
             written = [p for p in ctx.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
-            if not written:   # the agent did not write it in the same run: one short run just for the mail
-                follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
-                                    channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
-                                    say=ctx.say)
-                prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, path=self.store.path_of(doc_id),
-                                      today=ctx.today, weekday=weekday(ctx.today),
-                                      attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
-                self.agent.run(prompt, follow)
-                written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if not written:   # the agent did not write it in the same run: one L1 call just for the mail
+                rel = self.reply_draft(ctx, doc_id)
+                written = [rel] if rel else []
             for rel in written:
                 self._draft_card(ctx, rel, f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
                                            "읽고 고친 뒤 직접 보내 주세요.")
@@ -288,6 +309,22 @@ class Secretary:
             except Exception:  # only the note is lost
                 log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
         return carded
+
+    def reply_draft(self, ctx: RunContext, doc_id: str) -> str | None:
+        """The reply mail of an external meeting, from the record and its transcript (L1). Its path, or None."""
+        follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
+                            channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
+                            say=ctx.say)
+        transcript = self.store.root / ctx.attachment if ctx.attachment else None
+        prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, today=ctx.today,
+                              weekday=weekday(ctx.today), record=l1.file_text(self.store.path_of(doc_id)),
+                              transcript=l1.source_text(transcript, "transcript"))
+        try:
+            x = self.l1.run("reply_draft", prompt, follow, l1.MailDraft)
+        except L1Error as e:
+            log.warning("reply draft of %s: %s", doc_id, e)
+            return None
+        return l1.mail(self.toolbox(follow), x, doc_id)
 
     def offer_drafts(self, ctx: RunContext, done: set[str]) -> None:
         """A DM card with [보냄] for every other mail draft the agent wrote in this run (mail_followup.py)."""
@@ -311,18 +348,24 @@ class Secretary:
         source = str(meta.get("source") or "")
         if source in ("slack", "discord", "telegram", "kakaowork", "teams", "naverworks", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
-        name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
+        name = drafts.followup_name(rel) if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
                          thread=None, today=cfg.today(), platform=self.messenger.name,
                          say=lambda t: self.messenger.send_dm(user, t))
-        prompt = self._prompt("mail_followup", who=person.handle, path=self.store.root / rel,
-                              sent_at=meta.get("sent_at") or "-", days=cfg.mail_followup_days, today=ctx.today,
-                              weekday=weekday(ctx.today), draft_source=source, name_rule=name_rule)
-        outcome = self.agent.run(prompt, ctx)
-        written = [p for p in ctx.drafts if drafts.is_mail(p)]
+        record = None if name else self.store.path_of(source)
+        prompt = self._prompt("mail_followup", who=person.handle, path=rel, sent_at=meta.get("sent_at") or "-",
+                              days=cfg.mail_followup_days, today=ctx.today, weekday=weekday(ctx.today),
+                              mail=(self.store.root / rel).read_text(encoding="utf-8"),
+                              record=l1.source_text(record, "record", f' id="{source}"'))
+        try:
+            x = self.l1.run("mail_followup", prompt, ctx, l1.MailDraft)
+        except L1Error as e:
+            log.warning("no follow-up draft for %s: %s", rel, e)
+            return None
+        written = l1.mail(self.toolbox(ctx), x, source, name)
         if not written:
-            log.warning("no follow-up draft for %s: %s", rel, outcome.text[:300])
-        return written[0] if written else None
+            log.warning("no follow-up draft for %s", rel)
+        return written
 
     # ------------------------------------------------------------------ entry
 
@@ -447,9 +490,12 @@ class Secretary:
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)
             ctx = self._ctx(route, person, "receipt", attachment=rel, sha256=sha, extra_paths=[rel])
             prompt = self._prompt("receipt", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
-                                  attachment=self.store.root / rel, text=self._handles(route.text) or "(없음)",
-                                  threshold=cards.won(cfg.approval.threshold))
-            outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)
+                                  text=self._handles(route.text) or "(없음)",
+                                  threshold=cards.won(cfg.approval.threshold),
+                                  approvals=l1.approvals_prompt(self.store, person.handle),
+                                  cards=l1.cards_prompt(self.store.root))
+            outcome = self.l1_expense(ctx, prompt, lambda x: x.owner if "owner" in x.from_message and x.owner
+                                      else person.handle)
             if ctx.extra_paths:  # no record took the image
                 self.store.discard_attachment(rel)
             self.finish(route, ctx, outcome)
@@ -555,8 +601,12 @@ class Secretary:
         ctx = self._ctx(route, person, "thread_tasks")
         prompt = self._prompt("thread_tasks", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=self._handles(route.text), thread=thread)
-        outcome = self.agent.run(prompt, ctx)
-        self._reply(route, ctx, outcome.text)
+        try:
+            x = self.l1.run("thread_tasks", prompt, ctx, l1.TaskList)
+        except L1Error as e:
+            self._reply(route, ctx, str(e))
+            return
+        self._reply(route, ctx, l1.propose(self.toolbox(ctx), x))
         if ctx.proposed:
             self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
                                        route.reply_to, ctx.proposed)
@@ -584,8 +634,12 @@ class Secretary:
                  for it in preview["items"]]
         prompt = self._prompt("thread_tasks_fix", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=self._handles(text), items=json.dumps(items, ensure_ascii=False), thread=thread)
-        outcome = self.agent.run(prompt, ctx)
-        self.say(channel, outcome.text, reply_to)
+        try:
+            x = self.l1.run("thread_tasks_fix", prompt, ctx, l1.TaskList)
+        except L1Error as e:
+            self.say(channel, str(e), reply_to)
+            return None
+        self.say(channel, l1.propose(self.toolbox(ctx), x), reply_to)
         return ctx.proposed
 
     def flow_proactive(self, route: Route) -> None:
@@ -687,7 +741,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
-                                                          words=lambda: transcripts.vocabulary(settings.records_dir)))
+                                                          words=lambda: transcripts.vocabulary(settings.records_dir)),
+                          l1_runner=L1Runner(settings, llm=llm))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     scheduler.git_admin = settings.git_admin or None

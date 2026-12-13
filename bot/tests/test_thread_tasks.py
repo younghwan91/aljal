@@ -55,11 +55,14 @@ def items(today: dt.date, complete: bool = True) -> list[dict]:
             third]
 
 
-def propose(complete: bool = True):
-    def behaviour(tb):
-        r = tb.propose_tasks({"items": items(tb.ctx.today, complete)})
-        assert "is_error" not in r, text_of(r)
-    return behaviour
+KEYS = ("title", "detail", "owner", "owner_name", "due", "due_text", "quote")
+
+
+def propose(complete: bool = True, message: str = "할 일 3개를 찾았어요."):
+    """The L1 answer of the thread flows (every field present, null when not known)."""
+    def answer(prompt, ctx):
+        return {"items": [{k: it.get(k) for k in KEYS} for it in items(ctx.today, complete)], "message": message}
+    return answer
 
 
 class HelperTests(unittest.TestCase):
@@ -144,9 +147,11 @@ class SlackThreadTests(unittest.TestCase):
                                self.config)
         self.actions.background = lambda job: job()
         questions = PendingQuestions()
-        self.agent = FakeAgent(self.store, self.people, self.config, questions, propose())
-        self.sec = Secretary(Settings("x", "y", self.root), self.store, self.people, self.messenger, self.agent,
-                             self.actions, questions, self.config)
+        self.agent = FakeAgent(self.store, self.people, self.config, questions)
+        settings = Settings("x", "y", self.root)
+        self.l1 = fakes.FakeL1(settings, {"thread_tasks": propose()})
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent,
+                             self.actions, questions, self.config, l1_runner=self.l1)
         self.today = self.config().today()
 
     def ask(self, text="<@UBOT> 정리"):
@@ -181,16 +186,16 @@ class SlackThreadTests(unittest.TestCase):
         replies = self.slack.named("conversations_replies")
         self.assertEqual(len(replies), 3)                                   # five messages, two a page
         self.assertEqual((replies[0]["channel"], replies[0]["ts"]), ("C1", THREAD_TS))
-        flow, prompt, _ = self.agent.runs[0]
-        self.assertEqual(flow, "thread_tasks")
+        flow, prompt, model = self.l1.runs[0]
+        self.assertEqual((flow, model), ("thread_tasks", "claude-sonnet-5-5"))
         self.assertIn("[12/07 10:01] @jun: 견적서는 제가 금요일까지 보낼게요", prompt)
         self.assertIn("@seoyeon 회의실 예약 부탁해요", prompt)
         self.assertNotIn("네, 확인했어요", prompt)                            # the bot's own message
         self.assertNotIn("UBOT", prompt)
-        self.assertIn("ask_user once about all such names", prompt)
+        self.assertIn("owner null and owner_name as written; never guess a person", prompt)
         posts = self.slack.posts_to("C1")
         self.assertEqual([p.get("thread_ts") for p in posts], [THREAD_TS, THREAD_TS])   # the reply, then the card
-        self.assertIn("thread_tasks 끝", posts[0]["text"])
+        self.assertEqual(posts[0]["text"], "할 일 3개를 찾았어요.")
         self.assertEqual(posts[1]["text"], "스레드 할 일 3개 미리보기")
         self.assertIn("**스레드에서 찾은 할 일 3개** (요청: @minji)".replace("**", "*"), self.card_text())
         self.assertEqual([e["text"]["text"] for e in self.buttons()], ["모두 만들기", "고치기", "버림"])
@@ -235,7 +240,7 @@ class SlackThreadTests(unittest.TestCase):
         self.assertEqual(fakes.git_status(self.root), "")
 
     def test_gaps_are_fixed_with_the_form(self):
-        self.agent.behaviour = propose(complete=False)
+        self.l1.answers["thread_tasks"] = propose(complete=False)
         self.ask()
         self.assertEqual([e["text"]["text"] for e in self.buttons()], ["고치기", "버림"])
         self.assertEqual(self.click(cards.THREAD_CREATE), "invalid")       # a forged click is refused too
@@ -250,17 +255,18 @@ class SlackThreadTests(unittest.TestCase):
         self.assertEqual(self.actions.on_form(submit(cards.VIEW_THREAD_FIX, "1", JUN, "다 빼 줘", ack)), "denied")
         self.assertEqual(ack.calls[0]["response_action"], "errors")
 
-        self.agent.behaviour = propose(complete=True)
+        self.l1.answers["thread_tasks_fix"] = propose(complete=True, message="3번을 @hana로 고쳤어요.")
         ack = Ack()
         sub = submit(cards.VIEW_THREAD_FIX, "1", MINJI, "민수는 <@U0JUN> 말고 @hana예요, 기한은 모레", ack)
         self.assertEqual(self.actions.on_form(sub), "ok")
         self.assertEqual(ack.calls, [{}])
-        flow, prompt, _ = self.agent.runs[-1]
+        flow, prompt, _ = self.l1.runs[-1]
         self.assertEqual(flow, "thread_tasks_fix")
         self.assertIn("민수는 @jun 말고 @hana예요", prompt)                   # mentions as handles
         self.assertIn('"owner_name": "민수"', prompt)                        # the card's list
         self.assertIn("[12/07 10:01] @jun: 견적서는", prompt)                # the thread, read again
-        self.assertEqual(self.slack.posts_to("C1")[-1]["thread_ts"], THREAD_TS)   # the agent's note, in the thread
+        self.assertEqual(self.slack.posts_to("C1")[-1]["thread_ts"], THREAD_TS)   # the model's note, in the thread
+        self.assertEqual(self.slack.posts_to("C1")[-1]["text"], "3번을 @hana로 고쳤어요.")
         self.assertEqual([e["text"]["text"] for e in self.buttons()], ["모두 만들기", "고치기", "버림"])
         self.assertIn("고쳤어요", self.footer())
         self.assertEqual(self.click(cards.THREAD_CREATE), "ok")
@@ -268,7 +274,7 @@ class SlackThreadTests(unittest.TestCase):
 
     def test_a_failed_fix_keeps_the_list(self):
         self.ask()
-        self.agent.behaviour = lambda tb: None                               # no new list
+        self.l1.answers.pop("thread_tasks_fix", None)                        # no new list (the call fails)
         sub = submit(cards.VIEW_THREAD_FIX, "1", MINJI, "1번 빼 줘")
         self.assertEqual(self.actions.on_form(sub), "ok")
         self.assertIn("고치지 못했어요", self.footer())
@@ -284,7 +290,7 @@ class SlackThreadTests(unittest.TestCase):
         self.assertIsNone(self.store.read("TASK-0001"))
 
     def test_no_tasks_no_card(self):
-        self.agent.behaviour = lambda tb: tb.propose_tasks({"items": []})
+        self.l1.answers["thread_tasks"] = {"items": [], "message": "할 일을 찾지 못했어요."}
         self.ask()
         self.assertEqual([p for p in self.slack.posts_to("C1") if p.get("blocks")], [])
 
@@ -294,7 +300,7 @@ class SlackThreadTests(unittest.TestCase):
         self.slack.conversations_replies = refuse
         with self.assertLogs("aljal", "ERROR"):
             self.assertEqual(self.ask(), "thread_tasks")
-        self.assertEqual(self.agent.runs, [])
+        self.assertEqual(self.l1.runs, [])
         self.assertIn("스레드를 읽지 못했어요", self.slack.posts_to("C1")[-1]["text"])
 
     def test_the_agent_only_lists(self):
@@ -325,9 +331,11 @@ class DiscordThreadTests(DiscordBase):
         super().setUp()
         self.actions.background = lambda job: job()
         self.questions = PendingQuestions()
-        self.agent = FakeAgent(self.store, self.people, self.config, self.questions, propose())
-        self.sec = Secretary(Settings("", "", self.root, messenger="discord"), self.store, self.people,
-                             self.messenger, self.agent, self.actions, self.questions, self.config)
+        self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
+        settings = Settings("", "", self.root, messenger="discord")
+        self.l1 = fakes.FakeL1(settings, {"thread_tasks": propose()})
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
+                             self.questions, self.config, l1_runner=self.l1)
 
     def test_a_thread_channel(self):
         starter = self.client.said(fd.message(D_MINJI, "다음 주 한빛정밀 미팅 준비 나눠요", channel=self.PARENT,
@@ -343,7 +351,7 @@ class DiscordThreadTests(DiscordBase):
         msg = self.messenger.incoming(ask)
         self.assertEqual(msg.conversation, f"thread:{self.PARENT}")
         self.assertEqual(self.sec.on_message(msg), "thread_tasks")
-        prompt = self.agent.runs[0][1]
+        prompt = self.l1.runs[0][1]
         lines = prompt.split("<thread>\n")[1].split("\n</thread>")[0].splitlines()
         self.assertEqual([x.split("] ", 1)[1] for x in lines],
                          ["@minji: 다음 주 한빛정밀 미팅 준비 나눠요", "@jun: 견적서는 제가 금요일까지 보낼게요",
@@ -379,6 +387,19 @@ class DiscordThreadTests(DiscordBase):
         self.assertEqual([s.text for s in said], ["데모 영상 누가 만들어요?", "제가 다음 주 수요일까지 할게요"])
         self.assertEqual(self.sec.on_message(msg), "thread_tasks")
         self.assertTrue([m for m in self.client.posts_to(msg.channel) if m.embed])
+
+    def test_a_list_the_toolbox_refuses_makes_no_card(self):
+        """A name the model left as owner_name though INV-PEOPLE knows it: propose_tasks refuses, no card."""
+        self.l1.answers["thread_tasks"] = {"items": [{"title": "견적서 보내기", "detail": None, "owner": None,
+                                                      "owner_name": "준", "due": None, "due_text": None,
+                                                      "quote": None}], "message": "1개"}
+        first = self.client.said(fd.message(D_JUN, "견적서는 준이 할게요", guild=True))
+        ask = fd.message(D_MINJI, f"<@{BOT_ID}> 정리", guild=True, reply_to=first.id, mentions=[BOT_ID])
+        msg = self.messenger.incoming(ask)
+        self.assertEqual(self.sec.on_message(msg), "thread_tasks")
+        posts = self.client.posts_to(msg.channel)
+        self.assertFalse([m for m in posts if m.embed])
+        self.assertIn("할 일 목록을 만들지 못했어요", posts[-1].content)
 
 
 BOT_ID = "700000000000000001"   # test_discord's bot user id

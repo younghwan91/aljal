@@ -1,7 +1,7 @@
 """Sent-mail follow-up: [보냄] on a mail draft, "답장 왔나요?" N business days later, [왔어요] / [후속 초안].
 
 No mailbox is read and nothing is sent: the bot only records what the person pressed. The question is
-asked by the scheduler without the LLM; only [후속 초안] runs the agent (a FakeAgent here).
+asked by the scheduler without the LLM; only [후속 초안] calls the model (one L1 call, fakes.FakeL1 here).
 """
 import datetime as dt
 import unittest
@@ -56,9 +56,7 @@ def write_mail(tb):
     assert "is_error" not in r, text_of(r)
 
 
-def write_follow(tb):
-    r = tb.write_draft({"source": "slack", "kind": "mail", "name": "hanbit-quote-followup", "text": FOLLOW})
-    assert "is_error" not in r, text_of(r)
+FOLLOW_ANSWER = {"text": FOLLOW}   # the L1 answer of mail_followup
 
 
 class HelperTests(unittest.TestCase):
@@ -107,8 +105,10 @@ class SlackMailTests(unittest.TestCase):
                                clock=fakes.fixed_clock(day=8, hour=10))          # Tuesday
         self.actions.background = lambda job: job()
         self.agent = FakeAgent(self.store, self.people, self.config, PendingQuestions(), write_mail)
-        self.sec = Secretary(Settings("x", "y", self.root), self.store, self.people, self.messenger, self.agent,
-                             self.actions, PendingQuestions(), self.config)
+        settings = Settings("x", "y", self.root)
+        self.l1 = fakes.FakeL1(settings)
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent,
+                             self.actions, PendingQuestions(), self.config, l1_runner=self.l1)
         e = {"type": "message", "channel": "D1", "channel_type": "im", "user": MINJI, "ts": "1796605200.000100",
              "text": "한빛정밀에 견적서 메일 초안 써줘"}
         self.assertEqual(self.sec.on_message(self.messenger.incoming(e)), "ask")
@@ -181,7 +181,7 @@ class SlackMailTests(unittest.TestCase):
         self.assertEqual(self.scheduler(day=11, hour=10).remind_mail_replies(), [])    # once
         self.assertEqual(self.scheduler(day=14, hour=10).remind_mail_replies(), [])
         self.assertEqual(len(self.slack.named("chat_postMessage")), posts + 1)
-        self.assertEqual(len(self.agent.runs), runs)                                    # no LLM call
+        self.assertEqual((len(self.agent.runs), self.l1.runs), (runs, []))                                  # no LLM call
         ask = self.dms()[-1]
         self.assertEqual(ask["text"], "답장 왔나요? [알잘] 견적서 보내드립니다")
         self.assertIn("2026-12-08 10:00에 보냈다고 하셨어요. 3영업일이 지났어요.", ask["blocks"][0]["text"]["text"])
@@ -214,13 +214,13 @@ class SlackMailTests(unittest.TestCase):
 
     def test_followup_draft(self):
         self.mark_sent()
-        self.agent.behaviour = write_follow
+        self.l1.answers["mail_followup"] = FOLLOW_ANSWER
         self.assertEqual(self.click(cards.DRAFT_FOLLOWUP), "ok")
-        flow, prompt, _ = self.agent.runs[-1]
+        flow, prompt, _ = self.l1.runs[-1]
         self.assertEqual(flow, "mail_followup")
-        self.assertIn(f"{self.root / self.rel}", prompt)
-        self.assertIn("source slack and name \"hanbit-quote-followup\" and kind mail", prompt)
-        self.assertIn("답장이 없을 때", prompt)
+        self.assertIn(f'<mail path="{self.rel}">', prompt)
+        self.assertIn("견적서를 보내드립니다. 12월 15일(화)까지 회신 부탁드립니다.", prompt)   # the first mail, inline
+        self.assertIn("답장이", prompt)
         new = self.follow
         meta, follow = self.meta(), self.meta(new)
         self.assertEqual((meta["status"], meta["followup"]), ("followed_up", new))
@@ -236,14 +236,13 @@ class SlackMailTests(unittest.TestCase):
 
     def test_a_failed_followup_can_be_tried_again(self):
         self.mark_sent()
-        self.agent.behaviour = lambda tb: None
         with self.assertLogs("aljal", "WARNING"):
             self.assertEqual(self.click(cards.DRAFT_FOLLOWUP), "ok")
         self.assertEqual(self.meta()["status"], "sent")
         update = self.last_update()
         self.assertIn("후속 초안을 쓰지 못했어요", update["blocks"][-1]["elements"][0]["text"])
         self.assertEqual(len([b for b in update["blocks"] if b["type"] == "actions"]), 1)   # buttons kept
-        self.agent.behaviour = write_follow
+        self.l1.answers["mail_followup"] = FOLLOW_ANSWER
         self.assertEqual(self.click(cards.DRAFT_FOLLOWUP), "ok")
         self.assertEqual(self.meta()["status"], "followed_up")
 

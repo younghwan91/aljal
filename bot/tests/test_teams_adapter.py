@@ -31,7 +31,7 @@ from bot.teams_adapter import WEBHOOK_PATH, WORKING, History, Receiver, TeamsMes
 from bot.tests import fakes
 from bot.tests.fakes import MS_JUN, MS_MINJI, MS_SEO
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, TASK
-from bot.tests.test_main import IMAGE, FakeAgent, receipt_behaviour
+from bot.tests.test_main import IMAGE, FakeAgent
 from bot.webhooks import WebhookServer
 
 APP = "11111111-2222-3333-4444-555555555555"
@@ -134,8 +134,9 @@ class TeamsBase(unittest.TestCase):
         self.questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
         settings = Settings("", "", self.root, receipt_model="claude-haiku-5-5", messenger="teams")
+        self.l1 = fakes.FakeL1(settings, {"receipt": fakes.expense_answer()})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, self.config)
+                             self.questions, self.config, l1_runner=self.l1)
         self.inbox = Inbox(SimpleNamespace(secretary=self.sec, actions=self.actions, people=self.people),
                            self.messenger)
         self.receiver = Receiver(self.teams, self.inbox, messages=Inline(), clicks=Inline())
@@ -180,16 +181,15 @@ class MessageTests(TeamsBase):
         self.assertIn("ask 끝", str(update["activity"]))
 
     def test_dm_file_is_downloaded_with_its_tenant_and_becomes_an_expense(self):
-        self.agent.behaviour = receipt_behaviour
         act = activity(MS_JUN, "", attachments=[{"contentType": render.FILE_DOWNLOAD, "name": "영수증.png",
                                                  "content": {"downloadUrl": FILE_URL, "uniqueId": "1150D938",
                                                              "fileType": "png", "tenantId": TENANT}}])
         self.receiver.activity(act)
         self.assertEqual(self.api.named("download"), [{"op": "download", "url": FILE_URL, "source": "file",
                                                         "tenant": TENANT}])
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         self.assertEqual((flow, model), ("receipt", "claude-haiku-5-5"))
-        self.assertIn(hashlib.sha256(IMAGE).hexdigest(), prompt)
+        self.assertIn(hashlib.sha256(IMAGE).hexdigest(), self.l1.ctxs[0].attachment)
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
         sent = self.api.sent_to(dm_of(MS_JUN))   # the "접수했어요" message, then the card; the answer edits the first
         self.assertIn("EXP-20261207-01", text_of(sent[-1]))

@@ -1,4 +1,4 @@
-"""'놓친 거': the channel read back since the person last spoke, the agent's summary, the records script, one DM card.
+"""'놓친 거': the channel read back since the person last spoke, the L1 summary, the records script, one DM card.
 
 Slack (conversations.history, paged) and Discord (channel history), a DM, an unreadable channel, the router's
 words, the toolbox refusing writes in the summary flow, and once with the real scripts/catchup.py.
@@ -40,10 +40,7 @@ def ts(seconds_ago: float) -> str:
     return f"{time.time() - seconds_ago:.6f}"
 
 
-def summary(tb):
-    """The agent: tries to write (refused) and answers with a summary."""
-    r = tb.create_record({"type": "task", "title": "x", "owner": "@jun", "date": "2026-12-08", "body": "x"})
-    assert r.get("is_error"), r
+SUMMARY = {"catchup": {"lines": ["- catchup 끝"]}}   # the L1 answer: summary lines
 
 
 class Base:
@@ -67,9 +64,11 @@ class SlackCatchupTests(Base, unittest.TestCase):
         self.actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state.db"),
                                self.config)
         questions = PendingQuestions()
-        self.agent = FakeAgent(self.store, self.people, self.config, questions, summary)
-        self.sec = Secretary(Settings("x", "y", self.root), self.store, self.people, self.messenger, self.agent,
-                             self.actions, questions, self.config)
+        self.agent = FakeAgent(self.store, self.people, self.config, questions)
+        settings = Settings("x", "y", self.root)
+        self.l1 = fakes.FakeL1(settings, SUMMARY)
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent,
+                             self.actions, questions, self.config, l1_runner=self.l1)
         self.minji_last = ts(3 * 3600)
         self.ask_ts = ts(10)
         self.slack.channels["C1"] = [
@@ -97,15 +96,15 @@ class SlackCatchupTests(Base, unittest.TestCase):
         calls = self.slack.named("conversations_history")
         self.assertGreater(len(calls), 1)                                    # paged
         self.assertAlmostEqual(float(calls[0]["oldest"]), time.time() - 7 * 86400, delta=60)
-        flow, prompt, _ = self.agent.runs[0]
-        self.assertEqual(flow, "catchup")
+        flow, prompt, model = self.l1.runs[0]
+        self.assertEqual((flow, model), ("catchup", "claude-sonnet-5-5"))
         chat = prompt.split("<channel>\n")[1].split("\n</channel>")[0].splitlines()
         self.assertEqual([x.split("] ", 1)[1] for x in chat],
                          ["@jun: @minji 견적서 금요일까지 검토 부탁해요", "@seoyeon: 회의실은 3층으로 바꿨어요"])
         self.assertNotIn("UBOT", prompt)
         card = self.dm_card()
         self.assertIn("놓친 거", card)
-        self.assertIn("catchup 끝", card)                                    # the agent's summary
+        self.assertIn("• catchup 끝", card)                                  # the L1 summary, one bullet each
         self.assertIn("놓친 기록", card)                                     # the script's part
         args = self.args(card)
         since = dt.datetime.fromisoformat(args[args.index("--since") + 1])
@@ -121,7 +120,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
     def test_never_spoke_means_the_last_seven_days(self):
         self.slack.channels["C1"] = [m for m in self.slack.channels["C1"] if m.get("user") != SEO]
         self.ask(user=SEO, at=ts(5))
-        prompt = self.agent.runs[0][1]
+        prompt = self.l1.runs[0][1]
         self.assertIn("지난번 이야기", prompt)
         self.assertIn("저 오후에 외근이에요", prompt)
         card = self.dm_card(SEO)
@@ -130,7 +129,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
     def test_nothing_new_skips_the_agent(self):
         self.slack.channels["C1"] = [{"ts": self.ask_ts, "user": MINJI, "text": "<@UBOT> 놓친 거"}]
         self.ask()
-        self.assertEqual(self.agent.runs, [])
+        self.assertEqual(self.l1.runs, [])
         self.assertIn("새 대화가 없어요", self.dm_card())
         self.assertIn("놓친 기록", self.dm_card())
 
@@ -140,7 +139,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
         self.slack.conversations_history = refuse
         with self.assertLogs("bot.catchup", "ERROR"):
             self.assertEqual(self.ask(), "catchup")
-        self.assertEqual(self.agent.runs, [])
+        self.assertEqual((self.agent.runs, self.l1.runs), ([], []))
         card = self.dm_card()
         self.assertIn("이 채널을 읽지 못했어요", card)
         self.assertIn("놓친 기록", card)
@@ -149,7 +148,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
         e = {"type": "message", "channel": "D1", "channel_type": "im", "user": JUN, "ts": ts(1), "text": "따라잡기"}
         self.assertEqual(self.sec.on_message(self.messenger.incoming(e)), "catchup")
         self.assertEqual(self.slack.named("conversations_history"), [])
-        self.assertEqual(self.agent.runs, [])
+        self.assertEqual((self.agent.runs, self.l1.runs), ([], []))
         post = [p for p in self.slack.posts_to("D1") if p.get("blocks")][0]
         self.assertIn("채널에서 저를 불러", json.dumps(post, ensure_ascii=False))
 
@@ -209,9 +208,11 @@ class DiscordCatchupTests(Base, DiscordBase):
         super().setUp()
         self.stand_in()
         self.questions = PendingQuestions()
-        self.agent = FakeAgent(self.store, self.people, self.config, self.questions, summary)
-        self.sec = Secretary(Settings("", "", self.root, messenger="discord"), self.store, self.people,
-                             self.messenger, self.agent, self.actions, self.questions, self.config)
+        self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
+        settings = Settings("", "", self.root, messenger="discord")
+        self.l1 = fakes.FakeL1(settings, SUMMARY)
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
+                             self.questions, self.config, l1_runner=self.l1)
 
     def test_since_she_last_spoke(self):
         now = dt.datetime.now(dt.timezone.utc)
@@ -226,7 +227,7 @@ class DiscordCatchupTests(Base, DiscordBase):
                                           when=ago(seconds=5)))
         msg = self.messenger.incoming(ask)
         self.assertEqual(self.sec.on_message(msg), "catchup")
-        prompt = self.agent.runs[0][1]
+        prompt = self.l1.runs[0][1]
         chat = prompt.split("<channel>\n")[1].split("\n</channel>")[0].splitlines()
         self.assertEqual([x.split("] ", 1)[1] for x in chat], ["@jun: 견적서 검토 부탁해요", "@seoyeon: 회의실 3층이에요"])
         card = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed][0]

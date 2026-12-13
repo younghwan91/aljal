@@ -369,11 +369,16 @@ class ExpenseChase:
                                       .closed(f"사진 받음 — {stamp}"))
             except Exception:  # an old card that cannot be edited is cosmetic
                 log.debug("could not close the card of %s", doc_id, exc_info=True)
+        from . import l1
+        from .l1 import L1Error
         ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
-        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id, path=store.path_of(doc_id),
-                             attachment=store.root / rel, text=sec._handles(route.text) or "(없음)")
-        outcome = sec.agent.run(prompt, ctx, model=sec.settings.receipt_model)
+        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id,
+                             record=l1.file_text(store.path_of(doc_id)), text=sec._handles(route.text) or "(없음)")
+        try:
+            lines = l1.receipt_onto(sec.toolbox(ctx), sec.l1.run("receipt_attach", prompt, ctx, l1.Expense), doc_id)
+        except L1Error as e:   # the photo is attached already; only reading it failed
+            lines = [f"사진은 `{doc_id}`에 붙였어요. {e}"]
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
-        sec.say(route, outcome.text + note)
+        sec.say(route, "\n".join(lines) + note)
         return True

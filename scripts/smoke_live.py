@@ -12,8 +12,8 @@ The repo ships no receipt image or invoice PDF (the examples are text), so pass 
 --invoice; a flow without its file is skipped and says so. Use a sample, not a real customer's document.
 
 Per flow it prints seconds to the first acknowledgement, seconds to the answer, the records written and the cost.
-Cost is what the bot's agent reports for the run (outcome.cost_usd); when the runtime reports only token counts,
-those are printed instead. Needs the bot's requirements (pip install -r bot/requirements.txt).
+Cost is what the bot reports: the agent's runs (outcome.cost_usd) plus its single structured-output calls (bot/l1.py,
+receipt and invoice); when the runtime reports only token counts, those are printed instead. Needs the bot's requirements (pip install -r bot/requirements.txt).
 """
 from __future__ import annotations
 
@@ -45,9 +45,13 @@ class Metered:
         return outcome
 
 
-def cost_of(outcomes: list) -> str:
+def cost_of(outcomes: list, usages: list = ()) -> str:
     total, tokens = 0.0, 0
     known = False
+    for u in usages:   # L1 calls (bot/l1.py)
+        if u.cost_usd() is not None:
+            total += u.cost_usd()
+            known = True
     for o in outcomes:
         if getattr(o, "cost_usd", None) is not None:
             total += o.cost_usd
@@ -60,16 +64,20 @@ def cost_of(outcomes: list) -> str:
 
 def run_flow(label: str, make_world, send) -> dict:
     world = make_world()
+    usages: list = []
+    world.l1.on_usage = lambda flow, usage: usages.append(usage)
+    before = {p.stem for p in (world.root / "records").rglob("*.md")}
     t0 = time.perf_counter()
     kind = send(world)
     done = time.perf_counter() - t0
     first = next((at for at, _ in world.messenger.events), None)
     outcomes = world.agent.outcomes
-    written = sorted({d for o in outcomes for d in [*o.created, *o.updated]})
+    written = sorted({d for o in outcomes for d in [*o.created, *o.updated]}
+                     | ({p.stem for p in (world.root / "records").rglob("*.md")} - before))
     answer = next((o.text for o in reversed(outcomes) if o.text), "")
     return {"flow": label, "routed": kind, "ack": (first - t0) if first else None, "done": done,
             "ok": all(o.ok for o in outcomes) if outcomes else None, "records": written,
-            "cost": cost_of(outcomes), "answer": answer}
+            "cost": cost_of(outcomes, usages), "answer": answer}
 
 
 def main(argv=None) -> int:

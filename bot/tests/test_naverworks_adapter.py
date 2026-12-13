@@ -29,7 +29,7 @@ from bot.tests import fake_naverworks as fw
 from bot.tests import fakes
 from bot.tests.fakes import N_JUN, N_MINJI, N_SEO
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, TASK
-from bot.tests.test_main import IMAGE, FakeAgent, receipt_behaviour
+from bot.tests.test_main import IMAGE, FakeAgent
 from bot.webhooks import WebhookServer
 
 ROOM = "300100200"
@@ -73,8 +73,9 @@ class WorksBase(unittest.TestCase):
         self.questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
         settings = Settings("", "", self.root, receipt_model="claude-haiku-5-5", messenger="naverworks")
+        self.l1 = fakes.FakeL1(settings, {"receipt": fakes.expense_answer()})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, self.config)
+                             self.questions, self.config, l1_runner=self.l1)
         self.inbox = Inbox(SimpleNamespace(secretary=self.sec, actions=self.actions, people=self.people),
                            self.messenger)
         self.receiver = Receiver(self.nw, self.inbox, frozenset({ROOM}), messages=Inline(), clicks=Inline())
@@ -135,11 +136,11 @@ class MessageTests(WorksBase):
 
 class FileTests(WorksBase):
     def test_dm_image_is_downloaded_first_then_becomes_an_expense(self):
-        self.agent.behaviour = receipt_behaviour
         self.assertEqual(self.send(fw.file(N_JUN, "F-receipt")), "receipt")
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         self.assertEqual((flow, model), ("receipt", "claude-haiku-5-5"))
-        self.assertIn(f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png", prompt)
+        self.assertEqual(self.l1.ctxs[0].attachment,
+                         f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png")
         self.assertEqual(self.api.named("download_to"), [{"file": "F-receipt"}])   # once, before classifying
         self.assertEqual(self.api.named("download"), [])                          # the core read the spool
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
