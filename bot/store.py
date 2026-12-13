@@ -213,6 +213,10 @@ class ScriptError(RuntimeError):
     pass
 
 
+class QueryError(ValueError):
+    """search.py or prep.py refused the query (empty, not one SELECT, an SQL error)."""
+
+
 class LockBusy(RuntimeError):
     """A document stayed locked by another request past the deadline."""
 
@@ -792,19 +796,25 @@ class RecordStore:
         return mods
 
     def search(self, query: str, doc_type: str | None = None, limit: int = 20) -> list[dict]:
-        """scripts/search.py over the in-memory records (search.search_docs). Raises search.SearchError
-        for an empty query and ScriptError when the repo has no search."""
+        """scripts/search.py over the in-memory records (search.search_docs). Raises QueryError for an empty
+        query and ScriptError when the repo has no search."""
         index_mod, search_mod = self._search_modules("search")
         if not hasattr(search_mod, "search_docs"):
             raise ScriptError("scripts/search.py has no search_docs; update the records repo's scripts")
-        return search_mod.search_docs(self._rows(index_mod), query, doc_type, limit)
+        try:
+            return search_mod.search_docs(self._rows(index_mod), query, doc_type, limit)
+        except search_mod.SearchError as e:
+            raise QueryError(str(e)) from None
 
     def prep(self, query: str, today: dt.date, days: int | None = None) -> dict:
         """scripts/prep.py's pre-meeting brief over the in-memory records (prep.brief_docs)."""
         index_mod, prep_mod = self._search_modules("prep")
         if not hasattr(prep_mod, "brief_docs"):
             raise ScriptError("scripts/prep.py has no brief_docs; update the records repo's scripts")
-        return prep_mod.brief_docs(self._rows(index_mod), query, today, days or prep_mod.DEFAULT_DAYS)
+        try:
+            return prep_mod.brief_docs(self._rows(index_mod), query, today, days or prep_mod.DEFAULT_DAYS)
+        except prep_mod.search.SearchError as e:
+            raise QueryError(str(e)) from None
 
     def search_sql(self, sql: str, limit: int = 200) -> tuple[list[str], list[tuple]]:
         """One read-only SELECT on .aljal/index.db (search.run_sql), which every write keeps current."""
@@ -812,9 +822,14 @@ class RecordStore:
         self._fresh()
         if not self.index_db.exists():
             self._update_db(None)
-        con = search_mod.connect(self.index_db)
+        try:
+            con = search_mod.connect(self.index_db)
+        except search_mod.SearchError as e:
+            raise QueryError(str(e)) from None
         try:
             return search_mod.run_sql(con, sql, limit)
+        except search_mod.SearchError as e:
+            raise QueryError(str(e)) from None
         finally:
             con.close()
 
