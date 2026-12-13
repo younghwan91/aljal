@@ -1,25 +1,41 @@
-"""The only way the bot writes records: write -> scripts/validate.py -> git commit (-> push).
+"""The only way the bot writes records: write -> validate -> git commit, then push in the background.
 
-One lock serialises every write, so commits land in order. A write that fails
-validation is rolled back (new files removed, changed files restored), nothing is
-committed, and the validator's errors are returned to the caller (the agent reads
-them and fixes its input).
+Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
+- `RecordIndex` reads the records once and keeps them in memory. Each read checks git HEAD (by reading files
+  under .git, no subprocess) and re-reads only files whose size or mtime changed when HEAD moved; the store's
+  own writes update their entries directly.
+- new.py, validate.py and index.py are imported from the records repo's scripts/ and called in process
+  (`new.create`, `validate.Validator`, `index.update`): only the written files are checked against the cached
+  rest, and only their rows of .aljal/index.db change. An older records repo whose scripts lack these gets
+  the subprocesses as before.
+- Locks: one per document id (`doc_lock`), a worktree lock (writes share it from their first file write to
+  their commit; the background rebase takes it alone) and one git lock. A write that fails validation is
+  rolled back (new files removed, changed files restored), nothing is committed, and the validator's errors
+  go back to the caller.
+- `GitSync` pulls (rebase) and pushes in a worker thread after commits, so the answer goes out right after
+  `git commit`. A conflict keeps the local commit, tells the admin once and shows in the morning brief.
 
-Also here: the small frontmatter reader/writer the bot needs, and `State`, the
-bot's own SQLite file (`.aljal/state.db`) for sent reminders and card messages.
+Also here: the small frontmatter reader/writer the bot needs, and `State`, the bot's own SQLite file
+(`.aljal/state.db`) for sent reminders and card messages.
 """
 from __future__ import annotations
 
 import contextlib
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import logging
+import os
+import queue
+import random
 import re
 import sqlite3
 import subprocess
 import sys
 import threading
+import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -197,41 +213,586 @@ class ScriptError(RuntimeError):
     pass
 
 
+class LockBusy(RuntimeError):
+    """A document stayed locked by another request past the deadline."""
+
+
+# --------------------------------------------------------------------------- locks
+
+class DocLocks:
+    """One reentrant lock per key (a document id, or `new:<type>` / `file:<path>`). Locks live only while
+    someone holds or waits for them (weak registry), so the table stays as small as the work in flight.
+
+    Several keys are taken all-or-nothing: the first one waits, the rest are only tried; when one is taken,
+    everything is let go and tried again after a short pause. Two requests that each hold one document and
+    want the other's therefore cannot deadlock; past `timeout` the request gets LockBusy."""
+
+    def __init__(self, timeout: float = 30.0):
+        self.timeout = timeout
+        self._locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
+        self._guard = threading.Lock()
+
+    def _get(self, key: str):
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                self._locks[key] = lock
+            return lock
+
+    def __len__(self) -> int:
+        return len(self._locks)
+
+    @contextlib.contextmanager
+    def hold(self, *keys: str):
+        locks = [self._get(k) for k in sorted({k for k in keys if k})]
+        deadline = time.monotonic() + self.timeout
+        while True:
+            got = []
+            for lock in locks:
+                wait = 0.05 if got else max(0.0, min(0.5, deadline - time.monotonic()))
+                if not lock.acquire(timeout=wait):
+                    break
+                got.append(lock)
+            if len(got) == len(locks):
+                break
+            for lock in reversed(got):
+                lock.release()
+            if time.monotonic() >= deadline:
+                raise LockBusy(f"{', '.join(sorted(set(keys)))} is busy; try again in a moment")
+            time.sleep(random.uniform(0.005, 0.03))
+        try:
+            yield
+        finally:
+            for lock in reversed(locks):
+                lock.release()
+
+
+class TreeLock:
+    """Shared/exclusive lock over the working tree. Writes hold it shared (reentrant per thread) while they
+    have files on disk that are not committed yet; the background rebase holds it alone, so it never stashes
+    or rewrites a write in progress. A waiting exclusive holder goes before new shared ones."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting = 0
+        self._local = threading.local()
+
+    @contextlib.contextmanager
+    def shared(self):
+        depth = getattr(self._local, "depth", 0)
+        if depth == 0:
+            with self._cond:
+                while self._writer or self._waiting:
+                    self._cond.wait()
+                self._readers += 1
+        self._local.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._local.depth -= 1
+            if self._local.depth == 0:
+                with self._cond:
+                    self._readers -= 1
+                    self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def exclusive(self, timeout: float | None = None):
+        with self._cond:
+            self._waiting += 1
+            try:
+                ok = self._cond.wait_for(lambda: not self._writer and self._readers == 0, timeout)
+            finally:
+                self._waiting -= 1
+                self._cond.notify_all()
+            if not ok:
+                raise LockBusy("records are being written")
+            self._writer = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._writer = False
+                self._cond.notify_all()
+
+
+# --------------------------------------------------------------------------- in-memory index
+
+_UNSET = object()
+
+
+@dataclass
+class _Entry:
+    key: tuple
+    text: str
+    data: dict | None
+    body: str
+    row: object = _UNSET   # index.doc_from_text(path, text), made when a search first needs it
+
+
+class RecordIndex:
+    """Every `records/**/*.md` (but README.md) in memory: path -> text, frontmatter, body; file name -> path.
+
+    `rescan` stats every file and re-reads only those whose (mtime, size) changed; `refresh` does the same
+    for the files a write touched. The store decides when (git HEAD moved, or after its own write)."""
+
+    MAX_FILES = 50_000   # bound: past this the index stops growing and logs; reads fall back to disk
+
+    def __init__(self, records: Path):
+        self.records = Path(records)
+        self.lock = threading.RLock()
+        self.loaded = False
+        self.head: str | None = None      # git HEAD the entries were last checked against
+        self._entries: dict[Path, _Entry] = {}
+        self._order: list[Path] | None = None
+        self._ids: dict[str, Path] | None = None
+        self._full_logged = False
+
+    @staticmethod
+    def _key(path: Path) -> tuple | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def _files(self) -> list[Path]:
+        if not self.records.is_dir():
+            return []
+        return [f for f in self.records.rglob("*.md") if f.name != "README.md" and f.is_file()]
+
+    def _load(self, path: Path, key: tuple) -> bool:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        try:
+            data, body = parse(text)
+        except (ValueError, StopIteration):
+            data, body = None, text
+        if path not in self._entries and len(self._entries) >= self.MAX_FILES:
+            if not self._full_logged:
+                log.warning("record index is full (%d files); further records are read from disk", self.MAX_FILES)
+                self._full_logged = True
+            return False
+        self._entries[path] = _Entry(key, text, data, body)
+        return True
+
+    def _check(self, paths) -> list[Path]:
+        changed = []
+        for path in paths:
+            key = self._key(path)
+            entry = self._entries.get(path)
+            if key is None:
+                if self._entries.pop(path, None) is not None:
+                    changed.append(path)
+            elif (entry is None or entry.key != key) and self._load(path, key):
+                changed.append(path)
+        if changed:
+            self._order = self._ids = None
+        return changed
+
+    def rescan(self) -> list[Path]:
+        """Re-read what changed on disk; returns the added, changed and removed paths."""
+        with self.lock:
+            files = set(self._files())
+            changed = self._check(sorted(files | set(self._entries)))
+            self.loaded = True
+            return changed
+
+    def refresh(self, paths) -> list[Path]:
+        with self.lock:
+            return self._check([Path(p) for p in paths if Path(p).suffix == ".md" and Path(p).name != "README.md"])
+
+    def entries(self) -> list[tuple[Path, _Entry]]:
+        with self.lock:
+            if self._order is None:
+                self._order = sorted(self._entries)
+            return [(p, self._entries[p]) for p in self._order]
+
+    def path_of(self, doc_id: str) -> Path | None:
+        with self.lock:
+            if self._ids is None:
+                ids: dict[str, Path] = {}
+                for p in sorted(self._entries):
+                    ids.setdefault(p.stem, p)
+                self._ids = ids
+            return self._ids.get(doc_id)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+# --------------------------------------------------------------------------- git sync
+
+_CREDENTIALS = re.compile(r"(\w+://)[^/\s@]+@")
+
+SYNC_TEXT = {
+    "conflict": "원격 동기화 실패: 원격 저장소의 기록과 충돌해서 올리지 못했어요. 이 서버의 기록(커밋)은 그대로 있어요. "
+                "기록 레포에서 `git pull --rebase`로 충돌을 풀고 push해 주세요.",
+    "push": "원격 동기화 실패: 원격 저장소에 기록을 올리지 못했어요(네트워크, 권한 또는 upstream 설정). "
+            "이 서버의 기록(커밋)은 그대로 있고, 봇이 계속 다시 시도해요.",
+}
+
+
+def redact(text: str) -> str:
+    """Git output without the credentials a remote URL may carry (https://user:token@host/...)."""
+    return _CREDENTIALS.sub(r"\1***@", text or "")
+
+
+class GitSync:
+    """Pull (rebase) and push in one worker thread. Requests coalesce in a queue of one, so a burst of
+    commits is one sync. `fetch` and `push` run outside the store's locks; only the local rebase takes them.
+    A network or push error is retried after each of `delays`; a rebase conflict is aborted at once (the
+    local commits stay). Entering a failed state calls `store.on_sync_failure(text)` once."""
+
+    DELAYS = (5, 30, 120)
+    INTERVAL = 300        # idle: sync this often anyway, so records others pushed arrive
+    NET_TIMEOUT = 60      # seconds for one fetch or push
+    LOCK_TIMEOUT = 60     # seconds the rebase waits for writes in progress
+
+    def __init__(self, store: "RecordStore", delays: tuple[float, ...] = DELAYS, interval: float = INTERVAL,
+                 net_timeout: float = NET_TIMEOUT):
+        self.store = store
+        self.delays = tuple(delays)
+        self.interval = interval
+        self.net_timeout = net_timeout
+        self.problem: str | None = None
+        self.kind: str | None = None
+        self.since: dt.datetime | None = None
+        self._queue: queue.Queue = queue.Queue(maxsize=1)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._start_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+
+    def request(self) -> None:
+        self._ensure_thread()
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(True)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(True)
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def _ensure_thread(self) -> None:
+        with self._start_lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._loop, name="aljal-git-sync", daemon=True)
+                self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            with contextlib.suppress(queue.Empty):
+                self._queue.get(timeout=self.interval)
+            if self._stop.is_set():
+                break
+            try:
+                self.run_once()
+            except Exception:  # the worker must outlive one bad run
+                log.exception("git sync failed")
+
+    def _net(self, *args: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            return subprocess.run(["git", "-C", str(self.store.root), *args], capture_output=True, text=True,
+                                  timeout=self.net_timeout, env=env, check=False)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} timed out")
+
+    def _attempt(self) -> str:
+        s = self.store
+        if s._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False).returncode != 0:
+            log.error("git sync: the records branch has no upstream; set one with git push -u")
+            return "retry"
+        fetch = self._net("fetch", "-q")
+        if fetch.returncode != 0:
+            log.warning("git fetch failed: %s", redact(fetch.stderr.strip())[-500:])
+            return "retry"
+        with s._tree.exclusive(timeout=self.LOCK_TIMEOUT), s.git_lock:
+            behind = s._git("rev-list", "--count", "HEAD..@{u}", check=False)
+            if behind.returncode == 0 and behind.stdout.strip() not in ("", "0"):
+                rebase = s._git("rebase", "--autostash", "-q", "@{u}", check=False)
+                if rebase.returncode != 0:
+                    log.error("git rebase onto the remote failed; local commits kept: %s",
+                              redact((rebase.stderr or rebase.stdout).strip())[-500:])
+                    s._git("rebase", "--abort", check=False)
+                    return "conflict"
+            ahead = s._git("rev-list", "--count", "@{u}..HEAD", check=False)
+        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+            return "ok"
+        push = self._net("push", "-q")
+        if push.returncode != 0:
+            log.warning("git push failed: %s", redact(push.stderr.strip())[-500:])
+            return "retry"
+        return "ok"
+
+    def run_once(self) -> bool:
+        """One sync with its retries. True when local and remote ended up the same."""
+        for attempt in range(len(self.delays) + 1):
+            try:
+                outcome = self._attempt()
+            except LockBusy:
+                outcome = "retry"
+            except subprocess.TimeoutExpired:
+                outcome = "retry"
+            if outcome == "ok":
+                self._recovered()
+                return True
+            if outcome == "conflict":
+                self._failed("conflict")
+                return False
+            if attempt < len(self.delays) and self._stop.wait(self.delays[attempt]):
+                return False
+        self._failed("push")
+        return False
+
+    def _failed(self, kind: str) -> None:
+        text = SYNC_TEXT[kind]
+        with self._state_lock:
+            first = self.kind != kind
+            self.problem, self.kind = text, kind
+            self.since = self.since or dt.datetime.now(dt.timezone.utc)
+        log.error("git sync failed (%s); records stay committed locally", kind)
+        callback = self.store.on_sync_failure
+        if first and callback is not None:
+            try:
+                callback(text)
+            except Exception:  # a failed DM must not stop the worker
+                log.exception("telling the admin about the git sync failure failed")
+
+    def _recovered(self) -> None:
+        with self._state_lock:
+            if self.problem:
+                log.info("git sync works again")
+            self.problem = self.kind = self.since = None
+
+
+# --------------------------------------------------------------------------- the store
+
 class RecordStore:
     def __init__(self, records_dir: Path, git_push: bool = False, python: str | None = None,
-                 scripts_dir: Path | None = None):
+                 scripts_dir: Path | None = None, lock_timeout: float = 30.0):
         self.root = Path(records_dir)
         self.records = self.root / "records"
         self.scripts = Path(scripts_dir) if scripts_dir else self.root / "scripts"
         self.git_push = git_push
         self.python = python or sys.executable
-        self.lock = threading.RLock()
+        self.locks = DocLocks(lock_timeout)
+        self.git_lock = threading.RLock()
+        self._tree = TreeLock()
+        self.index = RecordIndex(self.records)
+        self.index_db = self.root / ".aljal" / "index.db"
+        self._db_lock = threading.Lock()
+        self._pending: set[Path] = set()        # files of writes in progress (not committed or rolled back)
+        self._pending_lock = threading.Lock()
+        self._modules: dict[str, object] = {}
+        self._module_lock = threading.Lock()
+        self._validator = None
+        self._validator_lock = threading.Lock()
+        self._git_dirs: tuple[Path, Path] | None = None
+        self.on_sync_failure: Callable[[str], None] | None = None
+        self.sync = GitSync(self) if git_push else None
+
+    # ---------------------------------------------------------------- locks
+
+    def doc_lock(self, *keys: str):
+        """Hold these documents (ids, or `file:<path>`) for a read-check-write; raises LockBusy past the deadline."""
+        return self.locks.hold(*keys)
+
+    def writing(self):
+        """Hold while files you write are not committed yet (the background rebase waits)."""
+        return self._tree.shared()
+
+    # ---------------------------------------------------------------- scripts as modules
+
+    def _script(self, name: str):
+        """scripts/<name>.py of the records repo as a module, or None (missing, or it does not import)."""
+        path = self.scripts / f"{name}.py"
+        with self._module_lock:
+            if name in self._modules:
+                return self._modules[name]
+            if not path.exists():
+                return None
+            module_name = f"aljal_{name}_{hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:10]}"
+            # no __pycache__ in the records repo (it is a git working tree others pull)
+            bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+            try:
+                spec = importlib.util.spec_from_file_location(module_name, path)
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[module_name] = module
+                spec.loader.exec_module(module)
+            except (Exception, SystemExit) as e:   # an old CLI-only script: the subprocess path stays
+                log.warning("scripts/%s.py does not import (%s); running it as a script", name, type(e).__name__)
+                sys.modules.pop(module_name, None)
+                module = None
+            finally:
+                sys.dont_write_bytecode = bytecode
+            self._modules[name] = module
+            return module
+
+    def _validator_obj(self):
+        mod = self._script("validate")
+        if mod is None or not hasattr(mod, "Validator"):
+            return None
+        with self._validator_lock:
+            if self._validator is None:
+                self._validator = mod.Validator()
+            return self._validator
+
+    # ---------------------------------------------------------------- freshness
+
+    def _git_dir(self) -> tuple[Path, Path] | None:
+        """(git dir, common dir) of the records repo, read from `.git` (a folder, or a worktree's file)."""
+        if self._git_dirs is not None:
+            return self._git_dirs
+        dot = self.root / ".git"
+        try:
+            if dot.is_dir():
+                gitdir = dot
+            elif dot.is_file():
+                line = dot.read_text(encoding="utf-8").strip()
+                if not line.startswith("gitdir:"):
+                    return None
+                gitdir = Path(line[7:].strip())
+                gitdir = gitdir if gitdir.is_absolute() else (self.root / gitdir).resolve()
+            else:
+                return None
+            common = gitdir
+            if (gitdir / "commondir").exists():
+                c = Path((gitdir / "commondir").read_text(encoding="utf-8").strip())
+                common = c if c.is_absolute() else (gitdir / c).resolve()
+        except OSError:
+            return None
+        self._git_dirs = (gitdir, common)
+        return self._git_dirs
+
+    def head(self) -> str | None:
+        """The commit HEAD points at, read from files (no subprocess); None when unknown."""
+        dirs = self._git_dir()
+        if dirs is None:
+            return None
+        gitdir, common = dirs
+        try:
+            head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+            if not head.startswith("ref: "):
+                return head
+            ref = head[5:].strip()
+            for base in (gitdir, common):
+                f = base / ref
+                if f.is_file():
+                    return f"{ref}@{f.read_text(encoding='utf-8').strip()}"
+            packed = common / "packed-refs"
+            if packed.is_file():
+                for line in packed.read_text(encoding="utf-8").splitlines():
+                    if line.endswith(" " + ref):
+                        return f"{ref}@{line.split()[0]}"
+            return f"{ref}@unborn"
+        except OSError:
+            return None
+
+    def _fresh(self) -> None:
+        """Before a read: load the index once, and again (changed files only) when git HEAD moved."""
+        head = self.head()
+        with self.index.lock:
+            if self.index.loaded and head is not None and head == self.index.head:
+                return
+            first = not self.index.loaded
+            changed = self.index.rescan()
+            moved = not first and head != self.index.head
+            self.index.head = head
+        if moved and head is not None:
+            with self._validator_lock:
+                self._validator = None   # a pull may change schemas too: re-read everything once
+        if first:
+            self._update_db(None)
+        elif changed:
+            self._update_db(changed)
+
+    def refresh(self) -> None:
+        """Re-read changed records now (after something outside the store changed them)."""
+        with self.index.lock:
+            self.index.head = None
+        self._fresh()
 
     # ---------------------------------------------------------------- reading
 
     def path_of(self, doc_id: str) -> Path | None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", doc_id or ""):
             return None
-        return next(iter(sorted(self.records.rglob(f"{doc_id}.md"))), None)
+        self._fresh()
+        path = self.index.path_of(doc_id)
+        if path is not None and path.exists():
+            return path
+        # not committed yet, or the index is full: look on disk like before the index
+        path = next(iter(sorted(self.records.rglob(f"{doc_id}.md"))), None)
+        if path is not None:
+            self.index.refresh([path])
+        return path
 
     def read(self, doc_id: str) -> tuple[dict, str] | None:
         path = self.path_of(doc_id)
         if path is None:
             return None
-        return parse(path.read_text(encoding="utf-8"))
+        try:
+            return parse(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
 
     def all_of(self, doc_type: str) -> list[dict]:
-        out = []
-        for f in sorted(self.records.rglob("*.md")):
-            if f.name == "README.md":
-                continue
-            try:
-                data, _ = parse(f.read_text(encoding="utf-8"))
-            except (ValueError, StopIteration, UnicodeDecodeError):
-                continue
-            if data.get("type") == doc_type:
-                out.append(data)
-        return out
+        self._fresh()
+        return [{k: list(v) if isinstance(v, list) else v for k, v in e.data.items()}
+                for _, e in self.index.entries() if e.data is not None and e.data.get("type") == doc_type]
+
+    def _rows(self, index_mod) -> list[dict]:
+        """The records as index.load_docs shapes them, for search.search_docs and prep.brief_docs."""
+        self._fresh()
+        rows = []
+        for path, e in self.index.entries():
+            if e.row is _UNSET:
+                e.row = index_mod.doc_from_text(path, e.text) if index_mod._indexed(path) else None
+            if e.row is not None:
+                rows.append(e.row)
+        return rows
+
+    def _search_modules(self, *names: str) -> list:
+        mods = [self._script(n) for n in ("index", *names)]
+        if any(m is None for m in mods) or not hasattr(mods[0], "doc_from_text"):
+            raise ScriptError("search is not installed in this records repo (scripts/index.py, search.py)")
+        return mods
+
+    def search(self, query: str, doc_type: str | None = None, limit: int = 20) -> list[dict]:
+        """scripts/search.py over the in-memory records (search.search_docs). Raises search.SearchError
+        for an empty query and ScriptError when the repo has no search."""
+        index_mod, search_mod = self._search_modules("search")
+        if not hasattr(search_mod, "search_docs"):
+            raise ScriptError("scripts/search.py has no search_docs; update the records repo's scripts")
+        return search_mod.search_docs(self._rows(index_mod), query, doc_type, limit)
+
+    def prep(self, query: str, today: dt.date, days: int | None = None) -> dict:
+        """scripts/prep.py's pre-meeting brief over the in-memory records (prep.brief_docs)."""
+        index_mod, prep_mod = self._search_modules("prep")
+        if not hasattr(prep_mod, "brief_docs"):
+            raise ScriptError("scripts/prep.py has no brief_docs; update the records repo's scripts")
+        return prep_mod.brief_docs(self._rows(index_mod), query, today, days or prep_mod.DEFAULT_DAYS)
+
+    def search_sql(self, sql: str, limit: int = 200) -> tuple[list[str], list[tuple]]:
+        """One read-only SELECT on .aljal/index.db (search.run_sql), which every write keeps current."""
+        _, search_mod = self._search_modules("search")
+        self._fresh()
+        if not self.index_db.exists():
+            self._update_db(None)
+        con = search_mod.connect(self.index_db)
+        try:
+            return search_mod.run_sql(con, sql, limit)
+        finally:
+            con.close()
 
     def schema(self, doc_type: str) -> dict:
         path = self.root / "schemas" / f"{doc_type}.schema.json"
@@ -256,8 +817,17 @@ class RecordStore:
         return subprocess.run([self.python, str(script), *args], cwd=self.root, capture_output=True,
                               text=True, timeout=timeout)
 
-    def validate(self, paths: list[Path]) -> dict[Path, list[str]]:
-        """Run scripts/validate.py over records/ (so references resolve) and keep the errors of `paths`."""
+    def validate(self, paths: list[Path], hold: list[Path] = ()) -> dict[Path, list[str]]:
+        """Errors of `paths`, checked with every record under records/ (so references resolve). In process
+        (validate.Validator: only changed files are read again) when the repo's validate.py has it."""
+        validator = self._validator_obj()
+        if validator is not None:
+            try:
+                with self._validator_lock:
+                    return validator.errors(self.records, list(paths), hold=list(hold))
+            except Exception as e:  # a validator bug must refuse the write, not crash the bot
+                log.exception("validate.Validator failed")
+                return {p: [f"validate.py failed: {type(e).__name__}: {e}"] for p in paths}
         proc = self.run_script("validate.py", "--format", "json", str(self.records))
         try:
             report = json.loads(proc.stdout)
@@ -272,6 +842,32 @@ class RecordStore:
                 out[wanted[resolved]] = list(errs)
         return out
 
+    def _update_db(self, paths: list[Path] | None) -> None:
+        """Keep .aljal/index.db current for the CLI and SQL search: the rows of `paths`, or all (None).
+        The index is disposable, so failures only log."""
+        mod = self._script("index")
+        if mod is None or not hasattr(mod, "update"):
+            if paths and (self.scripts / "index.py").exists():
+                self._reindex()   # an older records repo: the whole index, as before
+            return
+        try:
+            with self._db_lock:
+                if paths is None:
+                    mod.build(self.records, self.index_db)
+                else:
+                    mod.update(self.records, self.index_db, paths)
+        except Exception as e:  # sqlite errors, a full disk: search falls back to the in-memory index
+            log.warning("index.db update failed: %s", type(e).__name__)
+
+    def _reindex(self) -> None:
+        """An older records repo: rebuild .aljal/index.db with scripts/index.py."""
+        try:
+            proc = self.run_script("index.py", timeout=120)
+            if proc.returncode != 0:
+                log.warning("index.py failed: %s", proc.stderr.strip()[-500:])
+        except subprocess.TimeoutExpired:
+            log.warning("index.py timed out")
+
     # ---------------------------------------------------------------- git
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -279,39 +875,58 @@ class RecordStore:
                               timeout=120, check=check)
 
     def is_git(self) -> bool:
-        return self._git("rev-parse", "--is-inside-work-tree", check=False).returncode == 0
+        if self._git_dirs is not None:
+            return True
+        ok = self._git("rev-parse", "--is-inside-work-tree", check=False).returncode == 0
+        if ok:
+            self._git_dir()
+        return ok
 
-    def _sync(self) -> None:
-        if self.git_push and self.is_git():
-            r = self._git("pull", "--rebase", "--autostash", "-q", check=False)
-            if r.returncode != 0:
-                log.warning("git pull failed: %s", r.stderr.strip())
+    def start_sync(self) -> None:
+        """Bot start: pull and push once now, then after every commit and every few minutes."""
+        if self.sync is not None and self.is_git():
+            self.sync.request()
+
+    def sync_problem(self) -> str | None:
+        """The 원격 동기화 실패 line for the morning brief while the last sync failed, else None."""
+        return self.sync.problem if self.sync is not None else None
 
     def commit(self, paths: list[str], message: str) -> bool:
-        """Commit exactly `paths` with the records repo's own author settings."""
+        """Commit exactly `paths` with the records repo's own author settings; the push follows in the
+        background (GitSync)."""
         if not self.is_git():
             log.warning("%s is not a git repository; writes are not committed", self.root)
             return False
-        r = self._git("add", "--", *paths, check=False)
-        if r.returncode != 0:
-            raise ScriptError(f"git add failed: {r.stderr.strip()}")
-        if self._git("diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
-            return False  # the write changed nothing
-        r = self._git("commit", "-q", "-m", message, "--", *paths, check=False)
-        if r.returncode != 0:
-            raise ScriptError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
-        if self.git_push:
-            push = self._git("push", "-q", check=False)
-            if push.returncode != 0:
-                self._git("pull", "--rebase", "-q", check=False)
-                push = self._git("push", "-q", check=False)
-                if push.returncode != 0:
-                    log.error("git push failed (commit kept locally): %s", push.stderr.strip())
+        with self.git_lock:
+            before = self.head()
+            r = self._git("add", "--", *paths, check=False)
+            if r.returncode != 0:
+                raise ScriptError(f"git add failed: {r.stderr.strip()}")
+            if self._git("diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+                return False  # the write changed nothing
+            r = self._git("commit", "-q", "-m", message, "--", *paths, check=False)
+            if r.returncode != 0:
+                raise ScriptError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
+            after = self.head()
+            with self.index.lock:
+                if self.index.loaded and before is not None and self.index.head == before:
+                    self.index.head = after   # our own commit: the entries are refreshed by the caller
+        if self.sync is not None:
+            self.sync.request()
         return True
 
     # ---------------------------------------------------------------- writing
 
     def _new(self, args: dict) -> Path:
+        new = self._script("new")
+        if new is not None and hasattr(new, "create"):
+            try:
+                _, path = new.create(args["type"], title=args["title"], owner=args["owner"], date=args["date"],
+                                     by=args.get("by", "agent"), handle=args.get("handle") or None,
+                                     root=self.records)
+            except (ValueError, FileExistsError, KeyError) as e:
+                raise ScriptError(str(e)) from None
+            return Path(path)
         # --flag=value keeps a title that starts with "-" from being read as an option
         cmd = [args["type"], f"--title={args['title']}", f"--owner={args['owner']}", f"--date={args['date']}",
                f"--by={args.get('by', 'agent')}", f"--root={self.records}", "--format=json"]
@@ -324,19 +939,36 @@ class RecordStore:
         path = Path(out["path"])
         return path if path.is_absolute() else self.root / path
 
+    def _pend(self, paths, on: bool) -> list[Path]:
+        """Mark files as written but not committed; returns the other writes' pending files."""
+        with self._pending_lock:
+            if on:
+                self._pending.update(paths)
+            else:
+                self._pending.difference_update(paths)
+            return [p for p in self._pending if p not in set(paths)]
+
     def write(self, changes: list[Change], message: str, extra_paths: list[str] | None = None) -> WriteResult:
         """Apply all changes, validate, then commit them together (or roll all back)."""
-        with self.lock:
-            self._sync()
-            created: list[Path] = []
-            backups: dict[Path, str] = {}
-            touched: list[Path] = []
-            ids: list[str] = []
+        keys = [f"new:{ch.create.get('type')}" if ch.create is not None else (ch.doc_id or "") for ch in changes]
+        try:
+            with self.doc_lock(*keys), self.writing():
+                return self._write(changes, message, extra_paths)
+        except LockBusy as e:
+            return WriteResult(False, errors=[str(e)])
+
+    def _write(self, changes: list[Change], message: str, extra_paths: list[str] | None) -> WriteResult:
+        created: list[Path] = []
+        backups: dict[Path, str] = {}
+        touched: list[Path] = []
+        ids: list[str] = []
+        try:
             try:
                 for ch in changes:
                     if ch.create is not None:
                         path = self._new(ch.create)
                         created.append(path)
+                        self._pend([path], True)
                         text = path.read_text(encoding="utf-8")
                         if ch.body is not None:
                             title = ch.create["title"]
@@ -350,6 +982,7 @@ class RecordStore:
                             raise ScriptError(f"{ch.doc_id} does not exist")
                         text = path.read_text(encoding="utf-8")
                         backups.setdefault(path, text)
+                        self._pend([path], True)
                         if ch.body is not None:
                             text = replace_body(text, ch.body)
                         text = set_fields(text, ch.fields)
@@ -360,21 +993,25 @@ class RecordStore:
                 self._rollback(created, backups)
                 return WriteResult(False, ids, errors=[str(e)])
 
-            errors = self.validate(touched)
-            if errors:
-                self._rollback(created, backups)
-                flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
-                return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
-
-            message = message.replace("{ids}", ", ".join(ids))
-            rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
-            try:
-                committed = self.commit(rel_paths, message)
-            except ScriptError as e:
-                log.error("%s", e)
-                return WriteResult(True, ids, rel_paths, [str(e)], committed=False)
-            self._reindex()
-            return WriteResult(True, ids, rel_paths, committed=committed)
+            with self.git_lock:   # validate and commit as one step: the next write's check sees this one
+                errors = self.validate(touched, hold=self._pend(created + touched, True))
+                if errors:
+                    self._rollback(created, backups)
+                    flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
+                    return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
+                message = message.replace("{ids}", ", ".join(ids))
+                rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
+                try:
+                    committed = self.commit(rel_paths, message)
+                except ScriptError as e:
+                    log.error("%s", e)
+                    return WriteResult(True, ids, rel_paths, [str(e)], committed=False)
+                return WriteResult(True, ids, rel_paths, committed=committed)
+        finally:
+            self._pend(created + list(backups) + touched, False)
+            changed = self.index.refresh(set(created) | set(touched))
+            if changed:
+                self._update_db(changed)
 
     def create(self, doc_type: str, *, title: str, owner: str, date: str, fields: dict | None = None,
                body: str | None = None, by: str = "agent", message: str | None = None,
@@ -388,44 +1025,40 @@ class RecordStore:
 
     def edit_file(self, rel: str, edit: Callable[[str], str], message: str) -> WriteResult:
         """Rewrite one non-record file of the repo (records/memory.md) from its current text ("" when missing),
-        after a pull, then validate and commit it, or put it back. `edit` raises ValueError to refuse."""
+        then validate and commit it, or put it back. `edit` raises ValueError to refuse."""
         path = self.root / rel
-        with self.lock:
-            self._sync()
-            old = path.read_text(encoding="utf-8") if path.exists() else None
-            try:
-                text = edit(old or "")
-            except ValueError as e:
-                return WriteResult(False, errors=[str(e)])
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            errors = self.validate([path])
-            if errors:
-                self._rollback([path] if old is None else [], {} if old is None else {path: old})
-                return WriteResult(False, paths=[rel], errors=[e for errs in errors.values() for e in errs])
-            try:
-                committed = self.commit([rel], message)
-            except ScriptError as e:
-                log.error("%s", e)
-                return WriteResult(True, paths=[rel], errors=[str(e)], committed=False)
-            return WriteResult(True, paths=[rel], committed=committed)
+        try:
+            with self.doc_lock(f"file:{rel}"), self.writing():
+                old = path.read_text(encoding="utf-8") if path.exists() else None
+                try:
+                    text = edit(old or "")
+                except ValueError as e:
+                    return WriteResult(False, errors=[str(e)])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                with self.git_lock:
+                    errors = self.validate([path], hold=self._pend([path], True))
+                    try:
+                        if errors:
+                            self._rollback([path] if old is None else [], {} if old is None else {path: old})
+                            return WriteResult(False, paths=[rel], errors=[e for errs in errors.values() for e in errs])
+                        try:
+                            committed = self.commit([rel], message)
+                        except ScriptError as e:
+                            log.error("%s", e)
+                            return WriteResult(True, paths=[rel], errors=[str(e)], committed=False)
+                        return WriteResult(True, paths=[rel], committed=committed)
+                    finally:
+                        self._pend([path], False)
+                        self.index.refresh([path])
+        except LockBusy as e:
+            return WriteResult(False, errors=[str(e)])
 
     def _rollback(self, created: list[Path], backups: dict[Path, str]) -> None:
         for p in created:
             p.unlink(missing_ok=True)
         for p, text in backups.items():
             p.write_text(text, encoding="utf-8")
-
-    def _reindex(self) -> None:
-        """Keep .aljal/index.db fresh for search; the index is disposable, so failures only log."""
-        if not (self.scripts / "index.py").exists():
-            return
-        try:
-            proc = self.run_script("index.py", timeout=120)
-            if proc.returncode != 0:
-                log.warning("index.py failed: %s", proc.stderr.strip()[-500:])
-        except subprocess.TimeoutExpired:
-            log.warning("index.py timed out")
 
     # ---------------------------------------------------------------- attachments
 
@@ -435,7 +1068,7 @@ class RecordStore:
         ext = re.sub(r"[^a-z0-9]", "", ext.lower()) or "bin"
         rel = Path("attachments") / kind / f"{when:%Y}" / f"{when:%m}" / f"{sha}.{ext}"
         path = self.root / rel
-        with self.lock:
+        with self.doc_lock(f"file:{rel}"):
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
                 path.write_bytes(data)
@@ -448,7 +1081,7 @@ class RecordStore:
 
     def discard_attachment(self, rel: str) -> None:
         """Remove an attachment no record ended up using (never one already committed)."""
-        with self.lock:
+        with self.doc_lock(f"file:{rel}"), self.writing(), self.git_lock:
             if not self.is_tracked(rel):
                 (self.root / rel).unlink(missing_ok=True)
 

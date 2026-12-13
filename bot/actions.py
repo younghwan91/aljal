@@ -31,7 +31,7 @@ from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .proactive import Proactive
-from .store import Change, RecordStore, State
+from .store import Change, LockBusy, RecordStore, State
 from .task_followups import TaskFollowups, requester_buttons
 from .thread_tasks import ThreadTasks
 
@@ -184,8 +184,12 @@ class Actions:
             or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid)
         if handler is None:
             return "invalid"
-        with self.store.lock:  # read, check and write as one step, so a double click acts once
-            outcome = handler(doc_id, click)
+        try:
+            with self.store.doc_lock(doc_id):  # read, check and write as one step, so a double click acts once
+                outcome = handler(doc_id, click)
+        except LockBusy:
+            log.warning("button %s on %s: the record stayed busy", aid, doc_id)
+            return "busy"
         log.info("button %s on %s by %s: %s", aid, doc_id, click.user, outcome)
         return outcome
 
@@ -195,20 +199,20 @@ class Actions:
             sub.reject("내용을 적어 주세요.")
             return "invalid"
         if sub.form == cards.VIEW_TASK_BLOCKED:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.task_blocked_submit(sub, text)
         if sub.form == cards.VIEW_EXPENSE_FIX:
             return self.expense_fix_submit(sub, text)
         if sub.form == cards.VIEW_NO_RECEIPT:
             return self.expense_no_receipt_submit(sub, text)
         if sub.form == cards.VIEW_APPROVAL_REJECT:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.approval_reject_submit(sub, text)
         if followup := self.followups.forms().get(sub.form):
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return followup(sub, text)
         if sub.form == cards.VIEW_TRIAGE_DUE:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.triage_due_submit(sub, text)
         if thread_form := self.threads.forms().get(sub.form):
             return thread_form(sub, text)   # the agent's run goes to the background, off the lock
@@ -373,7 +377,7 @@ class Actions:
         from the same words (the [고칠게요] path); otherwise the card offers [이대로 확정]."""
         meta = sub.meta
         doc_id, channel, ts = meta.get("id", ""), meta.get("channel", ""), meta.get("ts", "")
-        with self.store.lock:
+        with self.store.doc_lock(doc_id):
             loaded = self.store.read(doc_id)
             if not loaded or loaded[0].get("type") != "expense":
                 sub.reject("기록을 찾을 수 없어요.")

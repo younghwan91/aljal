@@ -309,7 +309,8 @@ class ThreadTasks:
         return "modal"
 
     def fix_submit(self, sub: Submission, text: str) -> str:
-        with self.a.store.lock:   # check and mark as one step; the agent's run goes to the background
+        # check and mark as one step; the agent's run goes to the background
+        with self.a.store.doc_lock(sub.meta.get("id", "")):   # the same key as the clicks on it
             outcome, preview = self._check(sub.meta.get("id", ""), sub.user, sub.reject)
             if outcome:
                 return outcome
