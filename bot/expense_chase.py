@@ -369,7 +369,7 @@ class ExpenseChase:
                                       .closed(f"사진 받음 — {stamp}"))
             except Exception:  # an old card that cannot be edited is cosmetic
                 log.debug("could not close the card of %s", doc_id, exc_info=True)
-        ctx = sec._ctx(route, person, "receipt_attach")
+        ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
         prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id, path=store.path_of(doc_id),
                              attachment=store.root / rel, text=sec._handles(route.text) or "(없음)")
         outcome = sec.agent.run(prompt, ctx, model=sec.settings.receipt_model)

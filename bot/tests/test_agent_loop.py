@@ -1,0 +1,266 @@
+import base64
+import datetime as dt
+import time
+import unittest
+from types import SimpleNamespace
+
+import anthropic
+import httpx2 as httpx
+
+from bot import team_memory
+from bot.agent import AgentRunner, PendingQuestions, RunContext, first_message, skill_paths
+from bot.config import Settings, load_app_config
+from bot.llm import Usage
+from bot.people import People
+from bot.store import RecordStore
+from bot.tests import fakes
+
+SONNET = "claude-sonnet-5-5"
+
+
+def text(t: str):
+    return SimpleNamespace(type="text", text=t)
+
+
+def tool_use(id_: str, name: str, args: dict):
+    return SimpleNamespace(type="tool_use", id=id_, name=name, input=args)
+
+
+def reply(*content, stop="end_turn", model=SONNET):
+    return SimpleNamespace(content=list(content), stop_reason=stop, model=model)
+
+
+def usage(inp=100, out=10, model=SONNET):
+    return Usage(model, inp, out, 0, 0, 5)
+
+
+class FakeLLM:
+    """Returns queued (message, usage) pairs; records what each call was given."""
+
+    def __init__(self, *responses, repeat=None, sleep=0.0, error=None):
+        self.responses = list(responses)
+        self.repeat = repeat
+        self.sleep = sleep
+        self.error = error
+        self.calls = []
+
+    def call(self, *, model, system, messages, tools, max_tokens=16000, timeout=None):
+        self.calls.append({"model": model, "system": system, "messages": list(messages), "tools": tools,
+                           "timeout": timeout})
+        if self.error:
+            raise self.error
+        if self.sleep:
+            time.sleep(self.sleep)
+        if self.responses:
+            return self.responses.pop(0)
+        return self.repeat
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        (self.root / "skills" / "receipt").mkdir(parents=True)
+        (self.root / "skills" / "receipt" / "SKILL.md").write_text("# 영수증 스킬 본문", encoding="utf-8")
+
+    def runner(self, llm, **settings) -> AgentRunner:
+        s = Settings("x", "y", self.root, model=SONNET, **settings)
+        return AgentRunner(s, RecordStore(self.root), People(self.root), lambda: load_app_config(self.root),
+                           PendingQuestions(), llm=llm)
+
+    def ctx(self, flow="ask", **kw) -> RunContext:
+        return RunContext(flow=flow, requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
+                          today=dt.date(2026, 12, 14), **kw)
+
+    def test_tool_use_then_end_turn(self):
+        first = reply(text("찾아볼게요"), tool_use("tu_1", "search", {"query": "노트북"}), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(text("끝났어요")), usage()))
+        out = self.runner(llm).run("노트북 산 적 있어?", self.ctx())
+        self.assertTrue(out.ok)
+        self.assertEqual(out.text, "끝났어요")
+        self.assertEqual(len(llm.calls), 2)
+        msgs = llm.calls[1]["messages"]
+        self.assertEqual(len(msgs), 3)
+        self.assertEqual(msgs[1], {"role": "assistant", "content": first.content})
+        self.assertIs(msgs[1]["content"][0], first.content[0])          # appended unchanged
+        self.assertEqual(msgs[2]["role"], "user")
+        (result,) = msgs[2]["content"]
+        self.assertEqual(result["type"], "tool_result")
+        self.assertEqual(result["tool_use_id"], "tu_1")
+        self.assertIn("search", result["content"])                       # the fake repo has no search.py
+        self.assertTrue(result["is_error"])
+        self.assertIs(llm.calls[0]["system"], llm.calls[1]["system"])    # built once per run
+        self.assertEqual([t["name"] for t in llm.calls[0]["tools"]][:3], ["read_file", "glob", "grep"])
+
+    def test_all_tool_results_in_one_user_message_in_order(self):
+        first = reply(tool_use("a", "glob", {"pattern": "records/**/*.md"}),
+                      tool_use("b", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(text("ok")), usage()))
+        self.runner(llm).run("p", self.ctx())
+        results = llm.calls[1]["messages"][2]["content"]
+        self.assertEqual([r["tool_use_id"] for r in results], ["a", "b"])
+        self.assertIn("INV-PEOPLE.md", results[0]["content"])
+        self.assertFalse(results[1]["is_error"])
+
+    def test_pause_turn_continues_without_a_user_message(self):
+        paused = reply(text("..."), stop="pause_turn")
+        llm = FakeLLM((paused, usage()), (reply(text("다 했어요")), usage()))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertEqual(out.text, "다 했어요")
+        self.assertEqual([m["role"] for m in llm.calls[1]["messages"]], ["user", "assistant"])
+
+    def test_skill_preloaded_in_system(self):
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("Follow skills/receipt/SKILL.md (its text is in your instructions).",
+                             self.ctx("receipt"))
+        system = llm.calls[0]["system"]
+        self.assertTrue(any('<skill path="skills/receipt/SKILL.md"># 영수증 스킬 본문</skill>' == b["text"]
+                            for b in system))
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("회의 언제야?", self.ctx("ask"))
+        self.assertFalse(any("<skill path=" in b["text"] for b in llm.calls[0]["system"]))
+        self.assertEqual(len(llm.calls[0]["system"]), 1)
+
+    def test_skill_paths(self):
+        prompt = ("Follow skills/invoice/SKILL.md and skills/receipt/SKILL.md; again skills/receipt/SKILL.md "
+                  "and skills/../x/SKILL.md")
+        self.assertEqual(skill_paths(prompt), ["skills/invoice/SKILL.md", "skills/receipt/SKILL.md"])
+
+    def test_missing_skill_file_is_skipped(self):
+        llm = FakeLLM((reply(text("ok")), usage()))
+        with self.assertLogs("bot.agent", "WARNING"):
+            self.runner(llm).run("Follow skills/nope/SKILL.md", self.ctx())
+        self.assertEqual(len(llm.calls[0]["system"]), 1)
+
+    def test_memory_in_system_before_breakpoint(self):
+        (self.root / team_memory.PATH).write_text(
+            "# 팀 기억\n\n- 한빛정밀 건은 @jun이 담당 (@minji, 2026-12-08)\n", encoding="utf-8")
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("Follow skills/receipt/SKILL.md", self.ctx("receipt"))
+        system = llm.calls[0]["system"]
+        self.assertEqual(len(system), 3)                     # rules, skill, memory
+        self.assertIn("The bot's code enforces", system[0]["text"])
+        self.assertIn("<team_memory>", system[-1]["text"])
+        self.assertIn("한빛정밀 건은 @jun이 담당", system[-1]["text"])
+        self.assertEqual(system[-1]["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(sum("cache_control" in b for b in system), 1)
+        first = llm.calls[0]["messages"][0]
+        self.assertNotIn("team_memory", str(first))           # the request comes after the breakpoint
+
+    def test_request_is_in_the_first_user_message_not_the_system(self):
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("@jun wrote on 2026-12-14: 회의 언제야?", self.ctx())
+        self.assertEqual(llm.calls[0]["messages"][0],
+                         {"role": "user", "content": [{"type": "text",
+                                                       "text": "@jun wrote on 2026-12-14: 회의 언제야?"}]})
+        self.assertNotIn("2026-12-14", " ".join(b["text"] for b in llm.calls[0]["system"]))
+
+    def attach(self, name: str, data: bytes) -> str:
+        rel = f"attachments/receipts/2026/12/{name}"
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_bytes(data)
+        return rel
+
+    def test_receipt_image_sent_as_block(self):
+        rel = self.attach("r.JPG", b"\xff\xd8jpeg")
+        msg = first_message("영수증이에요", self.ctx("receipt", attachment=rel), self.root)
+        image, prompt = msg["content"]
+        self.assertEqual(image, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                              "data": base64.b64encode(b"\xff\xd8jpeg").decode()}})
+        self.assertEqual(prompt, {"type": "text", "text": "영수증이에요"})
+        for ext, media in ((".png", "image/png"), (".gif", "image/gif"), (".webp", "image/webp"),
+                           (".jpeg", "image/jpeg")):
+            rel = self.attach("r" + ext, b"x")
+            block = first_message("p", self.ctx(attachment=rel), self.root)["content"][0]
+            self.assertEqual(block["source"]["media_type"], media)
+
+    def test_heic_not_sent(self):
+        rel = self.attach("r.heic", b"heic")
+        msg = first_message("영수증이에요", self.ctx("receipt", attachment=rel), self.root)
+        (only,) = msg["content"]
+        self.assertEqual(only["type"], "text")
+        self.assertTrue(only["text"].startswith("영수증이에요"))
+        self.assertIn("The attached file could not be attached; ask the person to resend it as JPG or PNG.",
+                      only["text"])
+
+    def test_oversized_image_not_sent(self):
+        rel = self.attach("big.png", b"0" * (5 * 1024 * 1024 + 1))
+        (only,) = first_message("p", self.ctx(attachment=rel), self.root)["content"]
+        self.assertIn("could not be attached", only["text"])
+
+    def test_pdf_sent_as_document(self):
+        rel = self.attach("inv.pdf", b"%PDF-1.4")
+        doc, prompt = first_message("인보이스", self.ctx("invoice", attachment=rel), self.root)["content"]
+        self.assertEqual(doc, {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                               "data": base64.b64encode(b"%PDF-1.4").decode()}})
+        self.assertEqual(prompt["text"], "인보이스")
+
+    def test_text_attachment_is_not_attached(self):
+        rel = self.attach("meeting.txt", "민지: 안녕하세요".encode())
+        self.assertEqual(first_message("녹취", self.ctx("transcript", attachment=rel), self.root),
+                         {"role": "user", "content": [{"type": "text", "text": "녹취"}]})
+
+    def test_max_turns_stops(self):
+        loop = reply(tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        llm = FakeLLM(repeat=(loop, usage()))
+        out = self.runner(llm, max_turns=3).run("p", self.ctx())
+        self.assertEqual(len(llm.calls), 3)
+        self.assertFalse(out.ok)
+        self.assertIn("끝까지 처리하지 못했어요", out.text)
+
+    def test_stop_reasons_reported(self):
+        for reason in ("max_tokens", "refusal"):
+            llm = FakeLLM((reply(text("일부만"), stop=reason), usage()))
+            out = self.runner(llm).run("p", self.ctx())
+            self.assertFalse(out.ok)
+            self.assertIn("일부만", out.text)
+            self.assertIn(f"끝까지 처리하지 못했어요: {reason}", out.text)
+
+    def test_api_error_message(self):
+        err = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        llm = FakeLLM(error=err)
+        ctx = self.ctx(created=["EXP-20261214-01"])
+        with self.assertLogs("bot.agent", "ERROR"):
+            out = self.runner(llm).run("p", ctx)
+        self.assertFalse(out.ok)
+        self.assertEqual(out.text, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
+        self.assertEqual(out.created, ["EXP-20261214-01"])
+
+    def test_timeout(self):
+        loop = reply(tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        llm = FakeLLM(repeat=(loop, usage()), sleep=1.1)
+        start = time.monotonic()
+        with self.assertLogs("bot.agent", "ERROR"):
+            out = self.runner(llm, agent_timeout=1).run("p", self.ctx())
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(len(llm.calls), 1)
+        self.assertLessEqual(llm.calls[0]["timeout"], 1)
+        self.assertFalse(out.ok)
+        self.assertIn("시간이 너무 오래 걸려서 멈췄어요", out.text)
+
+    def test_timeout_raised_by_the_sdk(self):
+        err = anthropic.APITimeoutError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        with self.assertLogs("bot.agent", "ERROR"):
+            out = self.runner(FakeLLM(error=err)).run("p", self.ctx())
+        self.assertIn("시간이 너무 오래 걸려서 멈췄어요", out.text)
+
+    def test_cost_sums_usage(self):
+        first = reply(tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        llm = FakeLLM((first, usage(1000, 100)), (reply(text("ok")), usage(2000, 200)))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertAlmostEqual(out.cost_usd, usage(1000, 100).cost_usd() + usage(2000, 200).cost_usd())
+        llm = FakeLLM((first, usage()), (reply(text("ok")), usage(model="gpt-x")))
+        self.assertIsNone(self.runner(llm).run("p", self.ctx()).cost_usd)
+
+    def test_empty_final_text(self):
+        llm = FakeLLM((reply(stop="end_turn"), usage()))
+        self.assertEqual(self.runner(llm).run("p", self.ctx()).text, "끝났어요.")
+
+    def test_routine_flow_gets_only_read_tools(self):
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("p", self.ctx("routine"))
+        self.assertEqual([t["name"] for t in llm.calls[0]["tools"]],
+                         ["read_file", "glob", "grep", "search", "suggest", "prep_meeting"])
+
+
+if __name__ == "__main__":
+    unittest.main()

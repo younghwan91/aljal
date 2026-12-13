@@ -31,6 +31,9 @@ class Usage:
 
     def cost_usd(self) -> float | None:
         price = PRICES.get(self.model)
+        if price is None:  # a dated id such as claude-sonnet-5-5-20261001 is priced as its alias
+            price = next((PRICES[k] for k in sorted(PRICES, key=len, reverse=True)
+                          if self.model.startswith(k + "-")), None)
         if price is None:
             return None
         inp, out, read = price
@@ -59,10 +62,12 @@ class LLM:
         return self._client
 
     def call(self, *, model: str, system: list[dict], messages: list[dict],
-             tools: list[dict], max_tokens: int = 16000):
+             tools: list[dict], max_tokens: int = 16000, timeout: float | None = None):
         client = self._get_client()
         kwargs = dict(model=model, system=system, messages=messages, tools=tools,
                       max_tokens=max_tokens)
+        if timeout is not None:
+            kwargs["timeout"] = timeout
         if model.startswith("claude-haiku"):
             api = client.messages
         else:
@@ -73,13 +78,13 @@ class LLM:
             message = stream.get_final_message()
         u = message.usage
         usage = Usage(
-            model=model,
+            model=getattr(message, "model", None) or model,  # a server-side fallback may have answered
             input_tokens=u.input_tokens or 0,
             output_tokens=u.output_tokens or 0,
             cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
             cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
             ms=int((time.monotonic() - start) * 1000),
         )
-        log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", model, usage.input_tokens,
+        log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", usage.model, usage.input_tokens,
                  usage.output_tokens, usage.cache_read, usage.ms)
         return message, usage

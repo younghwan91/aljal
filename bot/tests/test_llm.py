@@ -4,12 +4,12 @@ from types import SimpleNamespace
 from bot.llm import LLM, Usage, system_blocks
 
 
-def _message(inp=1000, out=200, read=800, write=0):
+def _message(inp=1000, out=200, read=800, write=0, model=None):
     usage = SimpleNamespace(
         input_tokens=inp, output_tokens=out,
         cache_read_input_tokens=read, cache_creation_input_tokens=write,
     )
-    return SimpleNamespace(usage=usage, content=[], stop_reason="end_turn")
+    return SimpleNamespace(usage=usage, content=[], stop_reason="end_turn", model=model)
 
 
 class _Stream:
@@ -76,6 +76,11 @@ class UsageTest(unittest.TestCase):
 
     def test_unknown_model_cost_is_none(self):
         self.assertIsNone(Usage("gpt-x", 1, 1, 0, 0, 1).cost_usd())
+        self.assertIsNone(Usage("claude-sonnet-5-5x", 1, 1, 0, 0, 1).cost_usd())
+
+    def test_dated_model_id_priced_as_its_alias(self):
+        self.assertEqual(Usage("claude-sonnet-5-5-20261001", 1000, 0, 0, 0, 1).cost_usd(),
+                         Usage("claude-sonnet-5-5", 1000, 0, 0, 0, 1).cost_usd())
 
 
 class CallTest(unittest.TestCase):
@@ -98,6 +103,19 @@ class CallTest(unittest.TestCase):
         (kw,) = client.messages.calls
         self.assertNotIn("betas", kw)
         self.assertNotIn("fallbacks", kw)
+
+    def test_fallback_answer_priced_with_the_answering_model(self):
+        client = FakeClient(_message(model="claude-opus-5-5"))
+        _, usage = _call(LLM(client), "claude-sonnet-5-5")
+        self.assertEqual(usage.model, "claude-opus-5-5")
+        self.assertEqual(round(usage.cost_usd(), 6), round((1000 * 4 + 200 * 20 + 800 * 0.20) / 1e6, 6))
+
+    def test_timeout_passed_only_when_given(self):
+        client = FakeClient()
+        _call(LLM(client), "claude-haiku-5-5")
+        self.assertNotIn("timeout", client.messages.calls[0])
+        LLM(client).call(model="claude-haiku-5-5", system=[], messages=[], tools=[], timeout=12.5)
+        self.assertEqual(client.messages.calls[1]["timeout"], 12.5)
 
     def test_logs_one_line(self):
         with self.assertLogs("bot.llm", "INFO") as cm:
