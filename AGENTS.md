@@ -104,3 +104,6 @@ documents you created and which need their review.
 - Tests: `python3 -m unittest discover -s tests`
 - Changing a schema means changing its template, examples, and tests in the same PR.
 - `README.md` is for people; keep agent instructions here.
+- Branches (git flow): work PRs (`feat/`, `fix/`, `docs/`, `chore/`) go into `develop` and
+  squash-merge; `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and
+  `hotfix/` (then merge `main` back into `develop`). Both branches accept changes only by PR.
