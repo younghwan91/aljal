@@ -115,22 +115,37 @@ def _rel(path: Path) -> str:
         return path.resolve().as_posix()
 
 
+def doc_from_text(path: Path, text: str) -> dict | None:
+    """One record as the index holds it ({path, data, body}); None when it has no frontmatter, type or id."""
+    try:
+        data, body, _ = validate.parse_frontmatter(text)
+    except validate.FrontmatterError:
+        return None
+    if not data.get("type") or not data.get("id"):
+        return None
+    return {"path": _rel(Path(path)), "data": data, "body": validate._strip_html_comments(body).strip() + "\n"}
+
+
+def _indexed(f: Path) -> bool:
+    return f.name not in validate.SKIP_NAMES and f.parent.name != "templates"
+
+
 def load_docs(root: Path) -> tuple[list[dict], list[str]]:
     """Every record under `root` as dicts; plus warnings for files that could not be read."""
     docs, warnings = [], []
     for f in sorted(root.rglob("*.md")):
-        if f.name in validate.SKIP_NAMES or f.parent.name == "templates":
+        if not _indexed(f):
             continue
         try:
-            data, body, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
+            data, _, _ = validate.parse_frontmatter(text := f.read_text(encoding="utf-8"))
         except (validate.FrontmatterError, UnicodeDecodeError) as e:
             warnings.append(f"{_rel(f)}: skipped ({e})")
             continue
-        if not data.get("type") or not data.get("id"):
+        doc = doc_from_text(f, text)
+        if doc is None:
             warnings.append(f"{_rel(f)}: skipped (no type or id)")
             continue
-        docs.append({"path": _rel(f), "data": data,
-                     "body": validate._strip_html_comments(body).strip() + "\n"})
+        docs.append(doc)
     return docs, warnings
 
 
@@ -144,6 +159,33 @@ def create_fts(con: sqlite3.Connection, tokenizer: str | None = "trigram") -> st
     except sqlite3.OperationalError:
         # SQLite older than 3.34 (no trigram) or built without FTS5: search.py falls back to LIKE
         return "none"
+
+
+def _insert(con: sqlite3.Connection, fts: str, d: dict) -> None:
+    x = d["data"]
+    cur = con.execute(
+        "INSERT INTO docs (id, type, title, date, owner, status, path, frontmatter, body)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (str(x["id"]), str(x["type"]), x.get("title"), _str(x.get("date")), x.get("owner"),
+         x.get("status"), d["path"], json.dumps(x, ensure_ascii=False, sort_keys=True), d["body"]))
+    if fts != "none":
+        con.execute("INSERT INTO docs_fts (rowid, id, title, fields, body) VALUES (?, ?, ?, ?, ?)",
+                    (cur.lastrowid, str(x["id"]), x.get("title") or "", _fields_text(x), d["body"]))
+
+
+def _leave_wal(db: Path) -> None:
+    """Check an existing index out of WAL mode (update() turns it on), so swapping the file in place
+    leaves no -wal file of the old database next to the new one."""
+    if not db.exists():
+        return
+    try:
+        con = sqlite3.connect(db, timeout=10)
+        try:
+            con.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            con.close()
+    except sqlite3.DatabaseError:
+        pass   # not a database we can open: replacing it is all that is left
 
 
 def build(root: Path, db: Path = DEFAULT_DB, tokenizer: str | None = "trigram") -> dict:
@@ -163,20 +205,62 @@ def build(root: Path, db: Path = DEFAULT_DB, tokenizer: str | None = "trigram") 
         con.executemany("INSERT INTO meta VALUES (?, ?)", [
             ("schema_version", SCHEMA_VERSION), ("fts", fts), ("root", _rel(root))])
         for d in docs:
-            x = d["data"]
-            cur = con.execute(
-                "INSERT INTO docs (id, type, title, date, owner, status, path, frontmatter, body)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (str(x["id"]), str(x["type"]), x.get("title"), _str(x.get("date")), x.get("owner"),
-                 x.get("status"), d["path"], json.dumps(x, ensure_ascii=False, sort_keys=True), d["body"]))
-            if fts != "none":
-                con.execute("INSERT INTO docs_fts (rowid, id, title, fields, body) VALUES (?, ?, ?, ?, ?)",
-                            (cur.lastrowid, str(x["id"]), x.get("title") or "", _fields_text(x), d["body"]))
+            _insert(con, fts, d)
         con.commit()
     finally:
         con.close()
+    _leave_wal(db)
     os.replace(tmp, db)
     return {"db": str(db), "docs": len(docs), "fts": fts, "warnings": warnings}
+
+
+def update(root: Path, db: Path = DEFAULT_DB, paths: list[Path] = ()) -> dict:
+    """Replace the rows of `paths` (written, changed or deleted files under `root`) in place, in WAL mode
+    so readers never wait. Builds the whole index instead when it is missing, of another schema version
+    or of another records root."""
+    root, db = Path(root), Path(db)
+    try:
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=10) if db.exists() else None
+    except sqlite3.DatabaseError:
+        con = None
+    meta = {}
+    if con is not None:
+        try:
+            meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
+        except sqlite3.DatabaseError:
+            meta = {}
+    if con is None or meta.get("schema_version") != SCHEMA_VERSION or meta.get("root") != _rel(root):
+        if con is not None:
+            con.close()
+        result = build(root, db)
+        return {**result, "rebuilt": True, "updated": 0, "removed": 0}
+    updated = removed = 0
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        fts = meta.get("fts", "none")
+        with con:
+            for f in paths:
+                f = Path(f)
+                rel = _rel(f)
+                old = [r[0] for r in con.execute("SELECT rowid FROM docs WHERE path = ?", (rel,))]
+                for rowid in old:
+                    if fts != "none":
+                        con.execute("DELETE FROM docs_fts WHERE rowid = ?", (rowid,))
+                    con.execute("DELETE FROM docs WHERE rowid = ?", (rowid,))
+                doc = None
+                if f.is_file() and _indexed(f):
+                    try:
+                        doc = doc_from_text(f, f.read_text(encoding="utf-8"))
+                    except (OSError, UnicodeDecodeError):
+                        doc = None
+                if doc is not None:
+                    _insert(con, fts, doc)
+                    updated += 1
+                elif old:
+                    removed += 1
+    finally:
+        con.close()
+    return {"db": str(db), "rebuilt": False, "updated": updated, "removed": removed}
 
 
 def _str(v):

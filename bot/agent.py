@@ -35,6 +35,7 @@ import base64
 import concurrent.futures
 import datetime as dt
 import io
+import json
 import logging
 import re
 import subprocess
@@ -50,7 +51,7 @@ from .config import AppConfig, Settings
 from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
 from .people import People
 from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
-from .store import RecordStore, ScriptError
+from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
 log = logging.getLogger(__name__)
@@ -87,8 +88,12 @@ FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
     "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
     "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
+    "kakaowork": "KakaoWork text only (**bold**, `code`, - bullets); no headings, tables or links.",
+    "teams": "Teams Markdown only (**bold**, `code`, - bullets); no headings or tables.",
+    "naverworks": "NAVER WORKS plain text only (- bullets; bold and code marks are dropped); no headings, tables or links.",
 }
-PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "kakaowork": "KakaoWork",
+                   "teams": "Teams", "naverworks": "NAVER WORKS"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
@@ -260,6 +265,9 @@ class RunContext:
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
 
+
+def _clip(out: str, limit: int = 12000) -> dict:
+    return _result(out[:limit] + ("\n…(truncated)" if len(out) > limit else ""))
 
 def _result(text: str, error: bool = False) -> dict:
     out = {"content": [{"type": "text", "text": text}]}
@@ -557,6 +565,17 @@ class Toolbox:
             return _result("give query (words) or sql (one SELECT)", True)
         if not (self.store.scripts / "search.py").exists():
             return _result("search is not installed in this repo; use grep and read_file on records/ instead", True)
+        try:   # the store's in-memory index (sql: index.db, which every write keeps current)
+            if sql:
+                names, rows = self.store.search_sql(str(sql))
+                hits = [dict(zip(names, r)) for r in rows]
+            else:
+                hits = self.store.search(str(query), str(doc_type) if doc_type else None)
+            return _clip(json.dumps(hits, ensure_ascii=False, indent=2) if hits else "no results")
+        except QueryError as e:
+            return _result(f"search failed: {e}", True)
+        except ScriptError:
+            pass   # an older records repo: run its scripts
         try:
             if (self.store.scripts / "index.py").exists():
                 self.store.run_script("index.py", timeout=120)
@@ -613,6 +632,13 @@ class Toolbox:
             cmd += ["--days", str(days)]
         if not (self.store.scripts / "prep.py").exists():
             return _result("meeting prep is not installed in this repo; use search instead", True)
+        try:
+            brief = self.store.prep(who, self.ctx.today, days if "--days" in cmd else None)
+            return _clip(json.dumps(brief, ensure_ascii=False, indent=2))
+        except QueryError as e:
+            return _result(f"meeting prep failed: {e}", True)
+        except ScriptError:
+            pass   # an older records repo: run its scripts
         try:
             if (self.store.scripts / "index.py").exists():
                 self.store.run_script("index.py", timeout=120)
@@ -712,7 +738,7 @@ DRAFT_SCHEMA = {
     "type": "object",
     "properties": {
         "source": {"type": "string", "description": "id of the record the draft is based on (EXT-…, TASK-…), or "
-                   "the chat platform name (slack, discord, telegram) when there is none"},
+                   "the chat platform name (slack, discord, telegram, naverworks) when there is none"},
         "kind": {"type": "string", "enum": list(drafts.KINDS)},
         "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
         "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "

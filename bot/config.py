@@ -4,8 +4,8 @@ Secrets live only in the environment. `load_settings` takes the chat tokens out 
 `os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
 and git never inherit them.
 
-`MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`,
-or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
+`MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`, `kakaowork`,
+`teams`, `naverworks`, or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
 one where INV-PEOPLE has their id (people.py), and the team brief goes to the first one.
 """
 from __future__ import annotations
@@ -22,9 +22,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
 SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
-              "TELEGRAM_WEBHOOK_SECRET")
+              "TELEGRAM_WEBHOOK_SECRET", "KAKAOWORK_APP_KEY",
+              "NAVERWORKS_BOT_SECRET", "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_PRIVATE_KEY")
 MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",),
-              "telegram": ("TELEGRAM_BOT_TOKEN",)}
+              "telegram": ("TELEGRAM_BOT_TOKEN",),
+              "kakaowork": ("KAKAOWORK_APP_KEY",),
+              "teams": ("TEAMS_APP_ID", "TEAMS_APP_TENANT_ID"),
+              "naverworks": ("NAVERWORKS_BOT_ID", "NAVERWORKS_BOT_SECRET", "NAVERWORKS_CLIENT_ID",
+                             "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_SERVICE_ACCOUNT", "NAVERWORKS_PRIVATE_KEY")}
+TEAMS_CREDENTIALS = ("TEAMS_MANAGED_IDENTITY", "TEAMS_CERT_FILE", "TEAMS_FEDERATED_TOKEN_FILE", "TEAMS_APP_SECRET_FILE")
 WEBHOOK_SECRET = re.compile(r"^[A-Za-z0-9_-]{16,256}$")   # what Telegram accepts as secret_token (16+ by us)
 
 
@@ -34,6 +40,7 @@ class Settings:
     slack_app_token: str
     records_dir: Path
     git_push: bool = False
+    git_admin: str = ""                # @handle told when the background push fails; empty: the approval approver
     model: str = DEFAULT_MODEL
     receipt_model: str = DEFAULT_RECEIPT_MODEL
     max_turns: int = 30
@@ -51,8 +58,17 @@ class Settings:
     telegram_bot_token: str = ""
     telegram_webhook_url: str = ""     # https URL Telegram posts to (reaches /hooks/telegram); empty: long polling
     telegram_webhook_secret: str = ""  # X-Telegram-Bot-Api-Secret-Token; empty: a new random one each start
+    naverworks_bot_id: str = ""            # docs/naverworks.md
+    naverworks_bot_secret: str = ""        # checks X-WORKS-Signature on callbacks
+    naverworks_client_id: str = ""
+    naverworks_client_secret: str = ""
+    naverworks_service_account: str = ""
+    naverworks_private_key: str = ""       # the PEM, or the path of the key file
     webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
     webhook_port: int = 8080
+    kakaowork_app_key: str = ""        # KakaoWork bot App Key (notifications and approvals only; kakaowork_adapter.py)
+    kakaowork_verify_jwt: bool = False  # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=1)
+    teams_env: tuple[tuple[str, str], ...] = ()   # the TEAMS_* variables (ids and file paths, no secrets; teams_adapter.py)
 
     @property
     def platforms(self) -> tuple[str, ...]:
@@ -110,8 +126,13 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     hook_secret = (env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     if hook_secret and not WEBHOOK_SECRET.match(hook_secret):
         raise SystemExit("TELEGRAM_WEBHOOK_SECRET must be 16-256 characters of A-Z, a-z, 0-9, _ and -")
+    if "teams" in names and not any(env.get(k) for k in TEAMS_CREDENTIALS):
+        raise SystemExit(f"MESSENGER=teams needs one of {', '.join(TEAMS_CREDENTIALS)} (see docs/teams.md)")
     if not env.get("ANTHROPIC_API_KEY"):
         logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
+    git_admin = (env.get("GIT_ADMIN") or "").strip()
+    if git_admin and not re.fullmatch(r"@[A-Za-z0-9_.-]+", git_admin):
+        raise SystemExit(f"GIT_ADMIN must be an @handle from INV-PEOPLE, not {git_admin!r}")
     records = Path(env["RECORDS_DIR"]).expanduser().resolve()
     if not (records / "scripts" / "validate.py").exists():
         raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py)")
@@ -120,6 +141,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         slack_app_token=env.get("SLACK_APP_TOKEN", ""),
         records_dir=records,
         git_push=_flag(env.get("GIT_PUSH")),
+        git_admin=git_admin,
         model=env.get("AGENT_MODEL") or DEFAULT_MODEL,
         receipt_model=env.get("RECEIPT_MODEL") or DEFAULT_RECEIPT_MODEL,
         max_turns=int(env.get("AGENT_MAX_TURNS") or 30),
@@ -137,8 +159,17 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         telegram_bot_token=env.get("TELEGRAM_BOT_TOKEN", ""),
         telegram_webhook_url=hook_url,
         telegram_webhook_secret=hook_secret,
+        naverworks_bot_id=env.get("NAVERWORKS_BOT_ID", "").strip(),
+        naverworks_bot_secret=env.get("NAVERWORKS_BOT_SECRET", ""),
+        naverworks_client_id=env.get("NAVERWORKS_CLIENT_ID", "").strip(),
+        naverworks_client_secret=env.get("NAVERWORKS_CLIENT_SECRET", ""),
+        naverworks_service_account=env.get("NAVERWORKS_SERVICE_ACCOUNT", "").strip(),
+        naverworks_private_key=env.get("NAVERWORKS_PRIVATE_KEY", ""),
         webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
         webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
+        kakaowork_app_key=env.get("KAKAOWORK_APP_KEY", ""),
+        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT")),
+        teams_env=tuple(sorted((k, v) for k, v in env.items() if k.startswith("TEAMS_") and v)),
     )
     if scrub:
         for key in SECRET_ENV:

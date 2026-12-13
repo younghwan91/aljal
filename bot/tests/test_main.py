@@ -1,11 +1,12 @@
 import hashlib
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
 from bot.config import Settings, load_app_config
-from bot.main import Secretary
+from bot.main import Secretary, build
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State
@@ -30,12 +31,6 @@ class FakeAgent:
         return AgentOutcome(True, f"{ctx.flow} 끝", ctx.created, ctx.updated)
 
 
-def receipt_behaviour(tb):
-    tb.create_record({"type": "expense", "title": "카페", "owner": tb.ctx.requester, "date": "2026-12-07",
-                      "fields": {"amount": 12000, "merchant": "카페", "payment_method": "corp_card",
-                                 "evidence": "card_slip", "category": "회의비"}, "body": "## 용도\n\n회의"})
-
-
 RECEIPT = fakes.expense_answer()
 
 
@@ -43,6 +38,20 @@ def dm_photo(user="U0JUN", ts="1796605200.000100"):
     return {"type": "message", "subtype": "file_share", "channel": "D1", "channel_type": "im", "user": user,
             "text": "회의 커피", "ts": ts, "files": [{"id": "F1", "name": "r.png", "mimetype": "image/png",
                                                      "filetype": "png", "url_private": "https://files.example/F1"}]}
+
+
+class BuildTests(unittest.TestCase):
+    def test_a_sync_failure_goes_to_the_admin_by_dm(self):
+        root = fakes.make_repo()
+        slack = fakes.FakeSlack()
+        settings = Settings("xoxb-test", "xapp-test", root, git_push=True)
+        bot = build(settings, SlackMessenger(slack, BOT))
+        bot.store.on_sync_failure("원격 동기화 실패: 충돌")
+        self.assertEqual(slack.posts_to("DU0MINJI")[0]["text"], "원격 동기화 실패: 충돌")   # aljal.toml's approver
+        bot = build(replace(settings, git_admin="@jun"), SlackMessenger(slack, BOT))
+        bot.store.on_sync_failure("원격 동기화 실패: 충돌")
+        self.assertEqual(len(slack.posts_to("DU0JUN")), 1)
+        self.assertEqual(bot.scheduler.git_admin, "@jun")
 
 
 class SecretaryTests(unittest.TestCase):

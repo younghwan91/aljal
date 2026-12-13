@@ -570,11 +570,11 @@ created_by: human
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID |
-|---|---|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF | 412345678901234567 | 7000000001 |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun | | |
-| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 ||||
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | KakaoWork ID | Teams ID | NAVER WORKS ID |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF | 412345678901234567 | 7000000001 | 2603836 | 29:1minji-AbC_dEf | c72af563-0f21-4736-11e4-045237113344 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun | | | | | |
+| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 |||||||
 """
 
 
@@ -587,24 +587,58 @@ class PeopleTests(Base):
         self.assertIn("'Slack ID' cell 'jun'", errs[0])
 
     def test_discord_id_column(self):
-        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | |", "| U01JUN | @jun | |"))
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | @jun | | | | |"))
         errs = self.errors()["inventory/INV-PEOPLE.md"]
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Discord ID' cell '@jun'", errs[0])        # a Discord id is 17-20 digits
 
     def test_telegram_id_column(self):
-        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | |", "| U01JUN | | @jun_tg |"))
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | | @jun_tg | | | |"))
         errs = self.errors()["inventory/INV-PEOPLE.md"]
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Telegram ID' cell '@jun_tg'", errs[0])    # the numeric user id, not the @username
 
+    def test_naverworks_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | | | | | jun@example.com |"))
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'NAVER WORKS ID' cell 'jun@example.com'", errs[0])   # the userId, not the mail address
+
+    def test_register_without_the_naverworks_column_is_reported(self):
+        old = PEOPLE.replace(" NAVER WORKS ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|---|---|",
+                                                             "|---|---|---|---|---|---|---|---|---|---|---|")
+        self.write("inventory/INV-PEOPLE.md", old)
+        self.assertTrue(any("NAVER WORKS ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
+
     def test_register_without_the_discord_column_is_reported(self):
-        old = PEOPLE.replace(" Discord ID |", "").replace("|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|")
+        old = PEOPLE.replace(" Discord ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|---|---|")
         self.write("inventory/INV-PEOPLE.md", old)
         self.assertTrue(any("Discord ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
 
+    def test_kakaowork_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | | | jun@corp.kr | | |"))
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'KakaoWork ID' cell 'jun@corp.kr'", errs[0])   # the numeric user id, not the email
+
+    def test_teams_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | | | | jun@example.com | |"))
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'Teams ID' cell 'jun@example.com'", errs[0])   # the 29: user id, not a mail address
+
+    def test_register_without_the_teams_column_is_reported(self):
+        old = PEOPLE.replace(" Teams ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|---|---|")
+        self.write("inventory/INV-PEOPLE.md", old)
+        self.assertTrue(any("Teams ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
+
+    def test_register_without_the_kakaowork_column_is_reported(self):
+        old = PEOPLE.replace(" KakaoWork ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|---|---|")
+        self.write("inventory/INV-PEOPLE.md", old)
+        self.assertTrue(any("KakaoWork ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
+
     def test_register_without_the_telegram_column_is_reported(self):
-        old = PEOPLE.replace(" Telegram ID |", "").replace("|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|")
+        old = PEOPLE.replace(" Telegram ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|---|---|")
         self.write("inventory/INV-PEOPLE.md", old)
         self.assertTrue(any("Telegram ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
 
@@ -669,6 +703,74 @@ class NewTests(Base):
                            "is not one of", "whole number")
                 for e in errs:
                     self.assertTrue(any(a in e for a in allowed), e)
+
+
+class NewCreateTests(Base):
+    """new.create: the import path the bot uses instead of running new.py."""
+
+    def test_create_returns_id_and_path_like_the_cli(self):
+        doc_id, path = new.create("task", title="견적서", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual((doc_id, path), ("TASK-0001", self.root / "tasks" / "TASK-0001.md"))
+        data, _, _ = validate.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual((data["owner"], data["created_by"], data["title"]), ("@jun", "agent", "견적서"))
+        self.assertEqual(new.create("task", title="b", owner="@jun", date="2026-12-07", root=self.root)[0],
+                         "TASK-0002")
+
+    def test_create_raises_instead_of_exiting(self):
+        for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
+            args = {"doc_type": "task", "title": "x", "owner": "@jun", "date": "2026-12-07", **kw}
+            with self.subTest(kw=kw), self.assertRaises(new.NewError):
+                new.create(**args, root=self.root)
+        self.assertFalse(any(self.root.rglob("*.md")))
+
+
+class ValidatorTests(Base):
+    """validate.Validator: the bot's incremental checks give the same errors as a full run."""
+
+    def setUp(self):
+        super().setUp()
+        self.records = self.root / "records"
+        self.dec = self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        self.mtg = self.write("records/meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.v = validate.Validator()
+
+    def full(self, path):
+        return validate.run([str(self.records)]).get(path, [])
+
+    def test_same_errors_as_a_full_run(self):
+        self.assertEqual(self.v.errors(self.records, [self.dec, self.mtg]), {})
+        bad = self.write("records/decisions/DEC-0002.md", GOOD_DECISION.replace("DEC-0001", "DEC-0002")
+                         .replace("status: proposed", "status: maybe").replace("source: MTG-20261207-01",
+                                                                                "supersedes: DEC-0009"))
+        got = self.v.errors(self.records, [bad])
+        self.assertEqual(list(got), [bad])
+        self.assertEqual(got[bad], self.full(bad))
+        self.assertTrue(any("DEC-0009" in e for e in got[bad]) and any("maybe" in e for e in got[bad]))
+
+    def test_a_changed_or_removed_file_is_read_again(self):
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.dec.unlink()   # the meeting now points at nothing
+        self.assertTrue(any("DEC-0001" in e for e in self.v.errors(self.records, [self.mtg])[self.mtg]))
+        self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.dec.write_text(GOOD_DECISION.replace("status: proposed", "status: maybe"), encoding="utf-8")
+        self.assertTrue(self.v.errors(self.records, [self.dec])[self.dec])
+
+    def test_held_files_keep_their_checked_version(self):
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        # another write is still changing DEC-0001 and adding DEC-0005: this check sees neither change
+        self.dec.write_text(GOOD_DECISION.replace("id: DEC-0001", "id: DEC-0002"), encoding="utf-8")
+        new = self.write("records/decisions/DEC-0005.md", GOOD_DECISION.replace("DEC-0001", "DEC-0005"))
+        other = self.write("records/decisions/DEC-0003.md", GOOD_DECISION.replace("DEC-0001", "DEC-0003")
+                           .replace("source: MTG-20261207-01", "supersedes: DEC-0005"))
+        got = self.v.errors(self.records, [self.mtg, other], hold=[self.dec, new])
+        self.assertNotIn(self.mtg, got)
+        self.assertTrue(any("DEC-0005" in e for e in got[other]))
+        self.assertTrue(self.v.errors(self.records, [self.mtg])[self.mtg])   # not held: read again
+
+    def test_memory_file(self):
+        mem = self.write("records/memory.md", "# 팀 기억\n\nnot a line\n")
+        self.assertTrue(self.v.errors(self.records, [mem])[mem])
 
 
 if __name__ == "__main__":

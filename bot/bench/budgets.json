@@ -3,19 +3,19 @@
     "Ceilings, not targets: a regression check must not flake on a slow shared CI runner, so each number leaves room for a runner about 3x slower than the developer machine it was measured on (2026-12-14, Python 3.11, cold repo copy, median of 5).",
     "ack_receipt: seconds from a receipt photo arriving to the first reaction or message. Spec target 1 s, used as is. Measured ~0.00 s (the fake messenger answers at once; this guards the core not delaying the acknowledgement, e.g. by downloading or hashing first).",
     "l0_mywork: a code-only answer to one person. Spec target for L0 is p50 0.3 s, used as is. Measured ~0.07 s.",
-    "l0_click: a button click that writes and commits a record (task done). Measured 0.13 s warm, 0.30 s on a cold disk cache, dominated by validate.py and git commit. The 0.3 s L0 target is not enforced here until the store fast path (spec step 3) lands; then lower this number.",
-    "l0_brief: the whole morning brief for the example company (a team post plus DMs for 4 people, one report.py call each). Measured 0.32-0.66 s, so it is a batch, not a single L0 answer. Budget ~2x measured, rounded up.",
-    "write_receipt: a receipt photo through the fake agent that calls create_record (download, hash, save, validate, commit, card). Measured 0.21-0.42 s. Budget ~2.5x.",
-    "search: a question whose fake agent calls the search tool on a cold index (index.py then search.py). Measured 0.07-0.12 s. Budget ~4x because the work is two short subprocesses whose start-up cost varies most between runners.",
+    "l0_click: a button click that writes and commits a record (task done). After the store fast path (spec step 3) measured ~0.06 s; budget is the spec L0 target 0.3 s.",
+    "l0_brief: the whole morning brief for the example company (a team post plus DMs for 4 people). After the store fast path measured ~0.30 s; budget ~3x.",
+    "write_receipt: a receipt photo through the fake agent that calls create_record (download, hash, save, validate, commit, card). After the store fast path measured ~0.11-0.12 s; budget ~4x.",
+    "search: a question whose fake agent calls the in-memory index search. After the store fast path measured ~0.013 s; budget ~7x for runner variance.",
     "rss_mb: peak resident memory of the benchmark process (core, fake clients, no model SDK loaded). Measured ~33 MB. Budget leaves room for the Messages API client of spec step 1. The spec's 600 MB is the whole bot with its warm state; this process has none of that, so a tight number here catches an accidental heavy import or an unbounded cache early."
   ],
   "flows": {
     "ack_receipt": {"max_seconds": 1.0},
     "l0_mywork": {"max_seconds": 0.3},
-    "l0_click": {"max_seconds": 1.0},
-    "l0_brief": {"max_seconds": 1.5},
-    "write_receipt": {"max_seconds": 1.0},
-    "search": {"max_seconds": 0.5}
+    "l0_click": {"max_seconds": 0.3},
+    "l0_brief": {"max_seconds": 1.0},
+    "write_receipt": {"max_seconds": 0.5},
+    "search": {"max_seconds": 0.1}
   },
   "rss_mb": 150
 }

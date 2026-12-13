@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Callable
 from . import cards, person_settings
 from .limits import BoundedCache
 from .messenger import Button, Card, Click
+from .store import ScriptError
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -616,6 +617,14 @@ def known_companies(store: "RecordStore") -> list[str]:
 
 
 def _prep(store: "RecordStore", query: str, today: dt.date) -> dict | None:
+    """scripts/prep.py's brief from the bot's in-memory index; an older records repo runs prep.py."""
+    try:
+        return store.prep(query, today)
+    except ScriptError:
+        pass
+    except Exception as e:  # SearchError for an empty name, or a bug in prep.py: no card, the brief goes on
+        log.warning("prep for a calendar meeting failed: %s", type(e).__name__)
+        return None
     try:
         proc = store.run_script("prep.py", "--json", "--today", today.isoformat(), "--", query, timeout=60)
         return json.loads(proc.stdout) if proc.returncode == 0 else None
@@ -673,11 +682,6 @@ def meeting_preps(cal: Calendars, store: "RecordStore", handle: str, now: dt.dat
             picked.append((e, list(dict.fromkeys(q for q in queries if q))))
     if not picked:
         return []
-    if (store.scripts / "index.py").exists():
-        try:
-            store.run_script("index.py", timeout=120)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            log.warning("index.py before the meeting briefs of %s failed: %s", handle, type(e).__name__)
     out, asked = [], {}
     for e, queries in picked:
         for q in queries:

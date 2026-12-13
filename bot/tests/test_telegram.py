@@ -26,7 +26,7 @@ from bot.tests import fake_telegram as ft
 from bot.tests import fakes
 from bot.tests.fakes import T_JUN, T_MINJI, T_SEO
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, TASK
-from bot.tests.test_main import IMAGE, FakeAgent, receipt_behaviour
+from bot.tests.test_main import IMAGE, FakeAgent
 
 GROUP = "-1001234567890"
 

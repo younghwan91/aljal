@@ -25,7 +25,7 @@ from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI, D_SEO
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, TASK
-from bot.tests.test_main import IMAGE, FakeAgent, receipt_behaviour
+from bot.tests.test_main import IMAGE, FakeAgent
 
 BOT = "700000000000000001"
 DM = "300000000000000001"          # the DM a person writes the bot in
@@ -301,7 +301,7 @@ class ButtonTests(DiscordBase):
         released, held = threading.Event(), threading.Event()
 
         def hold():
-            with self.store.lock:
+            with self.store.doc_lock("TASK-0001"):
                 held.set()
                 released.wait(5)
         holder = threading.Thread(target=hold)

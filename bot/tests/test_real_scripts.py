@@ -6,6 +6,7 @@ writes pass the real validate.py for the task, approval and expense types.
 import datetime as dt
 import json
 import unittest
+from unittest import mock
 
 from bot import cards
 from bot.actions import Actions
@@ -157,6 +158,10 @@ class RealWritePathTests(unittest.TestCase):
                                           "fields": {"amount": 1500000, "payment_method": "corp_card"}}))
         self.assertIn("APR-0001", self.ok(self.box().search({"query": "노트북"})))
         self.assertIn("APR-0001", self.ok(self.box().search({"sql": "SELECT id FROM docs WHERE type = 'approval'"})))
+        with mock.patch.object(self.store, "run_script", side_effect=AssertionError("no subprocess")):
+            self.assertIn("APR-0001", self.ok(self.box().search({"query": "노트북", "type": "approval"})))
+            self.assertIn("APR-0001", self.ok(self.box().search({"sql": "SELECT id FROM approvals"})))
+            self.assertTrue(self.box().search({"sql": "DELETE FROM docs"}).get("is_error"))
 
     def test_company_rules_warn_and_required_fields_hold_the_confirm(self):
         with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:
