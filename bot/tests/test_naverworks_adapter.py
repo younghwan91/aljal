@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bot import cards
 from bot.actions import Actions
-from bot.agent import DENY_RULES, PendingQuestions, system_prompt
+from bot.agent import PendingQuestions, system_prompt
 from bot.config import Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
@@ -358,9 +358,10 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             private_key(str(root / "missing.pem"))
 
-    def test_prompt_and_deny_rules(self):
+    def test_prompt_and_state_kept_from_the_agent(self):
+        from bot.repo_tools import BLOCKED_DIRS
         self.assertIn("inside a NAVER WORKS bot", system_prompt("naverworks"))
-        self.assertIn("Read(./.aljal/state-naverworks.db)", DENY_RULES)
+        self.assertIn(".aljal", BLOCKED_DIRS)     # the state db, card keys and the file spool live there
 
     def test_people_column(self):
         root = fakes.make_repo(with_git=False)

@@ -5,9 +5,8 @@ import threading
 import time
 import unittest
 
-from bot.agent import (AGENT_STATUSES, BUILTIN_TOOLS, FORBIDDEN_TOOLS, PendingQuestions, RunContext, Toolbox,
-                       build_options, build_prompt)
-from bot.config import Settings, load_app_config
+from bot.agent import AGENT_STATUSES, PendingQuestions, RunContext, Toolbox, build_prompt, call_tool, tool_defs
+from bot.config import load_app_config
 from bot.people import People
 from bot.store import RecordStore
 from bot.tests import fakes
@@ -164,7 +163,7 @@ class ToolboxTests(unittest.TestCase):
 
     def test_search_without_script_says_so(self):
         r = self.box().search({"query": "노트북"})
-        self.assertIn("Grep", text_of(r))
+        self.assertIn("grep", text_of(r))
 
     def test_suggest_without_script_says_so(self):
         r = self.box().suggest({"merchant": "카페"})
@@ -189,69 +188,68 @@ class ToolboxTests(unittest.TestCase):
             self.assertIn("@jun", build_prompt(flow, who="@jun", today="d", weekday="w", text="t", threshold="x"))
 
 
-@unittest.skipUnless(importlib.util.find_spec("claude_agent_sdk"), "claude-agent-sdk not installed")
-class SdkWiringTests(unittest.TestCase):
-    """Our options against the pinned SDK: no network, no model call."""
+class ToolDispatchTests(unittest.TestCase):
+    """Messages API tool definitions and dispatch (no SDK)."""
+    setUp = ToolboxTests.setUp
+    box = ToolboxTests.box
+    expense = staticmethod(ToolboxTests.expense)
 
-    def setUp(self):
-        root = fakes.make_repo()
-        self.settings = Settings("xoxb-test", "xapp-test", root, model="claude-sonnet-5-5")
-        ctx = RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                         today=dt.date(2026, 12, 7))
-        self.tb = Toolbox(RecordStore(root), People(root), load_app_config(root), ctx)
+    def test_tool_defs_order_fixed(self):
+        names = [d["name"] for d in tool_defs("receipt")]
+        self.assertEqual(names, ["read_file", "glob", "grep", "create_record", "update_record", "search",
+                                 "suggest", "ask_user", "list_open_items", "write_draft", "prep_meeting",
+                                 "propose_tasks", "propose_setting"])
+        for d in tool_defs("receipt"):
+            self.assertEqual(set(d), {"name", "description", "input_schema"})
+            self.assertTrue(d["description"])
 
-    def test_options(self):
-        opts = build_options(self.settings, self.tb, "claude-haiku-5-5")
-        self.assertEqual(opts.permission_mode, "dontAsk")
-        self.assertEqual(opts.setting_sources, ["project"])
-        self.assertEqual(opts.tools, BUILTIN_TOOLS)
-        self.assertEqual(set(opts.allowed_tools), set(BUILTIN_TOOLS) | {
-            "mcp__aljal__create_record", "mcp__aljal__update_record", "mcp__aljal__search",
-            "mcp__aljal__suggest", "mcp__aljal__ask_user", "mcp__aljal__list_open_items",
-            "mcp__aljal__write_draft", "mcp__aljal__prep_meeting",
-             "mcp__aljal__propose_tasks", "mcp__aljal__propose_setting"})
-        for t in ("Bash", "Write", "Edit", "WebFetch", "WebSearch"):
-            self.assertIn(t, FORBIDDEN_TOOLS)
-            self.assertNotIn(t, opts.allowed_tools)
-        self.assertEqual(opts.model, "claude-haiku-5-5")
-        self.assertEqual(str(opts.cwd), str(self.settings.records_dir))
-        self.assertEqual(opts.mcp_servers["aljal"]["type"], "sdk")
+    def test_routine_flow_gets_read_tools_only(self):
+        self.assertEqual([d["name"] for d in tool_defs("routine")],
+                         ["read_file", "glob", "grep", "search", "suggest", "prep_meeting"])
 
-    def test_cli_command(self):
-        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
-        opts = build_options(self.settings, self.tb, "claude-sonnet-5-5")
-        transport = SubprocessCLITransport(prompt="hi", options=opts)
-        transport._cli_path = "claude"
-        cmd = transport._build_command()
-        joined = " ".join(cmd)
-        self.assertIn("--permission-mode=dontAsk", cmd)
-        self.assertIn("--tools=Read,Glob,Grep", cmd)
-        self.assertIn("--model=claude-sonnet-5-5", cmd)
-        self.assertIn("--setting-sources=project", joined)
-        self.assertIn("Read(//proc/**)", joined)
-        allowed = next(c for c in cmd if c.startswith("--allowedTools="))
-        self.assertNotIn("Bash", allowed)
+    def test_call_tool_unknown_name(self):
+        self.assertEqual(call_tool(self.box(), self.root, "rm_rf", {}), ("unknown tool", True))
 
-    def test_tool_handlers_reach_the_toolbox(self):
-        import jsonschema
-        from bot.agent import build_tools
-        tools = {t.name: t for t in build_tools(self.tb)}
-        self.assertEqual(set(tools), {"create_record", "update_record", "search", "suggest", "ask_user",
-                                      "list_open_items", "write_draft", "prep_meeting", "propose_tasks",
-                                      "propose_setting"})
-        args = {"type": "task", "title": "견적서", "owner": "@seoyeon", "date": "2026-12-07",
-                "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적"}
-        jsonschema.validate(args, tools["create_record"].input_schema)
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate({"type": "task"}, tools["create_record"].input_schema)
-        result = asyncio.run(tools["create_record"].handler(args))
-        self.assertIn("created TASK-0001", text_of(result))
-        self.assertEqual(self.tb.ctx.created, ["TASK-0001"])
+    def test_call_tool_write_refused_in_routine(self):
+        tb = self.box(flow="routine")
+        text, err = call_tool(tb, self.root, "create_record", self.expense())
+        self.assertEqual((text, err), ("unknown tool", True))
+        self.assertEqual(tb.ctx.created, [])
 
-    def test_tools_are_registered(self):
-        server = build_options(self.settings, self.tb, "m").mcp_servers["aljal"]
-        self.assertEqual(server["name"], "aljal")
-        self.assertIsNotNone(server["instance"])
+    def test_call_tool_read_tool_works_in_routine(self):
+        text, err = call_tool(self.box(flow="routine"), self.root, "glob", {"pattern": "records/**/*.md"})
+        self.assertFalse(err)
+        text, err = call_tool(self.box(flow="routine"), self.root, "read_file", {"path": "aljal.toml"})
+        self.assertFalse(err)
+        self.assertTrue(text)
+
+    def test_call_tool_bad_input_is_error_not_raise(self):
+        text, err = call_tool(self.box(), self.root, "create_record", {})
+        self.assertTrue(err)
+        self.assertTrue(text)
+
+    def test_call_tool_exception_becomes_error(self):
+        tb = self.box()
+        tb.search = lambda args: 1 / 0
+        with self.assertLogs("bot.agent", "ERROR"):
+            text, err = call_tool(tb, self.root, "search", {"query": "x"})
+        self.assertTrue(err)
+        self.assertTrue(text.startswith("tool error: "))
+
+    def test_call_tool_ask_user_returns_answer(self):
+        tb = self.box()
+        tb.ask_timeout = 5
+
+        def answer_later():
+            for _ in range(200):
+                if tb.questions.waiting("D1", None, "U0JUN"):
+                    tb.questions.answer("D1", None, "U0JUN", "법인카드요")
+                    return
+                time.sleep(0.01)
+        threading.Thread(target=answer_later).start()
+        text, err = call_tool(tb, self.root, "ask_user", {"question": "결제 수단이 뭐예요?"})
+        self.assertFalse(err)
+        self.assertIn("법인카드요", text)
 
 
 class StatusTableTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import unittest
 
 from bot import cards, routines
 from bot.actions import Actions
-from bot.agent import PendingQuestions, RunContext, Toolbox, build_options, tool_names
+from bot.agent import PendingQuestions, RunContext, Toolbox, tool_defs, tool_names
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.people import People
@@ -230,18 +230,8 @@ class ReadOnlyToolsTests(unittest.TestCase):
     def test_the_routine_flow_gets_only_read_tools(self):
         self.assertEqual(set(tool_names("routine")), {"search", "suggest", "prep_meeting"})
         self.assertIn("create_record", tool_names("ask"))
-        root = fakes.make_repo()
-        ctx = RunContext(flow="routine", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                         today=dt.date(2026, 12, 14))
-        tb = Toolbox(RecordStore(root), People(root), load_app_config(root), ctx)
-        try:
-            opts = build_options(Settings("x", "y", root), tb, "m")
-        except ImportError:
-            self.skipTest("claude-agent-sdk not installed")
-        mcp = {t for t in opts.allowed_tools if t.startswith("mcp__")}
-        self.assertEqual(mcp, {"mcp__aljal__search", "mcp__aljal__suggest", "mcp__aljal__prep_meeting"})
-        from bot.agent import build_tools
-        self.assertEqual({t.name for t in build_tools(tb)}, {"search", "suggest", "prep_meeting"})
+        self.assertEqual([t["name"] for t in tool_defs("routine")],
+                         ["read_file", "glob", "grep", "search", "suggest", "prep_meeting"])
 
 
 class SchedulerTests(unittest.TestCase):

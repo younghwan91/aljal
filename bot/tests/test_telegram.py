@@ -164,8 +164,8 @@ class MessageFlowTests(TelegramBase):
         result = {}
         worker = threading.Thread(target=lambda: result.update(asyncio.run(tb.ask_user({"question": "결제 수단은요?"}))))
         worker.start()
-        for _ in range(200):
-            if self.questions.waiting(T_JUN, None, T_JUN):
+        for _ in range(500):    # the question is registered just before it is posted: wait for both
+            if self.questions.waiting(T_JUN, None, T_JUN) and self.api.sent_to(T_JUN):
                 break
             time.sleep(0.01)
         self.assertIn('<a href="tg://user?id=5000000002">@jun</a> 결제 수단은요?', self.api.sent_to(T_JUN)[-1]["text"])
@@ -435,8 +435,13 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("**bold**", p)
 
     def test_agent_may_not_read_the_telegram_state_db(self):
-        from bot.agent import DENY_RULES
-        self.assertIn("Read(./.aljal/state-telegram.db)", DENY_RULES)
+        from bot import repo_tools
+        root = fakes.make_repo()
+        (root / ".aljal").mkdir(exist_ok=True)
+        for name in ("state-telegram.db", "state-telegram.db-journal", "state-telegram.db-wal"):
+            (root / ".aljal" / name).write_text("secret")
+            self.assertIsNone(repo_tools.resolve(root, f".aljal/{name}"))
+            self.assertTrue(repo_tools.read_file(root, {"path": f".aljal/{name}"}).get("is_error"))
 
 
 class MultiMessengerTests(unittest.TestCase):

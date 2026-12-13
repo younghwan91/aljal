@@ -12,9 +12,9 @@ import unittest
 import urllib.error
 import urllib.request
 
-from bot import calendars, cards
+from bot import calendars, cards, repo_tools
 from bot.actions import Actions
-from bot.agent import DENY_RULES, PendingQuestions
+from bot.agent import PendingQuestions
 from bot.calendars import CalendarError, address_in, https_address, parse
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
@@ -194,8 +194,14 @@ class AddressTests(unittest.TestCase):
         self.assertNotIn(SECRET, handler.stream.getvalue())
 
     def test_the_agent_cannot_read_the_state_db_or_its_side_files(self):
+        root = fakes.make_repo()
+        (root / ".aljal").mkdir(exist_ok=True)
         for name in ("state.db", "state.db-journal", "state.db-wal", "state-discord.db", "state-discord.db-wal"):
-            self.assertIn(f"Read(./.aljal/{name})", DENY_RULES)
+            (root / ".aljal" / name).write_text(SECRET, encoding="utf-8")
+            for path in (f".aljal/{name}", f"records/../.aljal/{name}", str(root / ".aljal" / name)):
+                result = repo_tools.read_file(root, {"path": path})
+                self.assertTrue(result.get("is_error"), path)
+                self.assertNotIn(SECRET, str(result))
 
 
 class Response(io.BytesIO):
