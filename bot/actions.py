@@ -6,7 +6,8 @@ expense, the approver for an approval, the owner for a task (its requester for t
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
-[일정대로 채우기] and the person themselves for [캘린더 끊기] (calendars.py). Anyone else gets a
+[일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
+(routines.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -23,7 +24,7 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, triage
+from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, routines, triage
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
@@ -56,6 +57,9 @@ class Actions:
         # secret iCal addresses (state db only) and the [일정대로 채우기] / [캘린더 끊기] buttons (calendars.py)
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())
         self.calendar_buttons = calendars.Buttons(self)
+        # scheduled read-only requests (state db only) and their [등록] / [취소] card (routines.py)
+        self.routines = routines.RoutineDB(state.path)
+        self.routine_buttons = routines.RoutineButtons(self)
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -172,7 +176,7 @@ class Actions:
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
-            or self.calendar_buttons.clicks().get(aid)
+            or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once

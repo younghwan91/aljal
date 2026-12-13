@@ -310,3 +310,12 @@ CALENDAR_FILL = "calendar_fill"
 CALENDAR_DISCONNECT = "calendar_disconnect"
 CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
 ACTION_IDS += CALENDAR_IDS
+
+
+# --------------------------------------------------------------------------- routines (routines.py)
+
+# [등록] / [취소] on a routine's card; value: the routine's number in the state db
+ROUTINE_SAVE = "routine_save"
+ROUTINE_SKIP = "routine_skip"
+ROUTINE_IDS = (ROUTINE_SAVE, ROUTINE_SKIP)
+ACTION_IDS += ROUTINE_IDS

@@ -14,6 +14,9 @@ in-process MCP tools defined here, and those go through `store.py`:
   prep_meeting     scripts/prep.py (pre-meeting brief: past meetings, decisions in force, open promises)
   propose_tasks    the tasks of a chat thread, for the preview card (the bot creates them on a click)
 
+A scheduled routine (flow `routine`, routines.py) is read only: its session gets only READ_TOOLS, and the
+toolbox refuses every write in that flow as well.
+
 The tools enforce in code what the agent may do: only draft statuses, never
 `reviewed_by` or decision fields, the approver comes from aljal.toml, one
 expense per receipt image or invoice PDF, duplicate receipts and invoice numbers
@@ -44,6 +47,9 @@ SERVER = "aljal"
 TOOL_NAMES = ("create_record", "update_record", "search", "suggest", "ask_user", "list_open_items",
               "write_draft", "prep_meeting", "propose_tasks", "propose_setting")
 BUILTIN_TOOLS = ["Read", "Glob", "Grep"]
+# runs no person is watching (routines.py): read only, enforced by the tool set and again in the toolbox
+READ_ONLY_FLOWS = ("routine",)
+READ_TOOLS = ("search", "suggest", "prep_meeting")
 FORBIDDEN_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
                    "Task", "Agent", "KillShell", "BashOutput"]
 # Read is the agent's only window on the machine: keep it off process environments and secrets
@@ -180,6 +186,13 @@ cite record ids; say so when the records do not have it. If they ask you to make
 approval, meeting notes, decision, mail or SMS draft), follow the matching skill instead. If they ask you to get
 them ready for a meeting ("한빛정밀 미팅 준비해줘"), follow skills/meeting-prep/SKILL.md. If they tell you when to
 get their brief, when not to be contacted, or how their mail drafts should sound, call propose_setting.""",
+    "routine": """{who} asked you to answer this on a schedule ({schedule}, KST). It is {today} ({weekday}) {time} now:
+«{text}»
+This is a scheduled run and it is read only: follow skills/ask-records/SKILL.md and answer only from the records
+(search, Grep, Read), citing record ids; say so when the records do not have it. Count relative dates ("지난주",
+"이번 달") from today. You cannot create or change records, write drafts or ask questions in this run. If the
+request needs any of that, say in one line that a scheduled request only reads the records and that they can ask
+you directly in a DM.""",
     "mail_followup": """{who} sent the mail in `{path}` on {sent_at} and has had no reply for {days} business days.
 Today is {today} ({weekday}, KST). Write the follow-up mail as a draft: follow skills/mail-draft/SKILL.md (답장이 없을 때
 후속 메일) and call write_draft once with source {draft_source}{name_rule} and kind mail. Read the first mail and the
@@ -210,6 +223,11 @@ Apply the change and call propose_tasks once with the whole new list, with the s
 handles (ask_user about a name you cannot match, never guess; owner_name when still unknown), deadlines from the
 skills/task/SKILL.md step 4 table counted from today. Do not create or change records. Then say what you changed.""",
 }
+
+
+def tool_names(flow: str) -> tuple[str, ...]:
+    """The bot's own tools a run of `flow` gets."""
+    return READ_TOOLS if flow in READ_ONLY_FLOWS else TOOL_NAMES
 
 
 def weekday(d: dt.date) -> str:
@@ -358,7 +376,15 @@ class Toolbox:
 
     # ---------------------------------------------------------------- create_record
 
+    def _read_only(self) -> dict | None:
+        if self.ctx.flow in READ_ONLY_FLOWS:
+            return _result("this is a scheduled, read-only run: you cannot write, propose or ask anything; answer "
+                           "from the records only", True)
+        return None
+
     def _listing_only(self) -> dict | None:
+        if refused := self._read_only():
+            return refused
         if self.ctx.flow in THREAD_FLOWS:
             return _result("in this conversation you only list tasks with propose_tasks; the bot creates them after "
                            "the person presses [모두 만들기]", True)
@@ -489,6 +515,8 @@ class Toolbox:
     # ---------------------------------------------------------------- list_open_items
 
     def list_open_items(self, args: dict) -> dict:
+        if refused := self._read_only():
+            return refused
         try:
             meeting, items = clean_open_items(args, self.store, self.people, self.ctx.created + self.ctx.updated)
         except ValueError as e:
@@ -503,6 +531,8 @@ class Toolbox:
     # ---------------------------------------------------------------- propose_tasks
 
     def propose_tasks(self, args: dict) -> dict:
+        if refused := self._read_only():
+            return refused
         if self.ctx.flow not in THREAD_FLOWS:
             return _result("propose_tasks is only for turning a chat thread into tasks; use create_record", True)
         try:
@@ -520,6 +550,8 @@ class Toolbox:
     # ---------------------------------------------------------------- write_draft
 
     def write_draft(self, args: dict) -> dict:
+        if refused := self._read_only():
+            return refused
         kind = str(args.get("kind") or "mail").strip()
         source = str(args.get("source", "")).strip()
         if kind not in drafts.KINDS:
@@ -549,6 +581,8 @@ class Toolbox:
     # ---------------------------------------------------------------- propose_setting
 
     def propose_setting(self, args: dict) -> dict:
+        if refused := self._read_only():
+            return refused
         text, error = person_settings.propose(self.ctx, args)
         return _result(text, error)
 
@@ -630,6 +664,8 @@ class Toolbox:
     # ---------------------------------------------------------------- ask_user
 
     async def ask_user(self, args: dict) -> dict:
+        if refused := self._read_only():
+            return refused
         question = str(args.get("question", "")).strip()
         if not question:
             return _result("question is empty", True)
@@ -808,8 +844,10 @@ def build_tools(toolbox: Toolbox) -> list:
     async def propose_setting(args):
         return await asyncio.to_thread(toolbox.propose_setting, args)
 
-    return [create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting,
-            propose_tasks, propose_setting]
+    tools = [create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting,
+             propose_tasks, propose_setting]
+    allowed = tool_names(toolbox.ctx.flow)
+    return [t for t in tools if t.name in allowed]
 
 
 def build_server(toolbox: Toolbox):
@@ -829,7 +867,7 @@ def build_options(settings: Settings, toolbox: Toolbox, model: str):
         system_prompt=system_prompt(settings.messenger) + f"\n\nThe records repository (your current directory) is "
                                       f"{settings.records_dir}. Give Read, Glob and Grep absolute paths under it.",
         tools=list(BUILTIN_TOOLS),
-        allowed_tools=list(BUILTIN_TOOLS) + [f"mcp__{SERVER}__{n}" for n in TOOL_NAMES],
+        allowed_tools=list(BUILTIN_TOOLS) + [f"mcp__{SERVER}__{n}" for n in tool_names(toolbox.ctx.flow)],
         disallowed_tools=list(FORBIDDEN_TOOLS),
         settings=json.dumps({"permissions": {"deny": DENY_RULES}}),
         mcp_servers={SERVER: build_server(toolbox)},

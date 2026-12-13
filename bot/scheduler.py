@@ -17,19 +17,24 @@
   the card again, once a day, to the approver (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
+- Every minute: routines (routines.py) whose run slot is due run through the agent with read tools only,
+  in a background thread; `routine:<id>:<date>` is marked in the state db before the run, so a restart never
+  runs a slot twice. They keep the person's quiet hours, not the company night (the person chose the time).
 - Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE). A person's own quiet hours
   (person_settings.py) hold every scheduler DM to them, brief included, until they end.
 
-No job calls the LLM: they read records, drafts and scripts output only, so a quiet day costs nothing.
+Only routines call the LLM, and only for routines someone registered: the other jobs read records, drafts and
+scripts output only, so a quiet day costs nothing.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
 import logging
+import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, person_settings, task_followups
+from . import approvals, calendars, cards, mail_followup, person_settings, routines, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -64,6 +69,8 @@ class Scheduler:
         self.prefs = person_settings.SettingsDB(state.path)
         self.mywork = MyWork(store, people, messenger, state.path, lambda: self.clock())
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
+        self.routines = routines.RoutineDB(state.path)
+        self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -215,6 +222,34 @@ class Scheduler:
         return mail_followup.remind(self.store, self.people, self.state, self._dm, now.date(),
                                     self.config().mail_followup_days, held=lambda handle: self.quiet(handle, now))
 
+    @staticmethod
+    def background(job: Callable[[], None]) -> None:
+        """An agent run off the scheduler's thread, so one slow routine holds up no other job (tests run it inline)."""
+        def run():
+            try:
+                job()
+            except Exception:  # the next slot tries again; the details go to the log
+                log.exception("routine run failed")
+        threading.Thread(target=run, daemon=True, name="aljal-routine").start()
+
+    def run_routines(self) -> list[str]:
+        """Start each routine whose slot is due now, once per slot (routines.py). Returns the slot keys started."""
+        if self.run_routine is None:
+            return []
+        now = self.clock()
+        started = []
+        for r in self.routines.active():
+            if not self.people.user_for(r.handle):   # left the company, or no chat id in INV-PEOPLE
+                continue
+            day = routines.due_day(r, self.prefs.get(r.handle), now)
+            key = f"routine:{r.id}:{day.isoformat()}" if day else ""
+            if not key or self.state.was_sent(key):
+                continue
+            self.state.mark_sent(key)   # before the run: one try per slot, also across restarts
+            self.background(lambda r=r: self.run_routine(r))
+            started.append(key)
+        return started
+
     def _safe(self, job: Callable) -> Callable:
         def run():
             try:
@@ -238,6 +273,8 @@ class Scheduler:
         # every minute on weekdays: each person has their own brief time (person_settings.py)
         sched.add_job(self._safe(self.morning_brief), CronTrigger(day_of_week="mon-fri", minute="*", timezone=tz),
                       id="brief", misfire_grace_time=60)
+        sched.add_job(self._safe(self.run_routines), CronTrigger(minute="*", timezone=tz), id="routines",
+                      misfire_grace_time=60)
         sched.add_job(self._safe(self.remind_due), IntervalTrigger(minutes=30, timezone=tz), id="due",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=1))
         sched.add_job(self._safe(self.remind_overdue), IntervalTrigger(minutes=30, timezone=tz), id="overdue",
@@ -252,7 +289,7 @@ class Scheduler:
         sched.start()
         self._scheduler = sched
         log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "
-                 "approval and mail-reply checks every 30 minutes", cfg.brief.time,
+                 "approval and mail-reply checks every 30 minutes, routines every minute", cfg.brief.time,
                  cfg.brief.channel or "each person's DM only")
         return sched
 

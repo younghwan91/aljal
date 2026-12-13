@@ -13,6 +13,7 @@
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
+    routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     ask         anything else said to the bot
     help        an empty mention
 
@@ -25,6 +26,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import routines
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 
@@ -131,6 +133,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
     elif MYWORK_WORDS.match(msg.text.strip()):
         route.kind = "mywork"
+    elif routines.command(msg.text) or routines.parse(msg.text):
+        route.kind = "routine"
     elif APPROVAL_WORDS.search(msg.text):
         route.kind = "approval"
     elif msg.mentions and DEADLINE_WORDS.search(msg.text):
