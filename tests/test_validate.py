@@ -682,5 +682,73 @@ class NewTests(Base):
                     self.assertTrue(any(a in e for a in allowed), e)
 
 
+class NewCreateTests(Base):
+    """new.create: the import path the bot uses instead of running new.py."""
+
+    def test_create_returns_id_and_path_like_the_cli(self):
+        doc_id, path = new.create("task", title="견적서", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual((doc_id, path), ("TASK-0001", self.root / "tasks" / "TASK-0001.md"))
+        data, _, _ = validate.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual((data["owner"], data["created_by"], data["title"]), ("@jun", "agent", "견적서"))
+        self.assertEqual(new.create("task", title="b", owner="@jun", date="2026-12-07", root=self.root)[0],
+                         "TASK-0002")
+
+    def test_create_raises_instead_of_exiting(self):
+        for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
+            args = {"doc_type": "task", "title": "x", "owner": "@jun", "date": "2026-12-07", **kw}
+            with self.subTest(kw=kw), self.assertRaises(new.NewError):
+                new.create(**args, root=self.root)
+        self.assertFalse(any(self.root.rglob("*.md")))
+
+
+class ValidatorTests(Base):
+    """validate.Validator: the bot's incremental checks give the same errors as a full run."""
+
+    def setUp(self):
+        super().setUp()
+        self.records = self.root / "records"
+        self.dec = self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        self.mtg = self.write("records/meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.v = validate.Validator()
+
+    def full(self, path):
+        return validate.run([str(self.records)]).get(path, [])
+
+    def test_same_errors_as_a_full_run(self):
+        self.assertEqual(self.v.errors(self.records, [self.dec, self.mtg]), {})
+        bad = self.write("records/decisions/DEC-0002.md", GOOD_DECISION.replace("DEC-0001", "DEC-0002")
+                         .replace("status: proposed", "status: maybe").replace("source: MTG-20261207-01",
+                                                                                "supersedes: DEC-0009"))
+        got = self.v.errors(self.records, [bad])
+        self.assertEqual(list(got), [bad])
+        self.assertEqual(got[bad], self.full(bad))
+        self.assertTrue(any("DEC-0009" in e for e in got[bad]) and any("maybe" in e for e in got[bad]))
+
+    def test_a_changed_or_removed_file_is_read_again(self):
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.dec.unlink()   # the meeting now points at nothing
+        self.assertTrue(any("DEC-0001" in e for e in self.v.errors(self.records, [self.mtg])[self.mtg]))
+        self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.dec.write_text(GOOD_DECISION.replace("status: proposed", "status: maybe"), encoding="utf-8")
+        self.assertTrue(self.v.errors(self.records, [self.dec])[self.dec])
+
+    def test_held_files_keep_their_checked_version(self):
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        # another write is still changing DEC-0001 and adding DEC-0005: this check sees neither change
+        self.dec.write_text(GOOD_DECISION.replace("id: DEC-0001", "id: DEC-0002"), encoding="utf-8")
+        new = self.write("records/decisions/DEC-0005.md", GOOD_DECISION.replace("DEC-0001", "DEC-0005"))
+        other = self.write("records/decisions/DEC-0003.md", GOOD_DECISION.replace("DEC-0001", "DEC-0003")
+                           .replace("source: MTG-20261207-01", "supersedes: DEC-0005"))
+        got = self.v.errors(self.records, [self.mtg, other], hold=[self.dec, new])
+        self.assertNotIn(self.mtg, got)
+        self.assertTrue(any("DEC-0005" in e for e in got[other]))
+        self.assertTrue(self.v.errors(self.records, [self.mtg])[self.mtg])   # not held: read again
+
+    def test_memory_file(self):
+        mem = self.write("records/memory.md", "# 팀 기억\n\nnot a line\n")
+        self.assertTrue(self.v.errors(self.records, [mem])[mem])
+
+
 if __name__ == "__main__":
     unittest.main()

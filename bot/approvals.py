@@ -157,7 +157,7 @@ def remind_waiting(store: RecordStore, people: People, messenger: Messenger, sta
         if since is None or now - since < REMIND_AFTER or held(doc.get("approver")):
             continue
         try:
-            with store.lock:   # a click on the card is either done before this or sees the new card
+            with store.doc_lock(doc_id):   # a click on the card is either done before this or sees the new card
                 if _remind_one(store, people, messenger, state, doc_id, now):
                     state.mark_sent(key)
                     sent.append(key)

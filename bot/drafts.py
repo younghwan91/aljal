@@ -68,7 +68,7 @@ def free_path(root: Path, stem: str, kind: str) -> Path:
 
 def write(store: RecordStore, stem: str, kind: str, text: str, message: str) -> tuple[str, bool]:
     """Write the draft and commit it alone. Returns (repo-relative path, committed)."""
-    with store.lock:
+    with store.doc_lock("file:drafts"), store.writing():   # one free name each; the rebase waits
         path = free_path(store.root, stem, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -120,7 +120,7 @@ def read(root: Path, rel: str) -> tuple[dict, str] | None:
 
 def update(store: RecordStore, changes: dict[str, dict], message: str) -> bool:
     """Set frontmatter fields of drafts ({rel: fields}) and commit them together. Returns committed."""
-    with store.lock:
+    with store.doc_lock(*(f"file:{rel}" for rel in changes)), store.writing():
         for rel, fields in changes.items():
             path = store.root / rel
             path.write_text(set_fields(path.read_text(encoding="utf-8"), fields), encoding="utf-8")

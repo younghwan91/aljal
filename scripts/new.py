@@ -24,11 +24,15 @@ SCHEMA_DIR = ROOT / "schemas"
 TEMPLATE_DIR = ROOT / "templates"
 
 
+class NewError(ValueError):
+    """Why a record could not be created (the CLI prints it and exits 1)."""
+
+
 def load_schema(doc_type: str) -> dict:
     path = SCHEMA_DIR / f"{doc_type}.schema.json"
-    if not path.exists():
+    if not re.fullmatch(r"[a-z][a-z-]*", doc_type or "") or not path.exists():
         types = sorted(p.name.removesuffix(".schema.json") for p in SCHEMA_DIR.glob("[!_]*.schema.json"))
-        sys.exit(f"unknown type {doc_type!r}; one of: {', '.join(types)}")
+        raise NewError(f"unknown type {doc_type!r}; one of: {', '.join(types)}")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -69,6 +73,47 @@ def fill(template: str, values: dict) -> str:
     return "\n".join(lines)
 
 
+def create(doc_type: str, *, title: str, owner: str, date: str | None = None, by: str = "agent",
+           handle: str | None = None, root: Path | str = ROOT / "records") -> tuple[str, Path]:
+    """Write a new record from its template with the next free id. Returns (id, path).
+    The import path for long-running callers (the bot); raises NewError where the CLI exits."""
+    if not re.match(r"^@[A-Za-z0-9_.-]+$", owner or ""):
+        raise NewError("--owner must look like @handle")
+    if by not in ("human", "agent"):
+        raise NewError("--by is human or agent")
+    schema = load_schema(doc_type)
+    if date is None:
+        if "{date}" in schema["x-id-format"]:
+            # silently using today would put the wrong date into a permanent id
+            raise NewError(f"--date is required for {doc_type}: pass the day it happened, not the day you write it")
+        date = dt.date.today().isoformat()
+    try:
+        day = dt.date.fromisoformat(date)
+    except ValueError:
+        raise NewError(f"--date {date!r} is not YYYY-MM-DD") from None
+    handle = (handle or owner).lstrip("@")
+    folder = Path(root) / schema["x-dir"]
+    doc_id = next_id(schema, folder, day, handle)
+    target = folder / f"{doc_id}.md"
+    if target.exists():
+        raise NewError(f"{target} already exists; not overwriting")
+
+    title = title.replace('"', "'")
+    values = {"id": doc_id, "title": f'"{title}"', "date": date, "owner": f'"{owner}"',
+              "created_by": by, "reviewed_by": '""'}
+    if doc_type in ("onboarding", "offboarding") and handle:
+        values["person"] = f'"@{handle}"'
+    if doc_type == "onboarding":
+        values["start_date"] = date
+    if doc_type == "offboarding":
+        values["last_day"] = date
+    text = fill((TEMPLATE_DIR / f"{doc_type}.md").read_text(encoding="utf-8"), values)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(target, "x", encoding="utf-8") as f:   # "x": never overwrite, even when two callers race
+        f.write(text)
+    return doc_id, target
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Create a new aljal record from a template.")
     ap.add_argument("type")
@@ -81,35 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=str(ROOT / "records"), help="records folder (default: records/)")
     ap.add_argument("--format", choices=["text", "json"], default="text")
     args = ap.parse_args(argv)
-
-    if not re.match(r"^@[A-Za-z0-9_.-]+$", args.owner):
-        sys.exit("--owner must look like @handle")
-    schema = load_schema(args.type)
-    if args.date is None:
-        if "{date}" in schema["x-id-format"]:
-            # silently using today would put the wrong date into a permanent id
-            sys.exit(f"--date is required for {args.type}: pass the day it happened, not the day you write it")
-        args.date = dt.date.today().isoformat()
-    date = dt.date.fromisoformat(args.date)
-    handle = (args.handle or args.owner).lstrip("@")
-    folder = Path(args.root) / schema["x-dir"]
-    doc_id = next_id(schema, folder, date, handle)
-    target = folder / f"{doc_id}.md"
-    if target.exists():
-        sys.exit(f"{target} already exists; not overwriting")
-
-    title = args.title.replace('"', "'")
-    values = {"id": doc_id, "title": f'"{title}"', "date": args.date, "owner": f'"{args.owner}"',
-              "created_by": args.by, "reviewed_by": '""'}
-    if args.type in ("onboarding", "offboarding") and args.handle:
-        values["person"] = f'"@{handle}"'
-    if args.type == "onboarding":
-        values["start_date"] = args.date
-    if args.type == "offboarding":
-        values["last_day"] = args.date
-    text = fill((TEMPLATE_DIR / f"{args.type}.md").read_text(encoding="utf-8"), values)
-    folder.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    try:
+        doc_id, target = create(args.type, title=args.title, owner=args.owner, date=args.date, by=args.by,
+                                handle=args.handle, root=args.root)
+    except (NewError, FileExistsError) as e:
+        sys.exit(str(e))
     if args.format == "json":
         print(json.dumps({"id": doc_id, "path": str(target)}, ensure_ascii=False))
     else:
