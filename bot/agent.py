@@ -33,11 +33,12 @@ import re
 import subprocess
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
-from . import drafts, invoices, person_settings, team_memory, thread_tasks
+from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -813,6 +814,64 @@ ASK_SCHEMA = {
     "properties": {"question": {"type": "string", "description": "one short question in Korean (해요체)"}},
     "required": ["question"],
 }
+
+
+# --------------------------------------------------------------------------- Messages API wiring
+
+# name -> (description, input schema), in TOOL_NAMES order
+BOT_TOOL_SPECS = {
+    "create_record": ("Create a new record (draft) with the next free id; validated and committed.",
+                      CREATE_SCHEMA),
+    "update_record": ("Change fields or the body of a draft record you created; validated and committed.",
+                      UPDATE_SCHEMA),
+    "search": ("Search the company records (full text, or a read-only SQL SELECT over the index).",
+               SEARCH_SCHEMA),
+    "suggest": ("Fields from this person's confirmed expenses at the same merchant, and the card's payment "
+                "method.", SUGGEST_SCHEMA),
+    "ask_user": ("Ask the person you are working for one question in chat and wait for the answer.", ASK_SCHEMA),
+    "list_open_items": ("List a meeting's action items you left without owner or deadline; the bot asks the "
+                        "person to complete them with buttons.", OPEN_ITEMS_SCHEMA),
+    "write_draft": ("Write a mail or SMS draft file under drafts/ (never sent).", DRAFT_SCHEMA),
+    "prep_meeting": ("Pre-meeting brief from the records for a company or person: recent meetings, decisions "
+                     "still in force, open tasks and promises (JSON with record ids). Read-only.", PREP_SCHEMA),
+    "propose_tasks": ("List the tasks of a chat thread; the bot shows them on one preview card and creates them "
+                      "only after the person confirms.", PROPOSE_SCHEMA),
+    "propose_setting": ("Propose one of the person's own settings (brief time, quiet hours, mail tone); "
+                        "they save it with a button.", person_settings.TOOL_SCHEMA),
+}
+REPO_TOOLS = {"read_file": repo_tools.read_file, "glob": repo_tools.glob, "grep": repo_tools.grep}
+
+
+def tool_defs(flow: str) -> list[dict]:
+    """Messages API tool definitions for a run of `flow`, in a fixed order (keeps the prompt cache valid):
+    the repo read tools, then the bot's tools in TOOL_NAMES order that the flow may use."""
+    allowed = tool_names(flow)
+    defs = [dict(d) for d in repo_tools.TOOL_DEFS]
+    for name in TOOL_NAMES:
+        if name in allowed:
+            description, schema = BOT_TOOL_SPECS[name]
+            defs.append({"name": name, "description": description, "input_schema": schema})
+    return defs
+
+
+def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str, bool]:
+    """Run one tool call; returns (text, is_error). Never raises. Blocking: call from a worker thread
+    (ask_user starts its own event loop)."""
+    try:
+        if name in REPO_TOOLS:
+            result = REPO_TOOLS[name](root, args)
+        elif name in tool_names(toolbox.ctx.flow):
+            if name == "ask_user":
+                result = asyncio.run(toolbox.ask_user(args))
+            else:
+                result = getattr(toolbox, name)(args)
+        else:
+            return "unknown tool", True
+        text = "\n".join(c.get("text", "") for c in result.get("content", []))
+        return text, bool(result.get("is_error"))
+    except Exception as e:  # a failing tool is an answer for the model, not a crash of the run
+        log.exception("tool %s failed", name)
+        return f"tool error: {e}", True
 
 
 def build_tools(toolbox: Toolbox) -> list:

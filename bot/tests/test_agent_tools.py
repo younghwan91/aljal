@@ -6,7 +6,7 @@ import time
 import unittest
 
 from bot.agent import (AGENT_STATUSES, BUILTIN_TOOLS, FORBIDDEN_TOOLS, PendingQuestions, RunContext, Toolbox,
-                       build_options, build_prompt)
+                       build_options, build_prompt, call_tool, tool_defs)
 from bot.config import Settings, load_app_config
 from bot.people import People
 from bot.store import RecordStore
@@ -190,6 +190,70 @@ class ToolboxTests(unittest.TestCase):
         self.assertIn("skills/receipt/SKILL.md", p)
         for flow in ("task", "approval", "ask"):
             self.assertIn("@jun", build_prompt(flow, who="@jun", today="d", weekday="w", text="t", threshold="x"))
+
+
+class ToolDispatchTests(unittest.TestCase):
+    """Messages API tool definitions and dispatch (no SDK)."""
+    setUp = ToolboxTests.setUp
+    box = ToolboxTests.box
+    expense = staticmethod(ToolboxTests.expense)
+
+    def test_tool_defs_order_fixed(self):
+        names = [d["name"] for d in tool_defs("receipt")]
+        self.assertEqual(names, ["read_file", "glob", "grep", "create_record", "update_record", "search",
+                                 "suggest", "ask_user", "list_open_items", "write_draft", "prep_meeting",
+                                 "propose_tasks", "propose_setting"])
+        for d in tool_defs("receipt"):
+            self.assertEqual(set(d), {"name", "description", "input_schema"})
+            self.assertTrue(d["description"])
+
+    def test_routine_flow_gets_read_tools_only(self):
+        self.assertEqual([d["name"] for d in tool_defs("routine")],
+                         ["read_file", "glob", "grep", "search", "suggest", "prep_meeting"])
+
+    def test_call_tool_unknown_name(self):
+        self.assertEqual(call_tool(self.box(), self.root, "rm_rf", {}), ("unknown tool", True))
+
+    def test_call_tool_write_refused_in_routine(self):
+        tb = self.box(flow="routine")
+        text, err = call_tool(tb, self.root, "create_record", self.expense())
+        self.assertEqual((text, err), ("unknown tool", True))
+        self.assertEqual(tb.ctx.created, [])
+
+    def test_call_tool_read_tool_works_in_routine(self):
+        text, err = call_tool(self.box(flow="routine"), self.root, "glob", {"pattern": "records/**/*.md"})
+        self.assertFalse(err)
+        text, err = call_tool(self.box(flow="routine"), self.root, "read_file", {"path": "aljal.toml"})
+        self.assertFalse(err)
+        self.assertTrue(text)
+
+    def test_call_tool_bad_input_is_error_not_raise(self):
+        text, err = call_tool(self.box(), self.root, "create_record", {})
+        self.assertTrue(err)
+        self.assertTrue(text)
+
+    def test_call_tool_exception_becomes_error(self):
+        tb = self.box()
+        tb.search = lambda args: 1 / 0
+        with self.assertLogs("bot.agent", "ERROR"):
+            text, err = call_tool(tb, self.root, "search", {"query": "x"})
+        self.assertTrue(err)
+        self.assertTrue(text.startswith("tool error: "))
+
+    def test_call_tool_ask_user_returns_answer(self):
+        tb = self.box()
+        tb.ask_timeout = 5
+
+        def answer_later():
+            for _ in range(200):
+                if tb.questions.waiting("D1", None, "U0JUN"):
+                    tb.questions.answer("D1", None, "U0JUN", "법인카드요")
+                    return
+                time.sleep(0.01)
+        threading.Thread(target=answer_later).start()
+        text, err = call_tool(tb, self.root, "ask_user", {"question": "결제 수단이 뭐예요?"})
+        self.assertFalse(err)
+        self.assertIn("법인카드요", text)
 
 
 @unittest.skipUnless(importlib.util.find_spec("claude_agent_sdk"), "claude-agent-sdk not installed")
