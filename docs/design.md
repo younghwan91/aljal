@@ -11,7 +11,7 @@
 flowchart LR
   S["Slack · Discord"] <-- Socket Mode / Gateway --> B
   subgraph B["bot/ (Python 프로세스 1개)"]
-    R["router<br/>이벤트 분류"] --> A["agent<br/>Claude Agent SDK"] & X["actions<br/>버튼 처리"]
+    R["router<br/>이벤트 분류"] --> A["agent<br/>Messages API 도구 루프"] & X["actions<br/>버튼 처리"]
     A & X --> W["store<br/>검증 후 커밋"]
     C["scheduler<br/>브리핑·리마인드"]
   end
@@ -23,7 +23,7 @@ flowchart LR
 ```
 Slack · Discord ──(Socket Mode / Gateway)──▶ bot/ (Python 프로세스 1개)
                            ├─ router: 코드로 분기 (이미지→영수증, PDF·메일(.eml)→세금계산서·인보이스, 카드 내역·홈택스 목록 CSV→소명·지출 초안, 녹취→회의록, 캘린더 비밀 주소→코드가 저장, 버튼→승인/상태, 멘션→에이전트)
-                           ├─ agent: Claude Agent SDK, cwd=기록 레포, 레포 skills 사용, Bash 금지
+                           ├─ agent: Messages API 도구 루프, 기록 레포의 허용 경로만 읽기, Bash 없음
                            ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
                            └─ scheduler: 아침 브리핑(캘린더를 연결한 사람은 오늘 외부 미팅의 미팅 전 브리프도), 월요일 주간 정리, 마감 리마인드, 기한 지남 알림, 승인 대기 리마인드 (LLM 호출 없음)
 기록 레포 (git, 원본) ──▶ scripts/index.py ──▶ .aljal/index.db (SQLite, 언제든 다시 만듦)
@@ -303,7 +303,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
-| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_tasks, propose_setting). Bash·Write·Edit·Web 금지. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
+| `bot/agent.py` | Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_tasks, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
