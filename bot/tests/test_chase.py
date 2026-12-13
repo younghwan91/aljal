@@ -250,10 +250,8 @@ class SlackChaseTests(unittest.TestCase):
         self.sec.chase.ask = self.sec.chase._ask
         worker = threading.Thread(target=self.upload, args=(STATEMENT.encode("utf-8"),))
         worker.start()
-        for _ in range(1000):
-            if self.questions.waiting("D1", None, SEO):
-                break
-            time.sleep(0.01)
+        fakes.wait_until(lambda: self.questions.waiting("D1", None, SEO) and self.slack.posts_to("D1")
+                         and "카드 내역에서 누가 썼는지" in self.slack.posts_to("D1")[-1]["text"], 60)
         self.assertIn("<@U0SEO> 카드 내역에서 누가 썼는지", self.slack.posts_to("D1")[-1]["text"])
         reply = {"type": "message", "channel": "D1", "channel_type": "im", "user": SEO, "text": "1111 <@U0MINJI>",
                  "ts": "1796605300.000100"}
