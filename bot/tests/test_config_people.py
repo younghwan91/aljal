@@ -18,6 +18,14 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("SLACK_APP_TOKEN", env)
         self.assertIn("ANTHROPIC_API_KEY", env)
 
+    def test_concurrency_settings(self):
+        root = fakes.make_repo(with_git=False)
+        env = {"SLACK_BOT_TOKEN": "x", "SLACK_APP_TOKEN": "y", "RECORDS_DIR": str(root), "ANTHROPIC_API_KEY": "k"}
+        s = load_settings(dict(env))
+        self.assertEqual((s.agent_concurrency, s.download_concurrency), (4, 4))
+        s = load_settings({**env, "AGENT_CONCURRENCY": "0", "DOWNLOAD_CONCURRENCY": "2"})
+        self.assertEqual((s.agent_concurrency, s.download_concurrency), (1, 2))
+
     def test_discord_settings(self):
         root = fakes.make_repo(with_git=False)
         env = {"MESSENGER": "Discord", "DISCORD_BOT_TOKEN": "discord-test", "RECORDS_DIR": str(root),
