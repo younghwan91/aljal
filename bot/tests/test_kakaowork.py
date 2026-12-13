@@ -168,6 +168,15 @@ class BriefTests(KakaoWorkBase):
         self.assertNotIn("<@U0", out)   # mentions use the KakaoWork ID column
 
 
+class EditTextTests(KakaoWorkBase):
+    def test_edit_text_replaces_a_plain_message(self):
+        """The progress message (progress.py): messages.update with the text as blocks."""
+        self.kw.edit_text("123", "456", "**끝**났어요")
+        edit = self.kw_api.named("messages.update")[-1]
+        self.assertEqual((edit["conversation_id"], edit["message_id"]), (123, 456))
+        self.assertIn("끝", fk.texts(edit))
+
+
 class UnsupportedTests(KakaoWorkBase):
     def test_photo_button_points_to_another_messenger(self):
         fakes.write_record(self.root, "expenses", dict(EXPENSE, owner="@minji", approval=""), "# 노트북\n")

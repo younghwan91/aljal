@@ -211,6 +211,16 @@ class CardTests(TelegramBase):
         self.api.fail["editMessageText"] = TelegramError("editMessageText", "Bad Request: message is not modified")
         self.messenger.update(sent.channel, sent.message, cards.task_card(TASK))   # same text again: fine
 
+    def test_edit_text_replaces_a_plain_message(self):
+        """The progress message (progress.py): editMessageText with the text as HTML; "not modified" is fine."""
+        sent = self.messenger.send_dm(T_MINJI, "접수했어요")
+        self.messenger.edit_text(sent.channel, sent.message, "**끝**났어요")
+        edit = self.api.named("editMessageText")[-1]
+        self.assertEqual((edit["text"], edit["parse_mode"], edit["message_id"]), ("<b>끝</b>났어요", "HTML",
+                                                                                 int(sent.message)))
+        self.api.fail["editMessageText"] = TelegramError("editMessageText", "Bad Request: message is not modified")
+        self.messenger.edit_text(sent.channel, sent.message, "**끝**났어요")
+
     def test_callback_data_fits_in_64_bytes(self):
         store = self.tg.callbacks
         short = encode(store, "a", "task_done", "TASK-0001")

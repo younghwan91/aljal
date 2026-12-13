@@ -171,6 +171,15 @@ class MessageTests(TeamsBase):
         self.assertEqual(reply["svc"], SVC)
         self.assertIsNone(reply["thread"])
 
+    def test_ack_message_becomes_the_answer(self):
+        """No reactions in Teams: "접수했어요" goes out first, and the answer is edited into it (progress.py)."""
+        self.assertIsNone(self.receiver.activity(activity(MS_MINJI, "노트북 산 적 있어?")))
+        acks = self.api.sent_to(dm_of(MS_MINJI))
+        self.assertEqual(len(acks), 1)
+        update = self.api.named("update")[-1]
+        self.assertEqual((update["conv"], update["id"], update["svc"]), (dm_of(MS_MINJI), acks[0]["id"], SVC))
+        self.assertIn("ask 끝", str(update["activity"]))
+
     def test_dm_file_is_downloaded_with_its_tenant_and_becomes_an_expense(self):
         act = activity(MS_JUN, "", attachments=[{"contentType": render.FILE_DOWNLOAD, "name": "영수증.png",
                                                  "content": {"downloadUrl": FILE_URL, "uniqueId": "1150D938",
@@ -182,7 +191,9 @@ class MessageTests(TeamsBase):
         self.assertEqual((flow, model), ("receipt", "claude-haiku-5-5"))
         self.assertIn(hashlib.sha256(IMAGE).hexdigest(), self.l1.ctxs[0].attachment)
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
-        self.assertIn("EXP-20261207-01", text_of(self.api.sent_to(dm_of(MS_JUN))[-2]))
+        sent = self.api.sent_to(dm_of(MS_JUN))   # the "접수했어요" message, then the card; the answer edits the first
+        self.assertIn("EXP-20261207-01", text_of(sent[-1]))
+        self.assertEqual(self.api.named("update")[-1]["id"], sent[0]["id"])
 
     def test_files_outside_1to1_chats_are_ignored(self):
         act = activity(MS_JUN, "", conv=CHANNEL, kind="channel",

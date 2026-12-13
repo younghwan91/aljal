@@ -29,10 +29,13 @@ from .config import AppConfig, Settings, load_app_config, load_settings, read_en
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
 from .l1 import L1Error, L1Runner
-from .limits import Gate, GatedAgent, check_size, kind_of
+from .limits import BoundedCache, Gate, GatedAgent, check_size, kind_of
+from .llm import LLM
+from .meter import Meter, log_path
 from .messenger import MENTION, FileRef, Incoming, Messenger
 from .mywork import MyWork
 from .people import People
+from .progress import Progress
 from .router import Route, classify
 from .scheduler import Scheduler
 from .store import RecordStore, State
@@ -119,6 +122,7 @@ class Secretary:
         self._downloads = Gate(settings.download_concurrency)
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
+        self._progress: BoundedCache = BoundedCache(512)   # (channel, message) -> Progress, while its flow runs
         actions.on_fix = self.fix_expense
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
@@ -177,11 +181,23 @@ class Secretary:
                 self._seen.popitem(last=False)
         return True
 
-    def _react(self, route: Route, name: str = "eyes") -> None:
-        try:
-            self.messenger.react(route.channel, route.id, name)
-        except Exception:  # a missing reaction is cosmetic
-            log.debug("reaction failed", exc_info=True)
+    def _react(self, route: Route) -> None:
+        """Acknowledge the request at once (progress.py): a reaction, or a short message where there are none.
+        Every flow that downloads or runs the model calls this first."""
+        self._progress_for(route).ack()
+
+    def _progress_for(self, route: Route) -> Progress:
+        key = (route.channel, route.id)
+        with self._seen_lock:
+            progress = self._progress.get(key)
+            if progress is None:
+                progress = self._progress[key] = Progress(self.messenger, route.channel, route.reply_to, route.id)
+        return progress
+
+    def _reply(self, route: Route, ctx: RunContext, text: str) -> None:
+        """The agent's answer: in place of the status message where the platform can edit it, else a new message."""
+        if not ctx.progress.done(text):
+            self.say(route, text)
 
     def _who(self, route: Route):
         person = self.people.by_user(route.user)
@@ -198,9 +214,14 @@ class Secretary:
         return MENTION.sub(sub, text)
 
     def _ctx(self, route: Route, person, flow: str, **kw) -> RunContext:
+        progress = self._progress_for(route)
+
+        def say(text: str) -> None:   # a question to the person: the next status goes below it
+            progress.interrupted()
+            self.say(route, text)
         return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
                           thread=route.thread, today=self.config().today(), platform=self.messenger.name,
-                          say=lambda text: self.say(route, text), **kw)
+                          say=say, progress=progress, **kw)
 
     def _prompt(self, flow: str, **values) -> str:
         if flows.tier(flow) == flows.L1:
@@ -243,8 +264,7 @@ class Secretary:
                 who = result.split(":", 1)[1]
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요.")
-        text = "\n".join([outcome.text] + notes)
-        self.say(route, text)
+        self._reply(route, ctx, "\n".join([outcome.text] + notes))
         self.offer_open_items(ctx)
         self.offer_settings(ctx)
         self.offer_drafts(ctx, self.reply_drafts(ctx))
@@ -362,6 +382,9 @@ class Secretary:
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
             self.say(route, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
+        finally:
+            with self._seen_lock:
+                self._progress.pop((route.channel, route.id), None)
         return route.kind
 
     # ------------------------------------------------------------------ flows
@@ -581,9 +604,9 @@ class Secretary:
         try:
             x = self.l1.run("thread_tasks", prompt, ctx, l1.TaskList)
         except L1Error as e:
-            self.say(route, str(e))
+            self._reply(route, ctx, str(e))
             return
-        self.say(route, l1.propose(self.toolbox(ctx), x))
+        self._reply(route, ctx, l1.propose(self.toolbox(ctx), x))
         if ctx.proposed:
             self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
                                        route.reply_to, ctx.proposed)
@@ -713,12 +736,13 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
-    agent = GatedAgent(AgentRunner(settings, store, people, config, questions), settings.agent_concurrency)
+    llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
+    agent = GatedAgent(AgentRunner(settings, store, people, config, questions, llm=llm), settings.agent_concurrency)
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)),
-                          l1_runner=L1Runner(settings))
+                          l1_runner=L1Runner(settings, llm=llm))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     scheduler.git_admin = settings.git_admin or None

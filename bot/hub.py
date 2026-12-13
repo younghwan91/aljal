@@ -161,6 +161,15 @@ class Routed(Messenger):
         else:   # no edits on this platform: the new state as a new message
             self.own.post(native, card)
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        target, native = self._target(channel)
+        if target is not None:
+            target.edit_text(native, message, self._for(text, target))
+        elif self.capabilities.edit and self.capabilities.text_edit:
+            self.own.edit_text(native, message, text)
+        else:   # no edits on this platform: the new text as a new message
+            self.own.post(native, text)
+
     def reply_private(self, click: Click, text: str) -> None:
         self.own.reply_private(click, text)
 

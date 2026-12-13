@@ -111,10 +111,11 @@ class PartialMessage:
     def __init__(self, client, channel_id, message_id):
         self.client, self.channel, self.id = client, channel_id, message_id
 
-    async def edit(self, *, embed=None, view=None):
+    async def edit(self, *, embed=None, view=None, content=None):
         if self.id in self.client.deleted:
             raise NotFound(f"message {self.id}")
-        self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view))
+        self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view,
+                                                 content=content))
 
     async def pin(self):
         self.client.pins.append((self.channel, self.id))

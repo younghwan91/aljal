@@ -99,6 +99,10 @@ class KakaoWorkMessenger(Messenger):
         text, blocks = render.card_payload(card, self.name_of)
         self.api.update(channel, message, text, blocks)
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        text, blocks = render.text_payloads(text, self.name_of)[0]
+        self.api.update(channel, message, text, blocks)
+
     def reply_private(self, click: Click, text: str) -> None:
         if isinstance(click.handle, _Modal):
             click.handle.notes.append(text)

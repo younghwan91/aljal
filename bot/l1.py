@@ -240,7 +240,7 @@ class L1Runner:
                 ctx.say(WAIT_NOTICE)
         self.gate.enter(notice)
         try:
-            parsed, usage = self.llm.parse(model=model, system=system, messages=messages, output=output,
+            parsed, usage = self.llm.parse(model=model, system=system, messages=messages, output=output, flow=flow,
                                            max_tokens=MAX_TOKENS.get(flow, DEFAULT_MAX_TOKENS),
                                            timeout=self.settings.agent_timeout)
         except OutputInvalid as e:

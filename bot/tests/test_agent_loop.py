@@ -60,9 +60,10 @@ class FakeLLM:
         self.error = error
         self.calls = []
 
-    def call(self, *, model, system, messages, tools, max_tokens=16000, timeout=None):
+    def stream(self, *, model, system, messages, tools, max_tokens=16000, timeout=None, on_text=None, on_tool=None,
+               flow="", tier=""):
         self.calls.append({"model": model, "system": system, "messages": list(messages), "tools": tools,
-                           "timeout": timeout})
+                           "timeout": timeout, "flow": flow, "tier": tier})
         if self.error:
             raise self.error
         if self.sleep:

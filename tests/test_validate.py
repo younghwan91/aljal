@@ -408,8 +408,10 @@ class NewTypeTests(Base):
     def test_task_source_must_be_an_id_or_a_chat_app(self):
         self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: 메신저"))
         self.assertTrue(any("source" in e for e in self.errors()["tasks/TASK-0001.md"]))
-        self.write("tasks/TASK-0001.md", TASK.replace("source: slack", "source: discord"))
-        self.assertNotIn("tasks/TASK-0001.md", self.errors())
+        for app in ("discord", "telegram", "teams", "kakaowork", "naverworks"):
+            with self.subTest(app=app):
+                self.write("tasks/TASK-0001.md", TASK.replace("source: slack", f"source: {app}"))
+                self.assertNotIn("tasks/TASK-0001.md", self.errors())
 
     def test_task_history_lines_say_when_and_who(self):
         good = TASK + "\n## 변경 기록\n\n- 2026-12-08 14:30 @jun: 기한 2026-12-10 → 2026-12-11 (하루 미루기)\n"

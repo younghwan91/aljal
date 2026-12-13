@@ -311,8 +311,10 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
 | `bot/flows.py` | 흐름 → 실행 계층(L1·L2)과 모델(`RECEIPT_MODEL`·`AGENT_MODEL`)의 표 한 곳 (아래 '실행 계층') |
 | `bot/l1.py` | L1: 흐름마다 구조화 출력 호출 한 번(`LLM.parse`), 답의 모양(pydantic), 답으로 기록·초안을 쓰는 코드(`Toolbox`의 같은 검사를 지남), L1 동시 실행 상한 |
-| `bot/llm.py` | Anthropic Messages API 게이트웨이: 클라이언트 하나, 캐시 배치(규칙 → AGENTS.md → SKILL.md → 팀 기억), 비용·사용량, Haiku가 아니면 서버 쪽 대체 모델. `call`(L2 도구 루프의 한 턴)과 `parse`(L1, `output_config.format`) |
+| `bot/llm.py` | Anthropic Messages API 관문: 클라이언트 하나, 캐시 배치(규칙 → AGENTS.md → SKILL.md → 팀 기억), 서버 쪽 대체 모델(Haiku 제외), 비용 계산. 호출은 모두 스트리밍이고, `stream`은 글이 써지는 대로·도구 호출이 시작될 때 콜백을 부른다(`call`은 콜백 없이 같은 결과, L2 도구 루프의 한 턴). `parse`는 L1(`output_config.format`, 답을 pydantic으로 검사). 호출마다 `meter.py`에 한 줄 |
 | `bot/agent.py` | L2: Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
+| `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
+| `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |
 | `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
@@ -358,7 +360,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 **어댑터 모듈 `bot/<name>_adapter.py`가 갖출 것**
 
 - `class <Name>Messenger(Messenger)`: `name`(MESSENGER 값, 보고서 `--format`, 업무 `source`), `label`, `id_column`(INV-PEOPLE 열 이름), `card_field`(기록에 카드 위치를 적는 칸, 없으면 None), `capabilities`.
-- 보내기: `send_dm`, `post`, `update`, `reply_private`, `react`, `pin`, `publish_home`, `open_form`. 받기: `download`(바이트, 상한), `download_to`(파일로 흘려 쓰기, 기본은 `download` 경유), `read_conversation`, `read_channel`. 모두 블로킹이며 코어의 작업 스레드에서 불린다. 외부 호출마다 시간 제한, 토큰은 로그·예외 메시지에 넣지 않는다.
+- 보내기: `send_dm`, `post`, `update`, `edit_text`(봇이 보낸 글 메시지의 글을 바꾸기, 진행 메시지용. `edit`가 있는 플랫폼만), `reply_private`, `react`, `pin`, `publish_home`, `open_form`. 받기: `download`(바이트, 상한), `download_to`(파일로 흘려 쓰기, 기본은 `download` 경유), `read_conversation`, `read_channel`. 모두 블로킹이며 코어의 작업 스레드에서 불린다. 외부 호출마다 시간 제한, 토큰은 로그·예외 메시지에 넣지 않는다.
 - 받은 것 → 중립 타입: 메시지 → `Incoming`(봇·수정·시스템 메시지는 버림, 봇 멘션은 지우고 다른 멘션은 `<@id>`), 버튼 → `Click`(`handle`에 플랫폼의 응답 수단), 폼 → `Submission`. 확인이 필요한 버튼(`Button.confirm`)은 `Inbox.confirm_for`로 물어본 뒤 한 번 더 누르게 한다.
 - `endpoint(settings, web) -> hub.Endpoint(messenger, serve)`: `settings`는 이 메신저용(`messenger`가 이 이름, `state_db`가 이 메신저의 파일). 웹훅 플랫폼은 여기서 `web.add(path, verify, handle)`로 경로를 등록한다(서버가 뜨기 전). `serve(inbox)`는 연결하고 `inbox.bot.scheduler.start()`를 부른 뒤, 소켓 플랫폼은 블로킹하고 웹훅 플랫폼은 돌아온다. 받은 메시지는 `inbox.message`, 클릭은 `inbox.click`(또는 `inbox.bot.actions.on_click`), 폼은 `inbox.form`으로 넘긴다.
 - `hub.ADAPTERS`와 `config.MESSENGERS`(필요한 환경변수), `people.ID_COLUMNS`(열 이름과 ID 형식), INV-PEOPLE 스키마·템플릿·예시에 열을 더한다.
@@ -368,8 +370,10 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | 없음 | 대신 |
 |---|---|
 | `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다 |
-| `edit` | `update`가 새 카드를 새 메시지로 보낸다 |
-| `reactions`, `pin` | 건너뛴다 |
+| `edit` | `update`가 새 카드를, `edit_text`가 새 글을 새 메시지로 보낸다. 진행 메시지는 몇 개만 보낸다(아래) |
+| `text_edit`(글 메시지 수정, NAVER WORKS는 템플릿만 고칠 수 있어 없음) | `edit_text`가 새 메시지로. 진행 표시는 수정 없는 플랫폼처럼 |
+| `reactions` | 접수 표시는 "접수했어요" 메시지로. 그 밖의 반응은 건너뛴다 |
+| `pin` | 건너뛴다 |
 | 수정 기한(`edit_within`, NAVER WORKS 24시간) | 기한 뒤의 `update`는 어댑터가 새 메시지로 보낸다. '내 할 일' 30분 갱신 DM은 보내지 않고 `내 할 일`에만 답한다 |
 | `home` | '내 할 일'을 DM 고정 메시지로(mywork.py, 기존) |
 
@@ -384,6 +388,24 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 **동시성**: 바깥(웹소켓, 웹훅 서버)만 asyncio. 코어는 스레드에서 돈다. 어댑터는 메시지와 클릭을 따로 상한 있는 풀(`webhooks.Workers`)에 넘겨 클릭이 에이전트 실행 뒤에서 기다리지 않게 한다.
 
 **웹훅 서버(`webhooks.WebhookServer`)**: 플랫폼이 경로를 등록할 때만 `WEBHOOK_HOST:WEBHOOK_PORT`(기본 0.0.0.0:8080)에서 뜬다. 요청마다 본문 1MB 초과 413, 10초 안에 다 못 받으면 408, `verify(headers, body)`가 거짓이면 401(스레드에서, 플랫폼의 서명·비밀값 확인), JSON이 아니면 400. 통과하면 경로의 작업 풀에 넘기고 바로 200, 풀이 차면 503(플랫폼이 다시 보냄). 응답 본문이 필요한 플랫폼(Teams invoke 등)은 `reply=True`로 등록하면 핸들러의 반환값을 10초 안에 JSON으로 돌려준다. 헤더와 본문은 로그에 남기지 않는다. `GET /healthz`는 `ok`.
+
+### 접수 표시와 진행 갱신 (`bot/progress.py`)
+
+모델이 도는 요청(영수증, 인보이스, 녹취, 업무·결정·품의, 질문, 스레드 정리, 놓친 거)은 분류 직후, 내려받기나 모델 호출 전에 접수를 표시한다(`Secretary._react`).
+
+- 접수: 반응이 되는 플랫폼은 👀, 안 되면 "접수했어요. 처리하고 있어요." 메시지. 수정이 되는 플랫폼이면 이 메시지가 곧 상태 메시지가 된다.
+- 자리 기다림: 에이전트 동시 실행 상한(`AGENT_CONCURRENCY`)에 걸리면 상태 메시지에 "순서 기다리는 중".
+- 진행(L2): 도구 호출이 시작될 때와 실행 직전에 지금 단계("`records/…` 읽는 중", "기록 만드는 중")를, 답이 써지는 동안 쓰이는 글의 끝부분을 상태 메시지에 보인다. 메시지 하나를 2초에 한 번까지만 고치고, 그 사이 갱신은 버린다(다음 갱신이 최신을 보인다).
+- 끝: 마지막 답이 상태 메시지를 대신한다(1,900자를 넘으면 상태 메시지를 "끝났어요"로 닫고 답은 새 메시지). 확인 카드는 그 뒤에 따로 간다.
+- 에이전트가 사람에게 물으면(ask_user) 다음 단계는 질문 아래 새 상태 메시지로 간다.
+- 수정이 안 되는 플랫폼: 진행 메시지는 10초 간격으로 최대 3개, 쓰이는 중인 답은 보내지 않고, 답은 새 메시지로.
+- 채팅 쪽 오류는 기록만 하고 일은 계속한다.
+
+### 계측 (`bot/meter.py`)
+
+모든 모델 호출(`LLM.call`/`LLM.stream`)이 끝나면 레코드 저장소의 `.aljal/llm-usage.jsonl`(gitignore 대상)에 한 줄을 더한다: `ts`, `flow`, `tier`(L1/L2), `model`(서버 쪽 대체 모델이 답했으면 그 모델), `in`, `out`, `cache_read`, `cache_write`, `ms`(전체), `first_ms`(첫 글이나 도구 호출까지), `cost_usd`(가격표에 없는 모델은 null). 프롬프트와 답의 글은 남기지 않는다. 파일이 2MB를 넘으면 `.1`로 옮기므로 디스크에는 많아야 두 파일. 메신저가 여럿이어도 한 프로세스는 파일 하나를 같이 쓴다.
+
+평일 팀 브리핑(`[brief] channel`) 끝에 어제(회사 시간대) 합계 한 줄: `어제 AI 사용: 23건, $0.41, 평균 2.1초`(건 = 모델 호출 수, 평균 = 호출당 지연). 호출이 없던 날은 줄을 넣지 않는다. 사람별 DM 브리핑에는 넣지 않는다.
 
 ### 사람별 설정
 

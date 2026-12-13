@@ -41,6 +41,17 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(call["output_config"]["format"]["schema"]["additionalProperties"])
         self.assertNotIn("tools", call)
 
+    def test_every_call_is_metered_as_l1(self):
+        meter = SimpleNamespace(lines=[])
+        meter.record = lambda usage, flow="", tier="": meter.lines.append((flow, tier))
+        for message in (_message(json.dumps({"lines": ["a"]})), _message("not json")):
+            try:
+                LLM(FakeClient(message), meter=meter).parse(model="claude-haiku-5-5", system=[], messages=[],
+                                                            output=l1.Summary, flow="catchup")
+            except OutputInvalid:
+                pass
+        self.assertEqual(meter.lines, [("catchup", "L1"), ("catchup", "L1")])
+
     def test_sonnet_keeps_the_server_side_fallback(self):
         client = FakeClient(_message(json.dumps({"text": "---\nto: x\n---\n본문"}), model="claude-sonnet-5-5"))
         LLM(client).parse(model="claude-sonnet-5-5", system=[], messages=[], output=l1.MailDraft)
@@ -73,7 +84,7 @@ class BlockingLLM:
         self.lock = threading.Lock()
         self.systems = []
 
-    def parse(self, *, model, system, messages, output, max_tokens, timeout):
+    def parse(self, *, model, system, messages, output, max_tokens, timeout, flow=""):
         self.systems.append(system)
         with self.lock:
             self.inside += 1
