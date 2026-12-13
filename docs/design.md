@@ -296,13 +296,14 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 | 파일 | 하는 일 |
 |---|---|
-| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
+| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram\|naverworks 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
 | `bot/hub.py` | 여러 메신저를 한 프로세스에서: 메신저마다 코어(상태 DB 따로), 기록 저장소 하나. `Routed`(없는 기능 대체, 다른 메신저로 보내기), `Inbox`(어댑터가 받은 것을 넘기는 곳), `Endpoint`. 아래 '어댑터 계약 v2' |
 | `bot/webhooks.py` | HTTP로 받는 메신저들의 공용 aiohttp 웹훅 서버: 경로별 라우팅, 플랫폼별 검증, 본문 크기·시간 제한, 상한 있는 작업 풀 |
 | `bot/messenger.py` | 코어가 메신저에 바라는 것(`Capabilities` 포함): 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
+| `bot/naverworks_adapter.py`, `bot/naverworks/` | NAVER WORKS Bot API 2.0: `/hooks/naverworks` 콜백(`X-WORKS-Signature` HMAC), 서비스 계정 JWT 토큰(`api.py`), 카드 → 버튼 템플릿(postback 값을 실은 message 동작, `render.py`). 콜백에 메시지 ID가 없어 버튼마다 카드 키(상태 DB `naverworks_cards`), 확인은 두 번째 템플릿, 폼은 다음 메시지, 수정은 템플릿만 24시간 안(아니면 새 메시지), 파일은 먼저 내려받아 이름·종류를 안 뒤 분류. 설정은 `docs/naverworks.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
@@ -347,7 +348,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 |---|---|
 | `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다 |
 | `edit` | `update`가 새 카드를 새 메시지로 보낸다 |
-| `reactions`, `pin` | 건너뛴다 |
+| `reactions`, `pin` | 건너뛴다. `pin`도 `home`도 없으면(NAVER WORKS) '내 할 일' 30분 갱신 DM을 보내지 않고 `내 할 일`에만 답한다 |
 | `home` | '내 할 일'을 DM 고정 메시지로(mywork.py, 기존) |
 
 **여러 메신저(`MESSENGER=slack,telegram`)**: `hub.run`이 메신저마다 코어(Secretary·Actions·Scheduler·상태 DB)를 만들고 `RecordStore`는 하나를 같이 쓴다(git 쓰기는 한 프로세스, 잠금 하나).
