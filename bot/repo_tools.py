@@ -187,10 +187,7 @@ def grep(root: Path, args: dict) -> dict:
             return _err("pattern이 필요해요.")
         if len(pattern) > MAX_PATTERN_CHARS:
             return _err(f"pattern이 너무 길어요 ({MAX_PATTERN_CHARS}자까지).")
-        try:
-            rx = re.compile(pattern)
-        except re.error as e:
-            return _err(f"정규식 오류: {e}")
+        needle = pattern.lower()  # literal, case-insensitive: a regex from the model could hang `re`
         base = root.resolve()
         if args.get("path"):
             start = resolve(base, args["path"])
@@ -216,7 +213,7 @@ def grep(root: Path, args: dict) -> dict:
                 except (OSError, UnicodeDecodeError):
                     continue
                 for n, line in enumerate(text.splitlines(), 1):
-                    if len(line) <= MAX_GREP_LINE_CHARS and rx.search(line):
+                    if len(line) <= MAX_GREP_LINE_CHARS and needle in line.lower():
                         if len(out) >= MAX_GREP_LINES:
                             capped = True
                             break
@@ -246,9 +243,10 @@ TOOL_DEFS = [
                     "Returns repo-relative paths, at most 500.",
      "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}},
     {"name": "grep",
-     "description": "Search file contents with a regular expression. Returns path:line:text, at most 200 lines. "
+     "description": "Search file contents for a literal, case-insensitive text (not a regex). Returns path:line:text, at most 200 lines. "
                     "Optional path (file or directory) and glob (file name filter such as *.md).",
      "input_schema": {"type": "object", "properties": {
-         "pattern": {"type": "string"}, "path": {"type": "string"}, "glob": {"type": "string"}},
+         "pattern": {"type": "string", "description": "literal text, case-insensitive; not a regex"},
+         "path": {"type": "string"}, "glob": {"type": "string"}},
          "required": ["pattern"]}},
 ]

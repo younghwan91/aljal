@@ -134,7 +134,20 @@ class RepoToolsTests(unittest.TestCase):
 
     def test_grep_glob_filter_and_bad_regex(self):
         self.assertIn("SKILL.md", text_of(rt.grep(self.root, {"pattern": "skill", "glob": "*.md"})))
-        self.assertTrue(rt.grep(self.root, {"pattern": "("}).get("is_error"))
+        r = rt.grep(self.root, {"pattern": "("})  # literal, so no regex error
+        self.assertNotIn("is_error", r)
+
+    def test_grep_is_literal_and_case_insensitive(self):
+        self.assertIn("TASK-0001.md:3:hello", text_of(rt.grep(self.root, {"pattern": "HELLO"})))
+        self.assertIn("(일치하는 줄 없음)", text_of(rt.grep(self.root, {"pattern": "hel+o"})))
+
+    def test_grep_cannot_be_stalled_by_regex_syntax(self):
+        (self.root / "records/a.md").write_text("a" * 2000 + "\n")
+        start = time.monotonic()
+        r = rt.grep(self.root, {"pattern": "(a+)+$"})
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertNotIn("is_error", r)
+        self.assertIn("(일치하는 줄 없음)", text_of(r))
 
     def test_glob_lists_only_allowed(self):
         out = text_of(rt.glob(self.root, {"pattern": "**/*"})).splitlines()
