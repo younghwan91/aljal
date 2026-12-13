@@ -303,7 +303,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
-| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_tasks, propose_setting). Bash·Write·Edit·Web 금지 |
+| `bot/agent.py` | Agent SDK 호출. `setting_sources=["project"]`, `permission_mode="dontAsk"`, 허용 도구: Read, Glob, Grep + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_tasks, propose_setting). Bash·Write·Edit·Web 금지. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
 | `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
@@ -320,9 +320,10 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/person_settings.py` | 사람별 설정 세 가지(브리핑 시간, 조용한 시간, 메일 말투)를 상태 DB에 두고, 에이전트가 제안한 설정의 [저장] [건너뛰기] 카드와 `내 설정` 카드를 만든다 (아래) |
 | `bot/team_memory.py` | 팀 기억: `기억해: …`·`잊어: …`·`기억 목록`(LLM 없음), [저장]·[지우기]를 누른 사람의 클릭으로만 `records/memory.md`에 한 줄을 더하거나 빼고 커밋, 에이전트 프롬프트에 넣을 줄 (아래) |
 | `bot/calendars.py` | 캘린더 읽기(읽기 전용): 사람마다 보낸 iCal 비밀 주소를 상태 DB에 두고, 영수증 확인 카드의 일정 제안과 [일정대로 채우기], 아침 브리핑의 미팅 전 브리프 (아래) |
+| `bot/routines.py` | 반복 요청: "매주 월요일 9시에 …"의 일정을 코드로 읽고, [등록] [취소] 카드, 상태 DB `routines` 표, `반복 목록`·`반복 취소 N` (아래) |
 | `bot/mywork.py` | '내 할 일'과 주간 정리를 보낸다(계산은 `scripts/mywork.py`): Slack 홈 탭, Discord DM 고정 메시지(메시지 ID는 상태 DB `home_messages`), `내 할 일` 한마디 (아래) |
 | `bot/catchup.py` | `놓친 거`: 채널을 읽어(`Messenger.read_channel`) 그 사람이 마지막으로 말한 뒤의 대화를 에이전트가 요약하고, `scripts/catchup.py`의 바뀐 기록을 붙여 DM 카드 한 장 (아래) |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 ### 사람별 설정
@@ -340,6 +341,15 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - 저장: [저장]은 그 사람 본인만 누를 수 있다(`actions.py`가 누른 사람을 확인). 다른 사람이 누르면 거절하고 아무것도 바꾸지 않는다. 한 제안은 한 번만 처리된다.
 - 보기·지우기: `내 설정`이라고 하면(채널에서 부르면 DM으로) 세 가지의 지금 값과, 정해 둔 것마다 [… 지우기] 버튼이 담긴 카드가 온다. 지우면 기본으로 돌아간다. 이것도 본인만 누를 수 있다. 캘린더는 "캘린더: 연결됨"(주소는 보여 주지 않는다)과 [캘린더 끊기], 연결 전이면 "연결 안 됨"이 한 줄 붙는다(아래 캘린더).
 - 브리핑 시각: 스케줄러가 평일 매분 확인한다. 그 사람의 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면 보낸다(`brief:<날짜>:<핸들>`, 하루 한 번). 팀 채널 브리핑은 `brief:<날짜>:team`.
+
+### 반복 요청 (읽기 전용)
+
+"매주 월요일 9시에 지난주 지출 합계 알려줘"처럼 일정과 시각으로 시작하는 말은 정해진 시각마다 다시 묻는 요청으로 받는다.
+
+- 일정 읽기(코드, LLM 없음): `매일`, `평일`, `매주 <요일>`, `매월(매달) N일` 다음에 시각(`9시`, `9시 반`, `9:30`, `오전/오후/아침/저녁/밤`), 그 뒤가 요청이다. 시각이 없거나 요청이 비면 반복 요청이 아니다(보통 질문으로 간다). `매월 31일`은 짧은 달에는 그 달 마지막 날. 시간대는 회사 시간대(기본 KST).
+- 등록: 봇이 그 사람에게 DM으로 카드(언제, 무엇을, 어디로, [등록] [취소])를 보낸다. 본인의 [등록]만 저장한다(`routines.py`가 누른 사람을 확인). 상태 DB(`.aljal/state.db`, Discord는 `state-discord.db`)의 `routines` 표에만 두고 기록 레포에는 남기지 않는다. 한 사람당 5개까지.
+- 실행: 스케줄러가 매분 확인한다. 그 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면, 먼저 `routine:<번호>:<날짜>`를 상태 DB에 적고(재시작해도 두 번 돌지 않는다) 에이전트를 `routine` 흐름으로 돌린다. 이 실행은 읽기만 한다: 봇 도구는 search, suggest, prep_meeting만 주고, 툴박스도 쓰기·제안·질문을 거절한다. 답은 DM으로, 채널에서 등록했으면 그 채널로 보낸다. 등록 전의 시각과 퇴사한 사람(INV-PEOPLE에 ID 없음)의 요청은 돌리지 않는다.
+- 보기·멈추기: `반복 목록`은 번호와 함께 보여 주고, `반복 취소 N`은 본인 것만 멈춘다.
 
 ### 캘린더 (읽기 전용)
 

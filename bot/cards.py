@@ -312,6 +312,15 @@ CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
 ACTION_IDS += CALENDAR_IDS
 
 
+# --------------------------------------------------------------------------- routines (routines.py)
+
+# [등록] / [취소] on a routine's card; value: the routine's number in the state db
+ROUTINE_SAVE = "routine_save"
+ROUTINE_SKIP = "routine_skip"
+ROUTINE_IDS = (ROUTINE_SAVE, ROUTINE_SKIP)
+ACTION_IDS += ROUTINE_IDS
+
+
 # --------------------------------------------------------------------------- team memory (team_memory.py)
 
 # [저장] [취소] on `기억해:` (value: the proposal id), [n 지우기] [그대로 두기] on `잊어:` (value "id|n", or the id)

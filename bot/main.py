@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import calendars, cards, catchup, drafts, person_settings, proactive, team_memory, thread_tasks, transcripts
+from . import (calendars, cards, catchup, drafts, person_settings, proactive, routines, team_memory,
+               thread_tasks, transcripts)
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -56,6 +57,8 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• Google 캘린더의 'iCal 형식의 비공개 주소'를 DM으로 보내면 캘린더를 읽기만 하며 연결해요. 영수증 시각 근처 "
         "일정으로 용도·함께한 사람을 제안하고, 오늘 외부 미팅이 있으면 아침 브리핑에 미팅 전 브리프를 붙여요. "
         "`캘린더`라고 하면 방법을 알려 드려요.\n"
+        "• `매주 월요일 9시에 지난주 지출 합계 알려줘`처럼 말하면 등록할지 물어보고, 그 시각마다 기록에서 찾아 답해요"
+        "(기록은 읽기만 해요). `반복 목록`으로 보고 `반복 취소 N`으로 멈춰요.\n"
         "• `기억해: 한빛정밀 건은 @jun이 담당`처럼 말하면 [저장]을 누른 뒤 팀 기억에 남기고, 일할 때마다 참고해요. "
         "`기억 목록`으로 보고 `잊어: 한빛정밀`로 지워요.\n"
         "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.\n"
@@ -328,6 +331,28 @@ class Secretary:
         except Exception:  # the answer went out; the home view catches up on its next refresh
             log.exception("home view of %s failed", person.handle)
 
+    def flow_routine(self, route: Route) -> None:
+        """A request on a schedule, `반복 목록`, `반복 취소 N`: code only (routines.py)."""
+        routines.on_message(self, route)
+
+    def run_routine(self, r: routines.Routine) -> None:
+        """The scheduler's run of a routine: the ask flow with read tools only, the answer to DM or its channel."""
+        user = self.people.user_for(r.handle)
+        if not user:
+            return
+        now = self.config().now()
+        target = r.channel or user
+        ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,
+                         today=now.date(), platform=self.messenger.name)
+        prompt = self._prompt("routine", who=r.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              time=now.strftime("%H:%M"), schedule=r.schedule.describe(), text=r.text)
+        outcome = self.agent.run(prompt, ctx)
+        text = routines.result_text(r, outcome.text)
+        if r.channel:
+            self.messenger.post(r.channel, text)
+        else:
+            self.messenger.send_dm(user, text)
+
     def flow_catchup(self, route: Route) -> None:
         """`놓친 거`: the channel since the person last spoke, summarized, and the records changed since (catchup.py)."""
         catchup.on_message(self, route)
@@ -595,6 +620,7 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
                           transcriber=whisper_transcriber(settings.whisper_model,
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
     scheduler = Scheduler(store, people, messenger, state, config)
+    scheduler.run_routine = secretary.run_routine
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
 
