@@ -4,7 +4,7 @@ Secrets live only in the environment. `load_settings` takes the chat tokens out 
 `os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
 and git never inherit them.
 
-`MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`,
+`MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`, `kakaowork`,
 or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
 one where INV-PEOPLE has their id (people.py), and the team brief goes to the first one.
 """
@@ -22,9 +22,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
 SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
-              "TELEGRAM_WEBHOOK_SECRET")
+              "TELEGRAM_WEBHOOK_SECRET", "KAKAOWORK_APP_KEY")
 MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",),
-              "telegram": ("TELEGRAM_BOT_TOKEN",)}
+              "telegram": ("TELEGRAM_BOT_TOKEN",),
+              "kakaowork": ("KAKAOWORK_APP_KEY",)}
 WEBHOOK_SECRET = re.compile(r"^[A-Za-z0-9_-]{16,256}$")   # what Telegram accepts as secret_token (16+ by us)
 
 
@@ -53,6 +54,8 @@ class Settings:
     telegram_webhook_secret: str = ""  # X-Telegram-Bot-Api-Secret-Token; empty: a new random one each start
     webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
     webhook_port: int = 8080
+    kakaowork_app_key: str = ""        # KakaoWork bot App Key (notifications and approvals only; kakaowork_adapter.py)
+    kakaowork_verify_jwt: bool = False  # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=1)
 
     @property
     def platforms(self) -> tuple[str, ...]:
@@ -142,6 +145,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         telegram_webhook_secret=hook_secret,
         webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
         webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
+        kakaowork_app_key=env.get("KAKAOWORK_APP_KEY", ""),
+        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT")),
     )
     if scrub:
         for key in SECRET_ENV:

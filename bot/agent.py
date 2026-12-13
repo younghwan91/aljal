@@ -86,8 +86,9 @@ FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
     "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
     "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
+    "kakaowork": "KakaoWork text only (**bold**, `code`, - bullets); no headings, tables or links.",
 }
-PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "kakaowork": "KakaoWork"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
