@@ -204,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="@handle: their tasks, approvals and status changes (decisions are team-wide)")
     ap.add_argument("--since", help="YYYY-MM-DD or an ISO moment (default: 7 days before today)")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljal.toml's timezone)")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "teams", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "kakaowork", "teams", "json"],
+                    default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():

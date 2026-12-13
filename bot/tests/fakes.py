@@ -33,17 +33,19 @@ reviewed_by: ""
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | Teams ID |
-|---|---|---|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI | 100000000000000001 | 5000000001 | 29:1minji-TeAmS01 |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN | 100000000000000002 | 5000000002 | 29:1jun-TeAmS02 |
-| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO | 100000000000000003 | 5000000003 | 29:1seo-TeAmS03 |
-| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | | | | |
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | KakaoWork ID | Teams ID |
+|---|---|---|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI | 100000000000000001 | 5000000001 | 8000001 | 29:1minji-TeAmS01 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN | 100000000000000002 | 5000000002 | 8000002 | 29:1jun-TeAmS02 |
+| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO | 100000000000000003 | 5000000003 | 8000003 | 29:1seo-TeAmS03 |
+| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | | | | | |
 """
 # Discord user ids of the people above (fictional snowflakes)
 D_MINJI, D_JUN, D_SEO = "100000000000000001", "100000000000000002", "100000000000000003"
 # Telegram user ids of the people above (fictional)
 T_MINJI, T_JUN, T_SEO = "5000000001", "5000000002", "5000000003"
+# KakaoWork user ids of the people above (fictional)
+K_MINJI, K_JUN, K_SEO = "8000001", "8000002", "8000003"
 # Teams user ids of the people above (fictional)
 MS_MINJI, MS_JUN, MS_SEO = "29:1minji-TeAmS01", "29:1jun-TeAmS02", "29:1seo-TeAmS03"
 

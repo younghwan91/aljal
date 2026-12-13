@@ -46,7 +46,7 @@
 ## 빠른 시작
 
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
-2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md)을 따릅니다.
+2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md)을 따릅니다. 카카오워크는 알림과 승인 버튼만 받는 채널로 붙일 수 있습니다([카카오워크 설정](docs/kakaowork.md)).
 3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 `.env`를 채워 실행합니다.
 
 ```bash
@@ -123,6 +123,7 @@ DM으로 나눈 대화는 본인만 봅니다. 회사에 내는 것(지출, 품�
 | [docs/design.md](docs/design.md) | 구조, 가드레일, 문서 종류와 필드, 설정, 스크립트, 봇 |
 | [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기 |
 | [docs/telegram.md](docs/telegram.md) | Telegram으로 쓰기: 봇 만들기, 웹훅·롱 폴링, 여러 메신저 함께 쓰기 |
+| [docs/kakaowork.md](docs/kakaowork.md) | 카카오워크로 쓰기: 알림·승인 채널, 봇 만들기, 사람 이어 주기, JWT |
 | [docs/teams.md](docs/teams.md) | Microsoft Teams로 쓰기: Azure Bot 등록, 자격 증명, 매니페스트, Teams ID |
 | [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
 | [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |

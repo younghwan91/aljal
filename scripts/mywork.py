@@ -260,7 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="@handle (the view needs one; the weekly without one covers the team)")
     ap.add_argument("--weekly", action="store_true", help="the weekly summary instead of the view")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljal.toml's timezone)")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "teams", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "kakaowork", "teams", "json"],
+                    default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():

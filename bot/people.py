@@ -1,7 +1,8 @@
 """Handles <-> chat users, read from records/inventory/INV-PEOPLE.md.
 
 The register's `## 목록` table has one id column per chat platform (`ID_COLUMNS`): `Slack ID`
-(`U…`), `Discord ID` (17-20 digits), `Telegram ID` (digits), `Teams ID` (`29:…`); any may be empty.
+(`U…`), `Discord ID` (17-20 digits), `Telegram ID` (digits), `KakaoWork ID` (digits), `Teams ID` (`29:…`);
+any may be empty.
 Columns are read by name, so a company copy that has not added the column yet
 still loads; people without an id for the running platform simply cannot be
 reached or press buttons.
@@ -22,10 +23,12 @@ PEOPLE_PATH = Path("records") / "inventory" / "INV-PEOPLE.md"
 SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
 DISCORD_ID = re.compile(r"^\d{17,20}$")
 TELEGRAM_ID = re.compile(r"^\d{5,16}$")     # a Telegram user id (not the @username)
+KAKAOWORK_ID = re.compile(r"^\d{1,20}$")    # a KakaoWork user id (users.find_by_email gives it)
 TEAMS_ID = re.compile(r"^29:[A-Za-z0-9_.:=+/-]{4,200}$")   # a Teams user id (from.id; not the Entra object id)
 # platform -> (INV-PEOPLE column, what a valid id looks like)
 ID_COLUMNS = {"slack": ("Slack ID", SLACK_ID), "discord": ("Discord ID", DISCORD_ID),
               "telegram": ("Telegram ID", TELEGRAM_ID),
+              "kakaowork": ("KakaoWork ID", KAKAOWORK_ID),
               "teams": ("Teams ID", TEAMS_ID)}
 
 

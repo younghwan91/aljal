@@ -51,7 +51,8 @@ OPEN_DAYS = 7   # an approval's spending shows this long after the decision or i
 EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
-ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID", "telegram": "Telegram ID", "teams": "Teams ID"}   # INV-PEOPLE column per chat format
+ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID", "telegram": "Telegram ID",
+              "kakaowork": "KakaoWork ID", "teams": "Teams ID"}   # INV-PEOPLE column per chat format
 
 
 def _date(v) -> dt.date | None:
@@ -372,7 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="only items for this @handle")
     ap.add_argument("--cards", action="append", help="card statement CSV or folder (default: <records>/../cards/)")
     ap.add_argument("--no-cards", action="store_true", help="skip card statements")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "teams", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "kakaowork", "teams", "json"],
+                    default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():
