@@ -594,6 +594,7 @@ class RecordStore:
         self._pending_lock = threading.Lock()
         self._modules: dict[str, object] = {}
         self._module_lock = threading.Lock()
+        self._stamp = self._scripts_stamp()
         self._validator = None
         self._validator_lock = threading.Lock()
         self._git_dirs: tuple[Path, Path] | None = None
@@ -636,6 +637,28 @@ class RecordStore:
                 sys.dont_write_bytecode = bytecode
             self._modules[name] = module
             return module
+
+    def _scripts_stamp(self) -> tuple:
+        try:
+            return tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in self.scripts.glob("*.py")))
+        except OSError:
+            return ()
+
+    def _forget_scripts_if_changed(self) -> None:
+        """A pull changed scripts/*.py: import them again (and the siblings they import by bare name)."""
+        stamp = self._scripts_stamp()
+        with self._module_lock:
+            if stamp == self._stamp:
+                return
+            self._stamp = stamp
+            if not self._modules:
+                return
+            self._modules.clear()
+            scripts = str(self.scripts.resolve())
+            for name, module in list(sys.modules.items()):
+                file = getattr(module, "__file__", None) or ""
+                if file and str(Path(file).resolve().parent) == scripts:
+                    sys.modules.pop(name, None)
 
     def _validator_obj(self):
         mod = self._script("validate")
@@ -708,6 +731,7 @@ class RecordStore:
             moved = not first and head != self.index.head
             self.index.head = head
         if moved and head is not None:
+            self._forget_scripts_if_changed()
             with self._validator_lock:
                 self._validator = None   # a pull may change schemas too: re-read everything once
         if first:

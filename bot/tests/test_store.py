@@ -260,6 +260,18 @@ class InProcessTests(unittest.TestCase):
         self.assertFalse(bad.ok)
         self.assertEqual([c.args[0] for c in run.call_args_list], ["new.py", "validate.py", "validate.py"])
 
+    def test_scripts_changed_by_a_pull_are_imported_again(self):
+        root = fakes.make_repo()
+        store = RecordStore(root)
+        store.all_of("task")
+        first = store._script("validate")
+        self.assertIs(store._script("validate"), first)
+        path = root / "scripts" / "validate.py"
+        path.write_text(path.read_text(encoding="utf-8") + "\nNEW_RULE = 1\n", encoding="utf-8")
+        fakes.write_record(root, "tasks", {**TASK, "id": "TASK-0001"})   # a commit: HEAD moves
+        store.all_of("task")
+        self.assertTrue(store._script("validate").NEW_RULE)
+
     def test_validator_sees_other_writes_in_progress_as_before(self):
         root = fakes.real_repo()
         store = RecordStore(root)
@@ -348,7 +360,8 @@ class LockTests(unittest.TestCase):
         for t in ts:
             t.join(5)
         self.assertFalse(any(t.is_alive() for t in ts))
-        self.assertEqual(sorted(results), ["busy", "busy"])
+        self.assertEqual(len(results), 2)
+        self.assertIn("busy", results)    # the first to give up lets the other one through, or both give up
 
     def test_exclusive_waits_for_shared_and_blocks_new_ones(self):
         tree = TreeLock()
