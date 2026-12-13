@@ -159,10 +159,9 @@ class MessageFlowTests(DiscordBase):
         result = {}
         worker = threading.Thread(target=lambda: result.update(asyncio.run(tb.ask_user({"question": "결제 수단은요?"}))))
         worker.start()
-        for _ in range(200):
-            if self.questions.waiting(DM, None, D_JUN):
-                break
-            time.sleep(0.01)
+        # the question is registered before it is shown; wait for what the test reads, the post itself
+        fakes.wait_until(lambda: self.client.posts_to(DM) and self.client.posts_to(DM)[-1].content == f"<@{D_JUN}> 결제 수단은요?"
+                         and self.questions.waiting(DM, None, D_JUN))
         self.assertEqual(self.client.posts_to(DM)[-1].content, f"<@{D_JUN}> 결제 수단은요?")
         self.assertIsNone(msg.thread)
         self.assertEqual(self.send(fd.message(D_SEO, "저 아니에요")), "ask")   # someone else: not the answer
@@ -297,20 +296,18 @@ class ButtonTests(DiscordBase):
     def test_busy_lock_still_answers_in_time(self):
         self.addCleanup(setattr, self.adapter, "ANSWER_WITHIN", self.adapter.ANSWER_WITHIN)
         self.adapter.ANSWER_WITHIN = 0.05
-        released = threading.Event()
+        released, held = threading.Event(), threading.Event()
 
         def hold():
             with self.store.lock:
+                held.set()
                 released.wait(5)
         holder = threading.Thread(target=hold)
         holder.start()
-        time.sleep(0.05)
+        self.assertTrue(held.wait(5))
         inter = fd.FakeInteraction("aljal:task_blocked:TASK-0001", D_SEO, "1", 2)
         fut = asyncio.run_coroutine_threadsafe(self.messenger.on_interaction(inter, self.actions), self.loop.loop)
-        for _ in range(200):
-            if inter.answered:
-                break
-            time.sleep(0.01)
+        fakes.wait_until(lambda: inter.answered)
         self.assertEqual(inter.answered, "defer")                   # answered before Discord's 3 seconds
         released.set()
         fut.result(10)
