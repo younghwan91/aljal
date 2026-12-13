@@ -1,0 +1,85 @@
+"""Gateway to the Anthropic Messages API: one place for client, prompt layout, fallback and cost.
+
+Auth is `ANTHROPIC_API_KEY` from the environment (zero-argument client); it is never logged.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+# USD per 1M tokens: (input, output, cache read). Cache write is 1.25 x input.
+PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-opus-5-5": (4.0, 20.0, 0.20),
+}
+
+
+@dataclass
+class Usage:
+    model: str
+    input_tokens: int  # uncached input only; cache reads and writes are counted separately
+    output_tokens: int
+    cache_read: int
+    cache_write: int
+    ms: int
+
+    def cost_usd(self) -> float | None:
+        price = PRICES.get(self.model)
+        if price is None:
+            return None
+        inp, out, read = price
+        return (self.input_tokens * inp + self.output_tokens * out
+                + self.cache_read * read + self.cache_write * inp * 1.25) / 1e6
+
+
+def system_blocks(rules: str, skills: list[tuple[str, str]], memory: str) -> list[dict]:
+    """System prompt as text blocks: rules, skills, memory. One cache breakpoint on the last block."""
+    blocks = [{"type": "text", "text": rules}]
+    blocks += [{"type": "text", "text": f'<skill path="{path}">{text}</skill>'} for path, text in skills]
+    if memory:
+        blocks.append({"type": "text", "text": memory})
+    blocks[-1]["cache_control"] = {"type": "ephemeral"}
+    return blocks
+
+
+class LLM:
+    def __init__(self, client=None):
+        self._client = client
+
+    def _get_client(self):
+        if self._client is None:
+            import anthropic
+            self._client = anthropic.Anthropic()
+        return self._client
+
+    def call(self, *, model: str, system: list[dict], messages: list[dict],
+             tools: list[dict], max_tokens: int = 16000):
+        client = self._get_client()
+        kwargs = dict(model=model, system=system, messages=messages, tools=tools,
+                      max_tokens=max_tokens)
+        if model.startswith("claude-haiku"):
+            api = client.messages
+        else:
+            api = client.beta.messages
+            kwargs.update(betas=[FALLBACK_BETA], fallbacks="default")
+        start = time.monotonic()
+        with api.stream(**kwargs) as stream:
+            message = stream.get_final_message()
+        u = message.usage
+        usage = Usage(
+            model=model,
+            input_tokens=u.input_tokens or 0,
+            output_tokens=u.output_tokens or 0,
+            cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
+            cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
+            ms=int((time.monotonic() - start) * 1000),
+        )
+        log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", model, usage.input_tokens,
+                 usage.output_tokens, usage.cache_read, usage.ms)
+        return message, usage
