@@ -320,6 +320,10 @@ class TeamsMessenger(Messenger):
         if card.buttons:
             self.store.put_card(channel, [b.value for b in card.buttons], message)
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        svc, _ = self._where(channel)
+        self.client.update_activity(svc, channel, message, self._activity((_chunks(text) or [text])[0]))
+
     def reply_private(self, click: Click, text: str) -> None:
         """Inside a dialog: a message box only the clicker sees. Otherwise (Teams has no such note) a DM."""
         if isinstance(click.handle, _Dialog) and click.handle.offer(render.message_task(text)):
