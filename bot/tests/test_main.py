@@ -1,5 +1,6 @@
 import hashlib
 import unittest
+from unittest import mock
 
 from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
@@ -35,6 +36,9 @@ def receipt_behaviour(tb):
                                  "evidence": "card_slip", "category": "회의비"}, "body": "## 용도\n\n회의"})
 
 
+RECEIPT = fakes.expense_answer()
+
+
 def dm_photo(user="U0JUN", ts="1796605200.000100"):
     return {"type": "message", "subtype": "file_share", "channel": "D1", "channel_type": "im", "user": user,
             "text": "회의 커피", "ts": ts, "files": [{"id": "F1", "name": "r.png", "mimetype": "image/png",
@@ -51,6 +55,7 @@ class SecretaryTests(unittest.TestCase):
         config = lambda: load_app_config(self.root)
         self.settings = Settings("xoxb-test", "xapp-test", self.root, receipt_model="claude-haiku-5-5")
         self.agent = FakeAgent(self.store, self.people, config, self.questions)
+        self.l1 = fakes.FakeL1(self.settings)
         self.downloads = []
 
         def fetch(url):
@@ -59,43 +64,111 @@ class SecretaryTests(unittest.TestCase):
         self.messenger = SlackMessenger(self.slack, BOT, fetch=fetch)
         self.actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state.db"), config)
         self.sec = Secretary(self.settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, config)
+                             self.questions, config, l1_runner=self.l1)
 
     def on_event(self, event):
         """A Slack event through the Slack adapter into the core."""
         return self.sec.on_message(self.messenger.incoming(event))
 
     def test_receipt_creates_expense_and_sends_card_to_spender(self):
-        self.agent.behaviour = receipt_behaviour
+        self.l1.answers["receipt"] = RECEIPT
         self.assertEqual(self.on_event(dm_photo()), "receipt")
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         sha = hashlib.sha256(IMAGE).hexdigest()
-        self.assertEqual(model, "claude-haiku-5-5")
-        self.assertIn(f"attachments/receipts/2026/12/{sha}.png", prompt)
-        doc, _ = self.store.read("EXP-20261207-01")
+        self.assertEqual((flow, model), ("receipt", "claude-haiku-5-5"))
+        self.assertEqual(self.l1.ctxs[0].attachment, f"attachments/receipts/2026/12/{sha}.png")   # sent along
+        self.assertIn("회의 커피", prompt)
+        self.assertEqual(self.agent.runs, [])
+        doc, body = self.store.read("EXP-20261207-01")
         self.assertEqual(doc["sha256"], sha)
+        self.assertEqual((doc["status"], doc["owner"], doc["amount"], doc["category"]),
+                         ("needs_info", "@jun", 12000, "회의비"))
+        self.assertIn("## 용도\n\n회의", body)
         card = self.slack.posts_to("DU0JUN")
         self.assertEqual(len(card), 1)
         self.assertEqual(card[0]["blocks"][-1]["elements"][0]["action_id"], "expense_confirm")
-        self.assertIn("receipt 끝", self.slack.posts_to("D1")[-1]["text"])
+        self.assertIn("`EXP-20261207-01` 카페 12,000원", self.slack.posts_to("D1")[-1]["text"])
         self.assertEqual(fakes.git_status(self.root), "")
 
+    def test_l1_receipt_writes_the_same_record_as_the_agent_did(self):
+        """The L1 flow and the old agent flow (the same fields through create_record) give the same file."""
+        self.l1.answers["receipt"] = RECEIPT
+        self.on_event(dm_photo())
+        l1_text = (self.root / "records/expenses/EXP-20261207-01.md").read_text(encoding="utf-8")
+        other = fakes.make_repo()
+        store = RecordStore(other)
+        sha = hashlib.sha256(IMAGE).hexdigest()
+        rel = f"attachments/receipts/2026/12/{sha}.png"
+        ctx = self.l1.ctxs[0].__class__(flow="receipt", requester="@jun", requester_user="U0JUN", channel="D1",
+                                        thread=None, today=self.l1.ctxs[0].today, attachment=rel, sha256=sha)
+        Toolbox(store, People(other), load_app_config(other), ctx).create_record(
+            {"type": "expense", "title": "카페 · 회의 커피", "owner": "@jun", "date": "2026-12-07",
+             "fields": {"amount": 12000, "merchant": "카페", "payment_method": "corp_card", "evidence": "card_slip",
+                        "category": "회의비"}, "body": "# 카페 · 회의 커피\n\n## 용도\n\n회의\n"})
+        agent_text = (other / "records/expenses/EXP-20261207-01.md").read_text(encoding="utf-8")
+        self.assertEqual(l1_text, agent_text)
+
+    def test_schema_invalid_answer_writes_nothing_and_says_so(self):
+        """A real L1Runner over a fake client whose answer breaks the schema (card_last4 of 5 digits)."""
+        import json
+        from types import SimpleNamespace
+
+        from bot.l1 import INVALID, L1Runner
+        from bot.llm import LLM
+        from bot.tests.test_llm import FakeClient
+        bad = json.dumps(fakes.expense_answer(card_last4="48211"), ensure_ascii=False)
+        message = SimpleNamespace(usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_input_tokens=0,
+                                                        cache_creation_input_tokens=0),
+                                  content=[SimpleNamespace(type="text", text=bad)], stop_reason="end_turn",
+                                  model="claude-haiku-5-5")
+        client = FakeClient(message)
+        self.sec.l1 = L1Runner(self.settings, LLM(client))
+        self.on_event(dm_photo())
+        call = client.messages.calls[0]   # Haiku: the plain endpoint, structured output, no tools
+        self.assertEqual(call["output_config"]["format"]["type"], "json_schema")
+        self.assertNotIn("tools", call)
+        self.assertEqual(self.slack.posts_to("D1")[-1]["text"], INVALID)
+        self.assertFalse(list((self.root / "records/expenses").glob("*.md")))
+        self.assertFalse(list((self.root / "attachments").rglob("*.png")))
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_suggestion_and_approval_from_code(self):
+        """Past confirmed expenses fill what the message did not say; an approval id not of the owner is dropped."""
+        fakes.write_record(self.root, "expenses", {"type": "expense", "id": "EXP-20261201-01", "title": "카페 · 커피",
+                                                   "date": "2026-12-01", "owner": "@jun", "status": "recorded",
+                                                   "created_by": "human", "reviewed_by": "@jun", "amount": 9000,
+                                                   "merchant": "카페", "payment_method": "corp_card",
+                                                   "evidence": "card_slip", "category": "복리후생비",
+                                                   "match_state": "unmatched"})
+        self.l1.answers["receipt"] = fakes.expense_answer(approval="APR-0099")
+        found = {"latest": "EXP-20261201-01", "category": {"value": "복리후생비"}}
+        with mock.patch("bot.l1.suggestion", lambda store, **kw: found):
+            self.on_event(dm_photo())
+        doc, _ = self.store.read("EXP-20261207-01")
+        self.assertEqual(doc["category"], "복리후생비")
+        self.assertNotIn("approval", doc)
+        said = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("지난번(`EXP-20261201-01`)처럼 복리후생비", said)
+        self.assertIn("`APR-0099`", said)
+
     def test_same_receipt_twice_is_refused_without_the_agent(self):
-        self.agent.behaviour = receipt_behaviour
+        self.l1.answers["receipt"] = RECEIPT
         self.on_event(dm_photo())
         self.on_event(dm_photo(ts="1796605999.000100"))
-        self.assertEqual(len(self.agent.runs), 1)
+        self.assertEqual(len(self.l1.runs), 1)
         self.assertIn("이미 등록된 영수증", self.slack.posts_to("D1")[-1]["text"])
         self.assertEqual(len(list((self.root / "records/expenses").glob("*.md"))), 1)
 
     def test_same_event_delivered_twice_runs_once(self):
         self.on_event(dm_photo())
         self.on_event(dm_photo())
-        self.assertEqual(len(self.agent.runs), 1)
+        self.assertEqual(len(self.l1.runs), 1)
 
     def test_unused_receipt_image_is_not_left_behind(self):
-        self.on_event(dm_photo())                       # agent decides it is not a receipt
+        self.l1.answers["receipt"] = fakes.not_an_expense()   # not a receipt
+        self.on_event(dm_photo())
         self.assertFalse(list((self.root / "attachments").rglob("*.png")))
+        self.assertIn("영수증이 아니에요", self.slack.posts_to("D1")[-1]["text"])
 
     def test_unknown_person_is_asked_to_register(self):
         self.assertEqual(self.on_event(dm_photo(user="U0STRANGER")), "receipt")
@@ -159,7 +232,7 @@ class SecretaryTests(unittest.TestCase):
         self.assertEqual(self.agent.runs, [])
 
     def test_fix_expense_reruns_agent_and_sends_new_card(self):
-        self.agent.behaviour = receipt_behaviour
+        self.l1.answers["receipt"] = RECEIPT
         self.on_event(dm_photo())
         seen = []
         self.agent.behaviour = lambda tb: (seen.append(tb.ctx.attachment),

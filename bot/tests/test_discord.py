@@ -77,20 +77,21 @@ class MessageFlowTests(DiscordBase):
         self.questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
         settings = Settings("", "", self.root, receipt_model="claude-haiku-5-5", messenger="discord")
+        self.l1 = fakes.FakeL1(settings, {"receipt": fakes.expense_answer()})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, self.config)
+                             self.questions, self.config, l1_runner=self.l1)
 
     def send(self, msg):
         return self.sec.on_message(self.messenger.incoming(msg))
 
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
-        self.agent.behaviour = receipt_behaviour
         photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])
         self.assertEqual(self.send(photo), "receipt")
         self.assertEqual(self.downloads, [photo.attachments[0].url])
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         self.assertIn("posted a receipt in Discord on", prompt)
-        self.assertIn(f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png", prompt)
+        self.assertEqual(self.l1.ctxs[0].attachment,
+                         f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png")
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
         card = self.client.posts_to(fd.dm_of(D_JUN))
         self.assertEqual(len(card), 1)
@@ -99,7 +100,8 @@ class MessageFlowTests(DiscordBase):
                          ["aljal:expense_confirm:EXP-20261207-01", "aljal:expense_fix:EXP-20261207-01"])
         self.assertEqual(self.client.reactions, [(int(DM), photo.id, "\N{EYES}")])
         reply = self.client.posts_to(DM)[-1]
-        self.assertEqual((reply.content, reply.reference), ("receipt 끝", None))   # a DM: no reply reference
+        self.assertTrue(reply.content.startswith("`EXP-20261207-01` 카페 12,000원"))
+        self.assertIsNone(reply.reference)                                       # a DM: no reply reference
         self.assertEqual(fakes.git_status(self.root), "")
 
     def test_dm_approval_request_reaches_the_agent(self):

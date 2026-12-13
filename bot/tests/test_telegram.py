@@ -59,8 +59,9 @@ class TelegramBase(unittest.TestCase):
         self.questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
         settings = Settings("", "", self.root, receipt_model="claude-haiku-5-5", messenger="telegram")
+        self.l1 = fakes.FakeL1(settings, {"receipt": fakes.expense_answer()})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, self.config)
+                             self.questions, self.config, l1_runner=self.l1)
         self.inbox = Inbox(SimpleNamespace(secretary=self.sec, actions=self.actions, people=self.people),
                            self.messenger)
         self.receiver = Receiver(self.tg, self.inbox, messages=Inline(), clicks=Inline())
@@ -83,13 +84,13 @@ class TelegramBase(unittest.TestCase):
 
 class MessageFlowTests(TelegramBase):
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
-        self.agent.behaviour = receipt_behaviour
         photo = ft.message(T_JUN, "회의 커피", photo=True)
         self.assertTrue(self.receiver.update(photo))
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         self.assertEqual((flow, model), ("receipt", "claude-haiku-5-5"))
         self.assertIn("posted a receipt in Telegram on", prompt)
-        self.assertIn(f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.jpg", prompt)
+        self.assertEqual(self.l1.ctxs[0].attachment,
+                         f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.jpg")
         self.assertEqual(self.api.named("getFile"), [{"file_id": "receipt"}])   # the largest size of the photo
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
         reaction = self.api.named("setMessageReaction")[0]
@@ -100,7 +101,7 @@ class MessageFlowTests(TelegramBase):
         self.assertIn("EXP-20261207-01", card["text"])
         self.assertEqual((card["parse_mode"], self.api.buttons(card)),
                          ("HTML", ["a::expense_confirm:EXP-20261207-01", "a::expense_fix:EXP-20261207-01"]))
-        self.assertEqual(reply["text"], "receipt 끝")
+        self.assertIn("EXP-20261207-01</code> 카페 12,000원", reply["text"])
         self.assertNotIn("reply_parameters", reply)                              # a DM: no reply reference
         self.assertEqual(fakes.git_status(self.root), "")
 

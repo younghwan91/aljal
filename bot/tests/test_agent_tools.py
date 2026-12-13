@@ -181,11 +181,23 @@ class ToolboxTests(unittest.TestCase):
             self.assertIn("days", text_of(self.box().prep_meeting({"counterpart": "한빛정밀", "days": days})))
 
     def test_prompts_fill(self):
-        p = build_prompt("receipt", who="@jun", today="2026-12-07", weekday="월요일", attachment="a.jpg",
-                         text="점심", threshold="300,000원")
-        self.assertIn("skills/receipt/SKILL.md", p)
+        p = build_prompt("receipt_fix", who="@jun", doc_id="EXP-20261207-01", text="금액 틀림", path="p",
+                         attachment="a.jpg")
+        self.assertIn("update_record on EXP-20261207-01", p)
         for flow in ("task", "approval", "ask"):
             self.assertIn("@jun", build_prompt(flow, who="@jun", today="d", weekday="w", text="t", threshold="x"))
+
+
+    def test_every_flow_has_its_prompt_in_its_tier(self):
+        """bot/flows.py is the one table: each flow's prompt lives in its tier's module, and only there."""
+        from bot import flows, l1
+        from bot.agent import FLOW_PROMPTS
+        for flow, (tier, model) in flows.FLOWS.items():
+            with self.subTest(flow=flow):
+                self.assertIn(model, ("receipt", "agent"))
+                self.assertIn(flow, l1.PROMPTS if tier == flows.L1 else FLOW_PROMPTS)
+                self.assertNotIn(flow, FLOW_PROMPTS if tier == flows.L1 else l1.PROMPTS)
+        self.assertEqual(set(flows.FLOWS), set(FLOW_PROMPTS) | set(l1.PROMPTS))
 
 
 class ToolDispatchTests(unittest.TestCase):
@@ -198,7 +210,7 @@ class ToolDispatchTests(unittest.TestCase):
         names = [d["name"] for d in tool_defs("receipt")]
         self.assertEqual(names, ["read_file", "glob", "grep", "create_record", "update_record", "search",
                                  "suggest", "ask_user", "list_open_items", "write_draft", "prep_meeting",
-                                 "propose_tasks", "propose_setting"])
+                                 "propose_setting"])
         for d in tool_defs("receipt"):
             self.assertEqual(set(d), {"name", "description", "input_schema"})
             self.assertTrue(d["description"])

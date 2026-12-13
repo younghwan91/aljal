@@ -43,6 +43,7 @@ class Settings:
     proactive_channels: frozenset[str] = frozenset()   # channels where the bot offers "기록할까요?" (proactive.py)
     whisper_model: str = "small"
     agent_concurrency: int = 4         # agent runs at once; the rest wait ("순서 기다리는 중")
+    l1_concurrency: int = 8            # single structured-output calls at once (bot/l1.py), apart from the agent
     download_concurrency: int = 4      # attachment downloads at once
     messenger: str = "slack"           # the chat platform of this core (the first of `messengers`)
     discord_bot_token: str = ""
@@ -128,6 +129,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         proactive_channels=_channels(env.get("PROACTIVE_CHANNELS")),
         whisper_model=env.get("WHISPER_MODEL") or "small",
         agent_concurrency=max(1, int(env.get("AGENT_CONCURRENCY") or 4)),
+        l1_concurrency=max(1, int(env.get("L1_CONCURRENCY") or 8)),
         download_concurrency=max(1, int(env.get("DOWNLOAD_CONCURRENCY") or 4)),
         messenger=names[0],
         discord_bot_token=env.get("DISCORD_BOT_TOKEN", ""),

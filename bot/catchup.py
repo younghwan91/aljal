@@ -6,8 +6,8 @@ Someone says `놓친 거` (or `따라잡기`, `요약해줘`) to the bot in a ch
 messages of the last MAX_DAYS days), finds the person's own last message before the request, and keeps what
 others said after it (from MAX_DAYS ago when they said nothing in that time). Then:
 
-- the chat: the agent summarizes those messages (flow `catchup`). It is the only part that uses the model,
-  and in that flow the toolbox refuses every write (records, drafts): a summary, nothing else.
+- the chat: one structured-output call summarizes those messages (flow `catchup`, L1, bot/l1.py). It is the
+  only part that uses the model, and it has no tools: a list of summary lines, nothing else.
 - the records: `scripts/catchup.py --owner @x --since <that moment>` (read-only, no LLM; the same script works
   from Claude Code): new decisions, tasks and approvals that came to the person, and status changes.
 
@@ -20,7 +20,7 @@ import datetime as dt
 import logging
 from typing import TYPE_CHECKING
 
-from . import calendars, thread_tasks
+from . import calendars, l1, thread_tasks
 from .agent import RunContext, weekday
 from .messenger import Card, Said
 from .store import ScriptError
@@ -69,8 +69,12 @@ def summarize(sec: "Secretary", route: "Route", handle: str, said: list[Said], s
                      thread=route.thread, today=today, platform=sec.messenger.name)
     prompt = sec._prompt("catchup", who=handle, today=today, weekday=weekday(today),
                          since=f"{since:%m/%d %H:%M}", chat=chat)
-    outcome = sec.agent.run(prompt, ctx)
-    return outcome.text.strip().splitlines() or ["요약을 만들지 못했어요."]
+    try:
+        summary = sec.l1.run("catchup", prompt, ctx, l1.Summary)
+    except l1.L1Error as e:
+        return [str(e)]
+    lines = [f"• {x.strip().lstrip('•-* ').strip()}" for x in summary.lines if x.strip()]
+    return lines or ["요약을 만들지 못했어요."]
 
 
 def on_message(sec: "Secretary", route: "Route") -> None:

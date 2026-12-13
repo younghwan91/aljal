@@ -382,3 +382,50 @@ def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):
 
 def dedent(s: str) -> str:
     return textwrap.dedent(s).strip("\n") + "\n"
+
+
+# --------------------------------------------------------------------------- L1 (bot/l1.py)
+
+def expense_answer(**over) -> dict:
+    """An L1 `Expense` answer: a readable card slip of 12,000 won at 카페, 회의비; `over` replaces fields."""
+    answer = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
+              "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+              "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
+              "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
+              "from_message": [], "approval": None, "purpose": "회의", "notes": []}
+    return {**answer, **over}
+
+
+def not_an_expense(reason: str = "영수증이 아니에요.") -> dict:
+    return expense_answer(is_expense=False, reason=reason, amount=None, date=None, merchant=None)
+
+
+class FakeL1:
+    """Stands in for l1.L1Runner. `answers[flow]` is the answer: a dict (validated into the flow's shape, as
+    LLM.parse does), a callable(prompt, ctx) giving one, or an exception to raise. No answer: L1Error.
+    `runs` records (flow, prompt, model) of every call."""
+
+    def __init__(self, settings, answers: dict | None = None):
+        from bot.l1 import L1Runner
+        self._real = L1Runner(settings)   # prompts and models come from the real runner
+        self.settings = settings
+        self.answers = dict(answers or {})
+        self.runs: list[tuple[str, str, str]] = []
+        self.ctxs = []
+
+    def prompt(self, flow, platform, **values):
+        return self._real.prompt(flow, platform, **values)
+
+    def run(self, flow, prompt, ctx, output, model=None):
+        from bot import flows
+        from bot.l1 import FAILED, L1Error
+        self.runs.append((flow, prompt, model or flows.model_for(flow, self.settings)))
+        self.ctxs.append(ctx)
+        answer = self.answers.get(flow)
+        if callable(answer):
+            answer = answer(prompt, ctx)
+        if answer is None:
+            raise L1Error(FAILED)
+        if isinstance(answer, Exception):
+            raise answer
+        return output.model_validate(answer)
