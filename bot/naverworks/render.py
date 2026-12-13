@@ -1,0 +1,188 @@
+"""Cards and forms to NAVER WORKS message content, and callback events to plain dicts.
+
+Outbound: `content` objects for the Bot API send/update calls
+(https://developers.worksmobile.com/kr/docs/bot-send-content).
+
+* A card with buttons is a **button template** (bot-send-button): `contentText` plus up to 10 actions.
+  Button templates accept only `message`, `uri` and `copy` actions (bot-actionobject); `postback`
+  actions exist only in carousel, image carousel, quick reply and rich menu. So a button is a
+  `message` action: tapping it posts its label as the person's own chat message and the callback is a
+  *message* event whose `content.postback` carries our payload (bot-callback-message). The same
+  payload also arrives as a *postback* event if a postback action is ever used (bot-callback-postback);
+  `parse_event` accepts both. Button style (primary/danger) has no equivalent and is dropped.
+* A card without buttons is a plain text message. Text messages cannot be edited; only button, list
+  and flex templates can (bot-user-message-update-put), and only within 24 h, with the same type.
+  So `render_card(card, editable=True)` keeps a template even with no buttons, using one `copy` action
+  (needs NAVER WORKS 3.6+) so the closed card still has the mandatory `actions`.
+* No modal or form exists in the Bot API (checked the message types, action objects, quick reply and
+  callback pages). `render_form` therefore asks as a plain question; the adapter remembers `form.kind`
+  and `form.meta` per person and treats that person's next text message as the answer.
+* Confirm has no native dialog either: `render_confirm` is a second template with yes/no buttons.
+
+Inbound: `parse_event(body)` returns None for events the bot ignores, else a dict (see its docstring).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import re
+from typing import Any
+
+from ..messenger import MENTION, Button, Card, Confirm, Form
+
+MAX_BUTTONS = 10          # bot-send-button
+LABEL_MAX = 20            # bot-actionobject: label
+TEXT_MAX = 2000          # bot-send-text
+TEMPLATE_TEXT_MAX = 2000  # the docs give no limit for contentText; stay at the text limit (unverified)
+POSTBACK_MAX = 1000       # message action `postback`
+
+CLICK, ASK, YES, NO = "aljal", "aljal-ask", "aljal-yes", "aljal-no"
+DM_PREFIX = "user:"
+FILE_TYPES = ("image", "file", "audio", "video")
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\*\*|`", "", text)
+
+
+def mention(user: str) -> str:
+    """bot-mention: `<m userId="...">` inside the text (all: userId="all")."""
+    return f'<m userId="{user}">'
+
+
+def to_works(text: str) -> str:
+    """Neutral markup to what the chat shows: no bold or code marks, `> ` quotes as "| ", mentions native."""
+    out = []
+    for line in plain(text).splitlines():
+        out.append("| " + line[2:] if line.startswith("> ") else line)
+    return MENTION.sub(lambda m: mention(m.group(1)), "\n".join(out))
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def payload(prefix: str, action_id: str, value: str) -> str:
+    return f"{prefix}:{action_id}:{value}"[:POSTBACK_MAX]
+
+
+def _body(card: Card, limit: int) -> str:
+    parts = [to_works(card.title), *(to_works(line) for line in card.lines)]
+    text = "\n".join(p for p in parts if p)
+    if card.footer:
+        text += "\n\n" + to_works(card.footer)
+    return _clip(text, limit)
+
+
+def _action(button: Button) -> dict:
+    prefix = ASK if button.confirm else CLICK
+    return {"type": "message", "label": _clip(plain(button.label), LABEL_MAX),
+            "postback": payload(prefix, button.action_id, button.value)}
+
+
+def render_card(card: Card, *, editable: bool = False, record_id: str = "") -> dict:
+    """The card as message `content`. Pass editable=True when the message will be updated later."""
+    if not card.buttons and not editable:
+        return {"type": "text", "text": _body(card, TEXT_MAX)}
+    if card.buttons:
+        actions = [_action(b) for b in card.buttons[:MAX_BUTTONS]]
+    else:
+        actions = [{"type": "copy", "label": "ID 복사", "copyText": record_id or plain(card.title)[:1000]}]
+    return {"type": "button_template", "contentText": _body(card, TEMPLATE_TEXT_MAX), "actions": actions}
+
+
+def render_text(text: str) -> dict:
+    return {"type": "text", "text": _clip(to_works(text), TEXT_MAX)}
+
+
+def render_confirm(button: Button) -> dict:
+    """The "승인할까요?" step for a button that asks first: yes runs the action, no drops it."""
+    c: Confirm = button.confirm or Confirm(title=button.label, text="진행할까요?", yes=button.label)
+    return {"type": "button_template",
+            "contentText": _clip(to_works(f"{c.title}\n{c.text}"), TEMPLATE_TEXT_MAX),
+            "actions": [
+                {"type": "message", "label": _clip(plain(c.yes), LABEL_MAX),
+                 "postback": payload(YES, button.action_id, button.value)},
+                {"type": "message", "label": "취소", "postback": payload(NO, button.action_id, button.value)}]}
+
+
+def render_form(form: Form) -> dict:
+    """A form as one question in chat (the Bot API has no modal). The person's next message answers it."""
+    lines = [to_works(form.title), to_works(form.label)]
+    if form.placeholder:
+        lines.append(f"({form.placeholder})")
+    lines.append("답을 이 대화에 보내 주세요.")
+    return {"type": "text", "text": _clip("\n".join(lines), TEXT_MAX)}
+
+
+# --------------------------------------------------------------------------- split ids
+
+def channel_of(source: dict) -> str:
+    """Incoming.channel: the room id of a group room, else `user:<userId>` (1:1 rooms have no channelId)."""
+    return source.get("channelId") or f"{DM_PREFIX}{source.get('userId', '')}"
+
+
+def split_channel(channel: str) -> tuple[str, str]:
+    """("user", userId) or ("channel", channelId): which send call a channel value needs."""
+    return ("user", channel[len(DM_PREFIX):]) if channel.startswith(DM_PREFIX) else ("channel", channel)
+
+
+def parse_payload(data: str) -> tuple[str, str, str] | None:
+    """(step, action_id, value) of one of our payloads; step is "click", "ask", "yes" or "no"."""
+    prefix, _, rest = (data or "").partition(":")
+    step = {CLICK: "click", ASK: "ask", YES: "yes", NO: "no"}.get(prefix)
+    action_id, _, value = rest.partition(":")
+    return (step, action_id, value) if step and action_id else None
+
+
+# --------------------------------------------------------------------------- inbound events
+
+def _epoch(issued: str) -> float | None:
+    try:
+        return dt.datetime.fromisoformat(issued.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+def parse_event(body: dict[str, Any]) -> dict | None:
+    """One callback body as a plain dict, or None for events the bot ignores.
+
+    Message: {"kind": "message", "user", "channel", "id", "text", "is_dm", "addressed", "time",
+              "files": [{"id", "name", "mimetype", "filetype"}]}
+    Click:   {"kind": "click", "step": "click"|"ask"|"yes"|"no", "action_id", "value", "user", "channel",
+              "message": "" (callbacks carry no message id), "time"}
+    Callbacks have no message id: `id` is `<issuedTime>:<userId>`. File and image events carry only the
+    fileId; the name and type of a plain file (and the real type of the rest) are known only after
+    `NaverWorksAPI.download`, so the adapter downloads such files before the core classifies them. Mentions in inbound text are not
+    documented, so `mentions` stays empty and `addressed` is True for 1:1 rooms only.
+    https://developers.worksmobile.com/kr/docs/bot-callback-message
+    https://developers.worksmobile.com/kr/docs/bot-callback-postback
+    """
+    kind = body.get("type")
+    source = body.get("source") or {}
+    user = source.get("userId") or ""
+    if kind not in ("message", "postback") or not user:
+        return None
+    channel, issued = channel_of(source), body.get("issuedTime", "")
+    base = {"user": user, "channel": channel, "time": _epoch(issued)}
+    if kind == "postback":
+        parsed = parse_payload(body.get("data", ""))
+        return {"kind": "click", "step": parsed[0], "action_id": parsed[1], "value": parsed[2], "message": "", **base} \
+            if parsed else None
+    content = body.get("content") or {}
+    ctype = content.get("type")
+    is_dm = not source.get("channelId")
+    msg = {"kind": "message", "id": f"{issued}:{user}", "text": "", "is_dm": is_dm, "addressed": is_dm, "files": [],
+           **base}
+    if ctype == "text":
+        parsed = parse_payload(content.get("postback", ""))
+        if parsed:
+            return {"kind": "click", "step": parsed[0], "action_id": parsed[1], "value": parsed[2], "message": "", **base}
+        if content.get("postback"):
+            return None            # someone else's postback ("start", a greeting): not ours
+        msg["text"] = content.get("text", "")
+        return msg
+    if ctype in FILE_TYPES and content.get("fileId"):
+        msg["files"] = [{"id": content["fileId"], "name": "", "mimetype": f"{ctype}/*" if ctype != "file" else "",
+                         "filetype": ""}]
+        return msg
+    return None
