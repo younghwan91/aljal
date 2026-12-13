@@ -39,8 +39,9 @@ written "이름 (직함)" by the name, or by surname + the last word of the role
 "박팀장" and "박상훈 팀장님" both find "박상훈 (생산기술팀 팀장)". `companies` says which companies
 matched; two or more means the name is ambiguous.
 
-`brief(con, query, today, days)` is the function the bot's prep_meeting tool and any later caller
-(a calendar job) use. Read-only. Standard library only.
+`brief(con, query, today, days)` reads the SQLite index (this CLI); `brief_docs(docs, query, today, days)`
+takes records already in memory (the bot's index, shaped as index.load_docs gives them). Read-only.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -81,6 +82,18 @@ def load(con: sqlite3.Connection) -> dict[str, dict]:
         out.setdefault(r["id"], {"id": r["id"], "type": r["type"], "title": r["title"], "date": r["date"],
                                  "owner": r["owner"], "status": r["status"], "path": r["path"],
                                  "fields": json.loads(r["frontmatter"]), "body": r["body"]})
+    return out
+
+
+def from_docs(docs) -> dict[str, dict]:
+    """`load` for records already in memory ({path, data, body} as index.load_docs gives them)."""
+    out: dict[str, dict] = {}
+    for d in sorted(docs, key=lambda d: d["path"]):
+        x = d["data"]
+        i = str(x["id"])
+        out.setdefault(i, {"id": i, "type": str(x["type"]), "title": x.get("title"),
+                           "date": None if x.get("date") is None else str(x["date"]), "owner": x.get("owner"),
+                           "status": x.get("status"), "path": d["path"], "fields": x, "body": d["body"]})
     return out
 
 
@@ -140,13 +153,14 @@ def _name_text(doc: dict) -> str:
                     + _ids(f.get("counterparts")))
 
 
-def _text_hits(con: sqlite3.Connection, terms: list[str], types: tuple[str, ...]) -> dict[str, str]:
-    """id -> snippet of every record of `types` whose text contains one of `terms` (scripts/search.py)."""
+def _text_hits(find, terms: list[str], types: tuple[str, ...]) -> dict[str, str]:
+    """id -> snippet of every record of `types` whose text contains one of `terms` (scripts/search.py).
+    `find(term, type)` is search.search on the index or search.search_docs on records in memory."""
     out: dict[str, str] = {}
     for term in terms:
         for t in types:
             try:
-                hits = search.search(con, term, t, limit=SEARCH_LIMIT)
+                hits = find(term, t)
             except search.SearchError:
                 continue
             for h in hits:
@@ -334,12 +348,27 @@ def _meeting(doc: dict, how: str, snippet: str | None) -> dict:
 
 
 def brief(con: sqlite3.Connection, query: str, today: dt.date, days: int = DEFAULT_DAYS) -> dict:
-    """The pre-meeting brief for `query` (a company, a person, or a keyword) as data."""
+    """The pre-meeting brief for `query` (a company, a person, or a keyword) as data, from the index."""
+    _query(query)
+    return _brief(load(con), lambda term, t: search.search(con, term, t, limit=SEARCH_LIMIT), query, today, days)
+
+
+def brief_docs(docs, query: str, today: dt.date, days: int = DEFAULT_DAYS) -> dict:
+    """`brief` over records already in memory ({path, data, body} as index.load_docs gives them)."""
+    _query(query)
+    docs = list(docs)
+    return _brief(from_docs(docs), lambda term, t: search.search_docs(docs, term, t, limit=SEARCH_LIMIT),
+                  query, today, days)
+
+
+def _query(query: str) -> None:
+    if not _norm_query(" ".join(str(query or "").split())):
+        raise search.SearchError("empty query")
+
+
+def _brief(docs: dict[str, dict], find, query: str, today: dt.date, days: int) -> dict:
     query = " ".join(str(query or "").split())
     q = _norm_query(query)
-    if not q:
-        raise search.SearchError("empty query")
-    docs = load(con)
     meetings = {i: d for i, d in docs.items() if d["type"] in MEETING_TYPES}
 
     # 1. external meetings with this company or person, then every EXT of the companies found
@@ -371,18 +400,18 @@ def brief(con: sqlite3.Connection, query: str, today: dt.date, days: int = DEFAU
     # 3. what else names it, or a direct meeting, in its text
     terms = _unique([query] + companies + [ROLE.sub("", p) for p in people])
     refs = sorted(direct)
-    mention = _text_hits(con, terms + refs, MEETING_TYPES)
+    mention = _text_hits(find, terms + refs, MEETING_TYPES)
     mention = {i: s for i, s in mention.items() if i not in direct and i in meetings}
 
     decisions = Decisions(docs)
-    tied = set(_text_hits(con, terms + refs, ("decision",)))
+    tied = set(_text_hits(find, terms + refs, ("decision",)))
     for i in direct:
         tied |= set(_ids(meetings[i]["fields"].get("decisions")))
     tied |= {i for i, d in decisions.docs.items() if d["fields"].get("source") in direct}
     dec = decisions.view(tied)
 
     sources = set(direct) | {d["id"] for d in dec["decisions"] + dec["proposed"]}
-    task_ids = set(_text_hits(con, terms + refs, ("task",)))
+    task_ids = set(_text_hits(find, terms + refs, ("task",)))
     for i in direct:
         task_ids |= set(_ids(meetings[i]["fields"].get("tasks")))
     task_ids |= {i for i, d in docs.items() if d["type"] == "task" and d["fields"].get("source") in sources}

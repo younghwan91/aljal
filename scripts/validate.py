@@ -595,6 +595,65 @@ def run(paths: list[str], schemas: dict[str, Schema] | None = None) -> dict[Path
     return check(paths, schemas)[0]
 
 
+class Validator:
+    """The same checks as `check`, for a long-running caller (the bot) that writes a few files at a time.
+
+    Every record is parsed once and read again only when its size or mtime changed (or the caller names it),
+    so one write costs its own files plus the cross-file rules (unique ids, references, duplicate expenses)
+    over the parsed rest. `hold` names files another write is still changing: they count as their last
+    checked version, or as absent when this validator has not seen them yet."""
+
+    def __init__(self, schemas: dict[str, Schema] | None = None):
+        self.schemas = schemas or load_schemas()
+        self._roots: dict[Path, dict[Path, tuple[tuple, Doc | None, list[str]]]] = {}
+
+    @staticmethod
+    def _key(path: Path) -> tuple | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def errors(self, records: Path | str, paths: list[Path], hold: list[Path] = ()
+               ) -> dict[Path, list[str]]:
+        """{path: errors} of `paths` (only those with errors), checked against every record under `records`."""
+        root = Path(records).resolve()
+        cache = self._roots.setdefault(root, {})
+        want = {Path(p).resolve(): Path(p) for p in paths}
+        held = {Path(p).resolve() for p in hold} - set(want)
+        seen = set()
+        for f in collect([str(root)]):
+            if f.name == MEMORY_NAME:
+                continue
+            if f in held:
+                if f in cache:
+                    seen.add(f)
+                continue
+            key = self._key(f)
+            if key is None:
+                continue
+            seen.add(f)
+            cached = cache.get(f)
+            if cached is None or cached[0] != key or f in want:
+                cache[f] = (key, *check_file(f, self.schemas))
+        for f in list(cache):
+            if f not in seen and f not in held:
+                del cache[f]
+        refs = check_references([doc for _, doc, _ in cache.values() if doc], self.schemas)
+        out: dict[Path, list[str]] = {}
+        for resolved, given in want.items():
+            if resolved.name == MEMORY_NAME:
+                errs = check_memory(resolved) if resolved.exists() else []
+            elif resolved in cache:
+                errs = list(cache[resolved][2]) + refs.get(resolved, [])
+            else:
+                errs = ["file does not exist under " + str(root)]
+            if errs:
+                out[given] = errs
+        return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("paths", nargs="*", help="files or directories (default: templates examples records)")
