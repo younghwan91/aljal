@@ -151,6 +151,7 @@ class Capabilities:
     reactions: bool = False   # `react` works (the 👀 on a received message)
     files_in: bool = False    # people can send files the bot downloads (receipts, transcripts)
     dm: bool = False          # the bot can open a DM with a person by user id (`send_dm`)
+    edit_within: int = 0      # seconds after sending that `update` can still edit (0: no limit); later it re-sends
 
 
 class Messenger:

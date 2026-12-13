@@ -282,7 +282,7 @@ class BriefTests(WorksBase):
         self.assertGreaterEqual(sched.morning_brief(), 2)
         self.assertTrue(self.api.texts(ROOM)[0].startswith("아침 브리핑 "))
         self.assertIn(f'<m userId="{N_SEO}"> TASK-0001', "\n".join(self.api.texts(N_SEO)))
-        self.assertEqual(sched.refresh_homes(), [])     # no pins: no 내 할 일 DM every 30 minutes
+        self.assertEqual(sched.refresh_homes(), [])     # edits expire: no standing 내 할 일 DM
 
 
 class ReceivingTests(unittest.IsolatedAsyncioTestCase):

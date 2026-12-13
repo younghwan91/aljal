@@ -18,7 +18,8 @@ services:
       # - ~/.ssh/aljal_deploy:/home/bot/.ssh/id_ed25519:ro
     # NAVER WORKS mounts its private key, e.g. (NAVERWORKS_PRIVATE_KEY=/run/secrets/naverworks.key):
       # - ~/aljal/naverworks.key:/run/secrets/naverworks.key:ro
-    # Telegram by webhook (TELEGRAM_WEBHOOK_URL) and NAVER WORKS: publish the webhook port to your TLS reverse proxy
+    # Telegram by webhook (TELEGRAM_WEBHOOK_URL): publish the webhook port to your TLS reverse proxy
+    # KakaoWork (/hooks/kakaowork/callback and /request) and NAVER WORKS (/hooks/naverworks) need the same
     # ports:
     #   - "127.0.0.1:8080:8080"
     restart: unless-stopped

@@ -1,8 +1,8 @@
 """Handles <-> chat users, read from records/inventory/INV-PEOPLE.md.
 
 The register's `## 목록` table has one id column per chat platform (`ID_COLUMNS`): `Slack ID`
-(`U…`), `Discord ID` (17-20 digits), `Telegram ID` (digits), `NAVER WORKS ID` (the userId, 8-4-4-4-12 hex);
-any may be empty.
+(`U…`), `Discord ID` (17-20 digits), `Telegram ID` (digits), `KakaoWork ID` (digits), `NAVER WORKS ID` (the userId,
+8-4-4-4-12 hex); any may be empty.
 Columns are read by name, so a company copy that has not added the column yet
 still loads; people without an id for the running platform simply cannot be
 reached or press buttons.
@@ -23,10 +23,12 @@ PEOPLE_PATH = Path("records") / "inventory" / "INV-PEOPLE.md"
 SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
 DISCORD_ID = re.compile(r"^\d{17,20}$")
 TELEGRAM_ID = re.compile(r"^\d{5,16}$")     # a Telegram user id (not the @username)
+KAKAOWORK_ID = re.compile(r"^\d{1,20}$")    # a KakaoWork user id (users.find_by_email gives it)
 NAVERWORKS_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")   # userId
 # platform -> (INV-PEOPLE column, what a valid id looks like)
 ID_COLUMNS = {"slack": ("Slack ID", SLACK_ID), "discord": ("Discord ID", DISCORD_ID),
               "telegram": ("Telegram ID", TELEGRAM_ID),
+              "kakaowork": ("KakaoWork ID", KAKAOWORK_ID),
               "naverworks": ("NAVER WORKS ID", NAVERWORKS_ID)}
 
 

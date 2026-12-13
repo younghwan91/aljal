@@ -303,6 +303,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
+| `bot/kakaowork_adapter.py` | 카카오워크는 알림·승인 채널: Web API(`bot/kakaowork/api.py`)로 DM·카드·브리핑을 블록킷으로 보내고 `messages.update`로 고친다. 받는 것은 버튼 클릭과 모달뿐이라 웹훅 두 경로(Callback URL `/hooks/kakaowork/callback`, Request URL `/hooks/kakaowork/request`, `reply=True`)와 선택 JWT(RS256, `auth.jwks`). 확인·폼이 필요한 버튼은 `call_modal`(값은 동작과 기록 id만): 모달을 열 때 `Inbox.confirm_for`로 확인 모달을, 폼 버튼은 처리기를 돌려 폼 모달이나 거절 안내 모달을 돌려준다. 누른 사람에게만 보이는 안내는 DM. 글·파일이 필요한 버튼은 "다른 메신저로" 안내. 설정은 `docs/kakaowork.md` |
 | `bot/naverworks_adapter.py`, `bot/naverworks/` | NAVER WORKS Bot API 2.0: `/hooks/naverworks` 콜백(`X-WORKS-Signature` HMAC), 서비스 계정 JWT 토큰(`api.py`), 카드 → 버튼 템플릿(postback 값을 실은 message 동작, `render.py`). 콜백에 메시지 ID가 없어 버튼마다 카드 키(상태 DB `naverworks_cards`), 확인은 두 번째 템플릿, 폼은 다음 메시지, 수정은 템플릿만 24시간 안(아니면 새 메시지), 파일은 먼저 내려받아 이름·종류를 안 뒤 분류. 설정은 `docs/naverworks.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
@@ -342,13 +343,14 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - `endpoint(settings, web) -> hub.Endpoint(messenger, serve)`: `settings`는 이 메신저용(`messenger`가 이 이름, `state_db`가 이 메신저의 파일). 웹훅 플랫폼은 여기서 `web.add(path, verify, handle)`로 경로를 등록한다(서버가 뜨기 전). `serve(inbox)`는 연결하고 `inbox.bot.scheduler.start()`를 부른 뒤, 소켓 플랫폼은 블로킹하고 웹훅 플랫폼은 돌아온다. 받은 메시지는 `inbox.message`, 클릭은 `inbox.click`(또는 `inbox.bot.actions.on_click`), 폼은 `inbox.form`으로 넘긴다.
 - `hub.ADAPTERS`와 `config.MESSENGERS`(필요한 환경변수), `people.ID_COLUMNS`(열 이름과 ID 형식), INV-PEOPLE 스키마·템플릿·예시에 열을 더한다.
 
-**Capabilities와 코어의 대체**: `threads, edit, modal, home, pin, reactions, files_in, dm`. 코어는 어댑터를 `hub.Routed`로 감싸서 쓰고, 없는 기능은 이렇게 대신한다.
+**Capabilities와 코어의 대체**: `threads, edit, modal, home, pin, reactions, files_in, dm, edit_within`. 코어는 어댑터를 `hub.Routed`로 감싸서 쓰고, 없는 기능은 이렇게 대신한다.
 
 | 없음 | 대신 |
 |---|---|
 | `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다 |
 | `edit` | `update`가 새 카드를 새 메시지로 보낸다 |
-| `reactions`, `pin` | 건너뛴다. `pin`도 `home`도 없으면(NAVER WORKS) '내 할 일' 30분 갱신 DM을 보내지 않고 `내 할 일`에만 답한다 |
+| `reactions`, `pin` | 건너뛴다 |
+| 수정 기한(`edit_within`, NAVER WORKS 24시간) | 기한 뒤의 `update`는 어댑터가 새 메시지로 보낸다. '내 할 일' 30분 갱신 DM은 보내지 않고 `내 할 일`에만 답한다 |
 | `home` | '내 할 일'을 DM 고정 메시지로(mywork.py, 기존) |
 
 **여러 메신저(`MESSENGER=slack,telegram`)**: `hub.run`이 메신저마다 코어(Secretary·Actions·Scheduler·상태 DB)를 만들고 `RecordStore`는 하나를 같이 쓴다(git 쓰기는 한 프로세스, 잠금 하나).
