@@ -329,17 +329,21 @@ def register(app, bot, messenger: SlackMessenger) -> None:
         bot.actions.on_form(submission(body, ack))
 
 
-def run(settings) -> None:
+def endpoint(settings, web=None):
+    """The Slack side of hub.run: Socket Mode, so `serve` blocks and the webhook server is not used."""
     from slack_bolt import App
     from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-    from .main import build
+    from .hub import Endpoint
 
     app = App(token=settings.slack_bot_token)
     messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
-    bot = build(settings, messenger)
-    register(app, bot, messenger)
-    bot.scheduler.start()
-    log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
-             settings.git_push)
-    SocketModeHandler(app, settings.slack_app_token).start()
+
+    def serve(inbox) -> None:
+        register(app, inbox.bot, messenger)
+        inbox.bot.scheduler.start()
+        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+                 settings.git_push)
+        SocketModeHandler(app, settings.slack_app_token).start()
+
+    return Endpoint(messenger, serve)

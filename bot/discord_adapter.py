@@ -461,43 +461,48 @@ class DiscordMessenger(Messenger):
 
 # --------------------------------------------------------------------------- discord.Client
 
-def run(settings) -> None:
+def endpoint(settings, web=None):
+    """The Discord side of hub.run: the Gateway, so `serve` blocks (client.run) and the webhook server is not used."""
     import discord
 
-    from .main import build
+    from .hub import Endpoint
 
     intents = discord.Intents.default()      # guilds, guild and DM messages, ...
     intents.message_content = True          # privileged: switch on "Message Content Intent" in the portal
     client = discord.Client(intents=intents)
     messenger = DiscordMessenger(client, discord)    # its own pool: clicks never wait behind agent runs
-    messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-msg")
-    bot = build(settings, messenger)
-    messenger.confirm_for = bot.actions.confirm_for
-    started = threading.Event()
 
-    def handle(msg: Incoming) -> None:
-        try:
-            bot.secretary.on_message(msg)
-        except Exception:
-            log.exception("message %s failed", msg.id)
+    def serve(inbox) -> None:
+        bot = inbox.bot
+        messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-msg")
+        messenger.confirm_for = bot.actions.confirm_for
+        started = threading.Event()
 
-    @client.event
-    async def on_ready():
-        messenger.bind(asyncio.get_running_loop(), str(client.user.id))
-        if not started.is_set():
-            started.set()
-            bot.scheduler.start()
-            log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
-                     settings.records_dir, settings.model, settings.git_push)
+        def handle(msg: Incoming) -> None:
+            try:
+                inbox.message(msg)
+            except Exception:
+                log.exception("message %s failed", msg.id)
 
-    @client.event
-    async def on_message(message):
-        msg = messenger.incoming(message)
-        if msg is not None:
-            asyncio.get_running_loop().run_in_executor(messages, handle, msg)
+        @client.event
+        async def on_ready():
+            messenger.bind(asyncio.get_running_loop(), str(client.user.id))
+            if not started.is_set():
+                started.set()
+                bot.scheduler.start()
+                log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
+                         settings.records_dir, settings.model, settings.git_push)
 
-    @client.event
-    async def on_interaction(interaction):
-        await messenger.on_interaction(interaction, bot.actions)
+        @client.event
+        async def on_message(message):
+            msg = messenger.incoming(message)
+            if msg is not None:
+                asyncio.get_running_loop().run_in_executor(messages, handle, msg)
 
-    client.run(settings.discord_bot_token, log_handler=None)
+        @client.event
+        async def on_interaction(interaction):
+            await messenger.on_interaction(interaction, bot.actions)
+
+        client.run(settings.discord_bot_token, log_handler=None)
+
+    return Endpoint(messenger, serve)

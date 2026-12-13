@@ -273,7 +273,7 @@ def _fatal(name: str, serve: Callable[[], Any]) -> Callable[[], None]:
 
 
 def run(settings) -> None:
-    """Build one core per messenger in `settings.messengers`, connect each, and serve until stopped."""
+    """Build one core per messenger in `settings.platforms`, connect each, and serve until stopped."""
     from .main import build
     from .store import RecordStore
     from .webhooks import WebhookServer
@@ -281,19 +281,19 @@ def run(settings) -> None:
     web = WebhookServer(settings.webhook_host, settings.webhook_port)
     store = RecordStore(settings.records_dir, git_push=settings.git_push)
     endpoints, routed, bots = {}, {}, {}
-    for name in settings.messengers:
+    for name in settings.platforms:
         own = dataclasses.replace(settings, messenger=name)
         module = importlib.import_module(f".{ADAPTERS[name]}", __package__)
         endpoints[name] = module.endpoint(own, web)
         routed[name] = Routed(endpoints[name].messenger)
     wire(routed)
-    for n, name in enumerate(settings.messengers):
+    for n, name in enumerate(settings.platforms):
         bots[name] = build(dataclasses.replace(settings, messenger=name), routed[name], store=store,
-                           order=settings.messengers)
+                           order=settings.platforms)
         routed[name].people = bots[name].people
         bots[name].scheduler.team_brief = n == 0   # [brief] channel is a channel of the first messenger
     blocking = []
-    for name in settings.messengers:
+    for name in settings.platforms:
         inbox = Inbox(bots[name], routed[name])
         blocking.append((name, lambda ep=endpoints[name], inbox=inbox: ep.serve(inbox)))
     if web.routes:
@@ -302,5 +302,5 @@ def run(settings) -> None:
                for name, serve in blocking]
     for t in threads:
         t.start()
-    log.info("aljal serving %s", ", ".join(settings.messengers))
+    log.info("aljal serving %s", ", ".join(settings.platforms))
     threading.Event().wait()

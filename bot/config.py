@@ -4,13 +4,16 @@ Secrets live only in the environment. `load_settings` takes the chat tokens out 
 `os.environ` once it has read them, so the agent's CLI subprocess, the repo scripts
 and git never inherit them.
 
-`MESSENGER` picks the one chat platform this process serves: `slack` (default) or `discord`.
+`MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`,
+or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
+one where INV-PEOPLE has their id (people.py), and the team brief goes to the first one.
 """
 from __future__ import annotations
 
 import datetime as dt
 import logging
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,8 +21,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
-SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN")
-MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",)}
+SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
+              "TELEGRAM_WEBHOOK_SECRET")
+MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",),
+              "telegram": ("TELEGRAM_BOT_TOKEN",)}
+WEBHOOK_SECRET = re.compile(r"^[A-Za-z0-9_-]{16,256}$")   # what Telegram accepts as secret_token (16+ by us)
 
 
 @dataclass(frozen=True)
@@ -36,8 +42,18 @@ class Settings:
     receipt_channels: frozenset[str] = frozenset()
     proactive_channels: frozenset[str] = frozenset()   # channels where the bot offers "기록할까요?" (proactive.py)
     whisper_model: str = "small"
-    messenger: str = "slack"           # the chat platform this process serves
+    messenger: str = "slack"           # the chat platform of this core (the first of `messengers`)
     discord_bot_token: str = ""
+    messengers: tuple[str, ...] = ()   # MESSENGER in order; empty: just `messenger`
+    telegram_bot_token: str = ""
+    telegram_webhook_url: str = ""     # https URL Telegram posts to (reaches /hooks/telegram); empty: long polling
+    telegram_webhook_secret: str = ""  # X-Telegram-Bot-Api-Secret-Token; empty: a new random one each start
+    webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
+    webhook_port: int = 8080
+
+    @property
+    def platforms(self) -> tuple[str, ...]:
+        return self.messengers or (self.messenger,)
 
     @property
     def scripts_dir(self) -> Path:
@@ -77,12 +93,20 @@ def _channels(value: str | None) -> frozenset[str]:
 
 def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     env = os.environ if environ is None else environ
-    messenger = (env.get("MESSENGER") or "slack").strip().lower()
-    if messenger not in MESSENGERS:
-        raise SystemExit(f"MESSENGER must be one of {', '.join(MESSENGERS)}, not {messenger!r}")
-    missing = [k for k in (*MESSENGERS[messenger], "RECORDS_DIR") if not env.get(k)]
+    names = tuple(dict.fromkeys(m.strip().lower() for m in (env.get("MESSENGER") or "slack").split(",")
+                                 if m.strip())) or ("slack",)
+    wrong = [m for m in names if m not in MESSENGERS]
+    if wrong:
+        raise SystemExit(f"MESSENGER must list some of {', '.join(MESSENGERS)}, not {', '.join(map(repr, wrong))}")
+    missing = [k for k in (*(k for m in names for k in MESSENGERS[m]), "RECORDS_DIR") if not env.get(k)]
     if missing:
         raise SystemExit(f"missing environment variables: {', '.join(missing)} (see deploy/.env.example)")
+    hook_url = (env.get("TELEGRAM_WEBHOOK_URL") or "").strip()
+    if hook_url and not hook_url.startswith("https://"):
+        raise SystemExit("TELEGRAM_WEBHOOK_URL must be an https:// URL (Telegram posts only to HTTPS)")
+    hook_secret = (env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if hook_secret and not WEBHOOK_SECRET.match(hook_secret):
+        raise SystemExit("TELEGRAM_WEBHOOK_SECRET must be 16-256 characters of A-Z, a-z, 0-9, _ and -")
     if not env.get("ANTHROPIC_API_KEY"):
         logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
     records = Path(env["RECORDS_DIR"]).expanduser().resolve()
@@ -101,8 +125,14 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         receipt_channels=_channels(env.get("RECEIPT_CHANNELS")),
         proactive_channels=_channels(env.get("PROACTIVE_CHANNELS")),
         whisper_model=env.get("WHISPER_MODEL") or "small",
-        messenger=messenger,
+        messenger=names[0],
         discord_bot_token=env.get("DISCORD_BOT_TOKEN", ""),
+        messengers=names,
+        telegram_bot_token=env.get("TELEGRAM_BOT_TOKEN", ""),
+        telegram_webhook_url=hook_url,
+        telegram_webhook_secret=hook_secret,
+        webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
+        webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
     )
     if scrub:
         for key in SECRET_ENV:
