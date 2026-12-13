@@ -32,6 +32,7 @@ import asyncio
 import base64
 import concurrent.futures
 import datetime as dt
+import io
 import logging
 import re
 import subprocess
@@ -885,10 +886,15 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
 SKILL_PATH = re.compile(r"skills/[a-z0-9][a-z0-9-]*/SKILL\.md")
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
                ".webp": "image/webp"}
-UNSUPPORTED_IMAGES = {".heic", ".heif", ".tif", ".tiff", ".bmp"}
+OTHER_IMAGES = {".heic", ".heif", ".tif", ".tiff", ".bmp"}   # re-encoded as JPEG when Pillow can open them
+# API limits apply to the base64 payload: 5 MB per image, 32 MB per request (a PDF must fit in it)
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_PDF_BYTES = 32 * 1024 * 1024
+MAX_IMAGE_EDGE = 1568   # the API resizes larger images to this anyway: sending less is faster and cheaper
+JPEG_QUALITY = 85
 NOT_ATTACHED = "The attached file could not be attached; ask the person to resend it as JPG or PNG."
+PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unreadable); ask the person to send "
+                    "a smaller PDF.")
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 
@@ -898,19 +904,37 @@ def skill_paths(prompt: str) -> list[str]:
     return list(dict.fromkeys(SKILL_PATH.findall(prompt)))
 
 
-def _attachment_block(path: Path) -> dict | None:
-    """The image or PDF block for a file the person sent; None when it cannot be sent as one."""
-    suffix = path.suffix.lower()
-    if suffix in IMAGE_TYPES:
-        kind, media, limit = "image", IMAGE_TYPES[suffix], MAX_IMAGE_BYTES
-    elif suffix == ".pdf":
-        kind, media, limit = "document", "application/pdf", MAX_PDF_BYTES
-    else:
+def _encoded_size(n: int) -> int:
+    return 4 * -(-n // 3)
+
+
+def _block(kind: str, media: str, data: bytes) -> dict:
+    return {"type": kind, "source": {"type": "base64", "media_type": media,
+                                     "data": base64.b64encode(data).decode("ascii")}}
+
+
+def _image_block(path: Path) -> dict | None:
+    """The image as sent: as is when small enough, else a JPEG with the long edge at MAX_IMAGE_EDGE.
+    None when Pillow cannot open it (HEIC, a broken file). The file on disk is never changed."""
+    from PIL import Image, ImageOps
+
+    data = path.read_bytes()
+    try:
+        with Image.open(path) as img:
+            media = IMAGE_TYPES.get(path.suffix.lower())
+            if (media and max(img.size) <= MAX_IMAGE_EDGE and _encoded_size(len(data)) <= MAX_IMAGE_BYTES
+                    and Image.MIME.get(img.format) == media):
+                return _block("image", media, data)
+            img.draft("RGB", (MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))   # JPEG: decode at a reduced scale
+            small = ImageOps.exif_transpose(img).convert("RGB")
+            small.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
+            out = io.BytesIO()
+            small.save(out, "JPEG", quality=JPEG_QUALITY)
+    except Exception:  # not an image Pillow can read: the person is asked to resend it
+        log.info("could not read image %s", path.name, exc_info=True)
         return None
-    if path.stat().st_size > limit:
-        return None
-    data = base64.b64encode(path.read_bytes()).decode("ascii")
-    return {"type": kind, "source": {"type": "base64", "media_type": media, "data": data}}
+    jpeg = out.getvalue()
+    return _block("image", "image/jpeg", jpeg) if _encoded_size(len(jpeg)) <= MAX_IMAGE_BYTES else None
 
 
 def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
@@ -920,8 +944,13 @@ def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
     if ctx.attachment:
         path = Path(root) / ctx.attachment
         suffix = path.suffix.lower()
-        if suffix in IMAGE_TYPES or suffix == ".pdf" or suffix in UNSUPPORTED_IMAGES:
-            block = _attachment_block(path) if path.is_file() else None
+        if suffix == ".pdf":
+            if path.is_file() and _encoded_size(path.stat().st_size) <= MAX_PDF_BYTES:
+                content.append(_block("document", "application/pdf", path.read_bytes()))
+            else:
+                note = "\n\n" + PDF_NOT_ATTACHED
+        elif suffix in IMAGE_TYPES or suffix in OTHER_IMAGES:
+            block = _image_block(path) if path.is_file() else None
             if block:
                 content.append(block)
             else:

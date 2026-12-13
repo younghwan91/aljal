@@ -1,13 +1,17 @@
 import base64
 import datetime as dt
+import io
+import os
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import anthropic
 import httpx2 as httpx
+from PIL import Image
 
-from bot import team_memory
+from bot import agent, team_memory
 from bot.agent import AgentRunner, PendingQuestions, RunContext, first_message, skill_paths
 from bot.config import Settings, load_app_config
 from bot.llm import Usage
@@ -32,6 +36,18 @@ def reply(*content, stop="end_turn", model=SONNET):
 
 def usage(inp=100, out=10, model=SONNET):
     return Usage(model, inp, out, 0, 0, 5)
+
+
+def image_bytes(size=(20, 10), fmt="PNG", noise=False) -> bytes:
+    img = (Image.frombytes("RGB", size, os.urandom(size[0] * size[1] * 3)) if noise
+           else Image.new("RGB", size, (200, 30, 30)))
+    out = io.BytesIO()
+    img.save(out, fmt)
+    return out.getvalue()
+
+
+def sent_image(block: dict) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(block["source"]["data"])))
 
 
 class FakeLLM:
@@ -161,17 +177,20 @@ class LoopTests(unittest.TestCase):
         return rel
 
     def test_receipt_image_sent_as_block(self):
-        rel = self.attach("r.JPG", b"\xff\xd8jpeg")
+        jpeg = image_bytes(fmt="JPEG")
+        rel = self.attach("r.JPG", jpeg)
         msg = first_message("영수증이에요", self.ctx("receipt", attachment=rel), self.root)
         image, prompt = msg["content"]
         self.assertEqual(image, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                                              "data": base64.b64encode(b"\xff\xd8jpeg").decode()}})
+                                                              "data": base64.b64encode(jpeg).decode()}})
         self.assertEqual(prompt, {"type": "text", "text": "영수증이에요"})
-        for ext, media in ((".png", "image/png"), (".gif", "image/gif"), (".webp", "image/webp"),
-                           (".jpeg", "image/jpeg")):
-            rel = self.attach("r" + ext, b"x")
+        for ext, fmt, media in ((".png", "PNG", "image/png"), (".gif", "GIF", "image/gif"),
+                                (".webp", "WEBP", "image/webp"), (".jpeg", "JPEG", "image/jpeg")):
+            data = image_bytes(fmt=fmt)
+            rel = self.attach("r" + ext, data)
             block = first_message("p", self.ctx(attachment=rel), self.root)["content"][0]
             self.assertEqual(block["source"]["media_type"], media)
+            self.assertEqual(base64.b64decode(block["source"]["data"]), data)     # small: sent as is
 
     def test_heic_not_sent(self):
         rel = self.attach("r.heic", b"heic")
@@ -182,10 +201,29 @@ class LoopTests(unittest.TestCase):
         self.assertIn("The attached file could not be attached; ask the person to resend it as JPG or PNG.",
                       only["text"])
 
-    def test_oversized_image_not_sent(self):
-        rel = self.attach("big.png", b"0" * (5 * 1024 * 1024 + 1))
+    def test_unreadable_image_not_sent(self):
+        rel = self.attach("broken.jpg", b"\xff\xd8 not really a jpeg")
         (only,) = first_message("p", self.ctx(attachment=rel), self.root)["content"]
-        self.assertIn("could not be attached", only["text"])
+        self.assertIn("resend it as JPG or PNG", only["text"])
+
+    def test_large_photo_is_downscaled_and_sent(self):
+        data = image_bytes((1300, 1200), noise=True)            # ~4.5 MB raw: over 5 MB once base64-encoded
+        self.assertGreater(len(data), 4_400_000)
+        self.assertGreater(len(base64.b64encode(data)), agent.MAX_IMAGE_BYTES)
+        rel = self.attach("big.png", data)
+        block, _ = first_message("p", self.ctx(attachment=rel), self.root)["content"]
+        self.assertEqual(block["source"]["media_type"], "image/jpeg")
+        self.assertLessEqual(len(block["source"]["data"]), agent.MAX_IMAGE_BYTES)
+        self.assertEqual(sent_image(block).format, "JPEG")
+        self.assertEqual((self.root / rel).read_bytes(), data)  # the file on disk is untouched
+
+    def test_long_edge_capped_at_1568(self):
+        data = image_bytes((3000, 4000), fmt="JPEG")
+        rel = self.attach("tall.jpg", data)
+        block, _ = first_message("p", self.ctx(attachment=rel), self.root)["content"]
+        self.assertEqual(sent_image(block).size, (1176, 1568))
+        self.assertEqual(block["source"]["media_type"], "image/jpeg")
+        self.assertEqual((self.root / rel).read_bytes(), data)
 
     def test_pdf_sent_as_document(self):
         rel = self.attach("inv.pdf", b"%PDF-1.4")
@@ -193,6 +231,20 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(doc, {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                                "data": base64.b64encode(b"%PDF-1.4").decode()}})
         self.assertEqual(prompt["text"], "인보이스")
+
+    def test_pdf_limit_is_on_the_encoded_size(self):
+        with mock.patch.object(agent, "MAX_PDF_BYTES", 8):
+            rel = self.attach("six.pdf", b"%PDF-1")              # 6 bytes -> 8 encoded: fits
+            self.assertEqual(first_message("p", self.ctx(attachment=rel), self.root)["content"][0]["type"],
+                             "document")
+            rel = self.attach("seven.pdf", b"%PDF-1.")           # 7 bytes -> 12 encoded: too large
+            (only,) = first_message("p", self.ctx(attachment=rel), self.root)["content"]
+        self.assertIn("The attached PDF could not be attached", only["text"])
+        self.assertNotIn("JPG or PNG", only["text"])
+
+    def test_missing_pdf_message(self):
+        (only,) = first_message("p", self.ctx(attachment="attachments/invoices/gone.pdf"), self.root)["content"]
+        self.assertIn("The attached PDF could not be attached", only["text"])
 
     def test_text_attachment_is_not_attached(self):
         rel = self.attach("meeting.txt", "민지: 안녕하세요".encode())

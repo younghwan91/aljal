@@ -7,6 +7,8 @@ claude-agent-sdk==0.2.190
 anthropic==2.15.0
 apscheduler==3.11.3
 tzdata==2026.6
+# agent.py: shrinks receipt photos to the size the API uses before sending them
+pillow==13.0.0
 # calendars.py: reads each person's secret iCal address; recurring events (weekly meetings) need the expansion
 icalendar==7.3.2
 recurring-ical-events==3.8.2
