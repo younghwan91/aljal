@@ -296,10 +296,13 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 | 파일 | 하는 일 |
 |---|---|
-| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord, SLACK_BOT_TOKEN, SLACK_APP_TOKEN 또는 DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 부품 연결, 메신저 어댑터에 넘김. 봇 하나는 메신저 하나만 |
-| `bot/messenger.py` | 코어가 메신저에 바라는 것: 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기 |
+| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
+| `bot/hub.py` | 여러 메신저를 한 프로세스에서: 메신저마다 코어(상태 DB 따로), 기록 저장소 하나. `Routed`(없는 기능 대체, 다른 메신저로 보내기), `Inbox`(어댑터가 받은 것을 넘기는 곳), `Endpoint`. 아래 '어댑터 계약 v2' |
+| `bot/webhooks.py` | HTTP로 받는 메신저들의 공용 aiohttp 웹훅 서버: 경로별 라우팅, 플랫폼별 검증, 본문 크기·시간 제한, 상한 있는 작업 풀 |
+| `bot/messenger.py` | 코어가 메신저에 바라는 것(`Capabilities` 포함): 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
+| `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
@@ -323,8 +326,41 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/routines.py` | 반복 요청: "매주 월요일 9시에 …"의 일정을 코드로 읽고, [등록] [취소] 카드, 상태 DB `routines` 표, `반복 목록`·`반복 취소 N` (아래) |
 | `bot/mywork.py` | '내 할 일'과 주간 정리를 보낸다(계산은 `scripts/mywork.py`): Slack 홈 탭, Discord DM 고정 메시지(메시지 ID는 상태 DB `home_messages`), `내 할 일` 한마디 (아래) |
 | `bot/catchup.py` | `놓친 거`: 채널을 읽어(`Messenger.read_channel`) 그 사람이 마지막으로 말한 뒤의 대화를 에이전트가 요약하고, `scripts/catchup.py`의 바뀐 기록을 붙여 DM 카드 한 장 (아래) |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`)에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
+
+### 어댑터 계약 v2 (`bot/messenger.py`, `bot/hub.py`, `bot/webhooks.py`)
+
+새 메신저(Teams, NAVER WORKS, 카카오워크)는 이 계약만 지키면 코어를 고치지 않고 붙는다. 어댑터는 번역만 하고, 판단·권한 확인·기록 쓰기는 코어(`Secretary`, `Actions`)가 한다.
+
+**어댑터 모듈 `bot/<name>_adapter.py`가 갖출 것**
+
+- `class <Name>Messenger(Messenger)`: `name`(MESSENGER 값, 보고서 `--format`, 업무 `source`), `label`, `id_column`(INV-PEOPLE 열 이름), `card_field`(기록에 카드 위치를 적는 칸, 없으면 None), `capabilities`.
+- 보내기: `send_dm`, `post`, `update`, `reply_private`, `react`, `pin`, `publish_home`, `open_form`. 받기: `download`(바이트, 상한), `download_to`(파일로 흘려 쓰기, 기본은 `download` 경유), `read_conversation`, `read_channel`. 모두 블로킹이며 코어의 작업 스레드에서 불린다. 외부 호출마다 시간 제한, 토큰은 로그·예외 메시지에 넣지 않는다.
+- 받은 것 → 중립 타입: 메시지 → `Incoming`(봇·수정·시스템 메시지는 버림, 봇 멘션은 지우고 다른 멘션은 `<@id>`), 버튼 → `Click`(`handle`에 플랫폼의 응답 수단), 폼 → `Submission`. 확인이 필요한 버튼(`Button.confirm`)은 `Inbox.confirm_for`로 물어본 뒤 한 번 더 누르게 한다.
+- `endpoint(settings, web) -> hub.Endpoint(messenger, serve)`: `settings`는 이 메신저용(`messenger`가 이 이름, `state_db`가 이 메신저의 파일). 웹훅 플랫폼은 여기서 `web.add(path, verify, handle)`로 경로를 등록한다(서버가 뜨기 전). `serve(inbox)`는 연결하고 `inbox.bot.scheduler.start()`를 부른 뒤, 소켓 플랫폼은 블로킹하고 웹훅 플랫폼은 돌아온다. 받은 메시지는 `inbox.message`, 클릭은 `inbox.click`(또는 `inbox.bot.actions.on_click`), 폼은 `inbox.form`으로 넘긴다.
+- `hub.ADAPTERS`와 `config.MESSENGERS`(필요한 환경변수), `people.ID_COLUMNS`(열 이름과 ID 형식), INV-PEOPLE 스키마·템플릿·예시에 열을 더한다.
+
+**Capabilities와 코어의 대체**: `threads, edit, modal, home, pin, reactions, files_in, dm`. 코어는 어댑터를 `hub.Routed`로 감싸서 쓰고, 없는 기능은 이렇게 대신한다.
+
+| 없음 | 대신 |
+|---|---|
+| `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다 |
+| `edit` | `update`가 새 카드를 새 메시지로 보낸다 |
+| `reactions`, `pin` | 건너뛴다 |
+| `home` | '내 할 일'을 DM 고정 메시지로(mywork.py, 기존) |
+
+**여러 메신저(`MESSENGER=slack,telegram`)**: `hub.run`이 메신저마다 코어(Secretary·Actions·Scheduler·상태 DB)를 만들고 `RecordStore`는 하나를 같이 쓴다(git 쓰기는 한 프로세스, 잠금 하나).
+
+- 사람에게 가는 DM·카드·브리핑: INV-PEOPLE에서 그 사람의 ID가 있는 메신저 중 MESSENGER 순서로 첫 번째(그 사람의 home). 다른 메신저의 코어에서 `People.user_for`는 `"<home>:<id>"`를 주고, `Routed`가 그 메신저로 보내며 `<@id>` 멘션을 그쪽 ID(없으면 `@핸들`)로 바꾼다. 보낸 카드는 `Sent("<home>:<채널>", 메시지)`로 상태 DB에 남아 나중의 `update`도 그쪽으로 간다.
+- 채널 카드와 요청에 대한 답: 요청이 들어온 메신저. 승인자가 그 메신저에 없으면 승인 카드는 승인자의 home으로 DM.
+- 버튼 권한: 언제나 누른 메신저의 열로 확인한다(`People.is_person`). 다른 메신저의 ID는 통과하지 못한다.
+- 스케줄러: 각 메신저의 스케줄러는 home이 자기인 사람만 챙기고(`People.own()`), 팀 브리핑(`[brief] channel`)은 첫 메신저만 올린다. 사람별 설정·반복 요청·캘린더는 메신저별 상태 DB에 있어 그 사람의 home에서 정한 것이 쓰인다.
+- 한 기록의 카드는 받는 사람의 home 한 곳에만 간다. INV-PEOPLE의 ID가 바뀌어 옛 카드가 다른 메신저에 남으면, 그 카드를 누를 때 "이미 처리됐어요"가 나온다.
+
+**동시성**: 바깥(웹소켓, 웹훅 서버)만 asyncio. 코어는 스레드에서 돈다. 어댑터는 메시지와 클릭을 따로 상한 있는 풀(`webhooks.Workers`)에 넘겨 클릭이 에이전트 실행 뒤에서 기다리지 않게 한다.
+
+**웹훅 서버(`webhooks.WebhookServer`)**: 플랫폼이 경로를 등록할 때만 `WEBHOOK_HOST:WEBHOOK_PORT`(기본 0.0.0.0:8080)에서 뜬다. 요청마다 본문 1MB 초과 413, 10초 안에 다 못 받으면 408, `verify(headers, body)`가 거짓이면 401(스레드에서, 플랫폼의 서명·비밀값 확인), JSON이 아니면 400. 통과하면 경로의 작업 풀에 넘기고 바로 200, 풀이 차면 503(플랫폼이 다시 보냄). 응답 본문이 필요한 플랫폼(Teams invoke 등)은 `reply=True`로 등록하면 핸들러의 반환값을 10초 안에 JSON으로 돌려준다. 헤더와 본문은 로그에 남기지 않는다. `GET /healthz`는 `ok`.
 
 ### 사람별 설정
 

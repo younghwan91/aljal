@@ -15,7 +15,7 @@
 
 </div>
 
-알잘(aljal)은 3~5명 스타트업 팀원이 각자 Slack이나 Discord DM으로 쓰는 AI 비서입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 사진이나 한마디를 보내면 비서가 영수증은 지출로, 부탁은 품의서로, 녹취는 회의록으로 만들어 회사 기록에 올리고 담당자나 승인자에게 카드를 보냅니다. DM 대화는 본인만 봅니다.
+알잘(aljal)은 3~5명 스타트업 팀원이 각자 Slack, Discord, Telegram DM으로 쓰는 AI 비서입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 사진이나 한마디를 보내면 비서가 영수증은 지출로, 부탁은 품의서로, 녹취는 회의록으로 만들어 회사 기록에 올리고 담당자나 승인자에게 카드를 보냅니다. DM 대화는 본인만 봅니다.
 
 ```text
 서연의 DM
@@ -46,16 +46,16 @@
 ## 빠른 시작
 
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
-2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md)을 따릅니다.
+2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md)을 따릅니다.
 3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 `.env`를 채워 실행합니다.
 
 ```bash
 git clone https://github.com/<회사>/<레포>.git && cd <레포>/deploy
-cp .env.example .env   # MESSENGER=slack|discord, 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR
+cp .env.example .env   # MESSENGER=slack|discord|telegram (여럿이면 slack,telegram), 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR
 docker compose up -d
 ```
 
-그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID나 Discord ID를 적습니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
+그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID나 Telegram ID를 적습니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
 
 ## 할 수 있는 일
 
@@ -122,6 +122,7 @@ DM으로 나눈 대화는 본인만 봅니다. 회사에 내는 것(지출, 품�
 |---|---|
 | [docs/design.md](docs/design.md) | 구조, 가드레일, 문서 종류와 필드, 설정, 스크립트, 봇 |
 | [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기 |
+| [docs/telegram.md](docs/telegram.md) | Telegram으로 쓰기: 봇 만들기, 웹훅·롱 폴링, 여러 메신저 함께 쓰기 |
 | [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
 | [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |
 | [examples/](examples/) | 가상의 회사 예시랩이 쓴 기록 |

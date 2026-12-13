@@ -289,7 +289,7 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
         name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
@@ -639,12 +639,14 @@ class Bot:
     scheduler: Scheduler
 
 
-def build(settings: Settings, messenger: Messenger) -> Bot:
+def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
+          order: tuple[str, ...] = ()) -> Bot:
+    """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
 
-    store = RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir, platform=messenger.name)
+    store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
+    people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
     agent = GatedAgent(AgentRunner(settings, store, people, config, questions), settings.agent_concurrency)
@@ -652,7 +654,7 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
-    scheduler = Scheduler(store, people, messenger, state, config)
+    scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
@@ -663,11 +665,8 @@ def main() -> None:
     calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    if settings.messenger == "discord":
-        from . import discord_adapter as adapter
-    else:
-        from . import slack_adapter as adapter
-    adapter.run(settings)
+    from . import hub
+    hub.run(settings)
 
 
 if __name__ == "__main__":

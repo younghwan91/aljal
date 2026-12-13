@@ -12,8 +12,8 @@ import logging
 import re
 
 from . import cards, limits
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
-                        Sent, Submission, fetch_url)
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+                        Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -196,7 +196,8 @@ class SlackMessenger(Messenger):
     label = "Slack"
     id_column = "Slack ID"
     card_field = "slack_ts"
-    home_tab = True
+    capabilities = Capabilities(threads=True, edit=True, modal=True, home=True, pin=True, reactions=True,
+                                files_in=True, dm=True)
 
     def __init__(self, client, bot_user_id: str = "", token: str = "", fetch=None):
         self.client = client
@@ -347,17 +348,21 @@ def register(app, bot, messenger: SlackMessenger) -> None:
         bot.actions.on_form(submission(body, ack))
 
 
-def run(settings) -> None:
+def endpoint(settings, web=None):
+    """The Slack side of hub.run: Socket Mode, so `serve` blocks and the webhook server is not used."""
     from slack_bolt import App
     from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-    from .main import build
+    from .hub import Endpoint
 
     app = App(token=settings.slack_bot_token)
     messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
-    bot = build(settings, messenger)
-    register(app, bot, messenger)
-    bot.scheduler.start()
-    log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
-             settings.git_push)
-    SocketModeHandler(app, settings.slack_app_token).start()
+
+    def serve(inbox) -> None:
+        register(app, inbox.bot, messenger)
+        inbox.bot.scheduler.start()
+        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+                 settings.git_push)
+        SocketModeHandler(app, settings.slack_app_token).start()
+
+    return Endpoint(messenger, serve)
