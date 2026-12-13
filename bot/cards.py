@@ -312,6 +312,17 @@ CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
 ACTION_IDS += CALENDAR_IDS
 
 
+# --------------------------------------------------------------------------- team memory (team_memory.py)
+
+# [저장] [취소] on `기억해:` (value: the proposal id), [n 지우기] [그대로 두기] on `잊어:` (value "id|n", or the id)
+MEMORY_SAVE = "memory_save"
+MEMORY_SKIP = "memory_skip"
+MEMORY_FORGET = "memory_forget"
+MEMORY_KEEP = "memory_keep"
+MEMORY_IDS = (MEMORY_SAVE, MEMORY_SKIP, MEMORY_FORGET, MEMORY_KEEP)
+ACTION_IDS += MEMORY_IDS
+
+
 # --------------------------------------------------------------------------- proactive offers (proactive.py)
 
 # "기록할까요?" under a channel message; value: the offer's number in the state db

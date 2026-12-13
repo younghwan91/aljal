@@ -6,8 +6,9 @@ expense, the approver for an approval, the owner for a task (its requester for t
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
-[일정대로 채우기] and the person themselves for [캘린더 끊기] (calendars.py), the author of a channel message or a
-person it mentions for its "기록할까요?" card (proactive.py). Anyone else gets a
+[일정대로 채우기] and the person themselves for [캘린더 끊기] (calendars.py), the person who asked for a team
+memory note to be saved or removed (team_memory.py), the author of a channel message or a person it mentions for its
+"기록할까요?" card (proactive.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -24,7 +25,7 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, triage
+from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, team_memory, triage
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
@@ -58,6 +59,7 @@ class Actions:
         # secret iCal addresses (state db only) and the [일정대로 채우기] / [캘린더 끊기] buttons (calendars.py)
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())
         self.calendar_buttons = calendars.Buttons(self)
+        self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
         self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
 
     @staticmethod
@@ -175,7 +177,8 @@ class Actions:
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
-            or self.calendar_buttons.clicks().get(aid) or self.proactive.clicks().get(aid)
+            or self.calendar_buttons.clicks().get(aid) or self.memory.clicks().get(aid) \
+            or self.proactive.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once

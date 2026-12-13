@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import index  # noqa: E402
 import search  # noqa: E402
+import validate  # noqa: E402
 
 EXAMPLES = ROOT / "examples" / "records"
 
@@ -37,7 +38,7 @@ class Base(unittest.TestCase):
 
 class IndexTests(Base):
     def test_every_record_is_indexed(self):
-        n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name != "README.md")
+        n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name not in validate.SKIP_NAMES)
         self.assertEqual(self.result["docs"], n)
         self.assertEqual(self.result["warnings"], [])
 
