@@ -34,7 +34,7 @@ from typing import Callable
 
 from .config import SECRET_ENV, AppConfig, Settings
 from .people import People
-from . import drafts, invoices, person_settings, thread_tasks
+from . import drafts, invoices, person_settings, team_memory, thread_tasks
 from .store import RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -107,6 +107,8 @@ preview card and creates the tasks only when they confirm.
 - propose_setting: when the person tells you how the bot should work for them (when to get their weekday brief, \
 hours with no DMs, the tone of their mail drafts), propose that setting; the bot asks them to save it with a \
 button. These three are the only things kept about a person; they see and clear them by typing `내 설정`.
+You cannot write records/memory.md (team memory). When someone asks you to remember or forget something for the \
+team, tell them to say `기억해: ...` or `잊어: ...` to the bot, which asks them to confirm with a button.
 When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
 what is missing.
 
@@ -827,7 +829,8 @@ def build_options(settings: Settings, toolbox: Toolbox, model: str):
         setting_sources=["project"],
         permission_mode="dontAsk",
         system_prompt=system_prompt(settings.messenger) + f"\n\nThe records repository (your current directory) is "
-                                      f"{settings.records_dir}. Give Read, Glob and Grep absolute paths under it.",
+                                      f"{settings.records_dir}. Give Read, Glob and Grep absolute paths under it."
+                      + team_memory.prompt_block(settings.records_dir),   # read again for every run
         tools=list(BUILTIN_TOOLS),
         allowed_tools=list(BUILTIN_TOOLS) + [f"mcp__{SERVER}__{n}" for n in TOOL_NAMES],
         disallowed_tools=list(FORBIDDEN_TOOLS),

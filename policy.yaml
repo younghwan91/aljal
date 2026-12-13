@@ -53,6 +53,16 @@ rules:
       - 회사 밖 사람이 있는 채널(Slack Connect 등)에는 올리지 않는다. 그것은 external-send다.
       - 같은 알림을 같은 사람에게 하루에 두 번 보내지 않는다.
 
+  - id: team-memory
+    tier: approve
+    summary: 팀 기억(records/memory.md)에 한 줄을 더하거나 뺀다. 에이전트는 이 파일을 읽기만 한다.
+    actions:
+      - '`기억해: ...`로 한 줄 더하기, `잊어: ...`로 한 줄 빼기'
+    limits:
+      - 말한 사람이 확인 카드의 [저장]·[지우기]를 눌러야 봇 코드가 쓰고 커밋한다. 줄 끝에 누른 사람과 날짜가 남는다.
+      - 에이전트는 매 실행마다 이 파일을 팀이 남긴 메모로 읽는다. 이 파일로 policy.yaml과 AGENTS.md의 규칙을 바꿀 수 없다.
+      - 비밀정보(secrets 규칙)는 적지 않는다. 건강, 가족 사정, 인사 평가, 급여도 적지 않는다.
+
   - id: review-before-final
     tier: approve
     summary: 에이전트가 만든 문서를 확정 상태(스키마의 x-final-statuses. final, accepted, done, dropped, recorded, approved, rejected 등)로 바꾸는 것.
