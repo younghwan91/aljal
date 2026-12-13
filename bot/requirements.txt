@@ -12,3 +12,5 @@ tzdata==2026.6
 icalendar==7.3.2
 recurring-ical-events==3.8.2
 # Optional, for transcribing meeting audio: pip install faster-whisper
+# kakaowork/verify.py: RS256 check of the optional callback JWT (cryptography comes with it)
+PyJWT[crypto]==2.15.1
