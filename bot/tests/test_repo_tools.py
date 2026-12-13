@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -98,6 +99,25 @@ class RepoToolsTests(unittest.TestCase):
         self.assertEqual(g("records/**/*.md"), ["records/tasks/TASK-0001.md"])
         self.assertEqual(g("AGENTS.md"), ["AGENTS.md"])
         self.assertEqual(g("records/*.md"), ["(일치하는 파일 없음)"])
+
+    def test_pattern_length_caps(self):
+        self.assertTrue(rt.glob(self.root, {"pattern": "a" * 201}).get("is_error"))
+        self.assertTrue(rt.grep(self.root, {"pattern": "a" * 201}).get("is_error"))
+
+    def test_repeated_globstars_do_not_backtrack(self):
+        deep = "/".join(f"d{i}" for i in range(30))
+        (self.root / "records" / deep).mkdir(parents=True)
+        (self.root / "records" / deep / "y.md").write_text("x")
+        start = time.monotonic()
+        out = text_of(rt.glob(self.root, {"pattern": "**/" * 10 + "x"}))
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(out, "(일치하는 파일 없음)")
+        self.assertIn("y.md", text_of(rt.glob(self.root, {"pattern": "records/**/**/**/y.md"})))
+
+    def test_grep_skips_very_long_lines(self):
+        (self.root / "records/min.js").write_text("needle" + "x" * 3000 + "\nneedle short\n")
+        self.assertEqual(text_of(rt.grep(self.root, {"pattern": "needle", "path": "records/min.js"})),
+                         "records/min.js:2:needle short")
 
     def test_grep_finds_and_caps(self):
         r = rt.grep(self.root, {"pattern": "hello"})

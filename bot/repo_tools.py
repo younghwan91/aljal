@@ -15,6 +15,8 @@ ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts"
 MAX_READ_BYTES = 200 * 1024
 MAX_GREP_LINES = 200
 MAX_GLOB_PATHS = 500
+MAX_PATTERN_CHARS = 200
+MAX_GREP_LINE_CHARS = 2000
 MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
 BLOCKED_DIRS = (".aljal", ".git")
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".pdf"}
@@ -35,6 +37,7 @@ def _blocked_part(part: str) -> bool:
 
 def _glob_regex(pattern: str) -> re.Pattern:
     """Glob to regex on repo-relative POSIX paths: `*` and `?` stay in one segment, `**` spans segments."""
+    pattern = re.sub(r"(?:\*\*/){2,}", "**/", pattern)  # repeated `**/` would backtrack exponentially
     i, out = 0, ""
     while i < len(pattern):
         c = pattern[i]
@@ -146,6 +149,8 @@ def glob(root: Path, args: dict) -> dict:
         if not isinstance(pattern, str) or not pattern.strip():
             return _err("pattern이 필요해요.")
         pattern = pattern.strip().removeprefix("./")
+        if len(pattern) > MAX_PATTERN_CHARS:
+            return _err(f"pattern이 너무 길어요 ({MAX_PATTERN_CHARS}자까지).")
         base = root.resolve()
         if Path(pattern).is_absolute():
             try:
@@ -180,6 +185,8 @@ def grep(root: Path, args: dict) -> dict:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or not pattern:
             return _err("pattern이 필요해요.")
+        if len(pattern) > MAX_PATTERN_CHARS:
+            return _err(f"pattern이 너무 길어요 ({MAX_PATTERN_CHARS}자까지).")
         try:
             rx = re.compile(pattern)
         except re.error as e:
@@ -209,7 +216,7 @@ def grep(root: Path, args: dict) -> dict:
                 except (OSError, UnicodeDecodeError):
                     continue
                 for n, line in enumerate(text.splitlines(), 1):
-                    if rx.search(line):
+                    if len(line) <= MAX_GREP_LINE_CHARS and rx.search(line):
                         if len(out) >= MAX_GREP_LINES:
                             capped = True
                             break
