@@ -60,7 +60,9 @@ DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run
               "Read(./.aljal/state.db-journal)", "Read(./.aljal/state.db-wal)",
               "Read(./.aljal/state-discord.db-journal)", "Read(./.aljal/state-discord.db-wal)",
               "Read(./.aljal/state-telegram.db)", "Read(./.aljal/state-telegram.db-journal)",
-              "Read(./.aljal/state-telegram.db-wal)"]
+              "Read(./.aljal/state-telegram.db-wal)",
+              "Read(./.aljal/state-naverworks.db)", "Read(./.aljal/state-naverworks.db-journal)",
+              "Read(./.aljal/state-naverworks.db-wal)", "Read(./.aljal/naverworks-files/**)"]
 
 # statuses the agent may create or keep; anything else is a person's decision (buttons)
 AGENT_STATUSES = {
@@ -88,8 +90,9 @@ FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
     "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
     "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
+    "naverworks": "NAVER WORKS plain text only (- bullets; bold and code marks are dropped); no headings, tables or links.",
 }
-PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "naverworks": "NAVER WORKS"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. The current \
 directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
@@ -776,7 +779,7 @@ DRAFT_SCHEMA = {
     "type": "object",
     "properties": {
         "source": {"type": "string", "description": "id of the record the draft is based on (EXT-…, TASK-…), or "
-                   "the chat platform name (slack, discord, telegram) when there is none"},
+                   "the chat platform name (slack, discord, telegram, naverworks) when there is none"},
         "kind": {"type": "string", "enum": list(drafts.KINDS)},
         "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
         "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "

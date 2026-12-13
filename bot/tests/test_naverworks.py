@@ -4,7 +4,9 @@ import hashlib
 import hmac
 import json
 import unittest
+import tempfile
 import urllib.parse
+from pathlib import Path
 
 import jwt
 from cryptography.hazmat.primitives import serialization
@@ -71,15 +73,17 @@ class Parse(unittest.TestCase):
             self.assertEqual(m["text"], "")
 
     def test_postback_event(self):
-        data = render.payload("aljal", cards.APPROVAL_APPROVE, "APR-0003")
+        data = render.payload("aljal", "k1", cards.APPROVAL_APPROVE, "APR-0003")
         c = render.parse_event({"type": "postback", "source": self.SRC, "issuedTime": self.T, "data": data})
-        self.assertEqual((c["kind"], c["step"], c["action_id"], c["value"], c["channel"]),
-                         ("click", "click", cards.APPROVAL_APPROVE, "APR-0003", "12345"))
+        self.assertEqual((c["kind"], c["step"], c["card"], c["action_id"], c["value"], c["channel"]),
+                         ("click", "click", "k1", cards.APPROVAL_APPROVE, "APR-0003", "12345"))
 
     def test_message_action_postback_is_a_click(self):
-        data = render.payload("aljal-yes", "a", "x:y")
+        data = render.payload("aljal-yes", "k2", "a", "x:y")
         c = self.ev(self.DM, {"type": "text", "text": "승인", "postback": data})
-        self.assertEqual((c["kind"], c["step"], c["action_id"], c["value"]), ("click", "yes", "a", "x:y"))
+        self.assertEqual((c["kind"], c["step"], c["card"], c["action_id"], c["value"]), ("click", "yes", "k2", "a", "x:y"))
+        with self.assertRaises(ValueError):
+            render.payload("aljal", "k", "a", "x" * 1000)
 
     def test_ignored(self):
         self.assertIsNone(self.ev(self.DM, {"type": "text", "text": "start", "postback": "start"}))
@@ -96,11 +100,11 @@ class Render(unittest.TestCase):
                          Button("반려", cards.APPROVAL_REJECT, "APR-0003", "danger")), footer="")
 
     def test_card_with_buttons_is_button_template(self):
-        c = render.render_card(self.CARD)
+        c = render.render_card(self.CARD, key="k1")
         self.assertEqual(c["type"], "button_template")
         self.assertEqual(c["contentText"], 'APR-0003 노트북\n| 금액 1,200,000원\n요청 <m userId="u1">')
-        self.assertEqual(c["actions"][0], {"type": "message", "label": "승인", "postback": "aljal-ask:" + cards.APPROVAL_APPROVE + ":APR-0003"})
-        self.assertEqual(c["actions"][1]["postback"], "aljal:" + cards.APPROVAL_REJECT + ":APR-0003")
+        self.assertEqual(c["actions"][0], {"type": "message", "label": "승인", "postback": "aljal-ask:k1:" + cards.APPROVAL_APPROVE + ":APR-0003"})
+        self.assertEqual(c["actions"][1]["postback"], "aljal:k1:" + cards.APPROVAL_REJECT + ":APR-0003")
 
     def test_button_label_and_count_limits(self):
         many = Card("t", "t", buttons=tuple(Button("가" * 30, "x", str(i)) for i in range(12)))
@@ -121,10 +125,11 @@ class Render(unittest.TestCase):
         self.assertEqual(len(c["text"]), 2000)
 
     def test_confirm_step_roundtrip(self):
-        c = render.render_confirm(self.CARD.buttons[0])
+        c = render.render_confirm(self.CARD.buttons[0], key="k9")
         self.assertEqual([a["label"] for a in c["actions"]], ["승인", "취소"])
         steps = [render.parse_payload(a["postback"])[0] for a in c["actions"]]
         self.assertEqual(steps, ["yes", "no"])
+        self.assertEqual({render.parse_payload(a["postback"])[1] for a in c["actions"]}, {"k9"})
 
     def test_form_is_a_question(self):
         f = Form(cards.VIEW_APPROVAL_REJECT, "왜 반려하나요?", "APR-0003 반려 사유", "예: 예산 초과", {"id": "APR-0003"})
@@ -144,6 +149,13 @@ class FakeTransport:
         if isinstance(out, Exception):
             raise out
         return out
+
+    def stream(self, url, headers, timeout, dest, limit):
+        out = self.request("GET", url, headers, None, timeout)
+        if len(out.body) > limit:
+            raise ValueError("too large")
+        Path(dest).write_bytes(out.body)
+        return api.Response(out.status, out.headers)
 
 
 class Clock:
@@ -274,6 +286,23 @@ class Client(unittest.TestCase):
         a, _, _ = make(lambda m, u, h, b: token_resp() if "auth." in u else api.Response(200, {}, b"x"))
         with self.assertRaises(api.NaverWorksError):
             a.download("f")
+
+    def test_download_to_streams_to_a_file_with_name_and_type(self):
+        def h(m, u, hd, b):
+            if "auth." in u:
+                return token_resp()
+            if "/attachments/" in u:
+                return api.Response(302, {"location": "https://storage.worksmobile.com/f/abc"})
+            return api.Response(200, {"content-type": "text/plain", "content-disposition": 'attachment; filename="a.txt"'},
+                                b"hello")
+        a, t, _ = make(h)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "f"
+            self.assertEqual(a.download_to("f1", dest, 100), ("text/plain", "a.txt"))
+            self.assertEqual(dest.read_bytes(), b"hello")
+            self.assertEqual(t.calls[-1][2]["Authorization"], "Bearer tok-1")
+            with self.assertRaises(ValueError):
+                a.download_to("f1", Path(tmp) / "g", 3)
 
 
 if __name__ == "__main__":

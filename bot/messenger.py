@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
-MENTION = re.compile(r"<@([A-Za-z0-9]+)>")   # adapters normalise their mentions to this form
+MENTION = re.compile(r"<@([A-Za-z0-9-]+)>")   # adapters normalise their mentions to this form (NAVER WORKS ids have -)
 
 
 # --------------------------------------------------------------------------- cards and forms

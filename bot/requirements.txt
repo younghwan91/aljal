@@ -1,4 +1,4 @@
-# aljal bot (Slack, Discord, Telegram; see MESSENGER). Python 3.11+.
+# aljal bot (Slack, Discord, Telegram, NAVER WORKS; see MESSENGER). Python 3.11+.
 # claude-agent-sdk ships the Claude Code CLI inside its wheel (no Node.js needed).
 slack-bolt==1.31.0
 slack-sdk==3.49.0
@@ -12,6 +12,6 @@ tzdata==2026.6
 icalendar==7.3.2
 recurring-ical-events==3.8.2
 # Optional, for transcribing meeting audio: pip install faster-whisper
-# naverworks/api.py: service-account JWT (RS256) for NAVER WORKS
-pyjwt==2.15.1
+# service-account JWTs (RS256): NAVER WORKS (bot/naverworks/api.py)
+PyJWT[crypto]==2.15.1
 cryptography==50.0.2

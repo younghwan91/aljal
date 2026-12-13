@@ -19,7 +19,7 @@ Since `--since` (a day, or a moment with its UTC offset; default 7 days before t
 
 The bot's `놓친 거` runs this with the moment the person last spoke in the channel; the chat part of
 that answer (a summary of the channel) is the bot's, not this script's.
-The chat formats (slack, discord, telegram) turn @handles into mentions, like report.py.
+The chat formats (slack, discord, telegram, naverworks) turn @handles into mentions, like report.py.
 Read-only (git is only read). Standard library only.
 """
 from __future__ import annotations
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="@handle: their tasks, approvals and status changes (decisions are team-wide)")
     ap.add_argument("--since", help="YYYY-MM-DD or an ISO moment (default: 7 days before today)")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljal.toml's timezone)")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "naverworks", "json"], default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():

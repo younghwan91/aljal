@@ -19,12 +19,12 @@ Reads the records and lists, person by person:
 
     python3 scripts/report.py                          # records/, markdown
     python3 scripts/report.py examples/records --today 2026-12-14
-    python3 scripts/report.py --owner @jun --format slack      # or --format discord, telegram
+    python3 scripts/report.py --owner @jun --format slack      # or --format discord, telegram, naverworks
     python3 scripts/report.py --format json --cards cards/card-2026-12.csv
 
 Card statements: every CSV in `<records>/../cards/` unless --cards is given.
-The chat formats (slack, discord, telegram) turn @handles into mentions using INV-PEOPLE's
-Slack ID, Discord ID or Telegram ID column.
+The chat formats (slack, discord, telegram, naverworks) turn @handles into mentions using INV-PEOPLE's
+Slack ID, Discord ID, Telegram ID or NAVER WORKS ID column.
 Read-only. Standard library only.
 """
 from __future__ import annotations
@@ -51,7 +51,8 @@ OPEN_DAYS = 7   # an approval's spending shows this long after the decision or i
 EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
-ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID", "telegram": "Telegram ID"}   # INV-PEOPLE column per chat format
+ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID", "telegram": "Telegram ID",
+              "naverworks": "NAVER WORKS ID"}   # INV-PEOPLE column per chat format
 
 
 def _date(v) -> dt.date | None:
@@ -372,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="only items for this @handle")
     ap.add_argument("--cards", action="append", help="card statement CSV or folder (default: <records>/../cards/)")
     ap.add_argument("--no-cards", action="store_true", help="skip card statements")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "naverworks", "json"], default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():

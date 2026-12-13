@@ -5,7 +5,7 @@ Secrets live only in the environment. `load_settings` takes the chat tokens out 
 and git never inherit them.
 
 `MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`,
-or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
+`naverworks`, or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
 one where INV-PEOPLE has their id (people.py), and the team brief goes to the first one.
 """
 from __future__ import annotations
@@ -22,9 +22,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
 SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
-              "TELEGRAM_WEBHOOK_SECRET")
+              "TELEGRAM_WEBHOOK_SECRET",
+              "NAVERWORKS_BOT_SECRET", "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_PRIVATE_KEY")
 MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",),
-              "telegram": ("TELEGRAM_BOT_TOKEN",)}
+              "telegram": ("TELEGRAM_BOT_TOKEN",),
+              "naverworks": ("NAVERWORKS_BOT_ID", "NAVERWORKS_BOT_SECRET", "NAVERWORKS_CLIENT_ID",
+                             "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_SERVICE_ACCOUNT", "NAVERWORKS_PRIVATE_KEY")}
 WEBHOOK_SECRET = re.compile(r"^[A-Za-z0-9_-]{16,256}$")   # what Telegram accepts as secret_token (16+ by us)
 
 
@@ -50,6 +53,12 @@ class Settings:
     telegram_bot_token: str = ""
     telegram_webhook_url: str = ""     # https URL Telegram posts to (reaches /hooks/telegram); empty: long polling
     telegram_webhook_secret: str = ""  # X-Telegram-Bot-Api-Secret-Token; empty: a new random one each start
+    naverworks_bot_id: str = ""            # docs/naverworks.md
+    naverworks_bot_secret: str = ""        # checks X-WORKS-Signature on callbacks
+    naverworks_client_id: str = ""
+    naverworks_client_secret: str = ""
+    naverworks_service_account: str = ""
+    naverworks_private_key: str = ""       # the PEM, or the path of the key file
     webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
     webhook_port: int = 8080
 
@@ -135,6 +144,12 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         telegram_bot_token=env.get("TELEGRAM_BOT_TOKEN", ""),
         telegram_webhook_url=hook_url,
         telegram_webhook_secret=hook_secret,
+        naverworks_bot_id=env.get("NAVERWORKS_BOT_ID", "").strip(),
+        naverworks_bot_secret=env.get("NAVERWORKS_BOT_SECRET", ""),
+        naverworks_client_id=env.get("NAVERWORKS_CLIENT_ID", "").strip(),
+        naverworks_client_secret=env.get("NAVERWORKS_CLIENT_SECRET", ""),
+        naverworks_service_account=env.get("NAVERWORKS_SERVICE_ACCOUNT", "").strip(),
+        naverworks_private_key=env.get("NAVERWORKS_PRIVATE_KEY", ""),
         webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
         webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
     )

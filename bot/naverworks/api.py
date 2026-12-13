@@ -30,6 +30,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .. import limits
 from ..messenger import MAX_FILE_BYTES
 
 log = logging.getLogger(__name__)
@@ -74,6 +75,22 @@ class UrllibTransport:
                                 resp.read(limit + 1) if limit else resp.read())
         except urllib.error.HTTPError as e:
             return Response(e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read() or b"")
+
+    def stream(self, url: str, headers: dict, timeout: float, dest, limit: int) -> Response:
+        """GET `url` into the file `dest` in chunks (limits.stream_to_file: ValueError past `limit`, no partial
+        file left). Returns the status and headers; the body is in `dest`."""
+        req = urllib.request.Request(url, headers=headers)  # noqa: S310 (https only, checked)
+        got: dict = {}
+
+        def open_url():
+            try:
+                resp = self._opener.open(req, timeout=timeout)
+            except urllib.error.HTTPError as e:
+                raise NaverWorksError(f"file download: HTTP {e.code}", e.code) from None
+            got.update(status=resp.status, headers={k.lower(): v for k, v in resp.headers.items()})
+            return resp
+        limits.stream_to_file(open_url, dest, limit)
+        return Response(got.get("status", 200), got.get("headers", {}))
 
 
 def _https(url: str) -> str:
@@ -182,9 +199,9 @@ class NaverWorksAPI:
 
     # ------------------------------------------------------------------ files
 
-    def download(self, file_id: str, limit: int = MAX_FILE_BYTES) -> tuple[bytes, str, str]:
-        """(bytes, content type, file name) of an inbound image/file. The API answers 302 with the
-        file URL in Location; that URL is fetched next, with the token only for NAVER hosts."""
+    def _file_url(self, file_id: str) -> tuple[str, dict]:
+        """The file's own URL (the API answers 302 with it in Location) and the headers to fetch it with:
+        the token only for NAVER hosts."""
         resp = self._call_raw_get(f"/bots/{self.bot_id}/attachments/{_q(file_id)}")
         if resp.status not in (301, 302, 303, 307, 308) or not resp.headers.get("location"):
             raise NaverWorksError(f"attachment: unexpected HTTP {resp.status}", resp.status)
@@ -193,6 +210,19 @@ class NaverWorksAPI:
         headers = {}
         if any(host == h or host.endswith("." + h) for h in FILE_HOSTS[:3]):
             headers["Authorization"] = f"Bearer {self.token()}"
+        return url, headers
+
+    def download_to(self, file_id: str, dest, limit: int = MAX_FILE_BYTES) -> tuple[str, str]:
+        """Stream an inbound file to `dest` (never whole in memory); returns (content type, file name)."""
+        url, headers = self._file_url(file_id)
+        got = self._http.stream(url, headers, self._timeout * 4, dest, limit)
+        if got.status != 200:
+            raise NaverWorksError(f"file download: HTTP {got.status}", got.status)
+        return got.headers.get("content-type", "").split(";")[0], _filename(got.headers)
+
+    def download(self, file_id: str, limit: int = MAX_FILE_BYTES) -> tuple[bytes, str, str]:
+        """(bytes, content type, file name) of an inbound image/file, in memory (see download_to)."""
+        url, headers = self._file_url(file_id)
         got = self._send("GET", url, headers, None, limit)
         if got.status != 200:
             raise NaverWorksError(f"file download: HTTP {got.status}", got.status)

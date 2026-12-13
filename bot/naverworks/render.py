@@ -61,8 +61,13 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def payload(prefix: str, action_id: str, value: str) -> str:
-    return f"{prefix}:{action_id}:{value}"[:POSTBACK_MAX]
+def payload(prefix: str, key: str, action_id: str, value: str) -> str:
+    """`<prefix>:<card key>:<action_id>:<value>`. Callbacks carry no message id, so the card key (the adapter's
+    token for the sent message, kept in its state db) says which card was pressed."""
+    data = f"{prefix}:{key}:{action_id}:{value}"
+    if len(data) > POSTBACK_MAX:
+        raise ValueError(f"button value too long for a NAVER WORKS postback ({len(data)} > {POSTBACK_MAX})")
+    return data
 
 
 def _body(card: Card, limit: int) -> str:
@@ -73,18 +78,19 @@ def _body(card: Card, limit: int) -> str:
     return _clip(text, limit)
 
 
-def _action(button: Button) -> dict:
+def _action(button: Button, key: str) -> dict:
     prefix = ASK if button.confirm else CLICK
     return {"type": "message", "label": _clip(plain(button.label), LABEL_MAX),
-            "postback": payload(prefix, button.action_id, button.value)}
+            "postback": payload(prefix, key, button.action_id, button.value)}
 
 
-def render_card(card: Card, *, editable: bool = False, record_id: str = "") -> dict:
-    """The card as message `content`. Pass editable=True when the message will be updated later."""
+def render_card(card: Card, *, editable: bool = False, record_id: str = "", key: str = "") -> dict:
+    """The card as message `content`. Pass editable=True when the message will be updated later, and the
+    card's `key` so its buttons say which card they belong to."""
     if not card.buttons and not editable:
         return {"type": "text", "text": _body(card, TEXT_MAX)}
     if card.buttons:
-        actions = [_action(b) for b in card.buttons[:MAX_BUTTONS]]
+        actions = [_action(b, key) for b in card.buttons[:MAX_BUTTONS]]
     else:
         actions = [{"type": "copy", "label": "ID 복사", "copyText": record_id or plain(card.title)[:1000]}]
     return {"type": "button_template", "contentText": _body(card, TEMPLATE_TEXT_MAX), "actions": actions}
@@ -94,15 +100,16 @@ def render_text(text: str) -> dict:
     return {"type": "text", "text": _clip(to_works(text), TEXT_MAX)}
 
 
-def render_confirm(button: Button) -> dict:
-    """The "승인할까요?" step for a button that asks first: yes runs the action, no drops it."""
+def render_confirm(button: Button, key: str = "") -> dict:
+    """The "승인할까요?" step for a button that asks first: yes runs the action, no drops it. `key` is the
+    confirm message's own card key (the adapter keeps which card it asks about)."""
     c: Confirm = button.confirm or Confirm(title=button.label, text="진행할까요?", yes=button.label)
     return {"type": "button_template",
             "contentText": _clip(to_works(f"{c.title}\n{c.text}"), TEMPLATE_TEXT_MAX),
             "actions": [
                 {"type": "message", "label": _clip(plain(c.yes), LABEL_MAX),
-                 "postback": payload(YES, button.action_id, button.value)},
-                {"type": "message", "label": "취소", "postback": payload(NO, button.action_id, button.value)}]}
+                 "postback": payload(YES, key, button.action_id, button.value)},
+                {"type": "message", "label": "취소", "postback": payload(NO, key, button.action_id, button.value)}]}
 
 
 def render_form(form: Form) -> dict:
@@ -126,12 +133,18 @@ def split_channel(channel: str) -> tuple[str, str]:
     return ("user", channel[len(DM_PREFIX):]) if channel.startswith(DM_PREFIX) else ("channel", channel)
 
 
-def parse_payload(data: str) -> tuple[str, str, str] | None:
-    """(step, action_id, value) of one of our payloads; step is "click", "ask", "yes" or "no"."""
-    prefix, _, rest = (data or "").partition(":")
-    step = {CLICK: "click", ASK: "ask", YES: "yes", NO: "no"}.get(prefix)
-    action_id, _, value = rest.partition(":")
-    return (step, action_id, value) if step and action_id else None
+def parse_payload(data: str) -> tuple[str, str, str, str] | None:
+    """(step, card key, action_id, value) of one of our payloads; step is "click", "ask", "yes" or "no"."""
+    parts = (data or "").split(":", 3)
+    if len(parts) != 4:
+        return None
+    step = {CLICK: "click", ASK: "ask", YES: "yes", NO: "no"}.get(parts[0])
+    return (step, parts[1], parts[2], parts[3]) if step and parts[2] else None
+
+
+def _click(parsed: tuple[str, str, str, str], base: dict) -> dict:
+    step, key, action_id, value = parsed
+    return {"kind": "click", "step": step, "card": key, "action_id": action_id, "value": value, "message": "", **base}
 
 
 # --------------------------------------------------------------------------- inbound events
@@ -148,8 +161,8 @@ def parse_event(body: dict[str, Any]) -> dict | None:
 
     Message: {"kind": "message", "user", "channel", "id", "text", "is_dm", "addressed", "time",
               "files": [{"id", "name", "mimetype", "filetype"}]}
-    Click:   {"kind": "click", "step": "click"|"ask"|"yes"|"no", "action_id", "value", "user", "channel",
-              "message": "" (callbacks carry no message id), "time"}
+    Click:   {"kind": "click", "step": "click"|"ask"|"yes"|"no", "card" (the card key), "action_id", "value",
+              "user", "channel", "message": "" (callbacks carry no message id; the card key finds it), "time"}
     Callbacks have no message id: `id` is `<issuedTime>:<userId>`. File and image events carry only the
     fileId; the name and type of a plain file (and the real type of the rest) are known only after
     `NaverWorksAPI.download`, so the adapter downloads such files before the core classifies them. Mentions in inbound text are not
@@ -166,8 +179,7 @@ def parse_event(body: dict[str, Any]) -> dict | None:
     base = {"user": user, "channel": channel, "time": _epoch(issued)}
     if kind == "postback":
         parsed = parse_payload(body.get("data", ""))
-        return {"kind": "click", "step": parsed[0], "action_id": parsed[1], "value": parsed[2], "message": "", **base} \
-            if parsed else None
+        return _click(parsed, base) if parsed else None
     content = body.get("content") or {}
     ctype = content.get("type")
     is_dm = not source.get("channelId")
@@ -176,7 +188,7 @@ def parse_event(body: dict[str, Any]) -> dict | None:
     if ctype == "text":
         parsed = parse_payload(content.get("postback", ""))
         if parsed:
-            return {"kind": "click", "step": parsed[0], "action_id": parsed[1], "value": parsed[2], "message": "", **base}
+            return _click(parsed, base)
         if content.get("postback"):
             return None            # someone else's postback ("start", a greeting): not ours
         msg["text"] = content.get("text", "")

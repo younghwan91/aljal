@@ -16,7 +16,9 @@ services:
       - ${RECORDS_HOST_DIR:?set RECORDS_HOST_DIR in deploy/.env}:/records
       # GIT_PUSH=1 needs credentials for the records repo's remote, for example a read-write deploy key:
       # - ~/.ssh/aljal_deploy:/home/bot/.ssh/id_ed25519:ro
-    # Telegram by webhook (TELEGRAM_WEBHOOK_URL): publish the webhook port to your TLS reverse proxy
+    # NAVER WORKS mounts its private key, e.g. (NAVERWORKS_PRIVATE_KEY=/run/secrets/naverworks.key):
+      # - ~/aljal/naverworks.key:/run/secrets/naverworks.key:ro
+    # Telegram by webhook (TELEGRAM_WEBHOOK_URL) and NAVER WORKS: publish the webhook port to your TLS reverse proxy
     # ports:
     #   - "127.0.0.1:8080:8080"
     restart: unless-stopped
