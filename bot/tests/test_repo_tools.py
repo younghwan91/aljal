@@ -114,6 +114,30 @@ class RepoToolsTests(unittest.TestCase):
         self.assertEqual(out, "(일치하는 파일 없음)")
         self.assertIn("y.md", text_of(rt.glob(self.root, {"pattern": "records/**/**/**/y.md"})))
 
+    def test_glob_pathological_patterns_finish_fast(self):
+        deep = "/".join(f"a{i}" for i in range(29))  # records/ + 29 dirs + file = 31 segments
+        (self.root / "records" / deep).mkdir(parents=True)
+        (self.root / "records" / deep / "ay.md").write_text("x")
+        for pat in ("**/*/" * 12, "**/*/" * 20, "**/a*" * 30, "**/*" * 40, "*" * 100 + "x",
+                    "**/" + "*a" * 90 + "x"):
+            with self.subTest(pat=pat[:30]):
+                self.assertLessEqual(len(pat), rt.MAX_PATTERN_CHARS)
+                start = time.monotonic()
+                r = rt.glob(self.root, {"pattern": pat})
+                self.assertLess(time.monotonic() - start, 0.5)
+                self.assertFalse(r.get("is_error"))
+        self.assertIn(f"records/{deep}/ay.md", text_of(rt.glob(self.root, {"pattern": "**/a*" * 30})))
+
+    def test_glob_segment_semantics(self):
+        g = lambda pat: text_of(rt.glob(self.root, {"pattern": pat})).splitlines()  # noqa: E731
+        self.assertEqual(g("records/**"), ["records/tasks/TASK-0001.md"])
+        self.assertEqual(g("records/tasks/TASK-000[0-2].md"), ["records/tasks/TASK-0001.md"])
+        self.assertEqual(g("records/tasks/TASK-000[!1].md"), ["(일치하는 파일 없음)"])
+        self.assertEqual(g("skills/?/SKILL.md"), ["skills/x/SKILL.md"])
+        self.assertEqual(g("*/SKILL.md"), ["(일치하는 파일 없음)"])  # `*` stays in one segment
+        self.assertEqual(g("skills/x/S**.md"), ["skills/x/SKILL.md"])
+        self.assertEqual(g("**/**/**"), sorted(g("**/*")))
+
     def test_grep_skips_very_long_lines(self):
         (self.root / "records/min.js").write_text("needle" + "x" * 3000 + "\nneedle short\n")
         self.assertEqual(text_of(rt.grep(self.root, {"pattern": "needle", "path": "records/min.js"})),

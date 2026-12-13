@@ -7,7 +7,6 @@ Every function returns the Toolbox result shape and never raises.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path, PurePosixPath
 
 ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
@@ -35,34 +34,101 @@ def _blocked_part(part: str) -> bool:
     return part in BLOCKED_DIRS or part.startswith(".env")
 
 
-def _glob_regex(pattern: str) -> re.Pattern:
-    """Glob to regex on repo-relative POSIX paths: `*` and `?` stay in one segment, `**` spans segments."""
-    pattern = re.sub(r"(?:\*\*/){2,}", "**/", pattern)  # repeated `**/` would backtrack exponentially
-    i, out = 0, ""
-    while i < len(pattern):
-        c = pattern[i]
-        if pattern.startswith("**/", i):
-            out += "(?:.*/)?"
-            i += 3
-            continue
+def _segment_tokens(seg: str) -> list:
+    """One glob path segment as tokens: "*", "?", ("set", negate, chars, ranges) or a literal character."""
+    tokens: list = []
+    i = 0
+    while i < len(seg):
+        c = seg[i]
         if c == "*":
-            if pattern.startswith("**", i):
-                out += ".*"
-                i += 2
-                continue
-            out += "[^/]*"
+            if not tokens or tokens[-1] != "*":  # `**` inside a segment is `*`; runs collapse to one star
+                tokens.append("*")
         elif c == "?":
-            out += "[^/]"
-        elif c == "[" and "]" in pattern[i + 2:]:
-            j = pattern.index("]", i + 2)
-            body = pattern[i + 1:j]
-            body = "^" + body[1:] if body[:1] == "!" else body
-            out += "[" + body.replace("\\", "\\\\") + "]"
+            tokens.append("?")
+        elif c == "[" and "]" in seg[i + 2:]:
+            j = seg.index("]", i + 2)
+            body = seg[i + 1:j]
+            negate = body[:1] in ("!", "^")
+            body = body[1:] if negate else body
+            chars, ranges, k = set(), [], 0
+            while k < len(body):
+                if k + 2 < len(body) and body[k + 1] == "-":
+                    ranges.append((body[k], body[k + 2]))
+                    k += 3
+                else:
+                    chars.add(body[k])
+                    k += 1
+            tokens.append(("set", negate, frozenset(chars), tuple(ranges)))
             i = j
         else:
-            out += re.escape(c)
+            tokens.append(c)
         i += 1
-    return re.compile(out + r"\Z")
+    return tokens
+
+
+def _token_matches(tok, ch: str) -> bool:
+    if tok == "?":
+        return True
+    if isinstance(tok, tuple):
+        _, negate, chars, ranges = tok
+        hit = ch in chars or any(lo <= ch <= hi for lo, hi in ranges)
+        return hit != negate
+    return tok == ch
+
+
+def _segment_match(tokens: list, name: str) -> bool:
+    """Wildcard match of one segment in O(len(tokens) * len(name)): greedy, backtracking only to the last star."""
+    t = n = 0
+    star_t, star_n = -1, 0
+    while n < len(name):
+        if t < len(tokens) and tokens[t] != "*" and _token_matches(tokens[t], name[n]):
+            t += 1
+            n += 1
+        elif t < len(tokens) and tokens[t] == "*":
+            star_t, star_n = t, n
+            t += 1
+        elif star_t >= 0:
+            star_n += 1
+            t, n = star_t + 1, star_n
+        else:
+            return False
+    while t < len(tokens) and tokens[t] == "*":
+        t += 1
+    return t == len(tokens)
+
+
+def _glob_matcher(pattern: str):
+    """Match repo-relative POSIX paths: `*`, `?` and `[...]` stay in one segment, a whole `**` segment spans
+    zero or more segments. No regex: memoized DP over (pattern segment, path segment) keeps the worst case
+    polynomial, so a model-chosen pattern cannot stall the bot."""
+    segs: list = []
+    for seg in pattern.split("/"):
+        if seg == "**":
+            if not segs or segs[-1] is not None:  # consecutive `**` segments mean the same as one
+                segs.append(None)
+        else:
+            segs.append(_segment_tokens(seg))
+
+    def match(path: str) -> bool:
+        parts = path.split("/")
+        memo: dict = {}
+
+        def m(pi: int, si: int) -> bool:
+            key = (pi, si)
+            if key in memo:
+                return memo[key]
+            if pi == len(segs):
+                ok = si == len(parts)
+            elif segs[pi] is None:
+                ok = m(pi + 1, si) or (si < len(parts) and m(pi, si + 1))
+            else:
+                ok = si < len(parts) and _segment_match(segs[pi], parts[si]) and m(pi + 1, si + 1)
+            memo[key] = ok
+            return ok
+
+        return m(0, 0)
+
+    return match
 
 
 def resolve(root: Path, path: str) -> Path | None:
@@ -159,7 +225,7 @@ def glob(root: Path, args: dict) -> dict:
                 return _err("저장소 안의 패턴만 쓸 수 있어요.")
         if ".." in PurePosixPath(pattern).parts:
             return _err("'..'은 쓸 수 없어요.")
-        rx = _glob_regex(pattern)
+        matches = _glob_matcher(pattern)
         found: list[str] = []
         for top in ALLOWED_TOP:
             start = resolve(base, top)
@@ -168,7 +234,7 @@ def glob(root: Path, args: dict) -> dict:
             for f in _walk_files(base, start):
                 rel = _rel(base, f)
                 # match the path as the model sees it: the requested location, not the symlink target
-                if rx.match(rel):
+                if matches(rel):
                     found.append(rel)
         found = sorted(set(found))
         more = len(found) > MAX_GLOB_PATHS
