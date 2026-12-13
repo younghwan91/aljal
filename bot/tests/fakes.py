@@ -302,6 +302,7 @@ class FakeSlack:
         self.calls: list[tuple[str, dict]] = []
         self._ts = 1000
         self.threads: dict[tuple[str, str], list[dict]] = {}   # (channel, thread ts) -> messages, for replies
+        self.channels: dict[str, list[dict]] = {}   # channel -> its messages (oldest first), for history
 
     def _record(self, name: str, kwargs: dict) -> dict:
         self.calls.append((name, kwargs))
@@ -337,6 +338,16 @@ class FakeSlack:
         msgs = self.threads.get((kw["channel"], kw["ts"]), [])
         start = int(kw.get("cursor") or 0)
         page = msgs[start:start + min(2, kw.get("limit", 200))]
+        more = start + len(page) < len(msgs)
+        return {"messages": page, "response_metadata": {"next_cursor": str(start + len(page)) if more else ""}}
+
+    def conversations_history(self, **kw):
+        """Newest first after `oldest`, two messages a page, like conversations.history."""
+        self._record("conversations_history", kw)
+        msgs = [m for m in reversed(self.channels.get(kw["channel"], []))
+                if float(m["ts"]) > float(kw.get("oldest") or 0)]
+        start = int(kw.get("cursor") or 0)
+        page = msgs[start:start + min(2, kw.get("limit", 100))]
         more = start + len(page) < len(msgs)
         return {"messages": page, "response_metadata": {"next_cursor": str(start + len(page)) if more else ""}}
 
