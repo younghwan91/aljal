@@ -16,8 +16,10 @@ services:
       - ${RECORDS_HOST_DIR:?set RECORDS_HOST_DIR in deploy/.env}:/records
       # GIT_PUSH=1 needs credentials for the records repo's remote, for example a read-write deploy key:
       # - ~/.ssh/aljal_deploy:/home/bot/.ssh/id_ed25519:ro
+      # Teams: the credential file TEAMS_CERT_FILE (or TEAMS_APP_SECRET_FILE) points at, for example:
+      # - ./teams.pem:/run/secrets/teams.pem:ro
     # Telegram by webhook (TELEGRAM_WEBHOOK_URL): publish the webhook port to your TLS reverse proxy
-    # KakaoWork (/hooks/kakaowork/callback and /request) needs the same
+    # KakaoWork (/hooks/kakaowork/callback and /request) and Teams (/hooks/teams) need the same
     # ports:
     #   - "127.0.0.1:8080:8080"
     restart: unless-stopped

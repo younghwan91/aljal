@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
-MENTION = re.compile(r"<@([A-Za-z0-9]+)>")   # adapters normalise their mentions to this form
+# adapters normalise their mentions to this form; Teams user ids look like `29:1AbC-dEf_…`
+MENTION = re.compile(r"<@([A-Za-z0-9]+|29:[A-Za-z0-9_.:=+/-]+)>")
 
 
 # --------------------------------------------------------------------------- cards and forms
