@@ -83,6 +83,14 @@ class MessageFlowTests(DiscordBase):
     def send(self, msg):
         return self.sec.on_message(self.messenger.incoming(msg))
 
+    def test_edit_text_replaces_a_plain_message(self):
+        """The progress message (progress.py): its text edited in place, cut to one Discord message."""
+        self.messenger.edit_text("123", "456", "진행 중: 기록 찾는 중")
+        self.messenger.edit_text("123", "456", "가" * 2500)
+        first, second = self.client.edits[-2:]
+        self.assertEqual((str(first.channel), str(first.id), first.content), ("123", "456", "진행 중: 기록 찾는 중"))
+        self.assertLessEqual(len(second.content), 2000)
+
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
         self.agent.behaviour = receipt_behaviour
         photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])

@@ -152,6 +152,7 @@ class Capabilities:
     reactions: bool = False   # `react` works (the 👀 on a received message)
     files_in: bool = False    # people can send files the bot downloads (receipts, transcripts)
     dm: bool = False          # the bot can open a DM with a person by user id (`send_dm`)
+    text_edit: bool = True    # with `edit`: plain messages can be edited too (`edit_text`); else only cards
     edit_within: int = 0      # seconds after sending that `update` can still edit (0: no limit); later it re-sends
 
 
@@ -179,6 +180,11 @@ class Messenger:
         raise NotImplementedError
 
     def update(self, channel: str, message: str, card: Card) -> None:
+        raise NotImplementedError
+
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        """Replace the text of a plain message the bot sent (`post` of a str): the progress message
+        (progress.py). Only called on platforms with `capabilities.edit`."""
         raise NotImplementedError
 
     def reply_private(self, click: Click, text: str) -> None:

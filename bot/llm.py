@@ -1,12 +1,17 @@
 """Gateway to the Anthropic Messages API: one place for client, prompt layout, fallback and cost.
 
 Auth is `ANTHROPIC_API_KEY` from the environment (zero-argument client); it is never logged.
+
+Every call is a streamed request. `stream` passes text deltas and tool-call starts to callbacks as they arrive
+(the agent's progress message); `call` is the same without callbacks. Both return (Message, Usage), and both
+hand the Usage to the meter (meter.py: one JSON line per call, the morning brief's "어제 AI 사용" line).
 """
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +33,7 @@ class Usage:
     cache_read: int
     cache_write: int
     ms: int
+    first_ms: int | None = None   # to the first text or tool call of the answer (streamed calls with callbacks)
 
     def cost_usd(self) -> float | None:
         price = PRICES.get(self.model)
@@ -93,8 +99,9 @@ def count_breakpoints(system: list[dict], messages: list[dict], tools: list[dict
 
 
 class LLM:
-    def __init__(self, client=None):
+    def __init__(self, client=None, meter=None):
         self._client = client
+        self.meter = meter   # meter.Meter, or None: no usage log
 
     def _get_client(self):
         if self._client is None:
@@ -103,7 +110,19 @@ class LLM:
         return self._client
 
     def call(self, *, model: str, system: list[dict], messages: list[dict],
-             tools: list[dict], max_tokens: int = 16000, timeout: float | None = None):
+             tools: list[dict], max_tokens: int = 16000, timeout: float | None = None,
+             flow: str = "", tier: str = ""):
+        """One request, read to the end. Returns (Message, Usage)."""
+        return self.stream(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens,
+                           timeout=timeout, flow=flow, tier=tier)
+
+    def stream(self, *, model: str, system: list[dict], messages: list[dict],
+               tools: list[dict], max_tokens: int = 16000, timeout: float | None = None,
+               on_text: Callable[[str], None] | None = None, on_tool: Callable[[str], None] | None = None,
+               flow: str = "", tier: str = ""):
+        """Like `call`, but `on_text(delta)` gets each piece of answer text and `on_tool(name)` each tool call
+        as it starts, while the answer is still being written. A failing callback is logged and ignored.
+        `flow` and `tier` ("L1", "L2") label the meter line."""
         n = count_breakpoints(system, messages, tools)
         if n > MAX_BREAKPOINTS:  # the API would answer 400; a bug in how the request was built
             raise ValueError(f"{n} cache breakpoints in one request (at most {MAX_BREAKPOINTS})")
@@ -118,7 +137,16 @@ class LLM:
             api = client.beta.messages
             kwargs.update(betas=[FALLBACK_BETA], fallbacks="default")
         start = time.monotonic()
+        first = None
         with api.stream(**kwargs) as stream:
+            if on_text is not None or on_tool is not None:
+                for event in stream:
+                    if event.type == "text":
+                        first = first if first is not None else time.monotonic()
+                        _safe(on_text, event.text)
+                    elif event.type == "content_block_start" and getattr(event.content_block, "type", "") == "tool_use":
+                        first = first if first is not None else time.monotonic()
+                        _safe(on_tool, event.content_block.name)
             message = stream.get_final_message()
         u = message.usage
         usage = Usage(
@@ -128,7 +156,19 @@ class LLM:
             cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
             cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
             ms=int((time.monotonic() - start) * 1000),
+            first_ms=None if first is None else int((first - start) * 1000),
         )
         log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", usage.model, usage.input_tokens,
                  usage.output_tokens, usage.cache_read, usage.ms)
+        if self.meter is not None:
+            self.meter.record(usage, flow=flow, tier=tier)
         return message, usage
+
+
+def _safe(callback, value) -> None:
+    if callback is None:
+        return
+    try:
+        callback(value)
+    except Exception:  # a progress message must never break the answer
+        log.debug("stream callback failed", exc_info=True)

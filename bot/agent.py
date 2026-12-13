@@ -48,6 +48,7 @@ import anthropic
 from .config import AppConfig, Settings
 from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
 from .people import People
+from .progress import NullProgress, tool_step
 from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
@@ -335,6 +336,7 @@ class RunContext:
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
+    progress: NullProgress = field(default_factory=NullProgress)  # the status message in chat (progress.py)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -1068,8 +1070,15 @@ class AgentRunner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _TimedOut
-            message, usage = self.llm.call(model=model, system=system, messages=with_rolling_breakpoint(messages),
-                                           tools=tools, timeout=remaining)
+            written: list[str] = []   # this turn's answer text so far, shown while it streams
+
+            def on_text(delta: str, written=written) -> None:
+                written.append(delta)
+                ctx.progress.partial("".join(written))
+            message, usage = self.llm.stream(model=model, system=system, messages=with_rolling_breakpoint(messages),
+                                             tools=tools, timeout=remaining, on_text=on_text,
+                                             on_tool=lambda name: ctx.progress.step(tool_step(name)),
+                                             flow=ctx.flow, tier="L2")
             usages.append(usage)
             messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
@@ -1083,6 +1092,7 @@ class AgentRunner:
                     # a question to the person waits no longer than the run has left (at least a minute)
                     toolbox.ask_timeout = int(min(self.settings.ask_timeout,
                                                   max(deadline - time.monotonic(), 60)))
+                    ctx.progress.step(tool_step(block.name, block.input if isinstance(block.input, dict) else None))
                     out, is_error = call_tool(toolbox, root, block.name, block.input)
                     results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                     "is_error": is_error})

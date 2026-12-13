@@ -73,7 +73,9 @@ class GatedAgent:
         def notice():
             if not getattr(ctx, "_wait_told", False):
                 ctx._wait_told = True
-                ctx.say(WAIT_NOTICE)
+                progress = getattr(ctx, "progress", None)   # the status message shows it, else a message
+                if progress is None or not progress.waiting():
+                    ctx.say(WAIT_NOTICE)
         self.gate.enter(notice)
         try:
             return self._agent.run(prompt, ctx, model=model) if model else self._agent.run(prompt, ctx)

@@ -154,7 +154,8 @@ class NaverWorksMessenger(Messenger):
     id_column = "NAVER WORKS ID"
     card_field = None    # the card message is kept in the bot's state db only
     capabilities = Capabilities(threads=False, edit=True, modal=False, home=False, pin=False, reactions=False,
-                                files_in=True, dm=True, edit_within=EDIT_WINDOW)
+                                files_in=True, dm=True, edit_within=EDIT_WINDOW,
+                                text_edit=False)   # only templates (cards) can be edited
 
     def __init__(self, api, cards: CardStore, spool: Spool, history: History | None = None,
                  clock: Callable[[], float] = time.time):
