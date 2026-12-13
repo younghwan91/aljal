@@ -12,8 +12,8 @@ import logging
 import re
 
 from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
-                        Sent, Submission, fetch_url)
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+                        Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -196,7 +196,8 @@ class SlackMessenger(Messenger):
     label = "Slack"
     id_column = "Slack ID"
     card_field = "slack_ts"
-    home_tab = True
+    capabilities = Capabilities(threads=True, edit=True, modal=True, home=True, pin=True, reactions=True,
+                                files_in=True, dm=True)
 
     def __init__(self, client, bot_user_id: str = "", token: str = "", fetch=None):
         self.client = client

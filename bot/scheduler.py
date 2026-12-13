@@ -71,6 +71,7 @@ class Scheduler:
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
         self.routines = routines.RoutineDB(state.path)
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
+        self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -104,7 +105,7 @@ class Scheduler:
         cfg = self.config()
         team_key = f"brief:{today.isoformat()}:team"
         team_at = dt.datetime.combine(today, dt.time(*cfg.brief.hour_minute), now.tzinfo)
-        if cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
+        if self.team_brief and cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
             team = self._report("--format", self.messenger.name)
             if team:
@@ -136,21 +137,21 @@ class Scheduler:
         mine = self._report("--format", self.messenger.name, "--owner", person.handle) if has_items(data) else ""
         if not mine:
             return 0
-        self._dm(person.user_id(self.people.platform), mine)
+        self._dm(self.people.address(person), mine)
         return 1
 
     def _meeting_prep_dm(self, person) -> int:
         """Today's external meetings on the person's calendar: the pre-meeting brief of each (calendars.py)."""
         found = calendars.meeting_preps(self.calendars, self.store, person.handle, self.clock())
         for card in found:
-            self._dm(person.user_id(self.people.platform), card)
+            self._dm(self.people.address(person), card)
         return len(found)
 
     def _weekly_dm(self, person) -> int:
         text = self.mywork.weekly(person.handle)
         if not text:
             return 0
-        self._dm(person.user_id(self.people.platform), text)
+        self._dm(self.people.address(person), text)
         return 1
 
     def refresh_homes(self) -> list[str]:
@@ -163,7 +164,7 @@ class Scheduler:
         done = []
         for person in self.people.reachable():
             try:
-                result = self.mywork.refresh(person.handle, person.user_id(self.people.platform),
+                result = self.mywork.refresh(person.handle, self.people.address(person),
                                              create=daytime and not self.quiet(person.handle, now))
             except Exception:  # one person's view must not keep the others from theirs
                 log.exception("home view of %s failed", person.handle)
@@ -239,8 +240,9 @@ class Scheduler:
         now = self.clock()
         started = []
         for r in self.routines.active():
-            if not self.people.user_for(r.handle):   # left the company, or no chat id in INV-PEOPLE
-                continue
+            person = self.people.by_handle(r.handle)
+            if person is None or self.people.home(person) is None:   # left, or no chat id in INV-PEOPLE
+                continue   # (the routine's own core DMs the result, through the person's home messenger)
             day = routines.due_day(r, self.prefs.get(r.handle), now)
             key = f"routine:{r.id}:{day.isoformat()}" if day else ""
             if not key or self.state.was_sent(key):

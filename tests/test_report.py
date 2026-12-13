@@ -183,6 +183,11 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(ids["@jun"], "100000000000000002")
         self.assertNotIn("@dohyun", ids)  # empty cell
 
+    def test_telegram_ids_by_header_name(self):
+        ids = report.chat_ids(DOCS, "Telegram ID")
+        self.assertEqual(ids["@jun"], "7000000002")
+        self.assertNotIn("@seoyeon", ids)  # empty cell
+
 
 class FormatTests(unittest.TestCase):
     def test_slack_format(self):
@@ -219,7 +224,7 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(cli("--owner", "@jun")["cards_without_receipt"], [])
 
     def test_cli_formats(self):
-        for fmt in ("markdown", "slack", "discord"):
+        for fmt in ("markdown", "slack", "discord", "telegram"):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", fmt])

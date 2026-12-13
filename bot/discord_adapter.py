@@ -35,8 +35,8 @@ import threading
 from typing import Callable
 
 from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
-                        Sent, Submission, fetch_url)
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+                        Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -205,6 +205,8 @@ class DiscordMessenger(Messenger):
     label = "Discord"
     id_column = "Discord ID"
     card_field = None    # the card message is kept in the bot's state db only
+    capabilities = Capabilities(threads=True, edit=True, modal=True, home=False, pin=True, reactions=True,
+                                files_in=True, dm=True)
 
     def __init__(self, client, lib=None, pool: concurrent.futures.Executor | None = None,
                  fetch: Callable[[str], bytes] | None = None, timeout: float = 30):

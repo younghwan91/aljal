@@ -7,6 +7,11 @@ exactly one code path whatever the person clicks in.
 
 Text in cards uses a small neutral markup: **bold**, `code`, `> quote` lines and • bullets.
 Adapters turn it into their platform's syntax. Mentions are `<@user id>` everywhere.
+
+Platforms differ in what they can draw. Each adapter says so in `Messenger.capabilities`, and the
+core's wrapper (`hub.Routed`) stands in for what is missing: no modal -> the form's question as a
+message whose answer is the person's next message, no edit -> a new message, no reactions or pins
+-> skipped. docs/design.md ("어댑터 계약 v2") lists what an adapter implements.
 """
 from __future__ import annotations
 
@@ -134,6 +139,19 @@ class Sent:
 
 # --------------------------------------------------------------------------- the interface
 
+@dataclass(frozen=True)
+class Capabilities:
+    """What a platform can draw or do. Missing ones get the core's stand-in (hub.Routed)."""
+    threads: bool = False     # replies can go in a thread under a message (else: a reply, or top level)
+    edit: bool = False        # a sent message can be changed (`update`); else the new card is a new message
+    modal: bool = False       # `open_form` opens a form; else the question goes out as a message
+    home: bool = False        # a per-person home view (`publish_home`, Slack App Home); else a pinned DM
+    pin: bool = False         # `pin` works (the pinned 내 할 일 DM)
+    reactions: bool = False   # `react` works (the 👀 on a received message)
+    files_in: bool = False    # people can send files the bot downloads (receipts, transcripts)
+    dm: bool = False          # the bot can open a DM with a person by user id (`send_dm`)
+
+
 class Messenger:
     """The calls the core makes. Every method blocks; the core calls them from worker threads."""
 
@@ -141,7 +159,12 @@ class Messenger:
     label = ""           # "Slack", for messages to people and the agent prompt
     id_column = ""       # INV-PEOPLE column holding this platform's user ids
     card_field: str | None = None   # record field noting the card message, if the platform keeps one
-    home_tab = False     # a per-person home view the bot publishes (Slack App Home); else a pinned DM (mywork.py)
+    capabilities = Capabilities()
+
+    @property
+    def home_tab(self) -> bool:
+        """A per-person home view the bot publishes (Slack App Home); else a pinned DM (mywork.py)."""
+        return self.capabilities.home
 
     def mention(self, user: str) -> str:
         return f"<@{user}>"

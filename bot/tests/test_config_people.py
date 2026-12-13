@@ -84,6 +84,39 @@ class PeopleTests(unittest.TestCase):
         bad = parse_people("## 목록\n\n| 핸들 | 상태 | Discord ID |\n|---|---|---|\n| @a | 재직 | jun#1234 |\n")
         self.assertEqual(bad[0].discord_id, "")                         # not a Discord id: unreachable
 
+    def test_telegram_ids(self):
+        people = People(fakes.make_repo(with_git=False), platform="telegram")
+        self.assertEqual(people.handle_for(fakes.T_JUN), "@jun")
+        self.assertEqual(people.user_for("@minji"), fakes.T_MINJI)
+        self.assertFalse(people.is_person(fakes.D_JUN, "@jun"))
+        bad = parse_people("## 목록\n\n| 핸들 | 상태 | Telegram ID |\n|---|---|---|\n| @a | 재직 | @a_tg |\n")
+        self.assertEqual(bad[0].user_id("telegram"), "")                 # a username is not a user id
+
+    def test_routing_to_each_persons_first_messenger(self):
+        text = ("## 목록\n\n| 핸들 | 상태 | Slack ID | Telegram ID |\n|---|---|---|---|\n"
+                "| @both | 재직 | U0BOTH | 5000000001 |\n| @tg | 재직 | | 5000000002 |\n| @sl | 재직 | U0SL | |\n"
+                "| @none | 재직 | | |\n")
+        root = fakes.make_repo(with_git=False)
+        (root / "records/inventory/INV-PEOPLE.md").write_text(text, encoding="utf-8")
+        slack = People(root, platform="slack", order=("slack", "telegram"))
+        tg = People(root, platform="telegram", order=("slack", "telegram"))
+        # DMs go to the first messenger in MESSENGER order that has the person's id
+        self.assertEqual([slack.user_for(h) for h in ("@both", "@tg", "@sl", "@none")],
+                         ["U0BOTH", "telegram:5000000002", "U0SL", None])
+        self.assertEqual([tg.user_for(h) for h in ("@both", "@tg", "@sl", "@none")],
+                         ["slack:U0BOTH", "5000000002", "slack:U0SL", None])
+        # a click is checked against the column of the platform it came from, not the DM route
+        self.assertTrue(tg.is_person("5000000001", "@both"))
+        self.assertFalse(tg.is_person("slack:U0BOTH", "@both"))
+        self.assertEqual(tg.handle_for("slack:U0BOTH"), "@both")         # a routed id still names its person
+        # each platform's scheduler reaches only the people whose first messenger it is
+        self.assertEqual([p.handle for p in slack.own().reachable()], ["@both", "@sl"])
+        self.assertEqual([p.handle for p in tg.own().reachable()], ["@tg"])
+        self.assertIsNone(tg.own().user_for("@both"))
+        self.assertEqual(tg.own().user_for("@tg"), "5000000002")
+        # one messenger: exactly as before
+        self.assertEqual(People(root, platform="telegram").user_for("@both"), "5000000001")
+
     def test_register_without_slack_column_still_loads(self):
         text = "## 목록\n\n| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 |\n|---|---|---|---|---|---|\n" \
                "| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 |\n"
