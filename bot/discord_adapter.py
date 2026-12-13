@@ -34,7 +34,7 @@ import re
 import threading
 from typing import Callable
 
-from . import cards
+from . import cards, limits
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
                         Messenger, Said, Sent, Submission, fetch_url)
 
@@ -214,6 +214,7 @@ class DiscordMessenger(Messenger):
         self._lib = lib
         self.pool = pool or concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="aljal-click")
         self.fetch = fetch or (lambda url: fetch_url(url)[0])
+        self._custom_fetch = fetch is not None
         self.timeout = timeout
         self.loop: asyncio.AbstractEventLoop | None = None
         self.bot_user_id = ""
@@ -391,6 +392,18 @@ class DiscordMessenger(Messenger):
         if not file.url:
             raise ValueError("Discord did not give a download URL for this file")
         return self.fetch(file.url)   # attachment CDN URLs are signed; no token is sent
+
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        """Stream the file to `dest` (a large recording never sits in memory)."""
+        if not file.url:
+            raise ValueError("Discord did not give a download URL for this file")
+        if self._custom_fetch:
+            data = self.fetch(file.url)
+            if len(data) > limit:
+                raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+            dest.write_bytes(data)
+            return
+        limits.stream_url(file.url, dest, limit)
 
     # ---------------------------------------------------------------- interactions (on the loop)
 

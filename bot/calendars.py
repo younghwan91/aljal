@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import cards, person_settings
+from .limits import BoundedCache
 from .messenger import Button, Card, Click
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+CACHE_MAX = 256                               # most connected calendars kept parsed in memory
 TIMEOUT = 10                                   # seconds for one download, connect to last byte
 MAX_BYTES = 5 * 1024 * 1024
 CACHE_TTL = 15 * 60                            # seconds a parsed calendar is reused
@@ -414,7 +416,7 @@ class Calendars:
         self.clock = clock
         self.fetch = fetch                       # (https address) -> bytes; tests put a fake here
         self.ticks: Callable[[], float] = time.monotonic
-        self._cache: dict[str, tuple[float, str, dt.date, Feed | None]] = {}
+        self._cache: BoundedCache = BoundedCache(CACHE_MAX)   # handle -> (ticks, digest, day, feed)
         self._lock = threading.Lock()
         self._fetching = threading.Lock()
 

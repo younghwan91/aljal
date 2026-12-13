@@ -40,6 +40,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from . import limits
 from .hub import Endpoint
 from .messenger import MENTION, Button, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent
 from .webhooks import Workers
@@ -133,6 +134,22 @@ class BotAPI:
             raise TelegramError(method, str(parsed.get("description") or f"HTTP {status}"),
                                 parsed.get("error_code") or status, retry)
         return parsed.get("result")
+
+    def download_to(self, file_path: str, dest: Path, limit: int = MAX_DOWNLOAD) -> None:
+        """Stream a file to `dest` in chunks over its own connection (limits.stream_to_file)."""
+        def open_file():
+            conn = http.client.HTTPSConnection(self.host, timeout=60, context=self._ssl)
+            try:
+                conn.request("GET", f"/file/bot{self._token}/{file_path}")
+                resp = conn.getresponse()
+            except (OSError, http.client.HTTPException) as e:
+                conn.close()
+                raise TelegramError("download", f"network error ({type(e).__name__})") from None
+            if resp.status != 200:
+                conn.close()
+                raise TelegramError("download", f"HTTP {resp.status}", resp.status)
+            return resp
+        limits.stream_to_file(open_file, dest, limit)
 
     def download(self, file_path: str, limit: int = MAX_DOWNLOAD) -> bytes:
         status, data = self._request("GET", f"/file/bot{self._token}/{file_path}", None, 60, limit)
@@ -522,15 +539,23 @@ class TelegramMessenger(Messenger):
     def pin(self, channel: str, message: str) -> None:
         self.api.call("pinChatMessage", chat_id=channel, message_id=int(message), disable_notification=True)
 
-    def download(self, file: FileRef) -> bytes:
-        if file.size and file.size > MAX_DOWNLOAD:
-            raise ValueError(f"file is larger than {MAX_DOWNLOAD // (1024 * 1024)} MB (Telegram's bot download limit)")
+    def _file_path(self, file: FileRef, limit: int) -> str:
+        if file.size and file.size > limit:
+            raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
         info = self.api.call("getFile", file_id=file.id)
         if not info.get("file_path"):
             raise ValueError("Telegram did not give a download path for this file")
-        if (info.get("file_size") or 0) > MAX_DOWNLOAD:
-            raise ValueError(f"file is larger than {MAX_DOWNLOAD // (1024 * 1024)} MB (Telegram's bot download limit)")
-        return self.api.download(info["file_path"], MAX_DOWNLOAD)
+        if (info.get("file_size") or 0) > limit:
+            raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+        return info["file_path"]
+
+    def download(self, file: FileRef) -> bytes:
+        """At most 20 MB: what getFile serves to bots."""
+        return self.api.download(self._file_path(file, MAX_DOWNLOAD), MAX_DOWNLOAD)
+
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        limit = min(limit, MAX_DOWNLOAD)
+        self.api.download_to(self._file_path(file, limit), Path(dest), limit)
 
     def publish_home(self, user: str, card: Card) -> None:
         raise NotImplementedError("Telegram has no home tab; mywork.py pins a DM instead")

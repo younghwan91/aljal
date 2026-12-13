@@ -243,6 +243,11 @@ class CardTests(TelegramBase):
 
     def test_download_limits(self):
         self.assertEqual(self.tg.download(FileRef(id="receipt", size=10)), IMAGE)
+        dest = self.root / "voice.ogg"
+        self.messenger.download_to(FileRef(id="receipt"), dest, 100)               # the streaming path, via hub
+        self.assertEqual(dest.read_bytes(), IMAGE)
+        with self.assertRaises(ValueError):
+            self.tg.download_to(FileRef(id="receipt", size=10), dest, 5)
         with self.assertRaises(ValueError):
             self.tg.download(FileRef(id="big", size=MAX_DOWNLOAD + 1))
         self.api.files["huge"] = b"x" * 10

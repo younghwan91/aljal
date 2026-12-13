@@ -55,6 +55,12 @@ class FakeBotAPI:
             return {"id": int(BOT_ID), "is_bot": True, "username": BOT_NAME}
         return True
 
+    def download_to(self, file_path, dest, limit):
+        data = self.download(file_path, limit)
+        if len(data) > limit:
+            raise ValueError("too large")
+        dest.write_bytes(data)
+
     def download(self, file_path, limit):
         fid = file_path.split("/")[-1].removesuffix(".jpg")
         self.calls.append(("download", {"file_path": file_path}))

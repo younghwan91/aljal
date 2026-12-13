@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import urllib.request
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -190,6 +191,14 @@ class Messenger:
 
     def download(self, file: FileRef) -> bytes:
         raise NotImplementedError
+
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        """Write the file to `dest`, refusing more than `limit` bytes. Adapters that can stream override this
+        (a long recording never sits in memory); this default goes through `download`."""
+        data = self.download(file)
+        if len(data) > limit:
+            raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+        Path(dest).write_bytes(data)
 
     def publish_home(self, user: str, card: Card) -> None:
         """Replace the person's home view (platforms with `home_tab`)."""

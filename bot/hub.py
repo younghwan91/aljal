@@ -177,6 +177,9 @@ class Routed(Messenger):
     def download(self, file: FileRef) -> bytes:
         return self.own.download(file)
 
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        self.own.download_to(file, dest, limit)
+
     def publish_home(self, user: str, card: Card) -> None:
         self.own.publish_home(user, card)
 
