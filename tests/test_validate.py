@@ -570,11 +570,11 @@ created_by: human
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID |
-|---|---|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF | 412345678901234567 | 7000000001 |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun | | |
-| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 ||||
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | KakaoWork ID |
+|---|---|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지 | 대표 | 2025-09-01 | 재직 | U01ABCDEF | 412345678901234567 | 7000000001 | 2603836 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | jun | | | |
+| @dohyun | 정도현 | 도현 | 개발 | 2027-01-04 | 입사 예정 |||||
 """
 
 
@@ -599,12 +599,23 @@ class PeopleTests(Base):
         self.assertIn("'Telegram ID' cell '@jun_tg'", errs[0])    # the numeric user id, not the @username
 
     def test_register_without_the_discord_column_is_reported(self):
-        old = PEOPLE.replace(" Discord ID |", "").replace("|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|")
+        old = PEOPLE.replace(" Discord ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|")
         self.write("inventory/INV-PEOPLE.md", old)
         self.assertTrue(any("Discord ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
 
+    def test_kakaowork_id_column(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | |", "| U01JUN | | | jun@corp.kr |"))
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'KakaoWork ID' cell 'jun@corp.kr'", errs[0])   # the numeric user id, not the email
+
+    def test_register_without_the_kakaowork_column_is_reported(self):
+        old = PEOPLE.replace(" KakaoWork ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|")
+        self.write("inventory/INV-PEOPLE.md", old)
+        self.assertTrue(any("KakaoWork ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
+
     def test_register_without_the_telegram_column_is_reported(self):
-        old = PEOPLE.replace(" Telegram ID |", "").replace("|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|")
+        old = PEOPLE.replace(" Telegram ID |", "").replace("|---|---|---|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|---|")
         self.write("inventory/INV-PEOPLE.md", old)
         self.assertTrue(any("Telegram ID" in e for e in self.errors()["inventory/INV-PEOPLE.md"]))
 
