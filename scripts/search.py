@@ -95,6 +95,47 @@ def search(con: sqlite3.Connection, query: str, doc_type: str | None = None, lim
     return [{**{c: r[c] for c in COLUMNS}, "snippet": _snippet(r["body"], terms)} for r in rows]
 
 
+def _field_values(data: dict) -> list[str]:
+    """Frontmatter values a search can hit (as index.py's `fields` column: not type, id or title)."""
+    out = []
+    for key, value in data.items():
+        if key in ("type", "id", "title"):
+            continue
+        for v in value if isinstance(value, list) else [value]:
+            if v not in (None, ""):
+                out.append(str(v))
+    return out
+
+
+def search_docs(docs, query: str, doc_type: str | None = None, limit: int = 20) -> list[dict]:
+    """`search` over records already in memory: `docs` as index.load_docs gives them ({path, data, body}).
+
+    The import path for a long-running caller (the bot) that keeps its own index; the CLI keeps using
+    index.db. Same matching (every word somewhere in id, title, frontmatter values or body, ignoring case);
+    hits come newest first, then by id, where the SQLite index ranks full-text hits by relevance."""
+    terms = [t.lower() for t in query.split() if t]
+    if not terms:
+        raise SearchError("empty query")
+    hits = []
+    for d in docs:
+        x = d["data"]
+        if doc_type and x.get("type") != doc_type:
+            continue
+        text = "\n".join([str(x.get("id") or ""), str(x.get("title") or ""), d["body"], *_field_values(x)]).lower()
+        if all(t in text for t in terms):
+            hits.append(d)
+    hits.sort(key=lambda d: str(d["data"].get("id")))
+    hits.sort(key=lambda d: "" if d["data"].get("date") is None else str(d["data"]["date"]), reverse=True)
+    out = []
+    for d in hits[:limit]:
+        x = d["data"]
+        row = {"id": str(x["id"]), "type": str(x["type"]), "title": x.get("title"),
+               "date": None if x.get("date") is None else str(x["date"]), "owner": x.get("owner"),
+               "status": x.get("status"), "path": d["path"]}
+        out.append({**row, "snippet": _snippet(d["body"], terms)})
+    return out
+
+
 READ_ONLY_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                      getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
 

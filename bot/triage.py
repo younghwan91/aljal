@@ -383,6 +383,10 @@ class Triage:
 
     def _complete(self, item: Item, clicker: str) -> tuple[list[str], str]:
         """Create the TASK, link it to the meeting, send the owner the task card."""
+        with self.store.doc_lock(item.meeting):   # two items of one meeting picked at once: both links stay
+            return self._create_and_link(item, clicker)
+
+    def _create_and_link(self, item: Item, clicker: str) -> tuple[list[str], str]:
         loaded = self.store.read(item.meeting)
         meeting, body = loaded if loaded else ({}, "")
         change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,

@@ -38,6 +38,7 @@ class Settings:
     slack_app_token: str
     records_dir: Path
     git_push: bool = False
+    git_admin: str = ""                # @handle told when the background push fails; empty: the approval approver
     model: str = DEFAULT_MODEL
     receipt_model: str = DEFAULT_RECEIPT_MODEL
     max_turns: int = 30
@@ -123,6 +124,9 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         raise SystemExit("TELEGRAM_WEBHOOK_SECRET must be 16-256 characters of A-Z, a-z, 0-9, _ and -")
     if not env.get("ANTHROPIC_API_KEY"):
         logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
+    git_admin = (env.get("GIT_ADMIN") or "").strip()
+    if git_admin and not re.fullmatch(r"@[A-Za-z0-9_.-]+", git_admin):
+        raise SystemExit(f"GIT_ADMIN must be an @handle from INV-PEOPLE, not {git_admin!r}")
     records = Path(env["RECORDS_DIR"]).expanduser().resolve()
     if not (records / "scripts" / "validate.py").exists():
         raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py)")
@@ -131,6 +135,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         slack_app_token=env.get("SLACK_APP_TOKEN", ""),
         records_dir=records,
         git_push=_flag(env.get("GIT_PUSH")),
+        git_admin=git_admin,
         model=env.get("AGENT_MODEL") or DEFAULT_MODEL,
         receipt_model=env.get("RECEIPT_MODEL") or DEFAULT_RECEIPT_MODEL,
         max_turns=int(env.get("AGENT_MAX_TURNS") or 30),

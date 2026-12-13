@@ -299,7 +299,7 @@ class ButtonTests(DiscordBase):
         released, held = threading.Event(), threading.Event()
 
         def hold():
-            with self.store.lock:
+            with self.store.doc_lock("TASK-0001"):
                 held.set()
                 released.wait(5)
         holder = threading.Thread(target=hold)
