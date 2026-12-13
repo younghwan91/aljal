@@ -303,6 +303,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
+| `bot/teams_adapter.py` | Bot Framework 커넥터, 웹훅 `/hooks/teams`(`reply=True`, Bearer JWT·serviceUrl·테넌트 확인은 `bot/teams/verify.py`). 중립 카드 → Adaptive Card(`bot/teams/render.py`), 확인·폼 버튼은 대화상자(task/fetch)라 HTTP 응답 안에서 답하고(최대 4.5초, 넘으면 DM), 대화상자 밖의 '누른 사람에게만' 안내는 DM. 대화 위치(serviceUrl, 1:1 대화)와 카드 메시지는 상태 DB에. 반응·고정·홈 탭 없음, 파일은 1:1에서만, 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/teams.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
@@ -326,7 +327,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/routines.py` | 반복 요청: "매주 월요일 9시에 …"의 일정을 코드로 읽고, [등록] [취소] 카드, 상태 DB `routines` 표, `반복 목록`·`반복 취소 N` (아래) |
 | `bot/mywork.py` | '내 할 일'과 주간 정리를 보낸다(계산은 `scripts/mywork.py`): Slack 홈 탭, Discord DM 고정 메시지(메시지 ID는 상태 DB `home_messages`), `내 할 일` 한마디 (아래) |
 | `bot/catchup.py` | `놓친 거`: 채널을 읽어(`Messenger.read_channel`) 그 사람이 마지막으로 말한 뒤의 대화를 에이전트가 요약하고, `scripts/catchup.py`의 바뀐 기록을 붙여 DM 카드 한 장 (아래) |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`)에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`, Teams는 `state-teams.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 ### 어댑터 계약 v2 (`bot/messenger.py`, `bot/hub.py`, `bot/webhooks.py`)
