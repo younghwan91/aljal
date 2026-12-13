@@ -38,7 +38,7 @@ FORM_TTL = 900          # seconds a form asked in a message waits for its answer
 MAX_PENDING_FORMS = 500
 CANCEL_WORDS = ("취소", "cancel")
 ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": "telegram_adapter",
-            "kakaowork": "kakaowork_adapter"}
+            "kakaowork": "kakaowork_adapter", "teams": "teams_adapter"}
 
 
 # --------------------------------------------------------------------------- forms asked in messages
