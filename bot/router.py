@@ -15,6 +15,8 @@
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     ask         anything else said to the bot
     help        an empty mention
+    proactive   a message in a PROACTIVE_CHANNELS channel, not to the bot, that plain code says looks like a
+                task, a decision or a purchase (proactive.detect): the bot offers a "기록할까요?" card
 
 The input is a platform-neutral `messenger.Incoming`; the adapters drop bots, edits and
 system messages before it gets here.
@@ -27,6 +29,7 @@ from typing import Callable
 
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
+from .proactive import detect
 
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif"}
 DOCUMENT_EXT = {"pdf", "eml"}
@@ -84,7 +87,8 @@ def file_kind(f: FileRef) -> str:
 
 
 def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] = lambda *a: False,
-             receipt_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
+             receipt_channels: frozenset[str] | set[str] = frozenset(),
+             proactive_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
     """Return the flow for a message, or None to ignore it."""
     route = Route(kind="", channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
                   reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
@@ -105,6 +109,10 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         if msg.channel in receipt_channels and ("receipt" in kinds or "invoice" in kinds):
             route.kind = "invoice" if "invoice" in kinds else "receipt"
             route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
+            return route
+        if msg.channel in proactive_channels and detect(msg.text, msg.mentions):
+            route.kind = "proactive"
+            route.files = []
             return route
         return None
 
