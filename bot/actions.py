@@ -233,14 +233,15 @@ class Actions:
             return self._stale(click, doc)
         changes = [Change(doc_id=doc_id, fields={"status": "recorded", "reviewed_by": owner})]
         apr_id = doc.get("approval")
-        apr = self.store.read(apr_id) if apr_id else None
-        if apr:
-            linked = [x for x in (apr[0].get("expenses") or []) if x]
-            fields = {"expenses": linked + ([doc_id] if doc_id not in linked else [])}
-            if apr[0].get("status") == "approved":
-                fields["status"] = "purchased"  # the first receipt of an approved purchase
-            changes.append(Change(doc_id=apr_id, fields=fields))
-        res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
+        with self.store.doc_lock(apr_id or ""):   # another receipt of the same approval waits: no lost link
+            apr = self.store.read(apr_id) if apr_id else None
+            if apr:
+                linked = [x for x in (apr[0].get("expenses") or []) if x]
+                fields = {"expenses": linked + ([doc_id] if doc_id not in linked else [])}
+                if apr[0].get("status") == "approved":
+                    fields["status"] = "purchased"  # the first receipt of an approved purchase
+                changes.append(Change(doc_id=apr_id, fields=fields))
+            res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
         if not res.ok:
             return self._invalid(click, res.errors)
         build = cards.chase_card if expense_chase.is_card_draft(doc) else cards.expense_card
