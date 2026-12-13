@@ -864,6 +864,8 @@ def tool_defs(flow: str) -> list[dict]:
 def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str, bool]:
     """Run one tool call; returns (text, is_error). Never raises. Blocking: call from a worker thread
     (ask_user starts its own event loop)."""
+    if not isinstance(args, dict):  # the model's input is not checked against the schema before it gets here
+        return "tool input must be a JSON object with the tool's fields", True
     try:
         if name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args)
@@ -1044,7 +1046,7 @@ class AgentRunner:
             results = []
             for block in message.content:
                 if block.type == "tool_use":
-                    out, is_error = call_tool(toolbox, root, block.name, dict(block.input or {}))
+                    out, is_error = call_tool(toolbox, root, block.name, block.input)
                     results.append({"type": "tool_result", "tool_use_id": block.id, "content": out,
                                     "is_error": is_error})
             messages.append({"role": "user", "content": results})

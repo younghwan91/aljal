@@ -117,6 +117,19 @@ class LoopTests(unittest.TestCase):
         self.assertIn("INV-PEOPLE.md", results[0]["content"])
         self.assertFalse(results[1]["is_error"])
 
+    def test_non_object_tool_input_is_an_error_and_the_run_continues(self):
+        first = reply(tool_use("a", "search", "노트북"), tool_use("b", "glob", ["*.toml"]),
+                      tool_use("c", "glob", None), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(text("다시 할게요")), usage()))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertTrue(out.ok)
+        self.assertEqual(out.text, "다시 할게요")
+        results = llm.calls[1]["messages"][2]["content"]
+        self.assertEqual([r["tool_use_id"] for r in results], ["a", "b", "c"])
+        for r in results:
+            self.assertTrue(r["is_error"])
+            self.assertIn("JSON object", r["content"])
+
     def test_pause_turn_continues_without_a_user_message(self):
         paused = reply(text("..."), stop="pause_turn")
         llm = FakeLLM((paused, usage()), (reply(text("다 했어요")), usage()))
