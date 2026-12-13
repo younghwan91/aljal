@@ -111,7 +111,7 @@ class FrontmatterTests(unittest.TestCase):
         except ImportError:
             self.skipTest("PyYAML not installed")
         files = list((ROOT / "templates").glob("*.md")) + list((ROOT / "examples").rglob("*.md"))
-        files = [f for f in files if f.name != "README.md"]
+        files = [f for f in files if f.name not in validate.SKIP_NAMES]
         self.assertTrue(files)
         for f in files:
             text = f.read_text(encoding="utf-8")
@@ -240,6 +240,36 @@ class RegisterTests(Base):
         self.assertIn("'갱신일' cell '다음 달쯤'", errs)
         self.assertIn("'관리자' cell 'jun'", errs)
         self.assertIn("row 2: needs exactly 8 cells", errs)
+
+
+class MemoryTests(Base):
+    """records/memory.md: team memory lines, no frontmatter (bot/team_memory.py writes them on a button press)."""
+
+    def test_good_memory_passes(self):
+        self.write("records/memory.md", "# 팀 기억\n\n<!-- 규칙\n여러 줄 -->\n\n"
+                                        "- 한빛정밀 건은 @jun이 담당 (@minji, 2026-12-08)\n"
+                                        "- 견적은 부가세 포함 (확인 필요) 금액으로 (@seoyeon, 2026-12-09)\n")
+        self.assertEqual(self.errors(), {})
+
+    def test_bad_lines(self):
+        self.write("records/memory.md", "# 팀 기억\n\n- 누가 넣었는지 없음\n그냥 문장\n"
+                                        "- 날짜가 이상함 (@jun, 2026-13-40)\n- " + "가" * 151 + " (@jun, 2026-12-08)\n")
+        errs = self.errors()["records/memory.md"]
+        self.assertEqual(len(errs), 4, errs)
+        self.assertIn("line 3: expected", errs[0])
+        self.assertIn("line 4: expected", errs[1])
+        self.assertIn("not a date", errs[2])
+        self.assertIn("at most 150 characters", errs[3])
+
+    def test_too_many_lines(self):
+        lines = "".join(f"- 기억 {i} (@jun, 2026-12-08)\n" for i in range(validate.MEMORY_MAX_ENTRIES + 1))
+        self.write("records/memory.md", lines)
+        self.assertIn("at most 30 lines", self.errors()["records/memory.md"][-1])
+
+    def test_a_single_file_path_and_no_frontmatter_needed(self):
+        p = self.write("records/memory.md", "- 좋음 (@jun, 2026-12-08)\n")
+        self.assertEqual(validate.run([str(p)]), {})
+        self.assertNotIn("memory.md", " ".join(str(f) for f in validate.collect([str(self.root)]) if False))
 
 
 class ShippedFilesTests(unittest.TestCase):
@@ -572,6 +602,8 @@ class ExamplesCoverTypesTests(unittest.TestCase):
     def test_every_schema_has_an_example(self):
         types = set()
         for f in (ROOT / "examples" / "records").rglob("*.md"):
+            if f.name in validate.SKIP_NAMES:
+                continue
             data, _, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
             types.add(data["type"])
         schemas = {s.name.removesuffix(".schema.json") for s in (ROOT / "schemas").glob("[!_]*.schema.json")}

@@ -21,6 +21,12 @@ ancestor directory named `records`), so `examples/records/` and a company's
 Files under a `templates/` directory are checked in template mode: keys and
 sections must exist, values may still be {{placeholders}}.
 
+`memory.md` (team memory, records/memory.md) is not a record and has no
+frontmatter: headings, blank lines and <!-- comments --> are free, every other
+line is `- <text> (@handle, YYYY-MM-DD)`, at most MEMORY_MAX_ENTRIES lines of
+at most MEMORY_MAX_TEXT characters of text. The bot adds and removes lines only
+when a person presses its button.
+
 Standard library only. Exit code 1 when any error is found.
 
     python3 scripts/validate.py                 # templates/ examples/ records/
@@ -41,7 +47,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = ROOT / "schemas"
 DEFAULT_PATHS = ["templates", "examples", "records"]
 PLACEHOLDER = re.compile(r"\{\{[^}]*\}\}")
-SKIP_NAMES = {"README.md"}
+MEMORY_NAME = "memory.md"
+SKIP_NAMES = {"README.md", MEMORY_NAME}   # not records: other scripts skip them; memory.md has its own check
+MEMORY_LINE = re.compile(r"^- (?P<text>\S.*?) \((?P<by>@[A-Za-z0-9_.-]+), (?P<date>\d{4}-\d{2}-\d{2})\)$")
+MEMORY_MAX_ENTRIES = 30
+MEMORY_MAX_TEXT = 150
 
 
 # --------------------------------------------------------------------------- frontmatter
@@ -518,6 +528,31 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
     return out
 
 
+def check_memory(path: Path) -> list[str]:
+    """Errors of a team memory file (records/memory.md): one `- text (@handle, YYYY-MM-DD)` line per entry."""
+    errs, entries = [], 0
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), path.read_text(encoding="utf-8"),
+                  flags=re.S)
+    for n, line in enumerate(text.split("\n"), start=1):
+        line = line.rstrip()
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = MEMORY_LINE.match(line)
+        if not m:
+            errs.append(f"line {n}: expected '- <text> (@handle, YYYY-MM-DD)', got {line[:80]!r}")
+            continue
+        entries += 1
+        try:
+            dt.date.fromisoformat(m["date"])
+        except ValueError:
+            errs.append(f"line {n}: {m['date']} is not a date")
+        if len(m["text"]) > MEMORY_MAX_TEXT:
+            errs.append(f"line {n}: at most {MEMORY_MAX_TEXT} characters of text ({len(m['text'])})")
+    if entries > MEMORY_MAX_ENTRIES:
+        errs.append(f"at most {MEMORY_MAX_ENTRIES} lines ({entries}); remove old ones")
+    return errs
+
+
 def collect(paths: list[str]) -> list[Path]:
     files = []
     for p in paths:
@@ -525,7 +560,7 @@ def collect(paths: list[str]) -> list[Path]:
         if not path.is_absolute():
             path = (Path.cwd() / path)
         if path.is_dir():
-            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES]
+            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES or f.name == MEMORY_NAME]
         elif path.is_file():
             files.append(path)
     return files
@@ -539,6 +574,10 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
     warnings: dict[Path, list[str]] = {}
     docs = []
     for f in collect(paths):
+        if f.name == MEMORY_NAME:
+            if errs := check_memory(f):
+                errors[f] = errs
+            continue
         doc, errs = check_file(f, schemas)
         if errs:
             errors[f] = errs
