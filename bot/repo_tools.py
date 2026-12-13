@@ -183,7 +183,7 @@ def read_file(root: Path, args: dict) -> dict:
         if real.suffix.lower() in BINARY_SUFFIXES:
             return _err("use the attached file")
         offset = max(int(args.get("offset") or 0), 0)
-        limit = int(args.get("limit") or 0)
+        limit = max(int(args.get("limit") or 0), 0)
         picked: list[str] = []
         size = 0
         truncated = False
@@ -233,7 +233,7 @@ def glob(root: Path, args: dict) -> dict:
                 continue
             for f in _walk_files(base, start):
                 rel = _rel(base, f)
-                # match the path as the model sees it: the requested location, not the symlink target
+                # a symlinked file is listed (and matched) under its target's path, which resolve() allowed
                 if matches(rel):
                     found.append(rel)
         found = sorted(set(found))
@@ -263,6 +263,8 @@ def grep(root: Path, args: dict) -> dict:
         else:
             starts = [s for s in (resolve(base, t) for t in ALLOWED_TOP) if s is not None]
         name_glob = args.get("glob")
+        if name_glob is not None and (not isinstance(name_glob, str) or len(name_glob) > MAX_PATTERN_CHARS):
+            return _err(f"glob은 {MAX_PATTERN_CHARS}자까지의 문자열이어야 해요.")
         out: list[str] = []
         capped = False
         for start in starts:

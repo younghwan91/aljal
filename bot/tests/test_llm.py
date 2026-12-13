@@ -1,7 +1,8 @@
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
-from bot.llm import LLM, Usage, system_blocks
+from bot.llm import LLM, Usage, count_breakpoints, system_blocks, with_rolling_breakpoint
 
 
 def _message(inp=1000, out=200, read=800, write=0, model=None):
@@ -57,6 +58,39 @@ class SystemBlocksTest(unittest.TestCase):
         self.assertEqual(blocks[2]["text"], "MEM")
         self.assertEqual([("cache_control" in b) for b in blocks], [False, False, True])
         self.assertEqual(blocks[2]["cache_control"], {"type": "ephemeral"})
+
+    def test_system_blocks_agents_md_after_rules(self):
+        blocks = system_blocks("RULES", [("skills/a/SKILL.md", "A")], "MEM", "DOC RULES")
+        self.assertEqual([b["text"] for b in blocks],
+                         ["RULES", '<document path="AGENTS.md">DOC RULES</document>',
+                          '<skill path="skills/a/SKILL.md">A</skill>', "MEM"])
+        self.assertEqual([("cache_control" in b) for b in blocks], [False, False, False, True])
+
+    def test_rolling_breakpoint_copies_and_moves(self):
+        old = {"type": "tool_result", "tool_use_id": "a", "content": "x", "cache_control": {"type": "ephemeral"}}
+        new = {"type": "tool_result", "tool_use_id": "b", "content": "y"}
+        assistant = {"role": "assistant", "content": ["sdk block"]}
+        history = [{"role": "user", "content": "prompt"}, assistant,
+                   {"role": "user", "content": [old]}, assistant, {"role": "user", "content": [new]}]
+        out = with_rolling_breakpoint(history)
+        self.assertEqual(out[0]["content"], [{"type": "text", "text": "prompt"}])
+        self.assertEqual(out[2]["content"], [{"type": "tool_result", "tool_use_id": "a", "content": "x"}])
+        self.assertEqual(out[4]["content"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIs(out[1], assistant)
+        self.assertNotIn("cache_control", new)                    # the caller's blocks are not changed
+        self.assertIn("cache_control", old)
+        self.assertEqual(history[0]["content"], "prompt")
+        self.assertEqual(count_breakpoints([], out, []), 1)
+        self.assertEqual(with_rolling_breakpoint([]), [])
+
+    def test_too_many_breakpoints_refused_before_the_request(self):
+        client = mock.MagicMock()
+        mark = {"type": "ephemeral"}
+        system = [{"type": "text", "text": str(i), "cache_control": mark} for i in range(4)]
+        messages = [{"role": "user", "content": [{"type": "text", "text": "p", "cache_control": mark}]}]
+        with self.assertRaises(ValueError):
+            LLM(client).call(model="claude-haiku-5-5", system=system, messages=messages, tools=[])
+        client.messages.stream.assert_not_called()
 
     def test_system_blocks_skip_empty_memory(self):
         blocks = system_blocks("RULES", [("p", "t")], "")

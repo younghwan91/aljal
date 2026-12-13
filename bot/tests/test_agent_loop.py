@@ -14,7 +14,7 @@ from PIL import Image
 from bot import agent, team_memory
 from bot.agent import AgentRunner, PendingQuestions, RunContext, first_message, skill_paths
 from bot.config import Settings, load_app_config
-from bot.llm import Usage
+from bot.llm import Usage, count_breakpoints
 from bot.people import People
 from bot.store import RecordStore
 from bot.tests import fakes
@@ -180,7 +180,8 @@ class LoopTests(unittest.TestCase):
         self.runner(llm).run("@jun wrote on 2026-12-14: 회의 언제야?", self.ctx())
         self.assertEqual(llm.calls[0]["messages"][0],
                          {"role": "user", "content": [{"type": "text",
-                                                       "text": "@jun wrote on 2026-12-14: 회의 언제야?"}]})
+                                                       "text": "@jun wrote on 2026-12-14: 회의 언제야?",
+                                                       "cache_control": {"type": "ephemeral"}}]})
         self.assertNotIn("2026-12-14", " ".join(b["text"] for b in llm.calls[0]["system"]))
 
     def attach(self, name: str, data: bytes) -> str:
@@ -278,7 +279,9 @@ class LoopTests(unittest.TestCase):
             out = self.runner(llm).run("p", self.ctx())
             self.assertFalse(out.ok)
             self.assertIn("일부만", out.text)
-            self.assertIn(f"끝까지 처리하지 못했어요: {reason}", out.text)
+            self.assertIn(f"끝까지 처리하지 못했어요: {agent.STOP_REASONS[reason]}", out.text)
+        llm = FakeLLM((reply(text("일부만"), stop="stop_sequence"), usage()))
+        self.assertIn("끝까지 처리하지 못했어요: stop_sequence", self.runner(llm).run("p", self.ctx()).text)
 
     def test_api_error_message(self):
         err = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
@@ -319,6 +322,123 @@ class LoopTests(unittest.TestCase):
     def test_empty_final_text(self):
         llm = FakeLLM((reply(stop="end_turn"), usage()))
         self.assertEqual(self.runner(llm).run("p", self.ctx()).text, "끝났어요.")
+
+    def test_agents_md_in_system_after_rules_before_skills(self):
+        (self.root / "AGENTS.md").write_text("# AGENTS.md\n\nAction items use exactly `- [ ] 할 일`.",
+                                             encoding="utf-8")
+        (self.root / team_memory.PATH).write_text("# 팀 기억\n\n- 메모 (@minji, 2026-12-08)\n", encoding="utf-8")
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("Follow skills/receipt/SKILL.md", self.ctx("receipt"))
+        system = llm.calls[0]["system"]
+        self.assertEqual(len(system), 4)                     # rules, AGENTS.md, skill, memory
+        self.assertIn("The bot's code enforces", system[0]["text"])
+        self.assertEqual(system[1]["text"], '<document path="AGENTS.md"># AGENTS.md\n\nAction items use exactly '
+                                            '`- [ ] 할 일`.</document>')
+        self.assertTrue(system[2]["text"].startswith('<skill path="skills/receipt/SKILL.md">'))
+        self.assertIn("<team_memory>", system[3]["text"])
+        self.assertEqual([("cache_control" in b) for b in system], [False, False, False, True])
+
+    def test_no_agents_md_no_block(self):
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("p", self.ctx())
+        self.assertFalse(any("AGENTS.md\">" in b["text"] for b in llm.calls[0]["system"]))
+
+    def message_breakpoints(self, messages):
+        return [(i, j) for i, m in enumerate(messages) if isinstance(m["content"], list)
+                for j, b in enumerate(m["content"]) if isinstance(b, dict) and "cache_control" in b]
+
+    def test_rolling_breakpoint_on_the_last_user_block_every_turn(self):
+        (self.root / "AGENTS.md").write_text("rules", encoding="utf-8")
+        turns = [reply(text(f"turn {n}"), tool_use(f"a{n}", "glob", {"pattern": "*.toml"}),
+                       tool_use(f"b{n}", "read_file", {"path": "aljal.toml"}), stop="tool_use") for n in range(3)]
+        llm = FakeLLM(*[(t, usage()) for t in turns], (reply(text("끝")), usage()))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertEqual(out.text, "끝")
+        self.assertEqual(len(llm.calls), 4)
+        for call in llm.calls:
+            msgs = call["messages"]
+            last_user = max(i for i, m in enumerate(msgs) if m["role"] == "user")
+            self.assertEqual(self.message_breakpoints(msgs), [(last_user, len(msgs[last_user]["content"]) - 1)])
+            self.assertEqual(msgs[last_user]["content"][-1]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(sum("cache_control" in b for b in call["system"]), 1)
+            self.assertEqual(call["system"][-1]["cache_control"], {"type": "ephemeral"})
+            self.assertLessEqual(count_breakpoints(call["system"], msgs, call["tools"]), 4)
+        self.assertEqual(llm.calls[3]["messages"][-1]["content"][-1]["tool_use_id"], "b2")   # the newest result
+        # the stored history collects no markers: earlier calls' copies are left as they were sent
+        self.assertEqual(self.message_breakpoints(llm.calls[0]["messages"]), [(0, 0)])
+        self.assertEqual(self.message_breakpoints(llm.calls[1]["messages"]), [(2, 1)])
+
+    def test_rolling_breakpoint_after_pause_turn_stays_on_the_user_message(self):
+        llm = FakeLLM((reply(text("..."), stop="pause_turn"), usage()), (reply(text("다 했어요")), usage()))
+        self.runner(llm).run("p", self.ctx())
+        self.assertEqual(self.message_breakpoints(llm.calls[1]["messages"]), [(0, 0)])
+
+    def test_first_breakpoint_on_the_prompt_after_the_image(self):
+        rel = self.attach("r.jpg", image_bytes(fmt="JPEG"))
+        llm = FakeLLM((reply(text("ok")), usage()))
+        self.runner(llm).run("영수증이에요", self.ctx("receipt", attachment=rel))
+        image, prompt = llm.calls[0]["messages"][0]["content"]
+        self.assertEqual(image["type"], "image")
+        self.assertNotIn("cache_control", image)
+        self.assertEqual(prompt["cache_control"], {"type": "ephemeral"})
+
+    def test_attachment_outside_the_repo_is_not_sent(self):
+        outside = fakes.make_repo(with_git=False)
+        (outside / "scan.png").write_bytes(image_bytes())
+        (outside / "scan.pdf").write_bytes(b"%PDF-1.4 secret")
+        for bad, note in ((str(outside / "scan.png"), "JPG or PNG"), (str(outside / "scan.pdf"), "PDF"),
+                          (f"../{outside.name}/scan.png", "JPG or PNG")):
+            with self.subTest(bad=bad):
+                (only,) = first_message("p", self.ctx("receipt", attachment=bad), self.root)["content"]
+                self.assertEqual(only["type"], "text")
+                self.assertIn(note, only["text"])
+
+    def test_final_text_falls_back_to_the_last_text_written(self):
+        first = reply(text("영수증 저장했어요"), tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(stop="end_turn"), usage()))
+        self.assertEqual(self.runner(llm).run("p", self.ctx()).text, "영수증 저장했어요")
+        loop = reply(text("찾는 중"), tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        out = self.runner(FakeLLM((loop, usage()), (reply(tool_use("u", "glob", {"pattern": "*.md"}),
+                                                          stop="tool_use"), usage())), max_turns=2).run("p", self.ctx())
+        self.assertEqual(out.text, "찾는 중\n(끝까지 처리하지 못했어요: 단계가 너무 많아서)")
+
+    def test_empty_tool_output_is_marked(self):
+        (self.root / "records" / "empty.md").write_text("", encoding="utf-8")
+        first = reply(tool_use("t", "read_file", {"path": "records/empty.md"}), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(text("ok")), usage()))
+        self.runner(llm).run("p", self.ctx())
+        (result,) = llm.calls[1]["messages"][2]["content"]
+        self.assertEqual(result["content"], "(no output)")
+        self.assertFalse(result["is_error"])
+
+    def test_tool_use_stop_without_a_tool_call_ends_the_run(self):
+        llm = FakeLLM((reply(text("음"), stop="tool_use"), usage()), (reply(text("never")), usage()))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertEqual(len(llm.calls), 1)
+        self.assertFalse(out.ok)
+        self.assertIn("음", out.text)
+
+    def test_ask_user_waits_no_longer_than_the_run_has_left(self):
+        seen = []
+
+        def fake_call_tool(toolbox, root, name, args):
+            seen.append(toolbox.ask_timeout)
+            return "ok", False
+
+        first = reply(tool_use("q", "ask_user", {"question": "카드?"}), stop="tool_use")
+        llm = FakeLLM((first, usage()), (reply(text("ok")), usage()))
+        with mock.patch.object(agent, "call_tool", fake_call_tool):
+            self.runner(llm, agent_timeout=300, ask_timeout=900).run("p", self.ctx())
+            self.runner(FakeLLM((first, usage()), (reply(text("ok")), usage())),
+                        agent_timeout=5, ask_timeout=900).run("p", self.ctx())
+            self.runner(FakeLLM((first, usage()), (reply(text("ok")), usage())),
+                        agent_timeout=3000, ask_timeout=900).run("p", self.ctx())
+        self.assertTrue(290 <= seen[0] <= 300)
+        self.assertEqual(seen[1], 60)                        # at least a minute
+        self.assertEqual(seen[2], 900)                       # never more than configured
+
+    def test_every_bot_tool_has_a_spec(self):
+        self.assertEqual(set(agent.BOT_TOOL_SPECS), set(agent.TOOL_NAMES))
 
     def test_routine_flow_gets_only_read_tools(self):
         llm = FakeLLM((reply(text("ok")), usage()))

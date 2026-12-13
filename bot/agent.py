@@ -45,7 +45,7 @@ from typing import Callable
 import anthropic
 
 from .config import AppConfig, Settings
-from .llm import LLM, Usage, system_blocks
+from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
 from .people import People
 from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
 from .store import RecordStore, ScriptError
@@ -89,7 +89,8 @@ FORMATTING = {
 PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
-company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
+company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
+unsure.
 
 You run inside a {platform} bot and cannot run commands or write files yourself. Look at the repository with:
 - read_file: one text file, by its path in the repository (records/…, skills/…, templates/…, schemas/…, \
@@ -900,6 +901,8 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
                     "a smaller PDF.")
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
+STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
+                "refusal": "처리할 수 없는 요청이라서"}
 
 
 def skill_paths(prompt: str) -> list[str]:
@@ -945,15 +948,16 @@ def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
     content: list[dict] = []
     note = ""
     if ctx.attachment:
-        path = Path(root) / ctx.attachment
-        suffix = path.suffix.lower()
+        # the same containment as read_file: a record's `attachment` is human-editable and could point anywhere
+        path = repo_tools.resolve(Path(root), ctx.attachment)
+        suffix = Path(ctx.attachment).suffix.lower()
         if suffix == ".pdf":
-            if path.is_file() and _encoded_size(path.stat().st_size) <= MAX_PDF_BYTES:
+            if path is not None and path.is_file() and _encoded_size(path.stat().st_size) <= MAX_PDF_BYTES:
                 content.append(_block("document", "application/pdf", path.read_bytes()))
             else:
                 note = "\n\n" + PDF_NOT_ATTACHED
         elif suffix in IMAGE_TYPES or suffix in OTHER_IMAGES:
-            block = _image_block(path) if path.is_file() else None
+            block = _image_block(path) if path is not None and path.is_file() else None
             if block:
                 content.append(block)
             else:
@@ -995,8 +999,11 @@ class AgentRunner:
         return Toolbox(self.store, self.people, self.config(), ctx, self.questions, self.settings.ask_timeout)
 
     def system(self, prompt: str) -> list[dict]:
-        """Rules, the skills the prompt names, then the team memory (read again for every run)."""
+        """Rules, the records repo's AGENTS.md, the skills the prompt names, then the team memory
+        (read again for every run)."""
         root = self.settings.records_dir
+        agents_md = root / "AGENTS.md"
+        agents = agents_md.read_text(encoding="utf-8") if agents_md.is_file() else ""
         skills = []
         for rel in skill_paths(prompt):
             path = root / rel
@@ -1005,7 +1012,7 @@ class AgentRunner:
             else:
                 log.warning("prompt names %s but it does not exist", rel)
         return system_blocks(system_prompt(self.settings.messenger), skills,
-                             team_memory.prompt_block(root).strip())
+                             team_memory.prompt_block(root).strip(), agents)
 
     def run(self, prompt: str, ctx: RunContext, model: str | None = None) -> AgentOutcome:
         """Run one agent conversation to the end (blocking; call from a worker thread)."""
@@ -1035,8 +1042,8 @@ class AgentRunner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _TimedOut
-            message, usage = self.llm.call(model=model, system=system, messages=messages, tools=tools,
-                                           timeout=remaining)
+            message, usage = self.llm.call(model=model, system=system, messages=with_rolling_breakpoint(messages),
+                                           tools=tools, timeout=remaining)
             usages.append(usage)
             messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
@@ -1047,14 +1054,25 @@ class AgentRunner:
             results = []
             for block in message.content:
                 if block.type == "tool_use":
+                    # a question to the person waits no longer than the run has left (at least a minute)
+                    toolbox.ask_timeout = int(min(self.settings.ask_timeout,
+                                                  max(deadline - time.monotonic(), 60)))
                     out, is_error = call_tool(toolbox, root, block.name, block.input)
-                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out,
+                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                     "is_error": is_error})
+            if not results:  # tool_use without a tool call: an empty user turn would be refused by the API
+                stop = "tool_use"
+                break
             messages.append({"role": "user", "content": results})
         cost = _total_cost(usages)
         log.info("agent %s: %s turns=%d cost=%s", ctx.flow, stop, len(usages), cost)
-        text = "\n".join(b.text for b in (message.content if message else []) if b.type == "text").strip()
+        text = ""
+        for m in reversed(messages):  # the last text the model wrote, even beside a tool call before an empty end
+            if m["role"] == "assistant":
+                text = "\n".join(b.text for b in m["content"] if b.type == "text").strip()
+                if text:
+                    break
         ok = stop == "end_turn"
         if not ok:
-            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {stop})"
+            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(stop, stop)})"
         return AgentOutcome(ok, text or "끝났어요.", ctx.created, ctx.updated, cost)

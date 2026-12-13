@@ -103,6 +103,12 @@ class RepoToolsTests(unittest.TestCase):
     def test_pattern_length_caps(self):
         self.assertTrue(rt.glob(self.root, {"pattern": "a" * 201}).get("is_error"))
         self.assertTrue(rt.grep(self.root, {"pattern": "a" * 201}).get("is_error"))
+        self.assertTrue(rt.grep(self.root, {"pattern": "a", "glob": "*" * 201}).get("is_error"))
+        self.assertTrue(rt.grep(self.root, {"pattern": "a", "glob": ["*.md"]}).get("is_error"))
+
+    def test_negative_limit_reads_without_a_limit(self):
+        self.assertEqual(self.read("records/tasks/TASK-0001.md", offset=2, limit=-5),
+                         self.read("records/tasks/TASK-0001.md", offset=2))
 
     def test_repeated_globstars_do_not_backtrack(self):
         deep = "/".join(f"d{i}" for i in range(30))
