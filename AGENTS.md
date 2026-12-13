@@ -40,6 +40,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
+| `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
 | `scripts/prep.py` | Read-only pre-meeting brief from the index: `prep.py 한빛정밀` (recent meetings, decisions in force, open tasks and promises, with ids) |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |

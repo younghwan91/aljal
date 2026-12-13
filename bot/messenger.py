@@ -97,7 +97,7 @@ class Incoming:
 
 @dataclass(frozen=True)
 class Said:
-    """One message of a conversation the bot read back (`Messenger.read_conversation`)."""
+    """One message the bot read back (`Messenger.read_conversation`, `Messenger.read_channel`)."""
     id: str
     user: str                     # platform user id
     text: str                     # the bot's mention removed; other mentions as <@id>
@@ -177,6 +177,11 @@ class Messenger:
 
     def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
         """The messages of `Incoming.conversation` (a thread, or a reply chain), oldest first."""
+        raise NotImplementedError
+
+    def read_channel(self, channel: str, since: float, limit: int = 300) -> list[Said]:
+        """The channel's own messages (not thread replies) sent after `since` (unix seconds), oldest first;
+        the newest `limit` of them when there are more."""
         raise NotImplementedError
 
 

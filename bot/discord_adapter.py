@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import datetime as dt
 import logging
 import re
 import threading
@@ -335,6 +336,13 @@ class DiscordMessenger(Messenger):
             found.reverse()
         return [said(m, self.bot_user_id) for m in found[:limit]]
 
+    async def _read_channel(self, channel: str, since: float, limit: int) -> list[Said]:
+        after = dt.datetime.fromtimestamp(since, dt.timezone.utc)
+        found = [m async for m in self.client.get_partial_messageable(int(channel)).history(
+            limit=limit, after=after, oldest_first=False)]   # newest first, so the newest `limit` are kept
+        kept = [m for m in found if getattr(getattr(m, "type", None), "name", "default") in USER_MESSAGE_TYPES]
+        return [said(m, self.bot_user_id) for m in reversed(kept)]
+
     # ---------------------------------------------------------------- the Messenger calls (worker threads)
 
     def incoming(self, message) -> Incoming | None:
@@ -370,6 +378,10 @@ class DiscordMessenger(Messenger):
     def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
         """Needs the Read Message History permission in that channel."""
         return self._call(self._read, channel, conversation, limit)
+
+    def read_channel(self, channel: str, since: float, limit: int = 300) -> list[Said]:
+        """The channel's messages after `since` (Read Message History permission; a thread is a channel too)."""
+        return self._call(self._read_channel, channel, since, limit)
 
     def download(self, file: FileRef) -> bytes:
         if file.size and file.size > MAX_FILE_BYTES:
