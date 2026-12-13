@@ -29,7 +29,37 @@ def _err(text: str) -> dict:
 
 
 def _blocked_part(part: str) -> bool:
+    part = part.lower()  # a case-insensitive filesystem would let `.ENV` or `.Git` through
     return part in BLOCKED_DIRS or part.startswith(".env")
+
+
+def _glob_regex(pattern: str) -> re.Pattern:
+    """Glob to regex on repo-relative POSIX paths: `*` and `?` stay in one segment, `**` spans segments."""
+    i, out = 0, ""
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+            continue
+        if c == "*":
+            if pattern.startswith("**", i):
+                out += ".*"
+                i += 2
+                continue
+            out += "[^/]*"
+        elif c == "?":
+            out += "[^/]"
+        elif c == "[" and "]" in pattern[i + 2:]:
+            j = pattern.index("]", i + 2)
+            body = pattern[i + 1:j]
+            body = "^" + body[1:] if body[:1] == "!" else body
+            out += "[" + body.replace("\\", "\\\\") + "]"
+            i = j
+        else:
+            out += re.escape(c)
+        i += 1
+    return re.compile(out + r"\Z")
 
 
 def resolve(root: Path, path: str) -> Path | None:
@@ -83,20 +113,28 @@ def read_file(root: Path, args: dict) -> dict:
             return _err("디렉터리예요. glob으로 파일 목록을 보세요.")
         if real.suffix.lower() in BINARY_SUFFIXES:
             return _err("use the attached file")
-        with real.open("rb") as f:
-            data = f.read(MAX_READ_BYTES + 1)
-        truncated = len(data) > MAX_READ_BYTES
-        data = data[:MAX_READ_BYTES]
-        if b"\x00" in data:
-            return _err("use the attached file")
-        text = data.decode("utf-8", errors="replace")
-        lines = text.splitlines()
         offset = max(int(args.get("offset") or 0), 0)
-        limit = args.get("limit")
-        lines = lines[offset:offset + int(limit)] if limit else lines[offset:]
-        out = "\n".join(lines)
+        limit = int(args.get("limit") or 0)
+        picked: list[str] = []
+        size = 0
+        truncated = False
+        with real.open("rb") as f:
+            for n, raw in enumerate(f):
+                if b"\x00" in raw:
+                    return _err("use the attached file")
+                if n < offset:
+                    continue
+                if limit and len(picked) >= limit:
+                    break
+                size += len(raw)
+                if size > MAX_READ_BYTES:
+                    truncated = True
+                    break
+                picked.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        out = "\n".join(picked)
         if truncated:
-            out += "\n[... 200 KB에서 잘렸어요. offset/limit으로 나눠 읽으세요.]"
+            out += (f"\n[... 200 KB에서 잘렸어요. 다음은 offset={offset + len(picked)}부터 "
+                    "(limit으로 줄 수를 정해) 읽으세요.]")
         return _ok(out)
     except Exception as e:  # never raise into the model loop
         return _err(f"읽지 못했어요: {type(e).__name__}")
@@ -116,6 +154,7 @@ def glob(root: Path, args: dict) -> dict:
                 return _err("저장소 안의 패턴만 쓸 수 있어요.")
         if ".." in PurePosixPath(pattern).parts:
             return _err("'..'은 쓸 수 없어요.")
+        rx = _glob_regex(pattern)
         found: list[str] = []
         for top in ALLOWED_TOP:
             start = resolve(base, top)
@@ -124,7 +163,7 @@ def glob(root: Path, args: dict) -> dict:
             for f in _walk_files(base, start):
                 rel = _rel(base, f)
                 # match the path as the model sees it: the requested location, not the symlink target
-                if PurePosixPath(rel).full_match(pattern):
+                if rx.match(rel):
                     found.append(rel)
         found = sorted(set(found))
         more = len(found) > MAX_GLOB_PATHS

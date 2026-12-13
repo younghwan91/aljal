@@ -71,6 +71,34 @@ class RepoToolsTests(unittest.TestCase):
         self.assertLess(len(text_of(r)), 201 * 1024)
         self.assertIn("잘렸", text_of(r))
 
+    def test_read_pages_past_the_cap(self):
+        (self.root / "records/lines.md").write_text("".join(f"line{i:06d}{'x' * 90}\n" for i in range(5000)))
+        first = text_of(self.read("records/lines.md"))
+        self.assertIn("offset=", first)
+        n = int(first.rsplit("offset=", 1)[1].split("부터")[0])
+        self.assertEqual(n, len([x for x in first.splitlines() if x.startswith("line")]))
+        nxt = text_of(self.read("records/lines.md", offset=n, limit=3))
+        self.assertTrue(nxt.startswith(f"line{n:06d}"))
+        self.assertEqual(len(nxt.splitlines()), 3)
+        self.assertTrue(text_of(self.read("records/lines.md", offset=4999)).startswith("line004999"))
+
+    def test_refuses_case_variants(self):
+        (self.root / "records/.ENV").write_text("SECRET_TOKEN=abc")
+        for p in (".ENV", "records/.ENV", ".Git/config", ".ALJAL/state.db", "records/.Env.local"):
+            with self.subTest(p=p):
+                self.assertIsNone(rt.resolve(self.root, p))
+        self.assertNotIn(".ENV", text_of(rt.glob(self.root, {"pattern": "**/*"})))
+        self.assertEqual(text_of(rt.grep(self.root, {"pattern": "abc"})).splitlines(),
+                         ["records/tasks/TASK-0001.md:2:SECRET_TOKEN=abc"])
+
+    def test_glob_patterns(self):
+        g = lambda pat: text_of(rt.glob(self.root, {"pattern": pat})).splitlines()  # noqa: E731
+        self.assertEqual(g("records/*/TASK-000?.md"), ["records/tasks/TASK-0001.md"])
+        self.assertEqual(g("**/SKILL.md"), ["skills/x/SKILL.md"])
+        self.assertEqual(g("records/**/*.md"), ["records/tasks/TASK-0001.md"])
+        self.assertEqual(g("AGENTS.md"), ["AGENTS.md"])
+        self.assertEqual(g("records/*.md"), ["(일치하는 파일 없음)"])
+
     def test_grep_finds_and_caps(self):
         r = rt.grep(self.root, {"pattern": "hello"})
         self.assertEqual(text_of(r), "records/tasks/TASK-0001.md:3:hello")
