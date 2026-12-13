@@ -20,6 +20,8 @@ reviewed_by: ""
   봇을 Discord로 쓸 때(MESSENGER=discord) 이 열을 본다. Discord를 안 쓰면 비워 둔다.
 - 'Telegram ID'는 Telegram 사용자 ID(숫자). @username이 아니다. 그 사람이 봇에게 `/start`를 보내면 봇이 답장에 알려 준다.
   봇을 Telegram으로 쓸 때(MESSENGER에 telegram) 이 열을 본다. 안 쓰면 비워 둔다.
+- 'Teams ID'는 Teams 사용자 ID(`29:`로 시작). Entra 개체 ID나 메일 주소가 아니다. 그 사람이 봇과의 1:1 채팅에 `/id`를 보내거나 앱을 설치하면 봇이 알려 준다.
+  봇을 Teams로 쓸 때(MESSENGER에 teams) 이 열을 본다. 안 쓰면 비워 둔다.
 - 메신저를 여럿 쓰면(MESSENGER=slack,telegram) 봇은 DM·카드·브리핑을 MESSENGER 순서로 ID가 있는 첫 메신저로 보낸다.
 - 퇴사자 행은 지우지 않고 상태를 "퇴사 YYYY-MM-DD"로 바꾼다. 옛 문서의 핸들을 읽을 때 필요하다.
 -->
@@ -28,6 +30,6 @@ reviewed_by: ""
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID |
-|---|---|---|---|---|---|---|---|---|
-| {{@핸들}} | {{실명}} | {{민지, 민지 님, 대표님}} | {{역할}} | {{YYYY-MM-DD}} | {{재직/입사 예정/휴직/퇴사 YYYY-MM-DD}} | {{U로 시작하는 멤버 ID, 모르면 비움}} | {{17~20자리 숫자, 모르면 비움}} | {{숫자 사용자 ID, 모르면 비움}} |
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | Teams ID |
+|---|---|---|---|---|---|---|---|---|---|
+| {{@핸들}} | {{실명}} | {{민지, 민지 님, 대표님}} | {{역할}} | {{YYYY-MM-DD}} | {{재직/입사 예정/휴직/퇴사 YYYY-MM-DD}} | {{U로 시작하는 멤버 ID, 모르면 비움}} | {{17~20자리 숫자, 모르면 비움}} | {{숫자 사용자 ID, 모르면 비움}} | {{29:로 시작하는 Teams 사용자 ID, 모르면 비움}} |
