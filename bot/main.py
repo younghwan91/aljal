@@ -28,12 +28,14 @@ from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, week
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
+from .limits import Gate, GatedAgent, check_size, kind_of
 from .messenger import MENTION, FileRef, Incoming, Messenger
 from .mywork import MyWork
 from .people import People
 from .router import Route, classify
 from .scheduler import Scheduler
 from .store import RecordStore, State
+from .whisper import IdleModel
 
 log = logging.getLogger("aljal")
 
@@ -70,15 +72,14 @@ def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None =
     `words` gives the names to spell right (transcripts.vocabulary), read again for every file."""
     if importlib.util.find_spec("faster_whisper") is None:
         return None
-    cache: dict = {}
-    lock = threading.Lock()
+
+    def load():
+        from faster_whisper import WhisperModel   # imported and built only when audio arrives
+        return WhisperModel(model_name, device="cpu", compute_type="int8")
+    holder = IdleModel(load)   # dropped again after 10 idle minutes
 
     def transcribe(path: Path) -> str:
-        from faster_whisper import WhisperModel
-        with lock:
-            if "model" not in cache:
-                cache["model"] = WhisperModel(model_name, device="cpu", compute_type="int8")
-            model = cache["model"]
+        def run(model) -> str:
             try:
                 names = words() if words else []
             except Exception:  # a broken register must not stop the transcription
@@ -87,6 +88,7 @@ def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None =
             options = transcripts.whisper_options(model.transcribe, names)
             segments, _ = model.transcribe(str(path), language="ko", vad_filter=True, **options)
             return "\n".join(f"[{int(s.start) // 60:02d}:{int(s.start) % 60:02d}] {s.text.strip()}" for s in segments)
+        return holder.use(run)
     return transcribe
 
 
@@ -112,6 +114,7 @@ class Secretary:
         self.questions = questions
         self.config = config
         self.transcriber = transcriber
+        self._downloads = Gate(settings.download_concurrency)
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
         actions.on_fix = self.fix_expense
@@ -130,6 +133,37 @@ class Secretary:
         else:
             channel = route_or_channel
         self.messenger.post(channel, text, reply_to)
+
+    def fetch(self, f: FileRef, kind: str | None = None) -> bytes:
+        """The one door for attachment bytes: at most `download_concurrency` at once, and a size cap per kind.
+        Raises what messenger.download raises (OSError, ValueError, PermissionError)."""
+        kind = kind or kind_of(f)
+        cap = check_size(f, kind)
+        self._downloads.enter()
+        try:
+            data = self.messenger.download(f)
+        finally:
+            self._downloads.leave()
+        if len(data) > cap:
+            raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
+        return data
+
+    def fetch_to(self, f: FileRef, dest: Path, kind: str | None = None) -> None:
+        """Like fetch, but straight to the file `dest` where the adapter can stream (audio), else via memory."""
+        kind = kind or kind_of(f)
+        cap = check_size(f, kind)
+        stream = getattr(self.messenger, "download_to", None)
+        self._downloads.enter()
+        try:
+            if stream is not None:
+                stream(f, dest, cap)
+                return
+            data = self.messenger.download(f)
+        finally:
+            self._downloads.leave()
+        if len(data) > cap:
+            raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
+        dest.write_bytes(data)
 
     def _first_time(self, route: Route) -> bool:
         key = (route.channel, route.id)
@@ -255,7 +289,7 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
         name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
@@ -376,7 +410,7 @@ class Secretary:
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         for f in route.files[:MAX_FILES]:
             try:
-                data = self.messenger.download(f)
+                data = self.fetch(f, "image")
             except (OSError, ValueError, PermissionError) as e:
                 log.warning("download failed: %s", e)
                 self.say(route, f"파일을 받지 못했어요: {e}")
@@ -420,7 +454,7 @@ class Secretary:
         f = route.files[0] if route.files else FileRef()
         if text is None:
             try:
-                text = decode_text(self.messenger.download(f))
+                text = decode_text(self.fetch(f, "text"))
             except (OSError, ValueError, PermissionError) as e:
                 self.say(route, f"파일을 받지 못했어요: {e}")
                 return
@@ -448,15 +482,14 @@ class Secretary:
         self._react(route)
         f = route.files[0]
         name = f.name or "audio"
-        try:
-            data = self.messenger.download(f)
-        except (OSError, ValueError, PermissionError) as e:
-            self.say(route, f"파일을 받지 못했어요: {e}")
-            return
-        self.say(route, "녹음을 받아 적고 있어요. 길이에 따라 몇 분 걸려요.")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-            path.write_bytes(data)
+            try:
+                self.fetch_to(f, path, "audio")   # streamed to disk, never held whole in memory
+            except (OSError, ValueError, PermissionError) as e:
+                self.say(route, f"파일을 받지 못했어요: {e}")
+                return
+            self.say(route, "녹음을 받아 적고 있어요. 길이에 따라 몇 분 걸려요.")
             text = self.transcriber(path)
         if not text.strip():
             self.say(route, "녹음에서 말소리를 찾지 못했어요. 녹취 텍스트를 올려 주세요.")
@@ -606,20 +639,22 @@ class Bot:
     scheduler: Scheduler
 
 
-def build(settings: Settings, messenger: Messenger) -> Bot:
+def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
+          order: tuple[str, ...] = ()) -> Bot:
+    """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
 
-    store = RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir, platform=messenger.name)
+    store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
+    people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
-    agent = AgentRunner(settings, store, people, config, questions)
+    agent = GatedAgent(AgentRunner(settings, store, people, config, questions), settings.agent_concurrency)
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
-    scheduler = Scheduler(store, people, messenger, state, config)
+    scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
@@ -630,11 +665,8 @@ def main() -> None:
     calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    if settings.messenger == "discord":
-        from . import discord_adapter as adapter
-    else:
-        from . import slack_adapter as adapter
-    adapter.run(settings)
+    from . import hub
+    hub.run(settings)
 
 
 if __name__ == "__main__":

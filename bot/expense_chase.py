@@ -168,7 +168,7 @@ class ExpenseChase:
             sec.say(route, "카드 내역은 저한테 DM으로 보내 주세요. 영수증이 없는 결제는 쓴 사람에게 따로 물어볼게요.")
             return
         try:
-            data = self.messenger.download(f) if data is None else data
+            data = self.sec.fetch(f) if data is None else data
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return
@@ -340,7 +340,7 @@ class ExpenseChase:
                 or doc.get("attachment")):
             return False
         try:
-            data = self.messenger.download(f)
+            data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return True

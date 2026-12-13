@@ -34,9 +34,9 @@ import re
 import threading
 from typing import Callable
 
-from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
-                        Sent, Submission, fetch_url)
+from . import cards, limits
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+                        Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -205,6 +205,8 @@ class DiscordMessenger(Messenger):
     label = "Discord"
     id_column = "Discord ID"
     card_field = None    # the card message is kept in the bot's state db only
+    capabilities = Capabilities(threads=True, edit=True, modal=True, home=False, pin=True, reactions=True,
+                                files_in=True, dm=True)
 
     def __init__(self, client, lib=None, pool: concurrent.futures.Executor | None = None,
                  fetch: Callable[[str], bytes] | None = None, timeout: float = 30):
@@ -212,6 +214,7 @@ class DiscordMessenger(Messenger):
         self._lib = lib
         self.pool = pool or concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="aljal-click")
         self.fetch = fetch or (lambda url: fetch_url(url)[0])
+        self._custom_fetch = fetch is not None
         self.timeout = timeout
         self.loop: asyncio.AbstractEventLoop | None = None
         self.bot_user_id = ""
@@ -390,6 +393,18 @@ class DiscordMessenger(Messenger):
             raise ValueError("Discord did not give a download URL for this file")
         return self.fetch(file.url)   # attachment CDN URLs are signed; no token is sent
 
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        """Stream the file to `dest` (a large recording never sits in memory)."""
+        if not file.url:
+            raise ValueError("Discord did not give a download URL for this file")
+        if self._custom_fetch:
+            data = self.fetch(file.url)
+            if len(data) > limit:
+                raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+            dest.write_bytes(data)
+            return
+        limits.stream_url(file.url, dest, limit)
+
     # ---------------------------------------------------------------- interactions (on the loop)
 
     async def on_interaction(self, interaction, actions) -> None:
@@ -459,43 +474,48 @@ class DiscordMessenger(Messenger):
 
 # --------------------------------------------------------------------------- discord.Client
 
-def run(settings) -> None:
+def endpoint(settings, web=None):
+    """The Discord side of hub.run: the Gateway, so `serve` blocks (client.run) and the webhook server is not used."""
     import discord
 
-    from .main import build
+    from .hub import Endpoint
 
     intents = discord.Intents.default()      # guilds, guild and DM messages, ...
     intents.message_content = True          # privileged: switch on "Message Content Intent" in the portal
     client = discord.Client(intents=intents)
     messenger = DiscordMessenger(client, discord)    # its own pool: clicks never wait behind agent runs
-    messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-msg")
-    bot = build(settings, messenger)
-    messenger.confirm_for = bot.actions.confirm_for
-    started = threading.Event()
 
-    def handle(msg: Incoming) -> None:
-        try:
-            bot.secretary.on_message(msg)
-        except Exception:
-            log.exception("message %s failed", msg.id)
+    def serve(inbox) -> None:
+        bot = inbox.bot
+        messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-msg")
+        messenger.confirm_for = bot.actions.confirm_for
+        started = threading.Event()
 
-    @client.event
-    async def on_ready():
-        messenger.bind(asyncio.get_running_loop(), str(client.user.id))
-        if not started.is_set():
-            started.set()
-            bot.scheduler.start()
-            log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
-                     settings.records_dir, settings.model, settings.git_push)
+        def handle(msg: Incoming) -> None:
+            try:
+                inbox.message(msg)
+            except Exception:
+                log.exception("message %s failed", msg.id)
 
-    @client.event
-    async def on_message(message):
-        msg = messenger.incoming(message)
-        if msg is not None:
-            asyncio.get_running_loop().run_in_executor(messages, handle, msg)
+        @client.event
+        async def on_ready():
+            messenger.bind(asyncio.get_running_loop(), str(client.user.id))
+            if not started.is_set():
+                started.set()
+                bot.scheduler.start()
+                log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
+                         settings.records_dir, settings.model, settings.git_push)
 
-    @client.event
-    async def on_interaction(interaction):
-        await messenger.on_interaction(interaction, bot.actions)
+        @client.event
+        async def on_message(message):
+            msg = messenger.incoming(message)
+            if msg is not None:
+                asyncio.get_running_loop().run_in_executor(messages, handle, msg)
 
-    client.run(settings.discord_bot_token, log_handler=None)
+        @client.event
+        async def on_interaction(interaction):
+            await messenger.on_interaction(interaction, bot.actions)
+
+        client.run(settings.discord_bot_token, log_handler=None)
+
+    return Endpoint(messenger, serve)

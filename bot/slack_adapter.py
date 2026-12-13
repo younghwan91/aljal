@@ -11,9 +11,9 @@ import json
 import logging
 import re
 
-from . import cards
-from .messenger import (MAX_FILE_BYTES, Button, Card, Click, Confirm, FileRef, Form, Incoming, Messenger, Said,
-                        Sent, Submission, fetch_url)
+from . import cards, limits
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+                        Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
 
@@ -196,12 +196,15 @@ class SlackMessenger(Messenger):
     label = "Slack"
     id_column = "Slack ID"
     card_field = "slack_ts"
-    home_tab = True
+    capabilities = Capabilities(threads=True, edit=True, modal=True, home=True, pin=True, reactions=True,
+                                files_in=True, dm=True)
 
     def __init__(self, client, bot_user_id: str = "", token: str = "", fetch=None):
         self.client = client
         self.bot_user_id = bot_user_id
+        self.token = token
         self.fetch = fetch or (lambda url: download(url, token))
+        self._custom_fetch = fetch is not None
 
     def incoming(self, event: dict) -> Incoming | None:
         return incoming(event, self.bot_user_id)
@@ -236,14 +239,31 @@ class SlackMessenger(Messenger):
     def publish_home(self, user: str, card: Card) -> None:
         self.client.views_publish(user_id=user, view=home_view(card))
 
-    def download(self, file: FileRef) -> bytes:
+    def _file_url(self, file: FileRef) -> str:
         url = file.url
         if not url and file.id:
             info = self.client.files_info(file=file.id)["file"]
             url = info.get("url_private_download") or info.get("url_private")
         if not url:
             raise ValueError("Slack did not give a download URL for this file")
-        return self.fetch(url)
+        return url
+
+    def download(self, file: FileRef) -> bytes:
+        return self.fetch(self._file_url(file))
+
+    def download_to(self, file: FileRef, dest, limit: int) -> None:
+        """Stream the file to `dest` (a large recording never sits in memory)."""
+        url = self._file_url(file)
+        if self._custom_fetch:
+            data = self.fetch(url)
+            if len(data) > limit:
+                raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
+            dest.write_bytes(data)
+            return
+        ctype = limits.stream_url(url, dest, limit, {"Authorization": f"Bearer {self.token}"})
+        if "text/html" in ctype:
+            dest.unlink(missing_ok=True)
+            raise PermissionError("Slack returned a web page instead of the file (is files:read granted?)")
 
     def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
         """A thread's parent and replies (conversations.replies: channels:history, groups:history, im:history)."""
@@ -328,17 +348,21 @@ def register(app, bot, messenger: SlackMessenger) -> None:
         bot.actions.on_form(submission(body, ack))
 
 
-def run(settings) -> None:
+def endpoint(settings, web=None):
+    """The Slack side of hub.run: Socket Mode, so `serve` blocks and the webhook server is not used."""
     from slack_bolt import App
     from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-    from .main import build
+    from .hub import Endpoint
 
     app = App(token=settings.slack_bot_token)
     messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
-    bot = build(settings, messenger)
-    register(app, bot, messenger)
-    bot.scheduler.start()
-    log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
-             settings.git_push)
-    SocketModeHandler(app, settings.slack_app_token).start()
+
+    def serve(inbox) -> None:
+        register(app, inbox.bot, messenger)
+        inbox.bot.scheduler.start()
+        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+                 settings.git_push)
+        SocketModeHandler(app, settings.slack_app_token).start()
+
+    return Endpoint(messenger, serve)

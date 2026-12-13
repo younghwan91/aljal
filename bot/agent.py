@@ -84,8 +84,9 @@ SUMMARY_FLOWS = ("catchup",)                          # summarize only: no recor
 FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
     "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
+    "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
 }
-PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.
@@ -781,7 +782,7 @@ DRAFT_SCHEMA = {
     "type": "object",
     "properties": {
         "source": {"type": "string", "description": "id of the record the draft is based on (EXT-…, TASK-…), or "
-                   "the chat platform name (slack, discord) when there is none"},
+                   "the chat platform name (slack, discord, telegram) when there is none"},
         "kind": {"type": "string", "enum": list(drafts.KINDS)},
         "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
         "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "

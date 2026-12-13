@@ -1,8 +1,10 @@
-# aljal bot (Slack or Discord, see MESSENGER). Python 3.11+.
+# aljal bot (Slack, Discord, Telegram; see MESSENGER). Python 3.11+.
 # anthropic: the bot calls the Messages API directly (bot/llm.py); no Claude Code CLI or Node.js.
 slack-bolt==1.31.0
 slack-sdk==3.49.0
 discord.py==2.7.1
+# the shared webhook server for platforms that deliver over HTTP (Telegram webhook; bot/webhooks.py)
+aiohttp==3.14.5
 anthropic==2.15.0
 apscheduler==3.11.3
 tzdata==2026.6
