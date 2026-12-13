@@ -523,6 +523,17 @@ class TelegramMessenger(Messenger):
             if "not modified" not in e.description:
                 raise
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        params = {"chat_id": channel, "message_id": int(message), "link_preview_options": {"is_disabled": True}}
+        try:
+            self.api.call("editMessageText", text=to_html((chunks(text) or [text])[0], self.name_of), parse_mode="HTML", **params)
+        except TelegramError as e:
+            if "not modified" in e.description:
+                return
+            if "parse" not in e.description.lower():
+                raise
+            self.api.call("editMessageText", text=plain(text)[:MESSAGE_LIMIT], **params)
+
     def reply_private(self, click: Click, text: str) -> None:
         if isinstance(click.handle, _Answer):
             click.handle.say(text)

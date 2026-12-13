@@ -1,7 +1,8 @@
 """Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
-  is set. Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
+  is set, ending with yesterday's model use ("어제 AI 사용: 23건, $0.41, 평균 2.1초", meter.py; left out
+  on a day without calls). Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
   default [brief].time), only when they have something. Checked every minute; a brief a restart
   missed still goes out within BRIEF_LATE. On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
@@ -34,7 +35,7 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, person_settings, routines, task_followups
+from . import approvals, calendars, cards, mail_followup, meter, person_settings, routines, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -109,6 +110,7 @@ class Scheduler:
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
             team = self._report("--format", self.messenger.name)
             if team:
+                team = "\n\n".join(x for x in (team, self.usage_line(today, cfg.tz)) if x)
                 try:
                     self.messenger.post(cfg.brief.channel, team)
                     sent += 1
@@ -131,6 +133,14 @@ class Scheduler:
                 except Exception:  # one failed DM must not keep the others from theirs
                     log.exception("%s for %s failed", job.__name__, person.handle)
         return sent
+
+    def usage_line(self, today: dt.date, tz) -> str:
+        """Yesterday's model calls, cost and mean latency (meter.py), for the end of the team brief."""
+        try:
+            return meter.brief_line(meter.log_path(self.store.root), today - dt.timedelta(days=1), tz)
+        except Exception:  # the brief goes out without it
+            log.exception("usage line failed")
+            return ""
 
     def _brief_dm(self, person) -> int:
         data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")

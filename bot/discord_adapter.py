@@ -307,6 +307,10 @@ class DiscordMessenger(Messenger):
         msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
         await msg.edit(embed=embed, view=view)
 
+    async def _edit_text(self, channel: str, message: str, text: str) -> None:
+        msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
+        await msg.edit(content=(chunks(text) or [text])[0])
+
     async def _pin(self, channel: str, message: str) -> None:
         await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).pin()
 
@@ -361,6 +365,9 @@ class DiscordMessenger(Messenger):
 
     def update(self, channel: str, message: str, card: Card) -> None:
         self._call(self._update, channel, message, card)
+
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        self._call(self._edit_text, channel, message, text)
 
     def reply_private(self, click: Click, text: str) -> None:
         if isinstance(click.handle, _Reply):

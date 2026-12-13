@@ -227,6 +227,9 @@ class SlackMessenger(Messenger):
     def update(self, channel: str, message: str, card: Card) -> None:
         self.client.chat_update(channel=channel, ts=message, text=card.text, blocks=blocks(card))
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        self.client.chat_update(channel=channel, ts=message, text=text)
+
     def reply_private(self, click: Click, text: str) -> None:
         self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=text)
 

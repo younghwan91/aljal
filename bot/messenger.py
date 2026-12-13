@@ -179,6 +179,11 @@ class Messenger:
     def update(self, channel: str, message: str, card: Card) -> None:
         raise NotImplementedError
 
+    def edit_text(self, channel: str, message: str, text: str) -> None:
+        """Replace the text of a plain message the bot sent (`post` of a str): the progress message
+        (progress.py). Only called on platforms with `capabilities.edit`."""
+        raise NotImplementedError
+
     def reply_private(self, click: Click, text: str) -> None:
         """A note only the clicker sees (refusals, stale cards)."""
         raise NotImplementedError
