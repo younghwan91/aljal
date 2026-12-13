@@ -160,3 +160,18 @@ class PeopleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MessengerSourceTests(unittest.TestCase):
+    def test_every_messenger_is_an_allowed_task_source(self):
+        # A task made from a chat message gets `source: <messenger>`; a new messenger
+        # missing from the schema would make the bot write records validate.py rejects.
+        import json
+        import re
+
+        from bot.config import MESSENGERS
+        schema = json.loads((Path(__file__).resolve().parents[2] / "schemas/task.schema.json").read_text())
+        pattern = re.compile(schema["properties"]["source"]["pattern"])
+        for name in MESSENGERS:
+            with self.subTest(messenger=name):
+                self.assertTrue(pattern.match(name), f"schemas/task.schema.json source must allow {name!r}")
