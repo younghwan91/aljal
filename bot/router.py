@@ -15,6 +15,7 @@
     memory      `기억해: ...`, `잊어: ...`, `기억 목록`: team memory, code only (team_memory.py); checked before
                 the words of thread_tasks, approval and task
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
+    routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
     ask         anything else said to the bot
     help        an empty mention
@@ -28,7 +29,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import team_memory
+from . import routines, team_memory
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 
@@ -140,6 +141,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
     elif MYWORK_WORDS.match(msg.text.strip()):
         route.kind = "mywork"
+    elif routines.command(msg.text) or routines.parse(msg.text):
+        route.kind = "routine"
     elif CATCHUP_WORDS.match(msg.text.strip()) or (not msg.conversation and SUMMARY_WORDS.match(msg.text.strip())):
         route.kind = "catchup"
     elif APPROVAL_WORDS.search(msg.text):
