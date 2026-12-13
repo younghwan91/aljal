@@ -7,8 +7,8 @@ late/stuck card, task_followups.py), the uploader or the meeting owner for a mee
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
 [일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
-(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py).
-Anyone else gets a
+(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the author of
+a channel message or a person it mentions for its "기록할까요?" card (proactive.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -30,6 +30,7 @@ from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
+from .proactive import Proactive
 from .store import Change, RecordStore, State
 from .task_followups import TaskFollowups, requester_buttons
 from .thread_tasks import ThreadTasks
@@ -62,6 +63,7 @@ class Actions:
         self.routines = routines.RoutineDB(state.path)
         self.routine_buttons = routines.RoutineButtons(self)
         self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
+        self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -179,7 +181,7 @@ class Actions:
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
             or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
-            or self.memory.clicks().get(aid)
+            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid)
         if handler is None:
             return "invalid"
         with self.store.lock:  # read, check and write as one step, so a double click acts once

@@ -178,6 +178,11 @@ Follow skills/task/SKILL.md. Create one task record per person and deadline (sta
 requested_by {who}, source {source}, quote the original message, due_text the original deadline words).
 Turn relative dates into YYYY-MM-DD from today using the skill's table. If the owner or the deadline is
 unclear, ask_user first.""",
+    "decision": """{who} wrote in {platform} on {today} ({weekday}, KST): «{text}»
+Follow skills/decision-record/SKILL.md. Create one decision record (status proposed, date {today}) with only what
+the message says; write in 배경 that it came from a {platform} message. Look for an existing decision on the same
+topic first; if there is one, the new record amends or supersedes it as the skill says. If what was decided or
+who owns it is unclear, ask_user first.""",
     "approval": """{who} asked for a purchase approval in {platform} on {today} ({weekday}, KST): «{text}»
 Follow skills/approval-request/SKILL.md. Purchases of {threshold} or more (VAT included) need one; below that,
 create nothing and tell them to just upload the receipt after buying. The bot chooses the approver. Create the

@@ -34,6 +34,7 @@ class Settings:
     agent_timeout: int = 1200          # seconds for one agent run
     ask_timeout: int = 900             # seconds to wait for a person's answer
     receipt_channels: frozenset[str] = frozenset()
+    proactive_channels: frozenset[str] = frozenset()   # channels where the bot offers "기록할까요?" (proactive.py)
     whisper_model: str = "small"
     messenger: str = "slack"           # the chat platform this process serves
     discord_bot_token: str = ""
@@ -70,6 +71,10 @@ def _flag(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _channels(value: str | None) -> frozenset[str]:
+    return frozenset(c.strip() for c in (value or "").split(",") if c.strip())
+
+
 def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     env = os.environ if environ is None else environ
     messenger = (env.get("MESSENGER") or "slack").strip().lower()
@@ -93,7 +98,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         max_turns=int(env.get("AGENT_MAX_TURNS") or 30),
         agent_timeout=int(env.get("AGENT_TIMEOUT") or 1200),
         ask_timeout=int(env.get("ASK_TIMEOUT") or 900),
-        receipt_channels=frozenset(c.strip() for c in (env.get("RECEIPT_CHANNELS") or "").split(",") if c.strip()),
+        receipt_channels=_channels(env.get("RECEIPT_CHANNELS")),
+        proactive_channels=_channels(env.get("PROACTIVE_CHANNELS")),
         whisper_model=env.get("WHISPER_MODEL") or "small",
         messenger=messenger,
         discord_bot_token=env.get("DISCORD_BOT_TOKEN", ""),

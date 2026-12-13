@@ -19,9 +19,9 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read   # "@aljal ..." in channels
-      - channels:history    # thread replies to the bot's questions, RECEIPT_CHANNELS photos, and reading back
-                            # the thread someone says "@aljal 정리" in (conversations.replies), and the channel
-                            # someone says "@aljal 놓친 거" in (conversations.history)
+      - channels:history    # thread replies to the bot's questions, RECEIPT_CHANNELS photos, PROACTIVE_CHANNELS offers,
+                            # and reading back the thread someone says "@aljal 정리" in (conversations.replies), and the
+                            # channel someone says "@aljal 놓친 거" in (conversations.history)
       - groups:history      # the same in private channels
       - im:history          # DMs to the bot (and their threads)
       - im:read

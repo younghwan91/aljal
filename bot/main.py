@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import calendars, cards, catchup, drafts, person_settings, routines, team_memory, thread_tasks, transcripts
+from . import (calendars, cards, catchup, drafts, person_settings, proactive, routines, team_memory,
+               thread_tasks, transcripts)
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -44,6 +45,8 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게만 보내요.\n"
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 스레드에서 저를 불러 `정리`라고 하면 대화 속 할 일을 한 장으로 보여 주고, [모두 만들기]를 누르면 만들어요.\n"
+        "• 켜 둔 채널에서는 할 일·결정·구매로 보이는 말 아래에 '기록할까요?' 카드를 한 번 띄워요. 쓴 사람이나 언급된 "
+        "사람이 누르면 그때 기록해요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 메일 초안은 DM 카드로 드려요. 직접 보낸 뒤 [보냄]을 누르면, 며칠 뒤 답장이 왔는지 물어보고 후속 초안도 써요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
@@ -114,6 +117,7 @@ class Secretary:
         actions.on_fix = self.fix_expense
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
+        actions.proactive.record = self.record_offer
         self.chase = ExpenseChase(self)
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
@@ -271,7 +275,8 @@ class Secretary:
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
-        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels)
+        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+                         proactive_channels=self.settings.proactive_channels)
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -526,6 +531,40 @@ class Secretary:
         outcome = self.agent.run(prompt, ctx)
         self.say(channel, outcome.text, reply_to)
         return ctx.proposed
+
+    def flow_proactive(self, route: Route) -> None:
+        """A channel message that looks like a task, a decision or a purchase: one "기록할까요?" card under it, no
+        agent run (proactive.py). Messages of people not in INV-PEOPLE get no card."""
+        if self.people.by_user(route.user) is None:
+            return
+        kinds = proactive.detect(route.text, route.mentions, threshold=self.config().approval.threshold)
+        if kinds:
+            self.actions.proactive.offer(route, kinds)
+
+    def record_offer(self, offer: dict, flow: str, user: str) -> None:
+        """A record button on the card pressed: the task / decision / approval flow on that message, for the clicker."""
+        person = self.people.by_user(user)
+        if person is None:
+            return
+        route = Route(kind=flow, channel=offer["channel"], user=user, id=offer["message"], thread=offer["thread"] or None,
+                      reply_to=offer["reply_to"] or None, text=offer["text"], mentions=list(offer["mentions"]),
+                      conversation=offer["conversation"] or None)
+        if flow == "task" and any(self.people.handle_for(u) is None for u in route.mentions):
+            self.flow_task(route)   # says who is missing from INV-PEOPLE
+            return
+        cfg = self.config()
+        said_on = dt.datetime.fromtimestamp(offer["at"], cfg.tz).date()   # relative dates count from the message
+        who = self.people.handle_for(offer["author"]) or person.handle
+        ctx = self._ctx(route, person, flow)
+        prompt = self._prompt(flow, who=who, today=said_on, weekday=weekday(said_on), text=self._handles(route.text),
+                              threshold=cards.won(cfg.approval.threshold))
+        prompt += proactive.note(self.messenger.label, who, person.handle, flow)
+        try:
+            outcome = self.agent.run(prompt, ctx)
+            self.finish(route, ctx, outcome)
+        except Exception:  # the card is closed; say so in the thread instead of going quiet
+            log.exception("proactive %s on %s failed", flow, offer["message"])
+            self.say(route, "기록하다가 문제가 생겼어요. 저를 불러서 다시 말해 주세요.")
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")

@@ -22,7 +22,7 @@ https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permis
 | 범위·권한 | 쓰는 곳 |
 |---|---|
 | `bot` scope | 봇 사용자로 서버에 들어옵니다. 슬래시 명령은 쓰지 않아 `applications.commands`는 필요 없습니다 |
-| View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`를 봅니다 |
+| View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`·`PROACTIVE_CHANNELS`를 봅니다 |
 | Send Messages, Send Messages in Threads | 답장, 팀 브리핑을 올립니다 |
 | Embed Links | 카드(임베드)를 보냅니다 |
 | Read Message History | 부른 메시지에 답장으로 붙이고, `정리`를 부른 스레드나 답장 사슬, `놓친 거`를 부른 채널을 읽어 옵니다 |
@@ -35,6 +35,7 @@ DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 �
 - **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다.
 - **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받습니다.
 - **`RECEIPT_CHANNELS`**: 사진을 올리기만 해도 영수증으로 받을 채널의 ID를 쉼표로 적습니다.
+- **`PROACTIVE_CHANNELS`**: 업무·결정·구매로 보이는 말 아래에 봇이 "기록할까요?" 카드를 먼저 띄울 채널의 ID를 쉼표로 적습니다.
 
 ## 4. 띄우기
 

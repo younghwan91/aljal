@@ -330,3 +330,15 @@ MEMORY_FORGET = "memory_forget"
 MEMORY_KEEP = "memory_keep"
 MEMORY_IDS = (MEMORY_SAVE, MEMORY_SKIP, MEMORY_FORGET, MEMORY_KEEP)
 ACTION_IDS += MEMORY_IDS
+
+
+# --------------------------------------------------------------------------- proactive offers (proactive.py)
+
+# "기록할까요?" under a channel message; value: the offer's number in the state db
+PROACTIVE_TASK = "proactive_task"
+PROACTIVE_DECISION = "proactive_decision"
+PROACTIVE_APPROVAL = "proactive_approval"
+PROACTIVE_IGNORE = "proactive_ignore"
+PROACTIVE_IDS_BY_KIND = {"task": PROACTIVE_TASK, "decision": PROACTIVE_DECISION, "approval": PROACTIVE_APPROVAL}
+PROACTIVE_IDS = (*PROACTIVE_IDS_BY_KIND.values(), PROACTIVE_IGNORE)
+ACTION_IDS += PROACTIVE_IDS
