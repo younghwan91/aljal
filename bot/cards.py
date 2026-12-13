@@ -319,3 +319,14 @@ ROUTINE_SAVE = "routine_save"
 ROUTINE_SKIP = "routine_skip"
 ROUTINE_IDS = (ROUTINE_SAVE, ROUTINE_SKIP)
 ACTION_IDS += ROUTINE_IDS
+
+
+# --------------------------------------------------------------------------- team memory (team_memory.py)
+
+# [저장] [취소] on `기억해:` (value: the proposal id), [n 지우기] [그대로 두기] on `잊어:` (value "id|n", or the id)
+MEMORY_SAVE = "memory_save"
+MEMORY_SKIP = "memory_skip"
+MEMORY_FORGET = "memory_forget"
+MEMORY_KEEP = "memory_keep"
+MEMORY_IDS = (MEMORY_SAVE, MEMORY_SKIP, MEMORY_FORGET, MEMORY_KEEP)
+ACTION_IDS += MEMORY_IDS

@@ -12,6 +12,8 @@
     thread_tasks  "정리" said to the bot inside a thread or reply chain (thread_tasks.py)
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
+    memory      `기억해: ...`, `잊어: ...`, `기억 목록`: team memory, code only (team_memory.py); checked before
+                the words of thread_tasks, approval and task
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
@@ -27,7 +29,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import routines
+from . import routines, team_memory
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 
@@ -127,7 +129,9 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
                 return route
         route.kind = "unsupported"
         return route
-    if msg.conversation and THREAD_WORDS.search(msg.text):
+    if team_memory.command(msg.text):
+        route.kind = "memory"
+    elif msg.conversation and THREAD_WORDS.search(msg.text):
         route.kind = "thread_tasks"
     elif not msg.text:
         route.kind = "help"

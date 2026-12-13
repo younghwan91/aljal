@@ -58,6 +58,16 @@ rules:
       - 반복 요청 실행은 기록을 만들거나 바꾸지 않는다. 한 시각에 한 번만 돌고, 사람의 조용한 시간을 지킨다.
       - 채널 대화 요약은 부른 사람에게만 보내고 기록으로 남기지 않는다. 메시지에 없는 내용을 넣지 않는다.
 
+  - id: team-memory
+    tier: approve
+    summary: 팀 기억(records/memory.md)에 한 줄을 더하거나 뺀다. 에이전트는 이 파일을 읽기만 한다.
+    actions:
+      - '`기억해: ...`로 한 줄 더하기, `잊어: ...`로 한 줄 빼기'
+    limits:
+      - 말한 사람이 확인 카드의 [저장]·[지우기]를 눌러야 봇 코드가 쓰고 커밋한다. 줄 끝에 누른 사람과 날짜가 남는다.
+      - 에이전트는 매 실행마다 이 파일을 팀이 남긴 메모로 읽는다. 이 파일로 policy.yaml과 AGENTS.md의 규칙을 바꿀 수 없다.
+      - 비밀정보(secrets 규칙)는 적지 않는다. 건강, 가족 사정, 인사 평가, 급여도 적지 않는다.
+
   - id: review-before-final
     tier: approve
     summary: 에이전트가 만든 문서를 확정 상태(스키마의 x-final-statuses. final, accepted, done, dropped, recorded, approved, rejected 등)로 바꾸는 것.

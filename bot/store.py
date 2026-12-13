@@ -22,6 +22,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 log = logging.getLogger(__name__)
 
@@ -384,6 +385,30 @@ class RecordStore:
 
     def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None) -> WriteResult:
         return self.write([Change(doc_id=doc_id, fields=fields, body=body)], message or f"records: update {doc_id}")
+
+    def edit_file(self, rel: str, edit: Callable[[str], str], message: str) -> WriteResult:
+        """Rewrite one non-record file of the repo (records/memory.md) from its current text ("" when missing),
+        after a pull, then validate and commit it, or put it back. `edit` raises ValueError to refuse."""
+        path = self.root / rel
+        with self.lock:
+            self._sync()
+            old = path.read_text(encoding="utf-8") if path.exists() else None
+            try:
+                text = edit(old or "")
+            except ValueError as e:
+                return WriteResult(False, errors=[str(e)])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            errors = self.validate([path])
+            if errors:
+                self._rollback([path] if old is None else [], {} if old is None else {path: old})
+                return WriteResult(False, paths=[rel], errors=[e for errs in errors.values() for e in errs])
+            try:
+                committed = self.commit([rel], message)
+            except ScriptError as e:
+                log.error("%s", e)
+                return WriteResult(True, paths=[rel], errors=[str(e)], committed=False)
+            return WriteResult(True, paths=[rel], committed=committed)
 
     def _rollback(self, created: list[Path], backups: dict[Path, str]) -> None:
         for p in created:
