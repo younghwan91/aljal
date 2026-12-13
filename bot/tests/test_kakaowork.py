@@ -234,8 +234,12 @@ class WiringTests(unittest.TestCase):
         self.assertFalse(required({"authorization": "Bearer not.a.jwt"}, b"{}"))
 
     def test_agent_may_not_read_the_kakaowork_state_db(self):
-        from bot.agent import DENY_RULES, system_prompt
-        self.assertIn("Read(./.aljal/state-kakaowork.db)", DENY_RULES)
+        from bot import repo_tools
+        from bot.agent import system_prompt
+        root = fakes.make_repo(with_git=False)
+        (root / ".aljal").mkdir(exist_ok=True)
+        (root / ".aljal/state-kakaowork.db").write_text("secret")
+        self.assertTrue(repo_tools.read_file(root, {"path": ".aljal/state-kakaowork.db"}).get("is_error"))
         self.assertIn("inside a KakaoWork bot", system_prompt("kakaowork"))
 
     def test_find_id(self):

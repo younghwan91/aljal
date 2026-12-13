@@ -102,6 +102,8 @@ bot tests, ruff and validate.
 - 2026-12-14: v2 runtime design approved (docs/superpowers/specs/2026-12-13-v2-runtime-design.md): Messages
   API loop instead of Agent SDK, three execution tiers, in-memory record index, Telegram, Teams, NAVER WORKS
   and KakaoWork (notifications and approvals only). Done criteria are in that document.
+- 2026-12-14: v2 phase 1: claude-agent-sdk removed; the bot runs its own Messages API tool loop
+  (bot/llm.py, bot/repo_tools.py, bot/agent.py). Live check pending with a real API key.
 
 ## Open
 
