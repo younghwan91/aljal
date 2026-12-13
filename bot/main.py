@@ -606,6 +606,16 @@ class Bot:
     scheduler: Scheduler
 
 
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
+    """The background git sync failed: a DM to the admin (GIT_ADMIN, else aljal.toml's approver)."""
+    person = people.by_handle(handle)
+    user = person.user_id(people.platform) if person else ""
+    if not user:
+        log.error("git sync failed and %s has no %s ID in INV-PEOPLE to tell", handle, people.platform)
+        return
+    messenger.send_dm(user, text)
+
+
 def build(settings: Settings, messenger: Messenger) -> Bot:
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
@@ -621,6 +631,9 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
     scheduler = Scheduler(store, people, messenger, state, config)
     scheduler.run_routine = secretary.run_routine
+    scheduler.git_admin = settings.git_admin or None
+    store.on_sync_failure = lambda text: _tell_admin(people, messenger, settings.git_admin or config().approval.approver,
+                                                     text)
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
 

@@ -9,6 +9,7 @@ import logging
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -701,6 +702,13 @@ class BriefTests(unittest.TestCase):
         late = self.scheduler(ics(LUNCH), hour=13, minute=30)           # the lunch is over
         late.calendars.connect("@jun", URL)
         self.assertEqual(calendars.meeting_preps(late.calendars, late.store, "@jun", late.clock()), [])
+
+    def test_the_brief_reads_the_bots_index_without_running_scripts(self):
+        sched = self.scheduler(ics(TODAY_EXT), hour=8, minute=30)
+        sched.calendars.connect("@jun", URL)
+        with mock.patch.object(sched.store, "run_script", side_effect=AssertionError("no subprocess")):
+            cards = calendars.meeting_preps(sched.calendars, sched.store, "@jun", sched.clock())
+        self.assertEqual([c.title for c in cards], ["**오늘 14:00 한빛정밀 PoC 범위 협의 준비**"])
 
     def test_unknown_outsiders_find_nothing_and_send_nothing(self):
         sched = self.scheduler(ics(OTHERS), hour=8, minute=30)          # a call with Dana Kim at 10:00 KST
