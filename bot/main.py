@@ -289,7 +289,7 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
         name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
@@ -642,19 +642,21 @@ class Bot:
 def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
     """The background git sync failed: a DM to the admin (GIT_ADMIN, else aljal.toml's approver)."""
     person = people.by_handle(handle)
-    user = person.user_id(people.platform) if person else ""
+    user = people.address(person) if person else None
     if not user:
-        log.error("git sync failed and %s has no %s ID in INV-PEOPLE to tell", handle, people.platform)
+        log.error("git sync failed and %s has no messenger ID in INV-PEOPLE to tell", handle)
         return
     messenger.send_dm(user, text)
 
 
-def build(settings: Settings, messenger: Messenger) -> Bot:
+def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
+          order: tuple[str, ...] = ()) -> Bot:
+    """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
 
-    store = RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir, platform=messenger.name)
+    store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
+    people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
     agent = GatedAgent(AgentRunner(settings, store, people, config, questions), settings.agent_concurrency)
@@ -662,11 +664,12 @@ def build(settings: Settings, messenger: Messenger) -> Bot:
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
-    scheduler = Scheduler(store, people, messenger, state, config)
+    scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     scheduler.git_admin = settings.git_admin or None
-    store.on_sync_failure = lambda text: _tell_admin(people, messenger, settings.git_admin or config().approval.approver,
-                                                     text)
+    if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
+        store.on_sync_failure = lambda text: _tell_admin(people, messenger,
+                                                         settings.git_admin or config().approval.approver, text)
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
 
@@ -676,11 +679,8 @@ def main() -> None:
     calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    if settings.messenger == "discord":
-        from . import discord_adapter as adapter
-    else:
-        from . import slack_adapter as adapter
-    adapter.run(settings)
+    from . import hub
+    hub.run(settings)
 
 
 if __name__ == "__main__":
