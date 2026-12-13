@@ -17,7 +17,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bot import cards
 from bot.actions import Actions
-from bot.agent import DENY_RULES, PendingQuestions, system_prompt
+from bot import repo_tools
+from bot.agent import PendingQuestions, system_prompt
 from bot.config import Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
@@ -429,7 +430,9 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s.platforms, ("teams",))
         self.assertIn(("TEAMS_CERT_FILE", "/run/secrets/teams.pem"), s.teams_env)
         self.assertEqual(s.state_db.name, "state-teams.db")
-        self.assertIn("Read(./.aljal/state-teams.db)", DENY_RULES)
+        (root / ".aljal").mkdir(exist_ok=True)
+        (root / ".aljal/state-teams.db").write_text("secret")                # the agent may not read it
+        self.assertTrue(repo_tools.read_file(root, {"path": ".aljal/state-teams.db"}).get("is_error"))
         self.assertIn("inside a Teams bot", system_prompt("teams"))
 
 

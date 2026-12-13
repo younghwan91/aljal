@@ -612,10 +612,10 @@ class Secretary:
             return
         doc, _ = loaded
         path = self.store.path_of(doc_id)
+        image = doc.get("attachment")
         ctx = RunContext(flow="receipt_fix", requester=owner, requester_user=user, channel=channel,
                          thread=None, today=self.config().today(), platform=self.messenger.name,
-                         say=lambda t: self.say(channel, t))
-        image = doc.get("attachment")
+                         say=lambda t: self.say(channel, t), attachment=image or None)   # sent with the request
         prompt = self._prompt("receipt_fix", who=owner, doc_id=doc_id, text=text, path=path,
                               attachment=self.store.root / image if image else "(없음)")
         outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)

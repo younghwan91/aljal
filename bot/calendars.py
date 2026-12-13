@@ -4,8 +4,8 @@ iCal 형식의 비공개 주소). No OAuth; nothing is scheduled, sent or answer
 The address is a credential, so code takes it before any model could see it:
 - router.py sends any message holding a calendar address (.ics, Google's /ical/ path, webcal://) to the
   `calendar` flow, ahead of a waiting `answer`: the text never reaches the agent.
-- Only a DM is stored: the `calendars` table of the bot's state db, keyed by @handle (`.aljal/` is gitignored and
-  the agent's Read is denied there). Replies, logs, records, commits and `내 설정` never show it ("캘린더: 연결됨").
+- Only a DM is stored: the `calendars` table of the bot's state db, keyed by @handle (`.aljal/` is gitignored, and the
+  agent's repo tools (read_file, glob, grep in repo_tools.py) refuse it at every depth). Replies, logs, records, commits and `내 설정` never show it ("캘린더: 연결됨").
   `RedactLogs` scrubs it from every log line too, in case a chat library logs raw messages at DEBUG.
 - Fetching: https only (webcal:// is read as https://), redirects only to https, TIMEOUT seconds for the whole
   download, MAX_BYTES at most. A failure is logged as a short reason (`CalendarError`), never with the address.
