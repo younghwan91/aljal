@@ -97,6 +97,12 @@ auto-sending mail.
 Done when each of the four is an issue closed by a merged PR with tests, and develop passes record tests,
 bot tests, ruff and validate.
 
+- 2026-12-13: wave 3 merged into develop, issues #49–#52 closed: catch-up (#53), team memory (#55),
+  routines (#54), proactive offers (#56). Tested with fake clients and a fake agent only.
+- 2026-12-14: v2 runtime design approved (docs/superpowers/specs/2026-12-13-v2-runtime-design.md): Messages
+  API loop instead of Agent SDK, three execution tiers, in-memory record index, Telegram, Teams, NAVER WORKS
+  and KakaoWork (notifications and approvals only). Done criteria are in that document.
+
 ## Open
 
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
@@ -108,6 +114,8 @@ bot tests, ruff and validate.
   server check pending tokens.
 - Run the bot once in a real Slack workspace with a real model: Socket Mode, buttons and
   modals, file download, receipt-reading quality, the ask-and-wait flow.
+- Flaky: bot test `test_ask_user_takes_the_next_dm_message_as_the_answer` (Discord) failed once on timing;
+  fix with the v2 ask_user rework.
 - Known limits: 2-step approval recorded as a body line plus approver swap; an approver can
   approve their own request; HEIC may not be readable; the bot must be invited to the brief
   channel; every card send makes an extra slack_ts commit; card statements CSV only.
