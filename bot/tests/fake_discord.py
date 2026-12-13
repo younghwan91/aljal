@@ -96,9 +96,13 @@ class Channel:
                 return m
         raise LookupError(f"no message {message_id} in {self.id}")   # discord.NotFound
 
-    def history(self, *, limit=100, oldest_first=None):
+    def history(self, *, limit=100, oldest_first=None, after=None):
+        msgs = [m for m in self.client.history.get(self.id, []) if after is None or m.created_at > after]
+        if after is not None and oldest_first is False:   # discord.py: newest first unless told otherwise
+            msgs = msgs[::-1]
+
         async def gen():
-            for m in self.client.history.get(self.id, [])[:limit]:
+            for m in msgs[:limit]:
                 yield m
         return gen()
 
