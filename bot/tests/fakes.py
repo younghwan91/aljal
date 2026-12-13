@@ -362,6 +362,17 @@ class FakeSlack:
         return [kw for kw in self.named("chat_postMessage") if kw.get("channel") == channel]
 
 
+def wait_until(cond, timeout: float = 10.0, step: float = 0.005) -> bool:
+    """Poll `cond` until it is true; fail loudly on timeout instead of falling through to a racy assert."""
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(step)
+    raise AssertionError("condition not met within %.0fs" % timeout)
+
+
 def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):
     kst = dt.timezone(dt.timedelta(hours=9))
     return lambda: dt.datetime(year, month, day, hour, minute, tzinfo=kst)

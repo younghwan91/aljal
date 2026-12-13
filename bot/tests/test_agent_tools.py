@@ -147,11 +147,8 @@ class ToolboxTests(unittest.TestCase):
         tb.ask_timeout = 5
 
         def answer_later():
-            for _ in range(100):
-                if tb.questions.waiting("D1", None, "U0JUN"):
-                    tb.questions.answer("D1", None, "U0JUN", "법인카드요")
-                    return
-                time.sleep(0.01)
+            fakes.wait_until(lambda: tb.questions.waiting("D1", None, "U0JUN"))
+            tb.questions.answer("D1", None, "U0JUN", "법인카드요")
         threading.Thread(target=answer_later).start()
         r = asyncio.run(tb.ask_user({"question": "결제 수단이 뭐예요?"}))
         self.assertIn("법인카드요", text_of(r))
