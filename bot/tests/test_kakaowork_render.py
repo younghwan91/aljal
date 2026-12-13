@@ -27,8 +27,8 @@ class CardTest(unittest.TestCase):
         self.assertEqual(blocks[4]["type"], "action")
         self.assertEqual(approve["style"], "primary")
         self.assertEqual(approve["action"]["type"], "call_modal")           # a Confirm needs a second step
-        self.assertEqual(json.loads(approve["action"]["value"]),
-                         {"a": "approval_approve", "v": "APR-0003", "c": ["승인할까요?", "`APR-0003`을 승인합니다.", "승인"]})
+        self.assertEqual(json.loads(approve["action"]["value"]),       # ids only: the question is looked up again
+                         {"a": "approval_approve", "v": "APR-0003"})
         self.assertEqual(reject["action"]["type"], "call_modal")           # reject asks for a reason: a form
         self.assertEqual(reject["style"], "danger")
 
@@ -86,13 +86,12 @@ class EventTest(unittest.TestCase):
         value = blocks[-1]["elements"][0]["action"]["value"]
         e = render.parse_event({"type": "request_modal", "value": value, "message": self.MSG, "react_user_id": "42"})
         self.assertEqual(e["kind"], "modal_request")
-        self.assertEqual((e["action_id"], e["value"], e["confirm"]), ("approval_approve", "APR-1", ["승인할까요?", "본문", "승인"]))
+        self.assertEqual((e["action_id"], e["value"], e["channel"], e["message"]), ("approval_approve", "APR-1", "7", "900"))
 
-    def test_request_modal_for_form_button_has_no_confirm(self):
+    def test_request_modal_for_form_button(self):
         _, blocks = render.card_payload(Card("t", "T", (), (Button("반려", cards.APPROVAL_REJECT, "APR-1"),)))
         e = render.parse_event({"type": "request_modal", "message": self.MSG, "react_user_id": 1,
                                 "value": blocks[-1]["elements"][0]["action"]["value"]})
-        self.assertIsNone(e["confirm"])
         self.assertIn(e["action_id"], cards.FORM_ACTIONS)
 
     def test_request_modal_message_as_string_is_tolerated(self):
@@ -115,6 +114,24 @@ class EventTest(unittest.TestCase):
         value = render.form_view(Form("k", "t", "l", "p", {}))["view"]["value"]
         e = render.parse_event({"type": "submission", "actions": {"text": None}, "value": value, "react_user_id": 1})
         self.assertEqual(e["text"], "")
+
+    def test_confirm_view_carries_the_card_place(self):
+        value = render.confirm_view("t", "x", "y", "approval_approve", "APR-1", "77", "901")["view"]["value"]
+        e = render.parse_event({"type": "submission", "actions": {}, "value": value, "react_user_id": 42})
+        self.assertEqual((e["kind"], e["channel"], e["message"], e["confirmed"]), ("click", "77", "901", True))
+
+    def test_note_view_submission_is_ignored(self):
+        view = render.note_view("이 버튼은 @minji만 누를 수 있어요")["view"]
+        self.assertEqual(view["blocks"][0]["text"], "이 버튼은 @minji만 누를 수 있어요")
+        e = render.parse_event({"type": "submission", "actions": {}, "value": view["value"], "react_user_id": 1})
+        self.assertEqual(e, {"kind": "unsupported"})
+
+    def test_text_payloads_split_lines_and_name_mentions(self):
+        out = render.text_payloads("**오늘**\n\n- <@42> 견적서\n- 셋", name_of={"42": "@jun"}.get, per_message=2)
+        self.assertEqual(len(out), 2)
+        text, blocks = out[0]
+        self.assertEqual(text, "오늘\n- @42 견적서")
+        self.assertEqual(blocks[1]["inlines"][1], {"type": "mention", "text": "@jun", "ref": {"type": "kw", "value": 42}})
 
     def test_submit_modal_confirm_becomes_confirmed_click(self):
         value = render.confirm_view("t", "x", "y", "approval_approve", "APR-1")["view"]["value"]
