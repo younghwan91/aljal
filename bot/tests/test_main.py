@@ -176,9 +176,12 @@ class SecretaryTests(unittest.TestCase):
     def test_fix_expense_reruns_agent_and_sends_new_card(self):
         self.agent.behaviour = receipt_behaviour
         self.on_event(dm_photo())
-        self.agent.behaviour = lambda tb: tb.update_record({"id": "EXP-20261207-01", "fields": {"amount": 11000}})
+        seen = []
+        self.agent.behaviour = lambda tb: (seen.append(tb.ctx.attachment),
+                                           tb.update_record({"id": "EXP-20261207-01", "fields": {"amount": 11000}}))
         self.sec.fix_expense("EXP-20261207-01", "@jun", "U0JUN", "금액 11,000원", "DU0JUN")
         self.assertEqual(self.agent.runs[-1][0], "receipt_fix")
+        self.assertEqual(seen, [self.store.read("EXP-20261207-01")[0]["attachment"]])   # the image goes with it
         self.assertEqual(self.store.read("EXP-20261207-01")[0]["amount"], 11000)
         self.assertEqual(len([p for p in self.slack.posts_to("DU0JUN") if p.get("blocks")]), 2)
 

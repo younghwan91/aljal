@@ -1,0 +1,162 @@
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from bot.llm import LLM, Usage, count_breakpoints, system_blocks, with_rolling_breakpoint
+
+
+def _message(inp=1000, out=200, read=800, write=0, model=None):
+    usage = SimpleNamespace(
+        input_tokens=inp, output_tokens=out,
+        cache_read_input_tokens=read, cache_creation_input_tokens=write,
+    )
+    return SimpleNamespace(usage=usage, content=[], stop_reason="end_turn", model=model)
+
+
+class _Stream:
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_final_message(self):
+        return self.message
+
+
+class _Namespace:
+    def __init__(self, message):
+        self.message = message
+        self.calls = []
+
+    def stream(self, **kwargs):
+        self.calls.append(kwargs)
+        return _Stream(self.message)
+
+
+class FakeClient:
+    def __init__(self, message=None):
+        message = message or _message()
+        self.messages = _Namespace(message)
+        self.beta = SimpleNamespace(messages=_Namespace(message))
+
+
+def _call(llm, model):
+    return llm.call(model=model, system=[{"type": "text", "text": "s"}],
+                    messages=[{"role": "user", "content": "hi"}], tools=[])
+
+
+class SystemBlocksTest(unittest.TestCase):
+    def test_system_blocks_order_and_single_breakpoint(self):
+        blocks = system_blocks("RULES", [("skills/a/SKILL.md", "A body")], "MEM")
+        self.assertEqual(len(blocks), 3)
+        self.assertEqual(blocks[0]["text"], "RULES")
+        self.assertEqual(blocks[1]["text"], '<skill path="skills/a/SKILL.md">A body</skill>')
+        self.assertEqual(blocks[2]["text"], "MEM")
+        self.assertEqual([("cache_control" in b) for b in blocks], [False, False, True])
+        self.assertEqual(blocks[2]["cache_control"], {"type": "ephemeral"})
+
+    def test_system_blocks_agents_md_after_rules(self):
+        blocks = system_blocks("RULES", [("skills/a/SKILL.md", "A")], "MEM", "DOC RULES")
+        self.assertEqual([b["text"] for b in blocks],
+                         ["RULES", '<document path="AGENTS.md">DOC RULES</document>',
+                          '<skill path="skills/a/SKILL.md">A</skill>', "MEM"])
+        self.assertEqual([("cache_control" in b) for b in blocks], [False, False, False, True])
+
+    def test_rolling_breakpoint_copies_and_moves(self):
+        old = {"type": "tool_result", "tool_use_id": "a", "content": "x", "cache_control": {"type": "ephemeral"}}
+        new = {"type": "tool_result", "tool_use_id": "b", "content": "y"}
+        assistant = {"role": "assistant", "content": ["sdk block"]}
+        history = [{"role": "user", "content": "prompt"}, assistant,
+                   {"role": "user", "content": [old]}, assistant, {"role": "user", "content": [new]}]
+        out = with_rolling_breakpoint(history)
+        self.assertEqual(out[0]["content"], [{"type": "text", "text": "prompt"}])
+        self.assertEqual(out[2]["content"], [{"type": "tool_result", "tool_use_id": "a", "content": "x"}])
+        self.assertEqual(out[4]["content"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIs(out[1], assistant)
+        self.assertNotIn("cache_control", new)                    # the caller's blocks are not changed
+        self.assertIn("cache_control", old)
+        self.assertEqual(history[0]["content"], "prompt")
+        self.assertEqual(count_breakpoints([], out, []), 1)
+        self.assertEqual(with_rolling_breakpoint([]), [])
+
+    def test_too_many_breakpoints_refused_before_the_request(self):
+        client = mock.MagicMock()
+        mark = {"type": "ephemeral"}
+        system = [{"type": "text", "text": str(i), "cache_control": mark} for i in range(4)]
+        messages = [{"role": "user", "content": [{"type": "text", "text": "p", "cache_control": mark}]}]
+        with self.assertRaises(ValueError):
+            LLM(client).call(model="claude-haiku-5-5", system=system, messages=messages, tools=[])
+        client.messages.stream.assert_not_called()
+
+    def test_system_blocks_skip_empty_memory(self):
+        blocks = system_blocks("RULES", [("p", "t")], "")
+        self.assertEqual(len(blocks), 2)
+        self.assertIn("cache_control", blocks[-1])
+        self.assertNotIn("cache_control", blocks[0])
+
+
+class UsageTest(unittest.TestCase):
+    def test_usage_cost_sonnet(self):
+        u = Usage("claude-sonnet-5-5", 1000, 200, 800, 0, 5)
+        self.assertEqual(round(u.cost_usd(), 6),
+                         round((1000 * 2 + 200 * 10 + 800 * 0.10) / 1e6, 6))
+        u = Usage("claude-sonnet-5-5", 1000, 200, 800, 400, 5)
+        self.assertEqual(round(u.cost_usd(), 6),
+                         round((1000 * 2 + 200 * 10 + 800 * 0.10 + 400 * 2 * 1.25) / 1e6, 6))
+
+    def test_unknown_model_cost_is_none(self):
+        self.assertIsNone(Usage("gpt-x", 1, 1, 0, 0, 1).cost_usd())
+        self.assertIsNone(Usage("claude-sonnet-5-5x", 1, 1, 0, 0, 1).cost_usd())
+
+    def test_dated_model_id_priced_as_its_alias(self):
+        self.assertEqual(Usage("claude-sonnet-5-5-20261001", 1000, 0, 0, 0, 1).cost_usd(),
+                         Usage("claude-sonnet-5-5", 1000, 0, 0, 0, 1).cost_usd())
+
+
+class CallTest(unittest.TestCase):
+    def test_sonnet_uses_fallback_beta(self):
+        client = FakeClient()
+        msg, usage = _call(LLM(client), "claude-sonnet-5-5")
+        self.assertEqual(client.messages.calls, [])
+        (kw,) = client.beta.messages.calls
+        self.assertEqual(kw["betas"], ["server-side-fallback-2026-07-01"])
+        self.assertEqual(kw["fallbacks"], "default")
+        self.assertEqual(kw["max_tokens"], 16000)
+        self.assertEqual((usage.input_tokens, usage.output_tokens, usage.cache_read, usage.cache_write),
+                         (1000, 200, 800, 0))
+        self.assertIs(msg, client.beta.messages.message)
+
+    def test_haiku_uses_plain_messages(self):
+        client = FakeClient()
+        _call(LLM(client), "claude-haiku-5-5")
+        self.assertEqual(client.beta.messages.calls, [])
+        (kw,) = client.messages.calls
+        self.assertNotIn("betas", kw)
+        self.assertNotIn("fallbacks", kw)
+
+    def test_fallback_answer_priced_with_the_answering_model(self):
+        client = FakeClient(_message(model="claude-opus-5-5"))
+        _, usage = _call(LLM(client), "claude-sonnet-5-5")
+        self.assertEqual(usage.model, "claude-opus-5-5")
+        self.assertEqual(round(usage.cost_usd(), 6), round((1000 * 4 + 200 * 20 + 800 * 0.20) / 1e6, 6))
+
+    def test_timeout_passed_only_when_given(self):
+        client = FakeClient()
+        _call(LLM(client), "claude-haiku-5-5")
+        self.assertNotIn("timeout", client.messages.calls[0])
+        LLM(client).call(model="claude-haiku-5-5", system=[], messages=[], tools=[], timeout=12.5)
+        self.assertEqual(client.messages.calls[1]["timeout"], 12.5)
+
+    def test_logs_one_line(self):
+        with self.assertLogs("bot.llm", "INFO") as cm:
+            _call(LLM(FakeClient()), "claude-haiku-5-5")
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("llm model=claude-haiku-5-5 in=1000 out=200 cache_read=800 ms=", cm.output[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

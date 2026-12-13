@@ -8,7 +8,7 @@ import unittest
 
 from bot import cards, team_memory
 from bot.actions import Actions
-from bot.agent import PendingQuestions, RunContext, Toolbox, build_options, system_prompt
+from bot.agent import AgentRunner, PendingQuestions, system_prompt
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.messenger import Incoming
@@ -203,20 +203,19 @@ class FlowTests(unittest.TestCase):
         self.assertIn("You cannot write records/memory.md", system_prompt("slack"))
 
 
-@unittest.skipUnless(importlib.util.find_spec("claude_agent_sdk"), "claude-agent-sdk not installed")
 class PromptTests(unittest.TestCase):
     def test_every_run_reads_the_file_again(self):
         root = fakes.make_repo()
-        settings = Settings("x", "y", root)
-        ctx = RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                         today=fakes.fixed_clock()().date())
-        tb = Toolbox(RecordStore(root), People(root), load_app_config(root), ctx)
-        self.assertNotIn("<team_memory>", build_options(settings, tb, "m").system_prompt)
+        runner = AgentRunner(Settings("x", "y", root), RecordStore(root), People(root),
+                             lambda: load_app_config(root), PendingQuestions(), llm=object())
+        self.assertNotIn("<team_memory>", str(runner.system("p")))
         (root / team_memory.PATH).write_text(memory_file([Entry("한빛정밀 건은 @jun이 담당", "@minji", "2026-12-08")]),
                                              encoding="utf-8")
-        prompt = build_options(settings, tb, "m").system_prompt
-        self.assertIn("<team_memory>\n- 한빛정밀 건은 @jun이 담당 (@minji, 2026-12-08)\n</team_memory>", prompt)
-        self.assertLess(prompt.index("The bot's code enforces"), prompt.index("<team_memory>"))   # after the rules
+        blocks = runner.system("p")
+        self.assertEqual(len(blocks), 2)                                   # after the rules
+        self.assertIn("The bot's code enforces", blocks[0]["text"])
+        self.assertIn("<team_memory>\n- 한빛정밀 건은 @jun이 담당 (@minji, 2026-12-08)\n</team_memory>", blocks[1]["text"])
+        self.assertIn("cache_control", blocks[1])
 
 
 class DiscordTests(unittest.TestCase):
