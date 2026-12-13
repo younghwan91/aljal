@@ -117,7 +117,8 @@ prep_meeting, propose_tasks, propose_setting)를 Messages API 도구 정의로 �
 - 수신: Slack Socket Mode, Discord Gateway는 지금처럼 웹소켓. Telegram·Teams·카카오워크·네이버웍스는 HTTP 웹훅을
   공용 `aiohttp` 서버 하나가 받는다(경로별 라우팅, 플랫폼 서명 검증). Telegram은 long polling도 지원(공인 URL 없을 때).
 - 플랫폼별 네이티브 요소: Slack Block Kit, Discord components, Telegram inline keyboard, Teams Adaptive Card,
-  카카오워크 블록킷 + 콜백, 네이버웍스 Bot API 버튼 템플릿(postback).
+  카카오워크 블록킷 + 콜백, 네이버웍스 Bot API 버튼 템플릿(postback 값을 실은 message 동작: 버튼 템플릿은
+  message·uri·copy 동작만 받고, postback 동작은 캐러셀·퀵 리플라이 등에만 있다).
 - 사람 식별: INV-PEOPLE에 플랫폼별 ID 열 추가(Telegram ID, Teams ID, 카카오워크 ID, 네이버웍스 ID). 버튼 핸들러는
   지금처럼 클릭한 사람의 ID → 핸들로 확인한다.
 - 한 프로세스가 여러 메신저를 동시에 서빙할 수 있게 `MESSENGER=slack,kakaowork`처럼 목록을 받는다(내 판단: 웹훅
@@ -178,7 +179,7 @@ Wave 3 기능 4개(#49–#52)가 머지된 뒤 시작한다.
 |---|---|---|---|---|---|---|
 | Telegram | DM, 그룹은 privacy 해제 시 | 예(20MB) | 예 | 없음(ForceReply) | 예 | 웹훅 또는 long polling |
 | Teams | DM, 그룹은 @멘션 | DM만 | Adaptive Card | dialog | 예 | HTTPS 웹훅, JWT 검증 |
-| 네이버웍스 | 예 | 예 | postback | 없음(확인 못 함) | 예 | HTTPS 웹훅(CA 인증서), HMAC 서명 |
+| 네이버웍스 | 예 | 예 | message 동작의 postback 값 | 없음 | 템플릿만, 24시간 안 | HTTPS 웹훅(CA 인증서), HMAC 서명 |
 | 카카오워크 | 아니오(확인된 이벤트 없음) | 아니오 | 예 | 모달 | 예 | HTTP 콜백, 선택적 JWT |
 
 카카오워크는 알림·승인 채널로만 지원한다(사용자 결정 2026-12-13): 브리핑·리마인드·품의 승인 버튼·업무 등록 모달. 영수증·녹취·자유 질문은 "다른 메신저나 Claude Code로 보내 주세요"로 안내한다.

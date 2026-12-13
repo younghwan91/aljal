@@ -117,6 +117,18 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(p.done("답"))   # the caller posts it
         self.assertNotIn("edit", chat.kinds())
 
+    def test_card_only_edits_count_as_no_edits(self):
+        """NAVER WORKS edits templates (cards) only: progress behaves as on a platform without edits."""
+        caps = Capabilities(edit=True, text_edit=False, dm=True)
+        p, chat, clock = self.make(caps)
+        p.ack()
+        clock.t += 1
+        p.step("기록 찾는 중")
+        self.assertFalse(p.done("답"))
+        self.assertEqual(chat.kinds(), ["post"])
+        Routed(chat).edit_text("C1", "m1", "새 글")
+        self.assertEqual(chat.kinds(), ["post", "post"])
+
     def test_waiting_for_a_slot_shows_in_the_status(self):
         p, chat, clock = self.make(EDIT)
         p.ack()

@@ -89,9 +89,10 @@ FORMATTING = {
     "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
     "kakaowork": "KakaoWork text only (**bold**, `code`, - bullets); no headings, tables or links.",
     "teams": "Teams Markdown only (**bold**, `code`, - bullets); no headings or tables.",
+    "naverworks": "NAVER WORKS plain text only (- bullets; bold and code marks are dropped); no headings, tables or links.",
 }
 PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "kakaowork": "KakaoWork",
-                   "teams": "Teams"}
+                   "teams": "Teams", "naverworks": "NAVER WORKS"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
@@ -810,7 +811,7 @@ DRAFT_SCHEMA = {
     "type": "object",
     "properties": {
         "source": {"type": "string", "description": "id of the record the draft is based on (EXT-…, TASK-…), or "
-                   "the chat platform name (slack, discord, telegram) when there is none"},
+                   "the chat platform name (slack, discord, telegram, naverworks) when there is none"},
         "kind": {"type": "string", "enum": list(drafts.KINDS)},
         "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
         "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "

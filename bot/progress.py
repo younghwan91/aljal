@@ -7,7 +7,7 @@
     interrupted()  the bot said something else in the chat (a question): the next step starts a new status message
     done(text)   the final answer replaces the status message (or is posted when there is none)
 
-Platforms with message edits (`Capabilities.edit`) get one status message, edited at most every `interval`
+Platforms that can edit a plain message (`Capabilities.edit` and `text_edit`) get one status message, edited at most every `interval`
 seconds; updates in between are dropped (the next one shows the newest). Platforms without edits get at most
 `max_posts` short posts, `post_interval` apart, and no partial answer text. Chat errors are logged, never raised:
 the work goes on without its progress display.
@@ -87,7 +87,7 @@ class Progress(NullProgress):
         self.clock = clock
         self.interval, self.post_interval, self.max_posts = interval, post_interval, max_posts
         caps = messenger.capabilities
-        self.can_edit, self.can_react = caps.edit, caps.reactions
+        self.can_edit, self.can_react = caps.edit and caps.text_edit, caps.reactions
         self.status: str | None = None     # the status message being edited
         self.shown = ""                    # what it says now
         self.last: float | None = None     # when it was last posted or edited

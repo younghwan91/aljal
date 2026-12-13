@@ -175,8 +175,11 @@ class Scheduler:
 
     def refresh_homes(self) -> list[str]:
         """Discord: edit each person's pinned 내 할 일 DM (bot/mywork.py). Sending the first one is a DM, so that
-        waits for daytime and the person's quiet hours. Slack keeps the view in its App Home tab instead."""
-        if self.messenger.home_tab or not self.mywork.installed:
+        waits for daytime and the person's quiet hours. Slack keeps the view in its App Home tab instead. A
+        platform whose edits expire (NAVER WORKS: 24 h) gets no standing view: past the window every refresh
+        would be a new DM, so there `내 할 일` answers on request only."""
+        caps = self.messenger.capabilities
+        if self.messenger.home_tab or not caps.edit or caps.edit_within or not self.mywork.installed:
             return []
         now = self.clock()
         daytime = QUIET_BEFORE <= now.hour < QUIET_FROM

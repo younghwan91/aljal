@@ -38,7 +38,7 @@ FORM_TTL = 900          # seconds a form asked in a message waits for its answer
 MAX_PENDING_FORMS = 500
 CANCEL_WORDS = ("취소", "cancel")
 ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": "telegram_adapter",
-            "kakaowork": "kakaowork_adapter", "teams": "teams_adapter"}
+            "kakaowork": "kakaowork_adapter", "teams": "teams_adapter", "naverworks": "naverworks_adapter"}
 
 
 # --------------------------------------------------------------------------- forms asked in messages
@@ -165,7 +165,7 @@ class Routed(Messenger):
         target, native = self._target(channel)
         if target is not None:
             target.edit_text(native, message, self._for(text, target))
-        elif self.capabilities.edit:
+        elif self.capabilities.edit and self.capabilities.text_edit:
             self.own.edit_text(native, message, text)
         else:   # no edits on this platform: the new text as a new message
             self.own.post(native, text)
