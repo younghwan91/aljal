@@ -5,7 +5,7 @@ Secrets live only in the environment. `load_settings` takes the chat tokens out 
 and git never inherit them.
 
 `MESSENGER` picks the chat platforms this process serves: `slack` (default), `discord`, `telegram`, `kakaowork`,
-`naverworks`, or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
+`teams`, `naverworks`, or several comma separated (`slack,telegram`). The order matters: a person's DMs go to the first
 one where INV-PEOPLE has their id (people.py), and the team brief goes to the first one.
 """
 from __future__ import annotations
@@ -27,8 +27,10 @@ SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGR
 MESSENGERS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"), "discord": ("DISCORD_BOT_TOKEN",),
               "telegram": ("TELEGRAM_BOT_TOKEN",),
               "kakaowork": ("KAKAOWORK_APP_KEY",),
+              "teams": ("TEAMS_APP_ID", "TEAMS_APP_TENANT_ID"),
               "naverworks": ("NAVERWORKS_BOT_ID", "NAVERWORKS_BOT_SECRET", "NAVERWORKS_CLIENT_ID",
                              "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_SERVICE_ACCOUNT", "NAVERWORKS_PRIVATE_KEY")}
+TEAMS_CREDENTIALS = ("TEAMS_MANAGED_IDENTITY", "TEAMS_CERT_FILE", "TEAMS_FEDERATED_TOKEN_FILE", "TEAMS_APP_SECRET_FILE")
 WEBHOOK_SECRET = re.compile(r"^[A-Za-z0-9_-]{16,256}$")   # what Telegram accepts as secret_token (16+ by us)
 
 
@@ -65,6 +67,7 @@ class Settings:
     webhook_port: int = 8080
     kakaowork_app_key: str = ""        # KakaoWork bot App Key (notifications and approvals only; kakaowork_adapter.py)
     kakaowork_verify_jwt: bool = False  # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=1)
+    teams_env: tuple[tuple[str, str], ...] = ()   # the TEAMS_* variables (ids and file paths, no secrets; teams_adapter.py)
 
     @property
     def platforms(self) -> tuple[str, ...]:
@@ -122,6 +125,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     hook_secret = (env.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     if hook_secret and not WEBHOOK_SECRET.match(hook_secret):
         raise SystemExit("TELEGRAM_WEBHOOK_SECRET must be 16-256 characters of A-Z, a-z, 0-9, _ and -")
+    if "teams" in names and not any(env.get(k) for k in TEAMS_CREDENTIALS):
+        raise SystemExit(f"MESSENGER=teams needs one of {', '.join(TEAMS_CREDENTIALS)} (see docs/teams.md)")
     if not env.get("ANTHROPIC_API_KEY"):
         logging.getLogger(__name__).warning("ANTHROPIC_API_KEY is not set; the agent needs Claude credentials")
     git_admin = (env.get("GIT_ADMIN") or "").strip()
@@ -162,6 +167,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
         kakaowork_app_key=env.get("KAKAOWORK_APP_KEY", ""),
         kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT")),
+        teams_env=tuple(sorted((k, v) for k, v in env.items() if k.startswith("TEAMS_") and v)),
     )
     if scrub:
         for key in SECRET_ENV:

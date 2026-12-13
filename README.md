@@ -124,6 +124,7 @@ DM으로 나눈 대화는 본인만 봅니다. 회사에 내는 것(지출, 품�
 | [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기 |
 | [docs/telegram.md](docs/telegram.md) | Telegram으로 쓰기: 봇 만들기, 웹훅·롱 폴링, 여러 메신저 함께 쓰기 |
 | [docs/kakaowork.md](docs/kakaowork.md) | 카카오워크로 쓰기: 알림·승인 채널, 봇 만들기, 사람 이어 주기, JWT |
+| [docs/teams.md](docs/teams.md) | Microsoft Teams로 쓰기: Azure Bot 등록, 자격 증명, 매니페스트, Teams ID |
 | [docs/naverworks.md](docs/naverworks.md) | 네이버웍스로 쓰기: 앱·서비스 계정·봇 등록, 콜백, Slack과 다른 점 |
 | [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
 | [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |
