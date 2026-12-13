@@ -1,0 +1,208 @@
+"""Allow-listed read, glob and grep for the model (replaces the SDK's Read/Glob/Grep).
+
+Security boundary: the model may read only the paths ALLOWED_TOP names, resolved with symlinks followed and
+still inside the repo root. Secrets (.env*, .aljal/ state databases, .git/) are refused at every depth.
+Every function returns the Toolbox result shape and never raises.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path, PurePosixPath
+
+ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
+               "aljal.toml", "policy.yaml", "AGENTS.md")
+MAX_READ_BYTES = 200 * 1024
+MAX_GREP_LINES = 200
+MAX_GLOB_PATHS = 500
+MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
+BLOCKED_DIRS = (".aljal", ".git")
+BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".pdf"}
+
+
+def _ok(text: str) -> dict:
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def _err(text: str) -> dict:
+    return {"content": [{"type": "text", "text": text}], "is_error": True}
+
+
+def _blocked_part(part: str) -> bool:
+    return part in BLOCKED_DIRS or part.startswith(".env")
+
+
+def resolve(root: Path, path: str) -> Path | None:
+    """The resolved path if the model may read it, else None (also None when it does not exist)."""
+    try:
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return None
+        base = root.resolve()
+        raw = Path(path)
+        target = raw if raw.is_absolute() else base / raw
+        # refuse by the lexical parts too, so a symlink named like a secret cannot hide it
+        if any(_blocked_part(p) for p in target.parts):
+            return None
+        real = target.resolve(strict=True)
+        rel = real.relative_to(base)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not rel.parts or rel.parts[0] not in ALLOWED_TOP:
+        return None
+    if any(_blocked_part(p) for p in rel.parts):
+        return None
+    return real
+
+
+def _walk_files(root: Path, start: Path):
+    """Yield allowed files under start (a resolved allowed file or directory), sorted."""
+    base = root.resolve()
+    if start.is_file():
+        yield start
+        return
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames[:] = sorted(d for d in dirnames if not _blocked_part(d))
+        for name in sorted(filenames):
+            if _blocked_part(name):
+                continue
+            real = resolve(base, str(Path(dirpath) / name))
+            if real is not None and real.is_file():
+                yield real
+
+
+def _rel(root: Path, p: Path) -> str:
+    return p.relative_to(root.resolve()).as_posix()
+
+
+def read_file(root: Path, args: dict) -> dict:
+    try:
+        real = resolve(root, args.get("path"))
+        if real is None:
+            return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 파일).")
+        if real.is_dir():
+            return _err("디렉터리예요. glob으로 파일 목록을 보세요.")
+        if real.suffix.lower() in BINARY_SUFFIXES:
+            return _err("use the attached file")
+        with real.open("rb") as f:
+            data = f.read(MAX_READ_BYTES + 1)
+        truncated = len(data) > MAX_READ_BYTES
+        data = data[:MAX_READ_BYTES]
+        if b"\x00" in data:
+            return _err("use the attached file")
+        text = data.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        offset = max(int(args.get("offset") or 0), 0)
+        limit = args.get("limit")
+        lines = lines[offset:offset + int(limit)] if limit else lines[offset:]
+        out = "\n".join(lines)
+        if truncated:
+            out += "\n[... 200 KB에서 잘렸어요. offset/limit으로 나눠 읽으세요.]"
+        return _ok(out)
+    except Exception as e:  # never raise into the model loop
+        return _err(f"읽지 못했어요: {type(e).__name__}")
+
+
+def glob(root: Path, args: dict) -> dict:
+    try:
+        pattern = args.get("pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            return _err("pattern이 필요해요.")
+        pattern = pattern.strip().removeprefix("./")
+        base = root.resolve()
+        if Path(pattern).is_absolute():
+            try:
+                pattern = Path(pattern).relative_to(base).as_posix()
+            except ValueError:
+                return _err("저장소 안의 패턴만 쓸 수 있어요.")
+        if ".." in PurePosixPath(pattern).parts:
+            return _err("'..'은 쓸 수 없어요.")
+        found: list[str] = []
+        for top in ALLOWED_TOP:
+            start = resolve(base, top)
+            if start is None:
+                continue
+            for f in _walk_files(base, start):
+                rel = _rel(base, f)
+                # match the path as the model sees it: the requested location, not the symlink target
+                if PurePosixPath(rel).full_match(pattern):
+                    found.append(rel)
+        found = sorted(set(found))
+        more = len(found) > MAX_GLOB_PATHS
+        out = "\n".join(found[:MAX_GLOB_PATHS]) or "(일치하는 파일 없음)"
+        if more:
+            out += f"\n[... {MAX_GLOB_PATHS}개까지만 보여요. 패턴을 좁히세요.]"
+        return _ok(out)
+    except Exception as e:
+        return _err(f"찾지 못했어요: {type(e).__name__}")
+
+
+def grep(root: Path, args: dict) -> dict:
+    try:
+        pattern = args.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
+            return _err("pattern이 필요해요.")
+        try:
+            rx = re.compile(pattern)
+        except re.error as e:
+            return _err(f"정규식 오류: {e}")
+        base = root.resolve()
+        if args.get("path"):
+            start = resolve(base, args["path"])
+            if start is None:
+                return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 경로).")
+            starts = [start]
+        else:
+            starts = [s for s in (resolve(base, t) for t in ALLOWED_TOP) if s is not None]
+        name_glob = args.get("glob")
+        out: list[str] = []
+        capped = False
+        for start in starts:
+            for f in _walk_files(base, start):
+                rel = _rel(base, f)
+                if name_glob and not (PurePosixPath(rel).match(name_glob) or PurePosixPath(f.name).match(name_glob)):
+                    continue
+                if f.suffix.lower() in BINARY_SUFFIXES:
+                    continue
+                try:
+                    if f.stat().st_size > MAX_GREP_FILE_BYTES:
+                        continue
+                    text = f.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
+                    if rx.search(line):
+                        if len(out) >= MAX_GREP_LINES:
+                            capped = True
+                            break
+                        out.append(f"{rel}:{n}:{line}")
+                if capped:
+                    break
+            if capped:
+                break
+        text = "\n".join(out) or "(일치하는 줄 없음)"
+        if capped:
+            text += f"\n[... {MAX_GREP_LINES}줄까지만 보여요. 패턴이나 path를 좁히세요.]"
+        return _ok(text)
+    except Exception as e:
+        return _err(f"검색하지 못했어요: {type(e).__name__}")
+
+
+TOOL_DEFS = [
+    {"name": "read_file",
+     "description": "Read a text file of the company records repository (records/, skills/, templates/, schemas/, "
+                    "examples/, drafts/, cards/, aljal.toml, policy.yaml, AGENTS.md). Path is repo-relative. "
+                    "Max 200 KB; use offset/limit (lines) for long files. Images and PDFs cannot be read here.",
+     "input_schema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "offset": {"type": "integer", "description": "first line, 0-based"},
+         "limit": {"type": "integer", "description": "number of lines"}}, "required": ["path"]}},
+    {"name": "glob",
+     "description": "List repo files matching a glob pattern such as records/tasks/*.md or skills/**/SKILL.md. "
+                    "Returns repo-relative paths, at most 500.",
+     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}},
+    {"name": "grep",
+     "description": "Search file contents with a regular expression. Returns path:line:text, at most 200 lines. "
+                    "Optional path (file or directory) and glob (file name filter such as *.md).",
+     "input_schema": {"type": "object", "properties": {
+         "pattern": {"type": "string"}, "path": {"type": "string"}, "glob": {"type": "string"}},
+         "required": ["pattern"]}},
+]
