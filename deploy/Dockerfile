@@ -2,13 +2,12 @@
 #   cp deploy/.env.example deploy/.env   # fill it in
 #   docker compose -f deploy/compose.yaml up -d --build
 #
-# No Node.js: claude-agent-sdk's wheel ships the Claude Code CLI as a native binary (glibc), which this
-# Debian-based image runs as is.
+# No Node.js and no Claude Code CLI: the bot calls the Anthropic Messages API directly.
 FROM python:3.12-slim
 
-# git: the bot commits records. ripgrep: the agent's Grep tool. openssh-client: GIT_PUSH over ssh.
+# git: the bot commits records. openssh-client: GIT_PUSH over ssh.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates ripgrep openssh-client tzdata \
+ && apt-get install -y --no-install-recommends git ca-certificates openssh-client tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && git config --system --add safe.directory /records
 

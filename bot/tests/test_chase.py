@@ -215,6 +215,8 @@ class SlackChaseTests(unittest.TestCase):
         self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", JUN)), "denied")
         self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI)), "ok")
         self.assertIn("사진을 기다려요", self.slack.named("chat_update")[-1]["blocks"][-1]["elements"][0]["text"])
+        seen, inner = [], self.agent.behaviour
+        self.agent.behaviour = lambda tb: (seen.append(tb.ctx.attachment), inner(tb))
         photo = {"type": "message", "subtype": "file_share", "channel": "DU0MINJI", "channel_type": "im",
                  "user": MINJI, "text": "", "ts": "1796609999.000100",
                  "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
@@ -224,6 +226,7 @@ class SlackChaseTests(unittest.TestCase):
         self.assertTrue(doc["attachment"].startswith("attachments/receipts/2026/12/"))
         self.assertEqual(doc["evidence"], "card_slip")
         self.assertEqual([r[0] for r in self.agent.runs], ["receipt_attach"])   # no second expense
+        self.assertEqual(seen, [doc["attachment"]])                     # the image goes with the request
         self.assertEqual(len(self.store.all_of("expense")), 7)
         fresh = self.cards_to("DU0MINJI")[-1]          # now the ordinary receipt card
         self.assertEqual(self.buttons(fresh), [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX])
