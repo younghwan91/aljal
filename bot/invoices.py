@@ -289,7 +289,7 @@ class Invoices:
         done = 0
         for f in docs:
             try:
-                data = self.messenger.download(f)
+                data = self.sec.fetch(f)
             except (OSError, ValueError, PermissionError) as e:
                 log.warning("download failed: %s", e)
                 sec.say(route, f"파일을 받지 못했어요: {e}")
@@ -356,7 +356,7 @@ class Invoices:
                 or not (self.store.scripts / "tax_invoices.py").exists()):
             return False, None
         try:
-            data = self.messenger.download(f)
+            data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError):
             return False, None        # the card statement flow tries again and says what failed
         result = self._read_list(data, ext)
