@@ -1,0 +1,117 @@
+"""'놓친 거' (catch-up): what was said in a channel since the person last spoke there, and what changed in
+the records in the same time.
+
+Someone says `놓친 거` (or `따라잡기`, `요약해줘`) to the bot in a channel. The bot reads the channel back
+(`Messenger.read_channel`: Slack conversations.history, Discord channel history; at most MAX_MESSAGES
+messages of the last MAX_DAYS days), finds the person's own last message before the request, and keeps what
+others said after it (from MAX_DAYS ago when they said nothing in that time). Then:
+
+- the chat: the agent summarizes those messages (flow `catchup`). It is the only part that uses the model,
+  and in that flow the toolbox refuses every write (records, drafts): a summary, nothing else.
+- the records: `scripts/catchup.py --owner @x --since <that moment>` (read-only, no LLM; the same script works
+  from Claude Code): new decisions, tasks and approvals that came to the person, and status changes.
+
+Both go to the person by DM as one card (in a DM the card comes right there, with the records part only,
+since a DM has no channel to catch up on). Nothing is written or kept.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+from typing import TYPE_CHECKING
+
+from . import calendars, thread_tasks
+from .agent import RunContext, weekday
+from .messenger import Card, Said
+from .store import ScriptError
+
+if TYPE_CHECKING:
+    from .main import Secretary
+    from .router import Route
+
+log = logging.getLogger(__name__)
+
+SCRIPT = "catchup.py"
+MAX_MESSAGES = 300      # read at most this many channel messages
+MAX_DAYS = 7            # and none older than this
+
+
+def last_spoke(said: list[Said], user: str, skip: str = "") -> float | None:
+    """When `user` last wrote in `said` (the request `skip` left out), or None."""
+    times = [m.time for m in said if m.user == user and m.id != skip and m.time and not m.bot]
+    return max(times) if times else None
+
+
+def missed(said: list[Said], since: float, user: str, skip: str = "") -> list[Said]:
+    """What others wrote after `since`, oldest first."""
+    return [m for m in said if (m.time or 0) > since and m.id != skip and m.user != user]
+
+
+def records(sec: "Secretary", handle: str, since: dt.datetime, today: dt.date) -> list[str]:
+    """The script's chat text, as card lines (its first line is a heading)."""
+    if not (sec.store.scripts / SCRIPT).exists():
+        return [f"`scripts/{SCRIPT}`가 이 기록 레포에 없어 바뀐 기록은 보여 드리지 못해요."]
+    proc = sec.store.run_script(SCRIPT, "--owner", handle, "--since", since.isoformat(timespec="seconds"),
+                                "--today", today.isoformat(), "--format", sec.messenger.name, timeout=120)
+    if proc.returncode != 0:
+        raise ScriptError(f"{SCRIPT} failed: {(proc.stderr or proc.stdout).strip()[-500:]}")
+    return proc.stdout.strip().splitlines()
+
+
+def summarize(sec: "Secretary", route: "Route", handle: str, said: list[Said], since: dt.datetime) -> list[str]:
+    """The agent's summary of the messages, as card lines."""
+    cfg = sec.config()
+    chat = calendars.redact(thread_tasks.transcript(said, sec.people, cfg.tz, skip=route.id))
+    if not chat.strip():
+        return ["그동안 이 채널에 새 대화가 없어요."]
+    today = cfg.today()
+    ctx = RunContext(flow="catchup", requester=handle, requester_user=route.user, channel=route.channel,
+                     thread=route.thread, today=today, platform=sec.messenger.name)
+    prompt = sec._prompt("catchup", who=handle, today=today, weekday=weekday(today),
+                         since=f"{since:%m/%d %H:%M}", chat=chat)
+    outcome = sec.agent.run(prompt, ctx)
+    return outcome.text.strip().splitlines() or ["요약을 만들지 못했어요."]
+
+
+def on_message(sec: "Secretary", route: "Route") -> None:
+    """The `catchup` flow."""
+    person = sec._who(route)
+    if not person:
+        return
+    sec._react(route)
+    cfg = sec.config()
+    now = cfg.now()
+    since = now - dt.timedelta(days=MAX_DAYS)
+    floor = True                  # nothing of theirs in the window: the last MAX_DAYS days
+    lines: list[str] = []
+    if not route.is_dm:
+        try:
+            said = sec.messenger.read_channel(route.channel, since.timestamp(), MAX_MESSAGES)
+        except Exception:  # missing scope or permission: say so instead of summarizing nothing
+            log.exception("could not read channel %s", route.channel)
+            said = None
+        if said is None:
+            lines += ["**채널 대화**", "이 채널을 읽지 못했어요. 봇이 채널에 들어와 있는지 확인해 주세요."]
+        else:
+            last = last_spoke(said, route.user, route.id)
+            if last and last > since.timestamp():
+                since, floor = dt.datetime.fromtimestamp(last, cfg.tz), False
+            lines += ["**채널 대화**", *summarize(sec, route, person.handle, missed(said, since.timestamp(),
+                                                                                  route.user, route.id), since)]
+            if len(said) >= MAX_MESSAGES:
+                lines.append(f"(최근 메시지 {MAX_MESSAGES}개만 읽었어요.)")
+        lines.append("")
+    try:
+        lines += records(sec, person.handle, since, now.date())
+    except Exception:  # the chat part still goes out
+        log.exception("%s for %s failed", SCRIPT, person.handle)
+        lines.append("바뀐 기록을 모으지 못했어요.")
+    when = f"최근 {MAX_DAYS}일" if floor else f"{since:%m/%d %H:%M} 이후"
+    footer = ("기록을 만들거나 바꾸지 않았어요."
+              + (" 채널에서 저를 불러 `놓친 거`라고 하면 그 채널 대화도 요약해요." if route.is_dm else ""))
+    card = Card(f"놓친 거 {person.handle}", f"**놓친 거** ({when})", tuple(lines), footer=footer)
+    if route.is_dm:
+        sec.messenger.post(route.channel, card, route.reply_to)
+    else:
+        sec.messenger.send_dm(route.user, card)
+        sec.say(route, "놓친 거는 DM으로 보냈어요.")

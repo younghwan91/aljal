@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import calendars, cards, drafts, person_settings, team_memory, thread_tasks, transcripts
+from . import calendars, cards, catchup, drafts, person_settings, team_memory, thread_tasks, transcripts
 from .actions import Actions
 from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -56,7 +56,8 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "`캘린더`라고 하면 방법을 알려 드려요.\n"
         "• `기억해: 한빛정밀 건은 @jun이 담당`처럼 말하면 [저장]을 누른 뒤 팀 기억에 남기고, 일할 때마다 참고해요. "
         "`기억 목록`으로 보고 `잊어: 한빛정밀`로 지워요.\n"
-        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.")
+        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.\n"
+        "• 채널에서 저를 불러 `놓친 거`라고 하면 마지막으로 말한 뒤(최대 7일)의 대화 요약과 그사이 바뀐 기록을 DM으로 보내요.")
 
 
 def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
@@ -322,6 +323,10 @@ class Secretary:
             self.mywork.refresh(person.handle, route.user, create=False)
         except Exception:  # the answer went out; the home view catches up on its next refresh
             log.exception("home view of %s failed", person.handle)
+
+    def flow_catchup(self, route: Route) -> None:
+        """`놓친 거`: the channel since the person last spoke, summarized, and the records changed since (catchup.py)."""
+        catchup.on_message(self, route)
 
     def flow_unsupported(self, route: Route) -> None:
         self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진, 세금계산서·인보이스 PDF나 메일(.eml), "

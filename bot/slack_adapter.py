@@ -259,6 +259,22 @@ class SlackMessenger(Messenger):
                 break
         return out[:limit]
 
+    def read_channel(self, channel: str, since: float, limit: int = 300) -> list[Said]:
+        """A channel's messages after `since` (conversations.history, newest first, so the newest `limit` are kept;
+        channels:history, groups:history)."""
+        out: list[Said] = []
+        cursor = None
+        while len(out) < limit:
+            kwargs = {"cursor": cursor} if cursor else {}
+            resp = self.client.conversations_history(channel=channel, oldest=f"{since:.6f}",
+                                                     limit=min(200, limit - len(out)), **kwargs)
+            out += [said(m, self.bot_user_id) for m in resp.get("messages") or []
+                    if m.get("subtype") not in IGNORED_SUBTYPES]
+            cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
+        return sorted(out[:limit], key=lambda m: m.time or 0)
+
 
 # --------------------------------------------------------------------------- Bolt
 
