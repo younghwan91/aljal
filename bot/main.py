@@ -289,7 +289,7 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", "telegram", "kakaowork", "teams", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", "kakaowork", "teams", "naverworks", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
         name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
