@@ -78,6 +78,25 @@ user's request ("난 비서가 필요했던거야").
   Glue added while merging: the reply question of a sent mail waits out a person's quiet hours, the
   follow-up draft uses their mail tone, and the my-work view lists chat drafts by their owner.
 
+## Wave 3 (2026-12-13): features the market has and aljal lacks
+
+Researched current assistant bots (Claude Tag GA, Slackbot, Copilot Facilitator, Notion custom agents,
+Granola, Superhuman, Fyxer, Ramp/Brex agents, 카카오워크 2.0, 플로우, 네이버웍스, 다글로챗). Already covered:
+meeting -> decisions/tasks, task chasing, pre-meeting brief, morning brief, Q&A with cited ids, mail
+follow-up with a drafted reply. Gaps picked:
+
+1. Catch-up: `놓친 거` summarizes a channel since the person last spoke and the records that changed.
+2. Team memory: `기억해: ...` stores a team instruction (after a person confirms) that every agent run reads.
+3. Proactive offers: in opted-in channels, a message that reads like a task, decision or purchase gets a
+   "기록할까요?" button; plain-code detection, the model runs only on the click.
+4. Routines: "매주 월요일 9시에 ..." becomes a scheduled read-only request whose answer is posted back.
+
+Not taken: auto-approving low-risk expenses (policy: a person approves), write access to calendars,
+auto-sending mail.
+
+Done when each of the four is an issue closed by a merged PR with tests, and develop passes record tests,
+bot tests, ruff and validate.
+
 ## Open
 
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
