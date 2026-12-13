@@ -39,8 +39,8 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^([A-Z]+-[A-Za-z0-9.-]+|slack|discord|telegram|naverworks)$",
-      "description": "어디서 나왔는지: 문서 ID, 또는 메신저 한마디면 slack·discord·telegram·naverworks."
+      "pattern": "^([A-Z]+-[A-Za-z0-9.-]+|slack|discord|telegram|teams|kakaowork|naverworks)$",
+      "description": "어디서 나왔는지: 문서 ID, 또는 메신저 한마디면 slack·discord·telegram·teams·kakaowork·naverworks."
     },
     "quote": {
       "type": "string",
