@@ -24,7 +24,7 @@ flowchart LR
 Slack · Discord ──(Socket Mode / Gateway)──▶ bot/ (Python 프로세스 1개)
                            ├─ router: 코드로 분기 (이미지→영수증, PDF·메일(.eml)→세금계산서·인보이스, 카드 내역·홈택스 목록 CSV→소명·지출 초안, 녹취→회의록, 캘린더 비밀 주소→코드가 저장, 버튼→승인/상태, 멘션→에이전트)
                            ├─ agent: Messages API 도구 루프, 기록 레포의 허용 경로만 읽기, Bash 없음
-                           ├─ store: 기록 쓰기 → validate.py → git commit/push (큐 1개, 순서대로)
+                           ├─ store: 인메모리 인덱스, 기록 쓰기 → validate(바뀐 파일만, import) → git commit → 백그라운드 pull·push
                            └─ scheduler: 아침 브리핑(캘린더를 연결한 사람은 오늘 외부 미팅의 미팅 전 브리프도), 월요일 주간 정리, 마감 리마인드, 기한 지남 알림, 승인 대기 리마인드 (LLM 호출 없음)
 기록 레포 (git, 원본) ──▶ scripts/index.py ──▶ .aljal/index.db (SQLite, 언제든 다시 만듦)
 Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 동작)
@@ -253,10 +253,10 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 
 | 스크립트 | 하는 일 |
 |---|---|
-| `scripts/new.py <type>` | 다음 ID로 문서 생성 (기존) |
-| `scripts/validate.py` | 형식·ID·참조·확정 규칙 검사 (기존 + 정수 타입, approval의 decided_by=approver 규칙) |
-| `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색 |
-| `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json` |
+| `scripts/new.py <type>` | 다음 ID로 문서 생성 (기존). 봇은 `create()`를 import해 쓴다 |
+| `scripts/validate.py` | 형식·ID·참조·확정 규칙 검사 (기존 + 정수 타입, approval의 decided_by=approver 규칙). 봇은 같은 규칙의 `Validator`(파싱한 파일을 기억하고 바뀐 파일만 다시 검사)를 import해 쓴다 |
+| `scripts/index.py [root]` | 기록 → `.aljal/index.db`. 표: `docs`(id, type, title, date, owner, status, path, frontmatter JSON, body), `tasks`, `approvals`, `expenses` 뷰, FTS5(trigram) 전문 검색. 봇은 `update()`로 쓴 파일의 행만 바꾼다(WAL) |
+| `scripts/search.py "검색어"` | 전문 검색. 3글자 미만은 LIKE. `--sql "SELECT …"`는 읽기 전용 연결로만, `--type`, `--json`. 봇은 인메모리 기록에 `search_docs()`를 쓴다(같은 매칭, 최신순) |
 | `scripts/suggest.py "가맹점"` | 확정된(`recorded`) 지출에서 같은 가맹점(사업자번호, 또는 이름)의 가장 최근 계정·함께한 사람·용도 한 줄, 같은 카드(`--card`)의 결제 방법과 카드 주인(`card_owner`, 한 명일 때만)을 JSON으로. 값마다 같은 값인 확정 지출 수(`count`/`of`). `--owner @x`면 그 사람 것만. 읽기 전용 |
 | `scripts/match.py card.csv` | 카드 내역과 지출 대조. 1) 승인번호+카드 끝4자리 2) 같은 금액·±3일·가맹점 유사 3) 같은 금액·±7일은 후보. 한 행은 한 번만. 결과를 지출 frontmatter에 쓰고, 영수증 없는 카드 행 목록을 출력. 카드번호 열이 가려지지 않았으면 읽지 않음 |
 | `scripts/tax_invoices.py 목록.csv` | 홈택스 전자세금계산서 목록(매입, CSV 또는 .xlsx를 표준 라이브러리로)을 지출과 맞춰 행마다 recorded·link·candidate·new·skipped와 `past_owner`를 출력(`--json`). 읽기 전용, 쓰기는 봇이나 사람이 한다. 세금계산서 목록이 아니면 종료 코드 3 |
@@ -265,7 +265,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 | `scripts/mywork.py --owner @x` | 한 사람의 '내 할 일'(오늘: 기한 지난·오늘 업무와 확인·소명 대기 지출, 이번 주: 일요일까지의 업무와 외부 미팅 후속 연락일, 승인할 것, 남은 초안: 검토 대기 기록과 그 사람에게 쓴(초안의 `owner`, 없으면 근거 기록의 owner) 14일 안의 `drafts/` 메일·문자). `--weekly`는 주간 정리: 밀린 업무, 이번 주 약속(외부 미팅의 액션 줄, 외부 미팅에서 나온 TASK, `followup_due`), 열린 업무, 지난주(월~일) 결정(팀 전체, `supersedes`는 "대체", `amends`는 "일부 변경"). 주는 월요일에 시작한다. `--format markdown\|slack\|discord\|json`, 읽기 전용 |
 | `scripts/catchup.py --owner @x --since 날짜` | 그때부터 바뀐 기록(`놓친 거`의 기록 쪽): 새 결정(팀 전체, 대체·일부 변경 표시), 그 사람에게 온 업무(`date`가 그 뒤인 TASK), 그 사람이 승인할 품의(`requested`), 그 사람이 걸린(owner·approver·requested_by·deciders) 기록 중 상태가 바뀐 것. 상태 변화는 git에서 읽는다: `--since` 직전 커밋의 상태와 지금 파일(커밋 전 수정 포함). git이 아니면 `decided_at`·`done_at`만 본다. `--since`는 날짜나 시각(ISO, 기본 7일 전), `--format markdown\|slack\|discord\|json`, 읽기 전용, LLM 없음 |
 | `scripts/spend.py [APR-…]` | 품의별 승인·집행·잔액 (읽기 전용, `--json`). 규칙은 §2 approval의 "품의 후속". report.py와 봇이 이 모듈을 같이 쓴다 |
-| `scripts/prep.py "상대"` | 미팅 전 브리프 (읽기 전용, 인덱스 사용, `--json`, `--days N`): 그 상대와의 최근 미팅, 지금 유효한 결정, 열린 업무와 약속. 규칙은 §5 "미팅 전 브리프". 봇의 `prep_meeting` 도구와 아침 브리핑의 캘린더 미팅 브리프(`--json`)가 같은 `brief()` 함수를 쓴다 |
+| `scripts/prep.py "상대"` | 미팅 전 브리프 (읽기 전용, 인덱스 사용, `--json`, `--days N`): 그 상대와의 최근 미팅, 지금 유효한 결정, 열린 업무와 약속. 규칙은 §5 "미팅 전 브리프". CLI는 인덱스로 `brief()`, 봇(아침 브리핑의 캘린더 미팅 브리프 등)은 인메모리 기록으로 `brief_docs()`를 쓴다. 규칙은 같은 코드 |
 
 ## 5. 스킬 (`skills/<name>/SKILL.md`)
 
@@ -296,13 +296,14 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 | 파일 | 하는 일 |
 |---|---|
-| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
+| `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH, GIT_ADMIN), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
 | `bot/hub.py` | 여러 메신저를 한 프로세스에서: 메신저마다 코어(상태 DB 따로), 기록 저장소 하나. `Routed`(없는 기능 대체, 다른 메신저로 보내기), `Inbox`(어댑터가 받은 것을 넘기는 곳), `Endpoint`. 아래 '어댑터 계약 v2' |
 | `bot/webhooks.py` | HTTP로 받는 메신저들의 공용 aiohttp 웹훅 서버: 경로별 라우팅, 플랫폼별 검증, 본문 크기·시간 제한, 상한 있는 작업 풀 |
 | `bot/messenger.py` | 코어가 메신저에 바라는 것(`Capabilities` 포함): 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기 |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
+| `bot/kakaowork_adapter.py` | 카카오워크는 알림·승인 채널: Web API(`bot/kakaowork/api.py`)로 DM·카드·브리핑을 블록킷으로 보내고 `messages.update`로 고친다. 받는 것은 버튼 클릭과 모달뿐이라 웹훅 두 경로(Callback URL `/hooks/kakaowork/callback`, Request URL `/hooks/kakaowork/request`, `reply=True`)와 선택 JWT(RS256, `auth.jwks`). 확인·폼이 필요한 버튼은 `call_modal`(값은 동작과 기록 id만): 모달을 열 때 `Inbox.confirm_for`로 확인 모달을, 폼 버튼은 처리기를 돌려 폼 모달이나 거절 안내 모달을 돌려준다. 누른 사람에게만 보이는 안내는 DM. 글·파일이 필요한 버튼은 "다른 메신저로" 안내. 설정은 `docs/kakaowork.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
 | `bot/invoices.py` | 세금계산서·인보이스 PDF와 .eml의 PDF 첨부 → 에이전트가 지출 초안, INV-SAAS 관리자가 owner. 홈택스 목록 → 번호 잇기·지출 초안(§2 expense) |
 | `bot/expense_chase.py` | 카드 내역 DM → 대조 → 영수증 없는 결제마다 주인의 지출 초안과 소명 카드, [사진 보낼게요] 뒤 다음 사진 붙이기 (§2 expense) |
@@ -310,7 +311,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/llm.py` | Messages API 관문: 클라이언트 하나, 캐시 배치, 서버 쪽 대체 모델, 비용 계산. 호출은 모두 스트리밍이고, `stream`은 글이 써지는 대로·도구 호출이 시작될 때 콜백을 부른다(`call`은 콜백 없이 같은 결과). 호출마다 `meter.py`에 한 줄 |
 | `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
 | `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |
-| `bot/store.py` | 기록 쓰기 → validate → commit/push. 잠금 1개 |
+| `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 영수증 없는 카드 결제 소명, 업무 수락·완료·미루기·넘기기, 회의 할 일 정리). 그리기는 어댑터가 한다 |

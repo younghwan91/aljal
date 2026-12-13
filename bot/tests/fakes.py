@@ -33,17 +33,19 @@ reviewed_by: ""
 
 ## 목록
 
-| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID |
-|---|---|---|---|---|---|---|---|---|
-| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI | 100000000000000001 | 5000000001 |
-| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN | 100000000000000002 | 5000000002 |
-| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO | 100000000000000003 | 5000000003 |
-| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | | | |
+| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 | Slack ID | Discord ID | Telegram ID | KakaoWork ID |
+|---|---|---|---|---|---|---|---|---|---|
+| @minji | 김민지 | 민지, 대표님 | 대표 | 2025-09-01 | 재직 | U0MINJI | 100000000000000001 | 5000000001 | 8000001 |
+| @jun | 박준 | 준 | CTO | 2025-09-01 | 재직 | U0JUN | 100000000000000002 | 5000000002 | 8000002 |
+| @seoyeon | 이서연 | 서연 | 운영 | 2026-02-02 | 재직 | U0SEO | 100000000000000003 | 5000000003 | 8000003 |
+| @hana | 최하나 | 하나 | 인턴 | 2026-07-01 | 재직 | | | | |
 """
 # Discord user ids of the people above (fictional snowflakes)
 D_MINJI, D_JUN, D_SEO = "100000000000000001", "100000000000000002", "100000000000000003"
 # Telegram user ids of the people above (fictional)
 T_MINJI, T_JUN, T_SEO = "5000000001", "5000000002", "5000000003"
+# KakaoWork user ids of the people above (fictional)
+K_MINJI, K_JUN, K_SEO = "8000001", "8000002", "8000003"
 
 TOML = """\
 timezone = "Asia/Seoul"
@@ -110,52 +112,66 @@ TYPES = {
 NEW_PY = COMMON_PARSER + r'''
 import argparse
 TYPES = __TYPES__
-ap = argparse.ArgumentParser()
-ap.add_argument("type"); ap.add_argument("--title"); ap.add_argument("--owner"); ap.add_argument("--date")
-ap.add_argument("--by", default="agent"); ap.add_argument("--root"); ap.add_argument("--format", default="text")
-ap.add_argument("--handle")
-a = ap.parse_args()
-folder, fmt, statuses, final, required = TYPES[a.type]
-root = Path(a.root) / folder
-root.mkdir(parents=True, exist_ok=True)
-date = a.date.replace("-", "")
-seq = 1
-while True:
-    doc_id = fmt.format(date=date, seq=seq)
-    if not (root / f"{doc_id}.md").exists():
-        break
-    seq += 1
-lines = ["---", f"type: {a.type}", f"id: {doc_id}", f'title: "{a.title}"', f"date: {a.date}",
-         f'owner: "{a.owner}"', f"status: {statuses[0]}  # " + " | ".join(statuses), f"created_by: {a.by}",
-         'reviewed_by: ""']
-lines += [f'{k}: "{{{{{k}}}}}"' for k in required]
-lines += ['note: "{{optional, delete if unused}}"', "---", "", "<!-- 작성 규칙 -->", "", "# {{title}}", "",
-          "## 내용", "", "{{내용}}", ""]
-path = root / f"{doc_id}.md"
-path.write_text("\n".join(lines), encoding="utf-8")
-print(json.dumps({"id": doc_id, "path": str(path)}) if a.format == "json" else path)
+
+
+class NewError(ValueError):
+    pass
+
+
+def create(doc_type, *, title, owner, date=None, by="agent", handle=None, root):
+    if doc_type not in TYPES:
+        raise NewError(f"unknown type {doc_type!r}")
+    folder, fmt, statuses, final, required = TYPES[doc_type]
+    root = Path(root) / folder
+    root.mkdir(parents=True, exist_ok=True)
+    day = date.replace("-", "")
+    seq = 1
+    while True:
+        doc_id = fmt.format(date=day, seq=seq)
+        if not (root / f"{doc_id}.md").exists():
+            break
+        seq += 1
+    lines = ["---", f"type: {doc_type}", f"id: {doc_id}", f'title: "{title}"', f"date: {date}",
+             f'owner: "{owner}"', f"status: {statuses[0]}  # " + " | ".join(statuses), f"created_by: {by}",
+             'reviewed_by: ""']
+    lines += [f'{k}: "{{{{{k}}}}}"' for k in required]
+    lines += ['note: "{{optional, delete if unused}}"', "---", "", "<!-- 작성 규칙 -->", "", "# {{title}}", "",
+              "## 내용", "", "{{내용}}", ""]
+    path = root / f"{doc_id}.md"
+    with open(path, "x", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return doc_id, path
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("type"); ap.add_argument("--title"); ap.add_argument("--owner"); ap.add_argument("--date")
+    ap.add_argument("--by", default="agent"); ap.add_argument("--root"); ap.add_argument("--format", default="text")
+    ap.add_argument("--handle")
+    a = ap.parse_args()
+    doc_id, path = create(a.type, title=a.title, owner=a.owner, date=a.date, by=a.by, handle=a.handle, root=a.root)
+    print(json.dumps({"id": doc_id, "path": str(path)}) if a.format == "json" else path)
+
+
+if __name__ == "__main__":
+    main()
 '''
 
 VALIDATE_PY = COMMON_PARSER + r'''
 TYPES = __TYPES__
 INTS = {"amount", "vat", "approved_amount"}
-args = [x for x in sys.argv[1:] if not x.startswith("--") and x != "json"]
-files = []
-for p in args:
-    p = Path(p)
-    files += [f for f in sorted(p.rglob("*.md")) if f.name != "README.md"] if p.is_dir() else [p]
-errors = {}
-for f in files:
+
+
+def file_errors(f):
     text = f.read_text(encoding="utf-8")
     errs = []
     try:
         d = parse(text)
     except StopIteration:
-        errors[str(f)] = ["no frontmatter"]
-        continue
+        return ["no frontmatter"]
     t = d.get("type")
     if t == "people":
-        continue
+        return []
     if t not in TYPES:
         errs.append(f"unknown type {t}")
     else:
@@ -179,14 +195,47 @@ for f in files:
         errs.append("unfilled placeholder in the body")
     if d.get("id") and f.stem != d.get("id"):
         errs.append(f"file name must be {d.get('id')}.md")
-    if errs:
-        try:
-            key = str(f.resolve().relative_to(Path.cwd().resolve()))
-        except ValueError:
-            key = str(f)
-        errors[key] = errs
-print(json.dumps({"checked": len(files), "ok": not errors, "errors": errors}, ensure_ascii=False))
-sys.exit(1 if errors else 0)
+    return errs
+
+
+__VALIDATOR__
+
+def main():
+    args = [x for x in sys.argv[1:] if not x.startswith("--") and x != "json"]
+    files = []
+    for p in args:
+        p = Path(p)
+        files += [f for f in sorted(p.rglob("*.md")) if f.name != "README.md"] if p.is_dir() else [p]
+    errors = {}
+    for f in files:
+        errs = file_errors(f)
+        if errs:
+            try:
+                key = str(f.resolve().relative_to(Path.cwd().resolve()))
+            except ValueError:
+                key = str(f)
+            errors[key] = errs
+    print(json.dumps({"checked": len(files), "ok": not errors, "errors": errors}, ensure_ascii=False))
+    sys.exit(1 if errors else 0)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+# the in-process API bot/store.py imports (validate.Validator); without it the store runs validate.py
+VALIDATOR = '''
+class Validator:
+    calls = 0
+
+    def errors(self, records, paths, hold=()):
+        Validator.calls += 1
+        out = {}
+        for p in paths:
+            errs = file_errors(Path(p))
+            if errs:
+                out[p] = errs
+        return out
 '''
 
 REPORT_PY = r'''
@@ -241,13 +290,18 @@ def _tempdir(prefix: str) -> Path:
     return path
 
 
-def make_repo(with_git: bool = True) -> Path:
-    """A records repo in a temp dir, with stand-in scripts, INV-PEOPLE, aljal.toml and one commit."""
+def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
+    """A records repo in a temp dir, with stand-in scripts, INV-PEOPLE, aljal.toml and one commit.
+    `in_process=False`: scripts without the import API (an older records repo; the store runs them)."""
     root = _tempdir("aljal-bot-")
     (root / "scripts").mkdir()
     types = repr(TYPES)
     (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types), encoding="utf-8")
-    (root / "scripts" / "validate.py").write_text(VALIDATE_PY.replace("__TYPES__", types), encoding="utf-8")
+    validator = VALIDATE_PY.replace("__TYPES__", types).replace("__VALIDATOR__", VALIDATOR if in_process else "")
+    (root / "scripts" / "validate.py").write_text(validator, encoding="utf-8")
+    if not in_process:   # an older new.py: no create()
+        (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types).replace("def create(", "def _create("
+                                                 ).replace("= create(", "= _create("), encoding="utf-8")
     (root / "scripts" / "report.py").write_text(REPORT_PY, encoding="utf-8")
     (root / "schemas").mkdir()
     (root / "schemas" / "_common.schema.json").write_text(

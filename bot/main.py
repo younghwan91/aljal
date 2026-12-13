@@ -309,7 +309,7 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", "telegram", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", "kakaowork", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
         name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
@@ -662,6 +662,16 @@ class Bot:
     scheduler: Scheduler
 
 
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
+    """The background git sync failed: a DM to the admin (GIT_ADMIN, else aljal.toml's approver)."""
+    person = people.by_handle(handle)
+    user = people.address(person) if person else None
+    if not user:
+        log.error("git sync failed and %s has no messenger ID in INV-PEOPLE to tell", handle)
+        return
+    messenger.send_dm(user, text)
+
+
 def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
           order: tuple[str, ...] = ()) -> Bot:
     """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
@@ -680,6 +690,10 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
                                                           words=lambda: transcripts.vocabulary(settings.records_dir)))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
+    scheduler.git_admin = settings.git_admin or None
+    if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
+        store.on_sync_failure = lambda text: _tell_admin(people, messenger,
+                                                         settings.git_admin or config().approval.approver, text)
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
 
 

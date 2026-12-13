@@ -72,6 +72,7 @@ class Scheduler:
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
         self.routines = routines.RoutineDB(state.path)
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
+        self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
         self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
@@ -108,7 +109,7 @@ class Scheduler:
         team_at = dt.datetime.combine(today, dt.time(*cfg.brief.hour_minute), now.tzinfo)
         if self.team_brief and cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
-            team = self._report("--format", self.messenger.name)
+            team = "\n".join(x for x in (self._report("--format", self.messenger.name), self._sync_line()) if x)
             if team:
                 team = "\n\n".join(x for x in (team, self.usage_line(today, cfg.tz)) if x)
                 try:
@@ -142,9 +143,17 @@ class Scheduler:
             log.exception("usage line failed")
             return ""
 
+    def _sync_line(self, handle: str | None = None) -> str:
+        """"원격 동기화 실패 ..." while the background push fails (bot/store.py GitSync): in the team brief, and in
+        the admin's own brief when `handle` is given."""
+        if handle is not None and handle != (self.git_admin or self.config().approval.approver):
+            return ""
+        return self.store.sync_problem() or ""
+
     def _brief_dm(self, person) -> int:
         data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")
         mine = self._report("--format", self.messenger.name, "--owner", person.handle) if has_items(data) else ""
+        mine = "\n\n".join(x for x in (mine, self._sync_line(person.handle)) if x)
         if not mine:
             return 0
         self._dm(self.people.address(person), mine)
@@ -280,6 +289,7 @@ class Scheduler:
 
         cfg = self.config()
         tz = cfg.tz
+        self.store.start_sync()   # GIT_PUSH: pull and push once now, then after commits (bot/store.py GitSync)
         sched = BackgroundScheduler(timezone=tz, job_defaults={"coalesce": True, "max_instances": 1,
                                                                "misfire_grace_time": 600})
         # every minute on weekdays: each person has their own brief time (person_settings.py)

@@ -18,6 +18,14 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("SLACK_APP_TOKEN", env)
         self.assertIn("ANTHROPIC_API_KEY", env)
 
+    def test_git_admin(self):
+        root = fakes.make_repo(with_git=False)
+        env = {"SLACK_BOT_TOKEN": "x", "SLACK_APP_TOKEN": "y", "RECORDS_DIR": str(root)}
+        self.assertEqual(load_settings(dict(env)).git_admin, "")              # empty: the approval approver
+        self.assertEqual(load_settings({**env, "GIT_ADMIN": " @jun "}).git_admin, "@jun")
+        with self.assertRaises(SystemExit):
+            load_settings({**env, "GIT_ADMIN": "jun"})
+
     def test_concurrency_settings(self):
         root = fakes.make_repo(with_git=False)
         env = {"SLACK_BOT_TOKEN": "x", "SLACK_APP_TOKEN": "y", "RECORDS_DIR": str(root), "ANTHROPIC_API_KEY": "k"}

@@ -147,7 +147,7 @@ class ExpenseChase:
         """Keep the statement under cards/ (the same bytes sent again reuse their file)."""
         sha = hashlib.sha256(data).hexdigest()
         folder = self.store.root / "cards"
-        with self.store.lock:
+        with self.store.doc_lock("file:cards"):
             folder.mkdir(parents=True, exist_ok=True)
             for old in sorted(folder.glob("*.csv")):
                 if hashlib.sha256(old.read_bytes()).hexdigest() == sha:
