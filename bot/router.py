@@ -13,6 +13,7 @@
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
+    catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
     ask         anything else said to the bot
     help        an empty mention
     proactive   a message in a PROACTIVE_CHANNELS channel, not to the bot, that plain code says looks like a
@@ -46,6 +47,9 @@ DEADLINE_WORDS = re.compile(r"까지|마감|기한|데드라인|\d{1,2}\s*[/.]\s
 MYWORK_WORDS = re.compile(r"^내\s*(할\s*일|업무)\s*(보여\s*줘|뭐야|뭐\s*있어|목록)?\s*[?.!]*$")
 SETTINGS_WORDS = re.compile(r"^(내\s*설정|설정\s*(보기|보여\s*줘)?)\s*(보여\s*줘|볼래)?\s*[?.!]*$")
 THREAD_WORDS = re.compile(r"정리")
+CATCHUP_WORDS = re.compile(r"^(놓친\s*(거|것|게|얘기|대화)(\s*(있어|있나|뭐야|뭐\s*있어|알려\s*줘|요약\s*해\s*줘|보여\s*줘))?|"
+                           r"따라\s*잡기)\s*[?.!]*$")
+SUMMARY_WORDS = re.compile(r"^(대화\s*)?요약\s*해\s*줘\s*[?.!]*$")   # outside a thread only (in one it is a question)
 CALENDAR_WORDS = re.compile(r"^(내\s*)?캘린더(\s*(연결|등록|끊기|해제|설정|보기|어떻게\s*연결해|연결\s*방법))?\s*[?.!]*$")
 
 __all__ = ["MENTION", "Route", "classify", "file_kind"]
@@ -139,6 +143,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
     elif MYWORK_WORDS.match(msg.text.strip()):
         route.kind = "mywork"
+    elif CATCHUP_WORDS.match(msg.text.strip()) or (not msg.conversation and SUMMARY_WORDS.match(msg.text.strip())):
+        route.kind = "catchup"
     elif APPROVAL_WORDS.search(msg.text):
         route.kind = "approval"
     elif msg.mentions and DEADLINE_WORDS.search(msg.text):
