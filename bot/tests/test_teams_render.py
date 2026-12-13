@@ -80,10 +80,13 @@ class OutboundTest(unittest.TestCase):
         self.assertEqual(card["msteams"]["entities"][0]["mentioned"]["id"], MINJI)
         self.assertIn("<at>민지</at>", card["body"][1]["text"])
 
-    def test_too_many_buttons_or_huge_card_are_refused(self):
-        many = Card("t", "x", (), tuple(Button(str(i), "a", str(i)) for i in range(7)))
+    def test_buttons_past_six_go_into_action_sets_and_huge_cards_are_refused(self):
+        many = render.card_content(Card("t", "x", (), tuple(Button(str(i), "a", str(i)) for i in range(8))))
+        self.assertEqual([a["title"] for a in many["actions"]], ["0", "1", "2", "3", "4", "5"])
+        self.assertEqual(many["body"][-1]["type"], "ActionSet")
+        self.assertEqual([a["title"] for a in many["body"][-1]["actions"]], ["6", "7"])
         with self.assertRaises(ValueError):
-            render.card_content(many)
+            render.card_content(Card("t", "x", (), tuple(Button(str(i), "a", str(i)) for i in range(25))))
         huge = Card("t", "x", tuple("가" * 1500 for _ in range(40)))
         with self.assertRaises(ValueError):
             render.card_content(huge)
@@ -102,7 +105,8 @@ class OutboundTest(unittest.TestCase):
         self.assertEqual(card["body"][0]["type"], "Input.Text")
         self.assertEqual(card["body"][0]["id"], "text")
         self.assertEqual(card["actions"][0]["data"]["aljal_form"],
-                         {"kind": cards.VIEW_APPROVAL_REJECT, "meta": form.meta})
+                         {"kind": cards.VIEW_APPROVAL_REJECT, "meta": form.meta,
+                          "shown": {"title": form.title, "label": form.label, "placeholder": form.placeholder}})
         err = render.form_dialog(form, error="사유가 필요합니다")["task"]["value"]["card"]["content"]["body"]
         self.assertEqual(err[0]["text"], "사유가 필요합니다")
 
@@ -214,7 +218,8 @@ class InboundTest(unittest.TestCase):
         data["text"] = "  예산 초과  "
         p = render.parse_activity(base(type="invoke", name="task/submit", value={"data": data}), APP)
         self.assertEqual(p["kind"], "submission")
-        self.assertEqual(p["submission"], {"form": cards.VIEW_APPROVAL_REJECT, "user": JUN, "text": "예산 초과", "meta": form.meta})
+        self.assertEqual(p["submission"], {"form": cards.VIEW_APPROVAL_REJECT, "user": JUN, "text": "예산 초과", "meta": form.meta,
+                                           "shown": {"title": form.title, "label": form.label, "placeholder": form.placeholder}})
 
     def test_unknown_invoke_is_ignored(self):
         self.assertEqual(render.parse_activity(base(type="invoke", name="composeExtension/query", value={}), APP)["kind"], "ignore")

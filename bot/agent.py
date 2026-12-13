@@ -60,7 +60,9 @@ DENY_RULES = ["Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//run
               "Read(./.aljal/state.db-journal)", "Read(./.aljal/state.db-wal)",
               "Read(./.aljal/state-discord.db-journal)", "Read(./.aljal/state-discord.db-wal)",
               "Read(./.aljal/state-telegram.db)", "Read(./.aljal/state-telegram.db-journal)",
-              "Read(./.aljal/state-telegram.db-wal)"]
+              "Read(./.aljal/state-telegram.db-wal)",
+              "Read(./.aljal/state-teams.db)", "Read(./.aljal/state-teams.db-journal)",
+              "Read(./.aljal/state-teams.db-wal)"]
 
 # statuses the agent may create or keep; anything else is a person's decision (buttons)
 AGENT_STATUSES = {
@@ -88,8 +90,9 @@ FORMATTING = {
     "slack": "Slack formatting only (*bold*, `code`, • bullets); no headings or tables.",
     "discord": "Discord Markdown only (**bold**, `code`, - bullets); no headings or tables.",
     "telegram": "Telegram text only (**bold**, `code`, - bullets); no headings, tables or links.",
+    "teams": "Teams Markdown only (**bold**, `code`, - bullets); no headings or tables.",
 }
-PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram"}
+PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "teams": "Teams"}
 
 SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. The current \
 directory is the company's records repository. AGENTS.md and policy.yaml apply to you; read them when unsure.

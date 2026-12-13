@@ -12,6 +12,5 @@ tzdata==2026.6
 icalendar==7.3.2
 recurring-ical-events==3.8.2
 # Optional, for transcribing meeting audio: pip install faster-whisper
-# teams: verifies the Bot Connector's RS256 JWT and signs the certificate client assertion
-PyJWT==2.15.1
+PyJWT[crypto]==2.15.1
 cryptography==50.0.2

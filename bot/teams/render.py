@@ -35,7 +35,8 @@ from ..messenger import Button, Card, Form
 ADAPTIVE = "application/vnd.microsoft.card.adaptive"
 FILE_DOWNLOAD = "application/vnd.microsoft.teams.file.download.info"
 CARD_VERSION = "1.4"
-MAX_BUTTONS = 6          # Teams shows at most 6 card actions
+MAX_BUTTONS = 6          # Teams shows at most 6 card actions in one set; more go into ActionSets in the body
+MAX_ACTIONS = 24
 MAX_LINES = 40
 MAX_LINE = 1500
 MAX_PAYLOAD = 24_000     # bytes of card JSON; a Teams message is capped at about 28 KB
@@ -93,8 +94,8 @@ def _button_action(b: Button, dialog_actions: Iterable[str]) -> dict:
 
 def card_content(card: Card, dialog_actions: Iterable[str] = (), names: dict | None = None) -> dict:
     """The Adaptive Card (the attachment's `content`)."""
-    if len(card.buttons) > MAX_BUTTONS:
-        raise ValueError(f"Teams shows at most {MAX_BUTTONS} card actions, got {len(card.buttons)}")
+    if len(card.buttons) > MAX_ACTIONS:
+        raise ValueError(f"a Teams card holds at most {MAX_ACTIONS} buttons here, got {len(card.buttons)}")
     entities: list[dict] = []
 
     def block(text: str, **extra) -> dict:
@@ -117,7 +118,10 @@ def card_content(card: Card, dialog_actions: Iterable[str] = (), names: dict | N
     if entities:
         content["msteams"]["entities"] = entities
     if card.buttons:
-        content["actions"] = [_button_action(b, dialog_actions) for b in card.buttons]
+        actions = [_button_action(b, dialog_actions) for b in card.buttons]
+        content["actions"] = actions[:MAX_BUTTONS]
+        for n in range(MAX_BUTTONS, len(actions), MAX_BUTTONS):   # more than Teams shows in one row set
+            body.append({"type": "ActionSet", "actions": actions[n:n + MAX_BUTTONS]})
     if len(json.dumps(content, ensure_ascii=False).encode()) > MAX_PAYLOAD:
         raise ValueError("card is too large for a Teams message")
     return content
@@ -155,7 +159,9 @@ def form_dialog(form: Form, error: str = "") -> dict:
         body.append({"type": "TextBlock", "text": _cut(error, 300), "wrap": True, "color": "Attention"})
     body.append({"type": "Input.Text", "id": "text", "label": form.label, "placeholder": form.placeholder,
                  "isMultiline": True, "isRequired": True, "errorMessage": "내용을 입력해 주세요"})
-    submit = {"type": "Action.Submit", "title": "보내기", "data": {"aljal_form": {"kind": form.kind, "meta": form.meta}}}
+    shown = {"title": form.title, "label": form.label, "placeholder": form.placeholder}   # to ask again on a reject
+    submit = {"type": "Action.Submit", "title": "보내기",
+              "data": {"aljal_form": {"kind": form.kind, "meta": form.meta, "shown": shown}}}
     return _continue(form.title, _dialog_card(body, [submit]))
 
 
@@ -253,7 +259,7 @@ def parse_activity(act: dict, app_id: str = "") -> dict:
     dialog_request  {click, ref, confirm: dict|None, response: dict|None}   task/fetch. With `response` set (a
                     Confirm) answer the HTTP request with it at once; otherwise run the click handler and answer
                     with the dialog `Messenger.open_form` produced (`form_dialog`), or `message_task`.
-    submission      {submission: {form, user, text, meta}, ref}   a dialog's form; answer {} to close it, or
+    submission      {submission: {form, user, text, meta, shown}, ref}   a dialog's form; answer {} to close it, or
                     `form_dialog(form, error=...)` to reject
     click (invoke)  a confirmed Confirm arrives as task/submit with `click.confirmed` true
     installed       {ref}   the bot was added to a chat or team: remember `ref`
@@ -314,7 +320,7 @@ def _parse_invoke(act: dict, ref: dict) -> dict:
         form = data.get("aljal_form")
         if isinstance(form, dict):
             sub = {"form": form.get("kind", ""), "user": ref["user"], "text": str(data.get("text", "")).strip(),
-                   "meta": form.get("meta") or {}}
+                   "meta": form.get("meta") or {}, "shown": form.get("shown") or {}}
             return {"kind": "submission", "submission": sub, "ref": ref}
         if isinstance(data.get("aljal"), dict):
             return {"kind": "click", "click": _click(data, act, ref, message), "ref": ref}
