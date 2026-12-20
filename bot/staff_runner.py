@@ -137,13 +137,15 @@ class StaffRunner:
         root = self.agent.settings.records_dir
         now = self.now()
         tools = tool_defs_for(member)
+        tags = {"staff": member.handle, "team": member.team.name, "turn": turn.id, "owner": turn.requester,
+                "span": "chat"}
+        # tags and usages: the L1 calls the cards make after the loop (a reply draft) are metered as this turn
         ctx = RunContext(flow="staff", requester=turn.requester, requester_user=turn.requester_user,
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
                          staff=member.handle, team=member.team.name,
-                         allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org))
+                         allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org),
+                         tags=tags, usages=state.usages)
         state.ctx = ctx
-        tags = {"staff": member.handle, "team": member.team.name, "turn": turn.id, "owner": turn.requester,
-                "span": "chat"}
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
         first_person = next((line for s, line in zip(turn.inputs, said) if s.kind == "person"), None)
@@ -172,7 +174,9 @@ class StaffRunner:
     def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
                 state: _Run) -> list[dict]:
         """The messages to send: the member's history of this conversation (summarized when it does not fit) and the
-        new user message as the last row. The original request goes first in it when the window lacks it."""
+        new user message as the last row. The original request goes first in it when the window lacks it. When the
+        summary call fails or comes back empty, the window goes as it is: the rows that do not fit are left out
+        (oldest first) and the stored summary stays as it was."""
         role, conversation = member.role, turn.conversation
         rows = self.memory.messages(member.handle, conversation)
         next_id = rows[-1][0] + 1 if rows else 1
@@ -190,11 +194,19 @@ class StaffRunner:
             w = fit(new, summary)
         state.new = new
         if w.older:
-            text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
-                                    older=[m for _, m in w.older], previous=summary[1] if summary else "", tags=tags)
+            try:
+                text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
+                                        older=[m for _, m in w.older], previous=summary[1] if summary else "",
+                                        tags=tags)
+            except Exception:   # the turn goes on without the rows that no longer fit
+                log.warning("turn %s: summarizing %s's older messages failed; sending the window without a summary "
+                            "of them", turn.id, member.handle, exc_info=True)
+                return w.messages
             state.usages.append(usage)
             if not text:
-                raise ValueError("the summary came back empty")
+                log.warning("turn %s: the summary of %s's older messages came back empty; sending the window "
+                            "without a summary of them", turn.id, member.handle)
+                return w.messages
             summary = (max(i for i, _ in w.older), text)
             self.memory.set_summary(member.handle, conversation, *summary)
             w = fit(new, summary)

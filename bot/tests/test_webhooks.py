@@ -68,8 +68,10 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         web.add("/h", lambda h, b: True, lambda p, h: release.wait(5), workers=Workers(1, 1, "t"))
         async with TestClient(TestServer(web.app())) as client:
             self.assertEqual((await client.post("/h", data=b"{}")).status, 200)
-            self.assertEqual((await client.post("/h", data=b"{}")).status, 503)
+            with self.assertLogs("bot.webhooks", "WARNING") as logs:
+                self.assertEqual((await client.post("/h", data=b"{}")).status, 503)
             release.set()
+        self.assertEqual(logs.output, ["WARNING:bot.webhooks:webhook /h: busy, asked the platform to retry"])
 
     def test_paths_are_unique(self):
         with self.assertRaises(ValueError):

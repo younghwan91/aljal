@@ -166,6 +166,7 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(kw["model"], "claude-haiku-5-5")
         self.assertEqual(kw["tags"], {"staff": "a", "span": "chat"})
         self.assertEqual(kw["tools"], [])
+        self.assertEqual(kw["max_tokens"], 8000)   # Haiku thinks by default: room for that and the summary
         sys_text = kw["system"][0]["text"]
         self.assertIn("결정", sys_text)
         self.assertIn("남은 일", sys_text)

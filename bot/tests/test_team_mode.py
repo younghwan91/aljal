@@ -7,18 +7,21 @@ The example company (examples/records with the real scripts), FakeClient from fa
 import asyncio
 import concurrent.futures
 import contextlib
+import datetime as dt
 import importlib.util
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import main, meter, repo_tools, staff
+from bot import l1, llm, main, meter, repo_tools, staff
 from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
@@ -27,6 +30,8 @@ from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_agent_loop import reply, text, tool_use, usage
+from bot.tests.test_drafts import EXT_BODY, MAIL
+from bot.tests.test_llm import FakeClient
 from bot.tests.test_main import IMAGE
 from bot.tests.test_staff_runner import LLM
 
@@ -171,6 +176,33 @@ class TeamModeTests(TeamBase):
         check = subprocess.run([sys.executable, "scripts/validate.py"], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_the_reply_draft_of_a_staff_turn_is_part_of_the_turn(self):
+        """An external meeting the lead recorded without its reply mail gets one L1 call after the turn (finish_cards):
+        that call is metered with the turn's tags and counted in its cost (team budgets, team_report)."""
+        answer = SimpleNamespace(type="text", text=json.dumps({"text": MAIL}, ensure_ascii=False))
+        l1_usage = SimpleNamespace(input_tokens=3000, output_tokens=400, cache_read_input_tokens=0,
+                                   cache_creation_input_tokens=0)
+        client = FakeClient(SimpleNamespace(usage=l1_usage, content=[answer], stop_reason="end_turn", model=None))
+        self.bot.secretary.l1 = l1.L1Runner(self.bot.settings, llm=llm.LLM(client=client, meter=self.llm.meter))
+        meeting = {"type": "external-meeting", "title": "한빛정밀 · 도입 미팅", "owner": "@minji", "date": "2026-12-07",
+                   "fields": {"company": "한빛정밀", "attendees": ["@minji", "@seoyeon"], "counterparts": ["박상훈 (팀장)"]},
+                   "body": EXT_BODY}
+        self.llm.responses = [(reply(tool_use("c1", "create_record", meeting), stop="tool_use"), usage()),
+                              (reply(text("미팅 기록했어요: EXT-20261207-01")), usage())]
+        self.assertEqual(self.send(self.leads("@다온 한빛정밀 미팅 기록해 줘")), "team")
+        self.settle()
+        self.assertTrue((self.root / "drafts" / "EXT-20261207-01-mail.md").is_file())
+        with contextlib.closing(sqlite3.connect(self.bot.settings.state_db)) as db:
+            ((turn, cost),) = db.execute("SELECT id, cost_usd FROM turns").fetchall()
+        rows = list(meter.read(meter.log_path(self.root)))
+        (draft,) = [r for r in rows if r["flow"] == "reply_draft"]
+        self.assertEqual((draft["tier"], draft["staff"], draft["team"], draft["turn"], draft["owner"], draft["span"]),
+                         ("L1", "@ops-lead", OPS, turn, "@minji", "chat"))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["turn"] for r in rows}, {turn})
+        self.assertAlmostEqual(cost, sum(r["cost_usd"] for r in rows), places=5)
+        self.assertGreater(draft["cost_usd"], 0)
 
     def test_isolation(self):
         notes = self.root / "records" / "teams" / OPS / "notes.md"
@@ -444,6 +476,67 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(started.wait(5))
         self.assertEqual(ran, ["scheduler", "dispatcher"])
 
+    def test_a_later_on_ready_retries_a_failed_recovery(self):
+        """Dispatcher.start does nothing once workers run, and tries again after a failed recovery: on_ready calls it
+        every time, so a reconnect recovers what the first start could not."""
+        import discord
+
+        from bot import discord_adapter
+        from bot.dispatcher import Dispatcher, TurnQueue
+        from bot.tests.test_dispatcher import make, org
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        queue = TurnQueue(Path(d.name) / "state.db")
+        waiting = queue.enqueue(make())
+        real, recovered = queue.recover, []
+
+        def recover():
+            recovered.append(1)
+            if len(recovered) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real()
+        queue.recover = recover
+        ran = []
+        the_org = org()
+        dispatcher = Dispatcher(queue, lambda turn: (ran.append(turn.id), queue.finish(turn.id, "done", 0.0)),
+                                lambda: the_org, lambda turn, text: None, lambda: dt.timezone.utc)
+        self.addCleanup(dispatcher.stop, 3)
+        ended, start, waited = threading.Semaphore(0), dispatcher.start, []
+
+        def counted_start():
+            try:
+                start()
+            finally:
+                ended.release()
+        dispatcher.start = counted_start
+        events = {}
+
+        class Client:
+            user = SimpleNamespace(id=int(BOT))
+
+            def __init__(self, *, intents):
+                pass
+
+            def event(self, fn):
+                events[fn.__name__] = fn
+                return fn
+
+            def run(self, token, log_handler=None):
+                for _ in range(2):   # Discord sends on_ready again after a reconnect
+                    asyncio.run(events["on_ready"]())
+                    waited.append(ended.acquire(timeout=5))
+
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=dispatcher,
+                              actions=SimpleNamespace(confirm_for=None))
+        with mock.patch.object(discord, "Client", Client), self.assertLogs("bot.dispatcher", "ERROR") as logs:
+            settings = Settings("", "", fakes.REPO, messenger="discord", discord_bot_token="t")
+            discord_adapter.endpoint(settings).serve(SimpleNamespace(bot=bot))
+        self.assertEqual(waited, [True, True])
+        self.assertIn("database is locked", "\n".join(logs.output))
+        self.assertEqual(len(recovered), 2)
+        self.assertTrue(dispatcher.wait_idle(5))
+        self.assertEqual(ran, [waiting])
+
 
 class ImageTests(unittest.TestCase):
     PROBE = """
@@ -468,6 +561,35 @@ print("\\n".join(sorted({Path(m.__file__).name for m in mods
         copied = {Path(src).name for line in dockerfile.splitlines() if line.startswith("COPY ")
                   for src in line.split()[1:-1]}
         self.assertEqual(set(loaded) - copied, set())
+
+    def test_the_image_has_the_kit_folders_the_team_check_falls_back_to(self):
+        """A records repo without roles/ uses the kit's roles/, skills/ and schemas/ next to scripts/ (R6): build the
+        image's /app from the Dockerfile's COPY lines and load the example org there, from such a repo."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        app, records = Path(d.name) / "app", Path(d.name) / "records"
+        dockerfile = (fakes.REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+        for line in dockerfile.splitlines():
+            if not line.startswith("COPY "):
+                continue
+            *sources, dest = line.split()[1:]
+            for src in sources:
+                source, target = fakes.REPO / src, app / dest
+                if source.is_dir():
+                    shutil.copytree(source, target, dirs_exist_ok=True,
+                                    ignore=shutil.ignore_patterns("__pycache__"))
+                else:
+                    target = target / source.name if dest.endswith("/") else target
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(source, target)
+        shutil.copytree(fakes.REPO / "examples" / "records", records / "records")
+        shutil.copy(fakes.REPO / "examples" / "aljal.toml", records / "aljal.toml")
+        self.assertFalse((records / "roles").exists() or (records / "skills").exists() or (records / "schemas").exists())
+        probe = ("import json, sys\nfrom bot import staff\norg, errors, warnings = staff.load_org(sys.argv[1])\n"
+                 "print(json.dumps([sorted(org.staff) if org else None, errors, warnings]))")
+        out = subprocess.run([sys.executable, "-c", probe, str(records)], cwd=app, capture_output=True, text=True,
+                             check=True).stdout
+        self.assertEqual(json.loads(out), [["@ops-lead"], [], []])
 
 
 if __name__ == "__main__":

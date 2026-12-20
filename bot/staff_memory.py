@@ -175,6 +175,7 @@ def window(rows: list[tuple[int, dict]], *, recent_turns: int, max_input_tokens:
     return Window(build(), older)
 
 
+SUMMARY_MAX_TOKENS = 8000   # the summary model thinks by default: room for that and the summary itself
 SUMMARY_SYSTEM = (
     "너는 대화 기록을 요약하는 도구다. 아래 대화(와 이전 요약)를 읽고, 정확히 다음 제목들만 이 순서로 "
     "마크다운 `## 제목` 아래에 적는다: {headings}. 입력에 있는 사실만 쓰고 추측하지 않는다. "
@@ -204,6 +205,6 @@ def summarize(llm, *, model: str, schema: tuple[str, ...], older: list[dict], pr
         prompt = f"대화:\n{body}\n\n위 대화를 요약해라."
     system = [{"type": "text", "text": SUMMARY_SYSTEM.format(headings=", ".join(schema))}]
     message, usage = llm.call(model=model, system=system, messages=[{"role": "user", "content": prompt}],
-                              tools=[], max_tokens=2000, tags={**tags, "span": tags.get("span", "chat")})
+                              tools=[], max_tokens=SUMMARY_MAX_TOKENS, tags={**tags, "span": tags.get("span", "chat")})
     text = "".join(b.text for b in message.content if getattr(b, "type", "") == "text").strip()
     return text, usage

@@ -549,11 +549,12 @@ def endpoint(settings, web=None):
             if not started.is_set():
                 started.set()
                 bot.scheduler.start()
-                if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
-                    # off the loop: it may post the "interrupted" notices, and Discord calls block
-                    threading.Thread(target=bot.dispatcher.start, daemon=True, name="aljal-turn-start").start()
                 log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
                          settings.records_dir, settings.model, settings.git_push)
+            if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
+                # on every on_ready: start does nothing once workers run, and tries again after a failed recovery;
+                # off the loop: it may post the "interrupted" notices, and Discord calls block
+                threading.Thread(target=bot.dispatcher.start, daemon=True, name="aljal-turn-start").start()
 
         @client.event
         async def on_message(message):

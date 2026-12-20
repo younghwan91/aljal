@@ -297,6 +297,9 @@ class RunContext:
     team: str | None = None        # that staff member's team name
     allowed: frozenset[str] | None = None   # tool names the role allows; None = every tool the flow has
     deny: tuple[str, ...] = ()     # repo-relative prefixes the read tools treat as missing (other teams' notes)
+    tags: dict | None = None       # meter tags of a staff turn (staff, team, turn, owner, span); L1 calls made for
+                                   # the run carry them (l1.py), so they count for that member and turn
+    usages: list = field(default_factory=list)   # Usage of every L1 call made for the run; a staff turn's cost
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -556,7 +559,8 @@ class Toolbox:
         if why:
             return _result(why, True)
         entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
-        res = self.store.edit_file(team_notes.path(self.ctx.team), lambda old: team_notes.add_line(old, entry),
+        team = self.ctx.team
+        res = self.store.edit_file(team_notes.path(team), lambda old: team_notes.add_line(old, entry, team),
                                    f"notes: add a team note by {self.ctx.staff}")
         if not res.ok:
             return _result("not saved: " + "; ".join(res.errors[:3]), True)

@@ -195,15 +195,18 @@ class LLM:
         return message, usage
 
     def parse(self, *, model: str, system: list[dict], messages: list[dict], output: type[T],
-              max_tokens: int = 8000, timeout: float | None = None, flow: str = "") -> tuple[T, Usage]:
+              max_tokens: int = 8000, timeout: float | None = None, flow: str = "",
+              tags: dict | None = None) -> tuple[T, Usage]:
         """L1: one call whose answer is JSON in the shape of the pydantic model `output` (structured output,
         `output_config.format`), validated here. No tools. Raises `OutputInvalid` (with the usage) when the
-        answer is not that shape: a refusal, a cut-off answer, or values the model's validators reject."""
+        answer is not that shape: a refusal, a cut-off answer, or values the model's validators reject.
+        `tags` go into the meter row, as in `stream`."""
         import pydantic
 
         message, usage = self.call(model=model, system=system, messages=messages, tools=[],
                                    max_tokens=max_tokens, timeout=timeout, flow=flow, tier="L1",
-                                   output_config={"format": {"type": "json_schema", "schema": json_schema(output)}})
+                                   output_config={"format": {"type": "json_schema", "schema": json_schema(output)}},
+                                   tags=tags)
         stop = getattr(message, "stop_reason", None)
         if stop in ("refusal", "max_tokens"):
             raise OutputInvalid(f"stop_reason {stop}", usage)

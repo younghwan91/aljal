@@ -18,7 +18,7 @@ from bot.agent import AgentRunner, PendingQuestions
 from bot.config import Settings, load_app_config
 from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQueue
 from bot.people import People
-from bot.staff_memory import SUMMARY_HEAD, StaffTurns, serialize
+from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens, serialize
 from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
 from bot.tests import fakes
@@ -345,6 +345,32 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(texts(sent[-1]), ["[원래 요청] [@minji · 사람] 원래 요청", "[지금] 2026-12-21(월) 10:30",
                                            "[@minji · 사람] 계속해 줘"])
         self.assertAlmostEqual(self.queue.get(t.id).cost_usd, usage(model=HAIKU).cost_usd() + usage().cost_usd())
+
+    def test_a_failed_or_empty_summary_sends_the_window_without_it(self):
+        big = "가" * 30000
+        cases = {"raises": (RuntimeError("overloaded"), 0.0),
+                 "empty": ((reply(text(" "), model=HAIKU), usage(model=HAIKU)), usage(model=HAIKU).cost_usd())}
+        for name, (summary, summary_cost) in cases.items():
+            with self.subTest(name):
+                conversation = f"th-{name}"
+                self.memory.append(LEAD, conversation, "old0", [user("[@minji · 사람] 원래 요청"), asst("네")])
+                for i in (1, 2, 3):
+                    self.memory.append(LEAD, conversation, f"old{i}",
+                                       [user(f"[@minji · 사람] 질문{i} {big}"), asst(f"답{i}")])
+                llm = LLM(summary, (reply(text("이어서 할게요")), usage()))
+                t = self.turn("계속해 줘", conversation=conversation)
+                with self.assertLogs("bot.staff_runner", "WARNING") as logs:
+                    self.runner(llm).run(t)
+                self.assertIn("without a summary", "\n".join(logs.output))
+                got = self.queue.get(t.id)
+                self.assertEqual(got.status, "done")
+                self.assertAlmostEqual(got.cost_usd, summary_cost + usage().cost_usd())
+                self.assertEqual(self.posts[-1], (LEAD, t.id, "이어서 할게요"))
+                self.assertIsNone(self.memory.summary(LEAD, conversation))
+                sent = llm.calls[-1]["messages"]
+                self.assertNotIn(SUMMARY_HEAD, json.dumps(sent, ensure_ascii=False))
+                self.assertTrue(texts(sent[0])[0].startswith("[@minji · 사람] 질문3 "))   # oldest rows dropped
+                self.assertLessEqual(estimate_tokens(sent), self.ops.role.max_input_tokens)
 
     def test_empty_answers_are_not_stored(self):
         thinking = SimpleNamespace(type="thinking", thinking="음", signature="sig")
