@@ -2,7 +2,7 @@
 import unittest
 
 from bot import discord_adapter, naverworks_adapter, slack_adapter, teams_adapter, telegram_adapter
-from bot.messenger import BOLD, History, Said, chunks, plain
+from bot.messenger import BOLD, History, Messenger, Persona, Said, Sent, chunks, plain
 from bot.naverworks import render as naverworks_render
 
 
@@ -33,6 +33,22 @@ class ChunksTests(unittest.TestCase):
 
     def test_an_empty_line_between_pieces_is_kept_with_the_text_before_it(self):
         self.assertEqual(chunks("aaa\n\nbbb", 4), ["aaa\n", "bbb"])
+
+
+class PersonaDefaultTests(unittest.TestCase):
+    def test_default_post_as_writes_the_name_as_a_bold_first_line(self):
+        class Plain(Messenger):
+            posts = []
+
+            def post(self, channel, content, reply_to=None):
+                self.posts.append((channel, content))
+                return Sent(channel, "1")
+
+        m = Plain()
+        sent = m.post_as("C1", Persona("다온 (경영지원팀장)"), "안녕", thread="T1")
+        self.assertEqual(Plain.posts, [("T1", "**다온 (경영지원팀장)**\n안녕")])
+        self.assertEqual(sent, Sent("T1", "1"))
+        self.assertIsNone(m.open_thread("C1", "M1", "요청"))
 
 
 class HistoryTests(unittest.TestCase):

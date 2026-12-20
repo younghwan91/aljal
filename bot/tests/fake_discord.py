@@ -71,8 +71,15 @@ class MessageReference:
         self.message_id, self.channel_id = message_id, channel_id
 
 
-LIB = SimpleNamespace(Embed=Embed, ButtonStyle=ButtonStyle, TextStyle=TextStyle, MessageReference=MessageReference,
+class Object:
+    def __init__(self, id):
+        self.id = int(id)
+
+
+LIB = SimpleNamespace(Object=Object, Embed=Embed, ButtonStyle=ButtonStyle, TextStyle=TextStyle, MessageReference=MessageReference,
                       ui=SimpleNamespace(View=View, Button=Button, Modal=Modal, TextInput=TextInput))
+
+
 
 
 # --------------------------------------------------------------------------- client side
@@ -89,6 +96,19 @@ class Channel:
 
     def get_partial_message(self, message_id):
         return PartialMessage(self.client, self.id, int(message_id))
+
+    async def webhooks(self):
+        if self.client.webhooks_forbidden:
+            raise Forbidden("webhooks")
+        return list(self.client.channel_webhooks.get(self.id, []))
+
+    async def create_webhook(self, *, name):
+        if self.client.webhooks_forbidden:
+            raise Forbidden("create_webhook")
+        hook = Webhook(self.client, self.id, name)
+        self.client.channel_webhooks.setdefault(self.id, []).append(hook)
+        self.client.created_webhooks.append(hook)
+        return hook
 
     async def fetch_message(self, message_id):
         for m in self.client.history.get(self.id, []):
@@ -117,6 +137,11 @@ class PartialMessage:
         self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view,
                                                  content=content))
 
+    async def create_thread(self, *, name):
+        thread = SimpleNamespace(id=next(_ids), name=name, parent=self.channel, message=self.id)
+        self.client.threads.append(thread)
+        return thread
+
     async def pin(self):
         self.client.pins.append((self.channel, self.id))
 
@@ -142,12 +167,46 @@ class NotFound(Exception):
     """discord.NotFound: the message was deleted."""
 
 
+class Forbidden(Exception):
+    """discord.Forbidden: the bot lacks a permission (here: Manage Webhooks)."""
+
+
+LIB.NotFound, LIB.Forbidden = NotFound, Forbidden
+
+
+OMITTED = "<omitted>"   # a send that passed no avatar_url (the real one would then use the webhook's own)
+
+
+class Webhook:
+    """A channel webhook: every send is recorded on the client in `webhook_sends`."""
+
+    def __init__(self, client, channel_id, name):
+        self.client, self.channel, self.name, self.id = client, channel_id, name, next(_ids)
+
+    async def send(self, content=None, *, username=None, avatar_url=OMITTED, thread=None, wait=False):
+        if self.client.webhooks_forbidden:
+            raise Forbidden("webhook send")
+        if self.client.webhook_not_found > 0:   # a person deleted the webhook: it is gone from the channel
+            self.client.webhook_not_found -= 1
+            self.client.channel_webhooks[self.channel].remove(self)
+            raise NotFound("webhook")
+        msg = SimpleNamespace(id=next(_ids), channel=self.channel, content=content, username=username,
+                              avatar_url=avatar_url,
+                              thread=thread, webhook=self)
+        self.client.webhook_sends.append(msg)
+        return msg
+
+
 class FakeClient:
     def __init__(self):
         self.sent, self.edits, self.reactions, self.pins = [], [], [], []
         self.deleted: set[int] = set()     # message ids a person deleted
         self._users: dict[int, User] = {}
         self.history: dict[int, list] = {}    # channel id -> messages already there (oldest first), to read back
+        self.channel_webhooks: dict[int, list[Webhook]] = {}   # channel id -> its webhooks
+        self.webhook_sends, self.created_webhooks, self.threads = [], [], []
+        self.webhooks_forbidden = False     # raise Forbidden on every webhook call
+        self.webhook_not_found = 0          # raise NotFound (and drop the webhook) on this many sends
 
     def said(self, msg):
         """Put a received message into its channel's history."""
@@ -161,6 +220,12 @@ class FakeClient:
         return self._users.setdefault(int(user_id), User(self, user_id))
 
     def get_partial_messageable(self, channel_id):
+        return Channel(self, channel_id)
+
+    def get_channel(self, channel_id):
+        return Channel(self, channel_id)
+
+    async def fetch_channel(self, channel_id):
         return Channel(self, channel_id)
 
     def posts_to(self, channel) -> list:

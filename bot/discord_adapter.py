@@ -36,7 +36,7 @@ from typing import Callable
 
 from . import cards, limits
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Said, Sent, Submission, chunks, fetch_url, plain)
+                        Messenger, Persona, Said, Sent, Submission, chunks, fetch_url, plain)
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ EMOJI = {"eyes": "\N{EYES}"}
 ANSWER_WITHIN = 2.5     # seconds before an unanswered interaction is deferred
 USER_MESSAGE_TYPES = ("default", "reply")
 THREAD_TYPES = ("public_thread", "private_thread", "news_thread")
+WEBHOOK_NAME = "aljal-staff"   # the one webhook per channel that staff members post through
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -192,6 +193,8 @@ class DiscordMessenger(Messenger):
         self.timeout = timeout
         self.loop: asyncio.AbstractEventLoop | None = None
         self.bot_user_id = ""
+        self._webhooks: dict[str, object] = {}   # parent channel id -> its aljal-staff webhook (on the loop only)
+        self._warned: set[str] = set()           # channels where a missing webhook permission was already logged
         self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
 
     @property
@@ -266,6 +269,46 @@ class DiscordMessenger(Messenger):
             last = await channel.send(**kwargs)
         return Sent(str(channel.id), str(last.id) if last else "")
 
+    async def _webhook(self, channel: str):
+        """The channel's aljal-staff webhook: cached, else found among its webhooks, else created."""
+        hook = self._webhooks.get(channel)
+        if hook is None:
+            parent = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
+            hook = next((w for w in await parent.webhooks() if w.name == WEBHOOK_NAME), None) \
+                or await parent.create_webhook(name=WEBHOOK_NAME)
+            self._webhooks[channel] = hook
+        return hook
+
+    async def _post_as(self, channel: str, persona: Persona, text: str, thread: str | None) -> Sent:
+        pieces = chunks(text, MESSAGE_LIMIT)
+        where = thread or channel
+        last = None
+        try:
+            while pieces:
+                kwargs = {"content": pieces[0], "username": persona.name[:80], "wait": True}
+                if persona.avatar_url:
+                    kwargs["avatar_url"] = persona.avatar_url
+                if thread:
+                    kwargs["thread"] = self.lib.Object(id=int(thread))
+                try:
+                    last = await (await self._webhook(channel)).send(**kwargs)
+                except self.lib.NotFound:   # the webhook was deleted: make a new one and try this piece once more
+                    self._webhooks.pop(channel, None)
+                    last = await (await self._webhook(channel)).send(**kwargs)
+                pieces.pop(0)
+        except self.lib.Forbidden:
+            if channel not in self._warned:
+                self._warned.add(channel)
+                log.warning("no permission to use webhooks in channel %s (Manage Webhooks); staff post as the bot",
+                            channel)
+            return await self._send(self.client.get_partial_messageable(int(where)),
+                                    f"**{persona.name}**\n" + "\n".join(pieces))
+        return Sent(where, str(last.id) if last else "")
+
+    async def _open_thread(self, channel: str, message: str, name: str) -> str:
+        msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
+        return str((await msg.create_thread(name=name[:100])).id)
+
     async def _dm_channel(self, user: str):
         u = self.client.get_user(int(user)) or await self.client.fetch_user(int(user))
         return u.dm_channel or await u.create_dm()
@@ -336,6 +379,18 @@ class DiscordMessenger(Messenger):
         if not str(channel).isdigit():
             raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
         return self._call(self._post, channel, content, reply_to)
+
+    def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
+        """Post under the staff member's own name and picture, through the channel's webhook (Manage Webhooks);
+        without that permission the text goes out as the bot, the name in bold. `channel` is the parent
+        channel; `thread` a thread under it."""
+        if not str(channel).isdigit():
+            raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
+        return self._call(self._post_as, str(channel), persona, text, thread)
+
+    def open_thread(self, channel: str, message: str, name: str) -> str | None:
+        """A public thread on `message` (Create Public Threads); its id."""
+        return self._call(self._open_thread, channel, message, name)
 
     def update(self, channel: str, message: str, card: Card) -> None:
         self._call(self._update, channel, message, card)
