@@ -7,7 +7,7 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
 - new.py, validate.py and index.py are imported from the records repo's scripts/ and called in process
   (`new.create`, `validate.Validator`, `index.update`): only the written files are checked against the cached
   rest, and only their rows of .aljal/index.db change. An older records repo whose scripts lack these gets
-  the subprocesses as before.
+  the subprocesses as before (`script(name, *needs)` is how to ask).
 - Locks: one per document id (`doc_lock`), a worktree lock (writes share it from their first file write to
   their commit; the background rebase takes it alone) and one git lock. A write that fails validation is
   rolled back (new files removed, changed files restored), nothing is committed, and the validator's errors
@@ -15,8 +15,9 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
 - `GitSync` pulls (rebase) and pushes in a worker thread after commits, so the answer goes out right after
   `git commit`. A conflict keeps the local commit, tells the admin once and shows in the morning brief.
 
-Also here: the small frontmatter reader/writer the bot needs, and `State`, the bot's own tables for sent
-reminders and card messages in the state db (`.aljal/state.db`, statedb.py).
+Also here: the small frontmatter reader/writer the bot needs, `table_rows` (the `## 목록` table of a register),
+and `State`, the bot's own tables for sent reminders and card messages in the state db (`.aljal/state.db`,
+statedb.py).
 """
 from __future__ import annotations
 
@@ -121,6 +122,27 @@ def parse(text: str) -> tuple[dict, str]:
         else:
             data[key] = _scalar(raw)
     return data, "\n".join(lines[end + 1:])
+
+
+def table_rows(text: str, heading: str = "## 목록") -> list[dict]:
+    """The rows of the first Markdown table under `heading`, as {header: cell}."""
+    lines = text.split("\n")
+    start = next((i for i, x in enumerate(lines) if x.strip() == heading), None)
+    if start is None:
+        return []
+    header, out = None, []
+    for line in lines[start + 1:]:
+        s = line.strip()
+        if s.startswith("## ") or (not s.startswith("|") and header is not None and s):
+            break
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if header is None:
+            header = cells
+        elif not all(set(c) <= set("-: ") for c in cells):
+            out.append(dict(zip(header, cells)))
+    return out
 
 
 def format_value(value) -> str:
@@ -643,6 +665,12 @@ class RecordStore:
             self._modules[name] = module
             return module
 
+    def script(self, name: str, *needs: str):
+        """scripts/<name>.py as a module when it has every name in `needs`, else None (missing, or an older
+        records repo's script: run it with `run_script` as before)."""
+        module = self._script(name)
+        return module if module is not None and all(hasattr(module, n) for n in needs) else None
+
     def _scripts_stamp(self) -> tuple:
         try:
             return tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in self.scripts.glob("*.py")))
@@ -666,8 +694,8 @@ class RecordStore:
                     sys.modules.pop(name, None)
 
     def _validator_obj(self):
-        mod = self._script("validate")
-        if mod is None or not hasattr(mod, "Validator"):
+        mod = self.script("validate", "Validator")
+        if mod is None:
             return None
         with self._validator_lock:
             if self._validator is None:
@@ -885,8 +913,8 @@ class RecordStore:
     def _update_db(self, paths: list[Path] | None) -> None:
         """Keep .aljal/index.db current for the CLI and SQL search: the rows of `paths`, or all (None).
         The index is disposable, so failures only log."""
-        mod = self._script("index")
-        if mod is None or not hasattr(mod, "update"):
+        mod = self.script("index", "update")
+        if mod is None:
             if paths and (self.scripts / "index.py").exists():
                 self._reindex()   # an older records repo: the whole index, as before
             return
@@ -958,8 +986,8 @@ class RecordStore:
     # ---------------------------------------------------------------- writing
 
     def _new(self, args: dict) -> Path:
-        new = self._script("new")
-        if new is not None and hasattr(new, "create"):
+        new = self.script("new", "create")
+        if new is not None:
             try:
                 _, path = new.create(args["type"], title=args["title"], owner=args["owner"], date=args["date"],
                                      by=args.get("by", "agent"), handle=args.get("handle") or None,

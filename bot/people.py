@@ -19,6 +19,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from .store import table_rows
+
 PEOPLE_PATH = Path("records") / "inventory" / "INV-PEOPLE.md"
 SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
 DISCORD_ID = re.compile(r"^\d{17,20}$")
@@ -58,28 +60,8 @@ class Person:
 
 
 def parse_people(text: str) -> list[Person]:
-    lines = text.split("\n")
-    try:
-        start = next(i for i, line in enumerate(lines) if line.strip() == "## 목록")
-    except StopIteration:
-        return []
-    header: list[str] | None = None
     people = []
-    for line in lines[start + 1:]:
-        s = line.strip()
-        if s.startswith("## "):
-            break
-        if not s.startswith("|"):
-            if header is not None and s:
-                break
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if header is None:
-            header = cells
-            continue
-        if all(set(c) <= set("-: ") for c in cells):
-            continue
-        row = dict(zip(header, cells))
+    for row in table_rows(text):
         handle = row.get("핸들", "")
         if not handle.startswith("@"):
             continue
