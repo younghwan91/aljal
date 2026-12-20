@@ -31,7 +31,6 @@ import http.client
 import json
 import logging
 import re
-import socket
 import subprocess
 import threading
 import time
@@ -761,15 +760,11 @@ class Buttons:
 
     def fill(self, value: str, click: Click) -> str:
         doc_id, _, key = value.partition(SEP)
-        loaded = self.a._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing"
+        outcome, loaded = self.a._own_draft(doc_id, click)
+        if outcome:
+            return outcome
         doc, body = loaded
         owner = doc.get("owner")
-        if not self.a.people.is_person(click.user, owner):
-            return self.a._deny(click, owner, "쓴 사람")
-        if doc.get("status") != "needs_info":
-            return self.a._stale(click, doc)
         s = self.a.calendars.suggestion(doc, body, skip_filled=False)
         if s is None or s.event.key != key:
             self.a.messenger.reply_private(click, "그 일정을 캘린더에서 다시 찾지 못했어요. 일정이 바뀌었으면 "
