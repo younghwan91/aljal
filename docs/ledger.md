@@ -4,7 +4,9 @@
 
 AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
 teams, only the team lead reports to the one or two humans. Design:
-`docs/superpowers/specs/2026-12-21-ai-company-design.md`; evidence: `docs/research/agent-engineering-2026/`.
+`docs/superpowers/specs/2026-12-21-ai-company-design.md`; evidence: `docs/research/agent-engineering-2026/`
+(agent engineering) and `docs/research/startup-org-2026/` (org design: one owner per outcome, lead decision
+rights, fixed report fields, a human sponsor per team, a starter org of one ops team).
 Done criteria: the spec's "완료 기준" (deterministic team integration test in CI, a manual real-model eval of
 20 requests x 3 runs against a lead-alone baseline, tests and validate green). Open with the user: whether a
 person gives work in the leads channel, and whether staff may tick PRJ work lines (evidence says yes).
