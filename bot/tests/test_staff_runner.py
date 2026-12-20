@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -8,6 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from zoneinfo import ZoneInfo
+
+import anthropic
+import httpx2 as httpx
 
 from bot import agent, meter, staff
 from bot.agent import AgentRunner, PendingQuestions
@@ -68,6 +72,14 @@ def asst(t):
     return {"role": "assistant", "content": [{"type": "text", "text": t}]}
 
 
+def search_answers(is_error: bool):
+    """A stand-in for Toolbox.search that always succeeds or always fails, whatever the fixture has."""
+    def search(toolbox, args):
+        out = {"content": [{"type": "text", "text": "검색 실패" if is_error else "[]"}]}
+        return {**out, "is_error": True} if is_error else out
+    return mock.patch.object(agent.Toolbox, "search", search)
+
+
 def texts(message: dict) -> list[str]:
     return [b["text"] for b in message["content"] if b.get("type") == "text"]
 
@@ -103,8 +115,8 @@ class StaffRunnerTests(unittest.TestCase):
         self.carded.append(ctx)
         return list(self.notes)
 
-    def runner(self, llm, org=None) -> StaffRunner:
-        s = Settings("x", "y", self.root, model=SONNET, messenger="discord")
+    def runner(self, llm, org=None, **settings) -> StaffRunner:
+        s = Settings("x", "y", self.root, model=SONNET, messenger="discord", **settings)
         runner = AgentRunner(s, RecordStore(self.root), People(self.root), lambda: load_app_config(self.root),
                              PendingQuestions(), llm=llm)
         the_org = org or self.org
@@ -119,7 +131,7 @@ class StaffRunnerTests(unittest.TestCase):
         return self.queue.claim(set(), {})
 
     def events(self, turn_id: str) -> list[tuple[str, str, str]]:
-        with sqlite3.connect(self.queue.path) as db:
+        with contextlib.closing(sqlite3.connect(self.queue.path)) as db:
             return db.execute("SELECT span, phase, name FROM turn_events WHERE turn = ? ORDER BY id",
                               (turn_id,)).fetchall()
 
@@ -234,7 +246,7 @@ class StaffRunnerTests(unittest.TestCase):
         call = reply(tool_use("a", "create_record", {"type": "task", "title": "x", "owner": "@minji",
                                                      "date": "2026-12-21"}), stop="tool_use")
         llm = LLM((call, usage()), (reply(text("못 만들었어요")), usage()))
-        with mock.patch.object(agent.Toolbox, "create_record", create_record):
+        with mock.patch.object(agent.Toolbox, "create_record", create_record), self.assertLogs("bot.agent", "ERROR"):
             self.runner(llm).run(t)
         self.assertEqual(seen, [1])
         self.assertEqual(self.queue.get(t.id).side_effects, 1)
@@ -246,23 +258,32 @@ class StaffRunnerTests(unittest.TestCase):
     def test_repeat_call_ends_the_turn(self):
         same = reply(text("찾아볼게요"), tool_use("s", "search", {"query": "노트북", "limit": 5}), stop="tool_use")
         swapped = reply(tool_use("s", "search", {"limit": 5, "query": "노트북"}), stop="tool_use")
-        llm = LLM((same, usage()), (swapped, usage()), (same, usage()), (reply(text("never")), usage()))
-        t = self.turn()
-        self.runner(llm).run(t)
-        self.assertEqual(len(llm.calls), 3)
-        self.assertEqual(self.queue.get(t.id).status, "loop")
-        (post,) = self.posts
-        self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 같은 도구를 같은 값으로 세 번 불러서)"), post[2])
-        self.assertEqual(self.queue.paused("th1"), "")
+        # a repeat ends the turn whether the calls work or fail; when they also fail three times, it is still a
+        # repeat (no pause), and the failures are counted all the same
+        for fails, failures in ((False, 0), (True, MAX_CONSECUTIVE_FAILURES)):
+            with self.subTest(fails=fails):
+                self.posts.clear()
+                llm = LLM((same, usage()), (swapped, usage()), (same, usage()), (reply(text("never")), usage()))
+                t = self.turn(conversation=f"th-{fails}")
+                with search_answers(is_error=fails):
+                    self.runner(llm).run(t)
+                self.assertEqual(len(llm.calls), 3)
+                self.assertEqual(self.queue.get(t.id).status, "loop")
+                (post,) = self.posts
+                self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 같은 도구를 같은 값으로 세 번 불러서)"),
+                                post[2])
+                self.assertEqual(self.queue.paused(t.conversation), "")
+                self.assertEqual(self.queue.failures(LEAD), failures)
 
     def test_three_failures_pause(self):
-        def search(q):   # the fake repo has no search.py: every search is a tool error
+        def search(q):   # every search fails (search_answers), each with other arguments: never a repeat
             return reply(tool_use(f"s-{q}", "search", {"query": q}), stop="tool_use")
         ok = reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use")
         llm = LLM(*[(m, usage()) for m in (search("a"), search("b"), ok, search("c"), search("d"), search("e"),
                                            reply(text("never")))])
         t = self.turn()
-        self.runner(llm).run(t)
+        with search_answers(is_error=True):
+            self.runner(llm).run(t)
         self.assertEqual(len(llm.calls), 6)                  # the success in between started the count again
         self.assertEqual(self.queue.get(t.id).status, "failed")
         self.assertEqual(self.queue.failures(LEAD), MAX_CONSECUTIVE_FAILURES)
@@ -275,7 +296,8 @@ class StaffRunnerTests(unittest.TestCase):
         self.queue.set_failures(LEAD, 2)
         llm = LLM((reply(tool_use("s", "search", {"query": "a"}), stop="tool_use"), usage()))
         t = self.turn()
-        self.runner(llm).run(t)
+        with search_answers(is_error=True):
+            self.runner(llm).run(t)
         self.assertEqual(self.queue.get(t.id).status, "failed")
         self.assertEqual(self.queue.failures(LEAD), 3)
 
@@ -358,7 +380,8 @@ class StaffRunnerTests(unittest.TestCase):
             stop="tool_use")
         llm = LLM((create, usage()), RuntimeError("API down"))
         t = self.turn()
-        self.runner(llm).run(t)                                # never raises
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            self.runner(llm).run(t)                            # never raises
         got = self.queue.get(t.id)
         self.assertEqual(got.status, "failed")
         self.assertAlmostEqual(got.cost_usd, usage().cost_usd())
@@ -370,10 +393,26 @@ class StaffRunnerTests(unittest.TestCase):
 
     def test_unknown_staff_fails_without_raising(self):
         t = self.turn(staff_="@ghost")
-        self.runner(LLM()).run(t)
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            self.runner(LLM()).run(t)
         self.assertEqual(self.queue.get(t.id).status, "failed")
         self.assertEqual(self.refused, [(t.id, agent.FAILED)])
         self.assertEqual(self.posts, [])
+
+    def test_a_timeout_fails_the_turn_and_says_so(self):
+        api_timeout = anthropic.APITimeoutError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        cases = {"past deadline": (LLM((reply(text("never")), usage())), {"agent_timeout": 0}),
+                 "API timeout": (LLM(api_timeout), {})}
+        for name, (llm, settings) in cases.items():
+            with self.subTest(name):
+                self.posts.clear()
+                t = self.turn(conversation=name)
+                with self.assertLogs("bot.staff_runner", "ERROR"):
+                    self.runner(llm, **settings).run(t)
+                got = self.queue.get(t.id)
+                self.assertEqual((got.status, got.cost_usd), ("failed", 0.0))
+                self.assertEqual(self.posts, [(LEAD, t.id, agent.TIMED_OUT)])
+                self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
 
 
 if __name__ == "__main__":

@@ -63,9 +63,8 @@ def _has_line(messages: list[dict], line: str) -> bool:
 
 
 def _cost(usages: list[Usage]) -> float | None:
-    """The turn's cost: every call, summaries included; None when one has no price; 0 when none was made."""
-    costs = [u.cost_usd() for u in usages]
-    return None if None in costs else sum(costs)
+    """The turn's cost: every call, summaries included; None when one has no price; 0.0 when none was made."""
+    return agent._total_cost(usages) if usages else 0.0
 
 
 def deny_for(member: Staff, org: Org) -> tuple[str, ...]:
