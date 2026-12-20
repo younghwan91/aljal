@@ -246,9 +246,9 @@ class FakeClient:
 
 def message(user, content="", *, channel="300000000000000001", guild=False, attachments=(), bot=False,
             mentions=(), kind="default", when=dt.datetime(2026, 12, 7, 1, 0, tzinfo=dt.timezone.utc),
-            thread_of=None, reply_to=None):
+            thread_of=None, reply_to=None, webhook_id=None):
     """A received discord.Message (DM unless guild=True). `thread_of`: the parent channel of the thread
-    `channel` is; `reply_to`: the message id it replies to."""
+    `channel` is; `reply_to`: the message id it replies to; `webhook_id`: the webhook that posted it."""
     where = SimpleNamespace(id=int(channel))
     if thread_of:
         where.type, where.parent_id = SimpleNamespace(name="public_thread"), int(thread_of)
@@ -256,7 +256,7 @@ def message(user, content="", *, channel="300000000000000001", guild=False, atta
                            guild=SimpleNamespace(id=1) if guild else None, channel=where,
                            attachments=list(attachments), mentions=[SimpleNamespace(id=int(m)) for m in mentions],
                            type=SimpleNamespace(name="reply" if reply_to and kind == "default" else kind),
-                           created_at=when,
+                           created_at=when, webhook_id=int(webhook_id) if webhook_id else None,
                            reference=SimpleNamespace(message_id=int(reply_to)) if reply_to else None)
 
 

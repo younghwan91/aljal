@@ -98,9 +98,11 @@ def form_text(data: dict) -> str:
 
 
 def incoming(message, bot_user_id: str) -> Incoming | None:
-    """A discord.Message as a neutral message, or None to ignore it (bots, system messages)."""
+    """A discord.Message as a neutral message, or None to ignore it (bots, webhooks, system messages)."""
     author = message.author
     if getattr(author, "bot", False) or str(author.id) == bot_user_id:
+        return None
+    if getattr(message, "webhook_id", None):   # staff persona posts among them: an echo must never start a turn
         return None
     if getattr(getattr(message, "type", None), "name", "default") not in USER_MESSAGE_TYPES:
         return None

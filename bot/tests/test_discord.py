@@ -160,6 +160,11 @@ class MessageFlowTests(DiscordBase):
         self.assertIsNone(self.messenger.incoming(fd.message(BOT, "카드 보냈어요", bot=True)))
         self.assertIsNone(self.messenger.incoming(fd.message("999", "hi", bot=True)))
         self.assertIsNone(self.messenger.incoming(fd.message(D_JUN, "", kind="pins_add")))
+        # a webhook post (a staff member's persona) even when its author does not say bot
+        self.assertIsNone(self.messenger.incoming(fd.message("800000000000000001", "품의를 올렸어요",
+                                                             channel=GUILD_CHANNEL, guild=True,
+                                                             webhook_id="800000000000000001")))
+        self.assertIsNotNone(self.messenger.incoming(fd.message(D_JUN, "hi", channel=GUILD_CHANNEL, guild=True)))
 
     def test_ask_user_takes_the_next_dm_message_as_the_answer(self):
         msg = self.messenger.incoming(fd.message(D_JUN, "카페 영수증"))

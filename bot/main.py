@@ -391,11 +391,10 @@ class Secretary:
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
-        if self.team is not None and self.team.claims(msg):   # a staff turn (team_flow.py), not a flow here
-            self.team.on_message(msg)
-            return "team"
-        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
-                         proactive_channels=self.settings.proactive_channels)
+        route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
+        if route is None:
+            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+                             proactive_channels=self.settings.proactive_channels)
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -410,6 +409,10 @@ class Secretary:
         return route.kind
 
     # ------------------------------------------------------------------ flows
+
+    def flow_team(self, route: Route) -> None:
+        """A message team mode claimed: a staff member's turn (team_flow.py)."""
+        self.team.take(route)
 
     def flow_answer(self, route: Route) -> None:
         self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))

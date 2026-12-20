@@ -235,13 +235,68 @@ class TeamModeTests(TeamBase):
     def test_duplicate_delivery_makes_one_turn(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
         msg = self.leads("@다온 이번 주 할 일 정리해 줘")
-        self.send(msg)
-        self.send(msg)                                           # the Gateway delivers it again
+        self.assertEqual(self.send(msg), "team")
+        self.assertIsNone(self.send(msg))                        # the Gateway delivers it again
         self.settle()
         self.assertEqual(len(self.client.threads), 1)
         self.assertEqual([t[1] for t in self.turns()], ["done"])
         self.assertEqual(len(self.client.webhook_sends), 1)
         self.assertEqual(len(self.llm.calls), 1)
+
+    def test_persona_posts_coming_back_make_no_turn(self):
+        self.llm.responses = [(reply(text("@다온 확인했어요, 이어서 할게요")), usage())]
+        self.send(self.leads("@다온 이번 주 할 일 정리해 줘"))
+        self.settle()
+        (thread,), (post,) = self.client.threads, self.client.webhook_sends
+        echo = fd.message(str(post.webhook.id), post.content, channel=str(thread.id), guild=True, thread_of=LEADS,
+                          webhook_id=post.webhook.id)   # the Gateway hands the lead's own post back
+        self.assertIsNone(self.send(echo))
+        self.assertEqual(self.bot.dispatcher.wait_idle(1), True)
+        self.assertEqual([t[1] for t in self.turns()], ["done"])
+        self.assertEqual((len(self.client.webhook_sends), self.client.sent), (1, []))
+
+    # ------------------------------------------------------------------ who may give work in a team channel
+
+    def test_owner_plain_text_in_a_team_channel_is_a_lead_turn(self):
+        self.llm.responses = [(reply(text("정리해 볼게요")), usage())]
+        msg = fd.message(D_MINJI, "이번 주 지출 정리해 줘", channel=OPS_CHANNEL, guild=True)
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        (thread,) = self.client.threads
+        self.assertEqual((thread.parent, thread.message), (int(OPS_CHANNEL), msg.id))
+        self.assertEqual([(t[0], t[1], t[2]) for t in self.turns()], [("@ops-lead", "done", str(thread.id))])
+        (post,) = self.client.webhook_sends
+        self.assertEqual((post.username, post.thread.id), ("다온 (경영지원팀장)", thread.id))
+
+    def test_non_owner_plain_text_in_a_team_channel_is_not_claimed(self):
+        self.assertIsNone(self.send(fd.message(D_HANA, "오늘 회의실 비어 있나요?", channel=OPS_CHANNEL, guild=True)))
+        self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.turns()),
+                         ([], [], [], []))
+
+    def test_a_non_owner_is_told_once_per_conversation(self):
+        thread = "400000000000000001"                            # a thread a person opened in the team channel
+        for line in ("@다온 이 견적 봐 줄래요?", "@다온 급해요"):
+            self.assertEqual(self.send(fd.message(D_HANA, line, channel=thread, guild=True, thread_of=OPS_CHANNEL)),
+                             "team")
+        (notice,) = self.client.posts_to(thread)
+        self.assertEqual(notice.content, "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요.")
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+    def test_an_unknown_person_naming_the_lead_is_told_once(self):
+        for line in ("@다온 도와줘요", "@다온 계세요?"):
+            self.assertEqual(self.send(fd.message("123456789012345678", line, channel=OPS_CHANNEL, guild=True)),
+                             "team")
+        (notice,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("`Discord ID` 칸", notice.content)
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+    def test_owner_addressing_the_bot_in_a_team_channel_uses_todays_flows(self):
+        remember = fd.message(D_MINJI, f"<@{BOT}> 기억해: 회의실 예약은 @seoyeon이 맡아요", channel=OPS_CHANNEL,
+                              guild=True, mentions=[BOT])
+        self.assertEqual(self.send(remember), "memory")
+        (card,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("회의실 예약은 @seoyeon이 맡아요", card.embed.description)
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
 
 
 class FollowUpTests(TeamBase):
