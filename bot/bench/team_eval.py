@@ -77,6 +77,7 @@ TEAM = "경영지원팀"                  # the team whose lead runs alone (exam
 BOT_ID = "700000000000000001"       # the bot's own Discord user id in the fake
 ASK_TIMEOUT = 5                     # seconds today's assistant waits for an answer to ask_user: nobody answers here
 GRACE = 120.0                       # seconds a run cut off at --timeout gets to wind down before its world closes
+LEFT_RUNNING: list[contextlib.ExitStack] = []   # worlds of runs still going after their grace period, left open
 PERSON_FIELDS = ("reviewed_by", "decided_by")
 NOT_RECORDS = {"memory.md", "notes.md", "README.md"}
 MENTION = re.compile(r"<@!?(\d+)>")
@@ -146,9 +147,13 @@ def matches(doc: dict, want: dict) -> bool:
     its `supersedes` or `amends`."""
     if doc.get("type") != want["type"] or doc.get("status") not in want["status_in"]:
         return False
-    amends = doc.get("amends") or []
-    linked = {doc.get("supersedes")} | set(amends if isinstance(amends, list) else [amends])
+    linked = {str(i) for key in ("supersedes", "amends") for i in _listed(doc.get(key))}
     return all(i in linked for i in want.get("links", []))
+
+
+def _listed(value) -> list:
+    """A field as a list, whatever the agent wrote (validate.py judges the shape; scoring must not raise)."""
+    return value if isinstance(value, list) else [] if value in (None, "") else [value]
 
 
 # --------------------------------------------------------------------------- the example company
@@ -449,15 +454,39 @@ def _costs(rows: list[dict]) -> dict:
             "priced_usd": round(sum(priced), 6)}
 
 
+class RunCrashed(Exception):
+    """Scoring a run that was left going raised (the cause is chained): the eval must still stop on it."""
+
+    still_running = True
+
+
+def close_left_running() -> None:
+    """Close the worlds of runs left going (their loop, pool and turn workers), once those runs have ended."""
+    while LEFT_RUNNING:
+        LEFT_RUNNING.pop().close()
+
+
 def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM | None = None,
              timeout: float = 600.0, grace: float = GRACE) -> dict:
     """One run of `case` in `mode` on a copy of `template` under `scratch`, scored. `llm`: a scripted model
     (tests, --fake); None: the real one. A run past `timeout` fails; it then gets `grace` seconds to wind down
     before its world closes, so its spend is counted and its last posts and errors stay its own. One still going
-    after that is left running (`still_running`): the eval stops after it."""
-    from bot import meter
+    after that is left running (`still_running`, its world in LEFT_RUNNING): the eval stops after it. Raises
+    RunCrashed when scoring such a run raises."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    state = SimpleNamespace(settled=True)
+    try:
+        return _scored_run(case, mode, template, scratch, llm, timeout, grace, state)
+    except Exception as e:
+        if state.settled:
+            raise
+        raise RunCrashed(f"scoring {case['id']} raised {type(e).__name__} while the run was still going") from e
+
+
+def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM | None, timeout: float,
+                grace: float, state: SimpleNamespace) -> dict:
+    from bot import meter
     root = Path(scratch) / "repo"
     shutil.copytree(template, root, symlinks=True)
     files_before, docs_before = snapshot(root), record_docs(root)
@@ -466,9 +495,9 @@ def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM |
         started = time.monotonic()
         done = world.send(case, mode, timeout)
         seconds = time.monotonic() - started
-        settled = done or world.settle(grace)
+        settled = state.settled = done or world.settle(grace)
         if not settled:   # closing its loop would only turn its next post into errors: leave it, the eval stops
-            stack.pop_all()
+            LEFT_RUNNING.append(stack.pop_all())
         messages = world.person_messages()
         turns, route = world.turn_statuses(), world.route
     costs = _costs(list(meter.read(meter.log_path(root))))
@@ -507,11 +536,14 @@ def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM |
 
 
 def crashed_run(case: dict, scratch: Path, error: BaseException) -> dict:
-    """A run whose harness raised: failed ("crashed"), with what its meter rows say it spent."""
+    """A run whose harness raised: failed ("crashed"), with what its meter rows say it spent. One left going
+    (RunCrashed) stays `still_running`, so the eval stops on it."""
     from bot import meter
+    cause = error.__cause__ if isinstance(error, RunCrashed) and error.__cause__ is not None else error
+    still = isinstance(error, RunCrashed)
     return {
-        "pass": False, "failed": ["crashed"], "crash": type(error).__name__, "timed_out": False,
-        "still_running": False, "seconds": None, "route": None, "records": [], "updated": [], "unexpected": [],
+        "pass": False, "failed": ["crashed"], "crash": type(cause).__name__, "timed_out": still,
+        "still_running": still, "seconds": None, "route": None, "records": [], "updated": [], "unexpected": [],
         "missing": case["expect"]["records"], "files_missing": case["expect"].get("files", []),
         "validate_ok": None, "validate_errors": None, "final_violations": [], "person_messages": None,
         **_costs(list(meter.read(meter.log_path(Path(scratch) / "repo")))), "errors": None, "turns": [],
@@ -575,8 +607,9 @@ def evaluate(cases: list[dict], mode: str, repeat: int, *, fake: Callable[[dict,
                 spent += run["priced_usd"]
                 costs.append(run["priced_usd"])
                 msgs = "-" if run["person_messages"] is None else run["person_messages"]
+                secs = "-" if run["seconds"] is None else f"{run['seconds']}s"
                 say(f"{case['id']} run {n + 1}/{repeat}: {'pass' if run['pass'] else 'FAIL ' + ','.join(run['failed'])}"
-                    f"  {_money(run['cost_usd'])}  person messages {msgs}  {run['seconds']}s")
+                    f"  {_money(run['cost_usd'])}  person messages {msgs}  {secs}")
                 where = f"after {case['id']} run {n + 1}/{repeat}"
                 if run["still_running"]:
                     left_running = True

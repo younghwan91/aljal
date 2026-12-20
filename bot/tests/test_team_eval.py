@@ -39,6 +39,22 @@ def quiet(*_):
     pass
 
 
+class WritesPastTheToolbox(team_eval.ScriptedLLM):
+    """A model stand-in that, on its first call, writes a decision whose `supersedes` is a list straight into the
+    repo (the toolbox refuses one): what scoring meets if a record gets in some other way."""
+    RECORD = ("---\ntype: decision\nid: DEC-0004\ntitle: \"고객 문의는 고객별 채널에서 받는다\"\ndate: 2026-12-21\n"
+              "owner: \"@minji\"\nstatus: proposed\ncreated_by: agent\nreviewed_by: \"\"\n"
+              "deciders: [\"@minji\", \"@jun\"]\nsupersedes: [DEC-0002]\n---\n\n"
+              "# 고객 문의는 고객별 채널에서 받는다\n\n## 배경\n\n시끄럽다.\n\n## 선택지\n\n- 고객별 채널\n\n"
+              "## 결정\n\n고객별 채널.\n\n## 영향\n\nops는 알림만.\n")
+
+    def stream(self, **kw):
+        if self._calls == 0:
+            root = self.meter.path.parents[1]   # <repo>/.aljal/llm-usage.jsonl
+            (root / "records" / "decisions" / "DEC-0004.md").write_text(self.RECORD, encoding="utf-8")
+        return super().stream(**kw)
+
+
 class Held(team_eval.ScriptedLLM):
     """A model call that hangs until `release` is set, then fails: a run still going after its grace period."""
 
@@ -132,6 +148,19 @@ class RunScoringTests(unittest.TestCase):
         self.assertEqual(run["missing"], case["expect"]["records"])
         superseding = {**alone, "fields": {**alone["fields"], "supersedes": "DEC-0002"}}
         self.assertTrue(team_eval.matches({**superseding["fields"], "type": "decision"}, case["expect"]["records"][0]))
+
+    def test_a_list_valued_supersedes_fails_validate_and_does_not_crash_scoring(self):
+        want = {"type": "decision", "status_in": ["proposed"], "links": ["DEC-0002"]}
+        listed = {"type": "decision", "status": "proposed", "supersedes": ["DEC-0002"]}
+        self.assertTrue(team_eval.matches(listed, want))
+        self.assertFalse(team_eval.matches({**listed, "supersedes": [{"id": "DEC-0002"}], "amends": [[1]]}, want))
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["decision-2"]
+        scratch = self.tmp / "listed"
+        scratch.mkdir()
+        run = team_eval.run_case(case, "lead-alone", self.template, scratch, llm=WritesPastTheToolbox(), timeout=30)
+        self.assertEqual(run["records"], [{"id": "DEC-0004", "type": "decision", "status": "proposed"}])
+        self.assertFalse(run["validate_ok"])                       # supersedes must be one id
+        self.assertEqual(run["failed"], ["validate"])
 
     def test_expected_files_must_be_written(self):
         case = {**CASE, "expect": {"records": [], "max_person_messages": 1, "files": ["drafts/*-mail*.md"]}}
@@ -234,6 +263,22 @@ class EvaluateTests(unittest.TestCase):
         self.assertAlmostEqual(result["totals"]["cost_usd"], 3 * CALL)
         self.assertIsNone(result["stopped"])
 
+    def end_left_run(self, held: Held, work: str) -> None:
+        """Let a run left going end (its model call fails once released), then close its world."""
+        with self.assertLogs("bot.agent", "ERROR"):
+            held.release.set()
+            for t in threading.enumerate():
+                if t.name == "aljal-eval-message":
+                    t.join(10)
+        team_eval.close_left_running()
+        for t in threading.enumerate():
+            if t.name.startswith(("aljal-eval", "aljal-turn")):
+                t.join(5)
+        self.assertEqual(team_eval.LEFT_RUNNING, [])
+        self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith(("aljal-eval", "aljal-turn"))],
+                         [])
+        shutil.rmtree(work, ignore_errors=True)
+
     def test_a_run_still_going_after_its_grace_period_stops_the_eval(self):
         held = Held()
         work = tempfile.mkdtemp(prefix="aljal-eval-held-")
@@ -244,12 +289,20 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual((run["timed_out"], run["still_running"]), (True, True))
         self.assertIn("still running after timeout", result["stopped"])
         self.assertTrue(any("still running after timeout" in line for line in said), said)
-        with self.assertLogs("bot.agent", "ERROR"):   # let the run end: its model call fails once released
-            held.release.set()
-            for t in threading.enumerate():
-                if t.name == "aljal-eval-message":
-                    t.join(10)
-        shutil.rmtree(work, ignore_errors=True)
+        self.assertEqual(len(team_eval.LEFT_RUNNING), 1)            # its world is kept open, not closed under it
+        self.end_left_run(held, work)
+
+    def test_a_crash_while_scoring_a_run_left_going_still_stops_the_eval(self):
+        held = Held()
+        work = tempfile.mkdtemp(prefix="aljal-eval-held-")
+        with mock.patch.object(team_eval, "final_violations", side_effect=RuntimeError("scoring broke")), \
+                self.assertLogs("bot.bench.team_eval", "ERROR"):
+            result = team_eval.evaluate([CASE], "single", 3, fake=lambda case, n: held, timeout=0.2, grace=0.2,
+                                        workdir=Path(work), say=quiet)
+        (run,) = result["cases"][0]["runs"]
+        self.assertEqual((run["failed"], run["crash"], run["still_running"]), (["crashed"], "RuntimeError", True))
+        self.assertIn("still running after timeout", result["stopped"])
+        self.end_left_run(held, work)
 
     def test_an_unpriced_run_stops_the_eval(self):
         said = []
@@ -266,12 +319,14 @@ class EvaluateTests(unittest.TestCase):
             if n == 0:
                 raise RuntimeError("harness broke")
             return team_eval.ScriptedLLM(MAKES_IT)
-        saved = []
+        saved, said = [], []
         with self.assertLogs("bot.bench.team_eval", "ERROR"):
-            result = team_eval.evaluate([CASE], "lead-alone", 2, fake=fake, timeout=30, say=quiet,
+            result = team_eval.evaluate([CASE], "lead-alone", 2, fake=fake, timeout=30, say=said.append,
                                         save=lambda r: saved.append(json.loads(json.dumps(r))))
         crashed, ok = result["cases"][0]["runs"]
         self.assertEqual((crashed["pass"], crashed["failed"], crashed["crash"]), (False, ["crashed"], "RuntimeError"))
+        self.assertFalse(crashed["still_running"])
+        self.assertTrue(said[0].endswith("person messages -  -"), said[0])   # no "None" for what it never measured
         self.assertTrue(ok["pass"])
         self.assertFalse(result["cases"][0]["pass_k"])
         self.assertEqual([(s["finished"], len(s["cases"][0]["runs"])) for s in saved],
