@@ -36,7 +36,7 @@ from typing import Callable
 
 from . import cards, limits
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Said, Sent, Submission, fetch_url)
+                        Messenger, Said, Sent, Submission, chunks, fetch_url, plain)
 
 log = logging.getLogger(__name__)
 
@@ -51,11 +51,6 @@ THREAD_TYPES = ("public_thread", "private_thread", "news_thread")
 
 
 # --------------------------------------------------------------------------- pure helpers
-
-def plain(text: str) -> str:
-    """Neutral markup without ** and backticks (embed titles and footers are plain text)."""
-    return re.sub(r"\*\*|`", "", text)
-
 
 def custom_id(b: Button) -> str:
     return f"{ASK if b.confirm else CLICK}:{b.action_id}:{b.value}"
@@ -82,27 +77,6 @@ def render(card: Card) -> dict:
         "buttons": [{"label": b.label[:80], "style": STYLES.get(b.style, "secondary"), "custom_id": custom_id(b)}
                     for b in card.buttons[:25]],
     }
-
-
-def chunks(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Split a long message at line breaks into pieces Discord accepts."""
-    out: list[str] = []
-    buf = ""
-    for line in (text or "").split("\n"):
-        while len(line) > limit:
-            if buf:
-                out.append(buf)
-                buf = ""
-            out.append(line[:limit])
-            line = line[limit:]
-        if buf and len(buf) + 1 + len(line) > limit:
-            out.append(buf)
-            buf = line
-        else:
-            buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out
 
 
 def form_text(data: dict) -> str:
@@ -283,7 +257,7 @@ class DiscordMessenger(Messenger):
             embed, view = self._draw(content)
             payloads = [{"embed": embed, **({"view": view} if view else {})}]
         else:
-            payloads = [{"content": c} for c in chunks(content)]
+            payloads = [{"content": c} for c in chunks(content, MESSAGE_LIMIT)]
         last = None
         for n, kwargs in enumerate(payloads):
             if n == 0 and reply_to:
@@ -309,7 +283,7 @@ class DiscordMessenger(Messenger):
 
     async def _edit_text(self, channel: str, message: str, text: str) -> None:
         msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
-        await msg.edit(content=(chunks(text) or [text])[0])
+        await msg.edit(content=(chunks(text, MESSAGE_LIMIT) or [text])[0])
 
     async def _pin(self, channel: str, message: str) -> None:
         await self.client.get_partial_messageable(int(channel)).get_partial_message(int(message)).pin()

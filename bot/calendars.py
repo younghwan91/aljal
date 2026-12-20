@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import cards, person_settings
 from .limits import BoundedCache
-from .messenger import Button, Card, Click
+from .messenger import Button, Card, Click, plain
 from .statedb import StateDB
 from .store import ScriptError
 
@@ -384,7 +384,7 @@ def _line(text: str) -> str:
 
 def _plain(text: str) -> str:
     """Calendar text inside a card's neutral markup."""
-    return re.sub(r"\*\*|`", "", _line(text))
+    return plain(_line(text))
 
 
 def _name(text: str) -> str:

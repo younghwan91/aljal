@@ -35,8 +35,8 @@ from typing import Any, Callable
 
 from . import cards
 from .hub import Endpoint
-from .messenger import MAX_FILE_BYTES, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent, \
-    Submission
+from .messenger import (MAX_FILE_BYTES, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
+                        Sent, Submission, chunks)
 from .statedb import StateDB
 from .teams import api, render, verify
 from .webhooks import Workers
@@ -134,52 +134,6 @@ class TeamsStore(StateDB):
         return row[0] if row else ""
 
 
-# --------------------------------------------------------------------------- history (no API for it)
-
-class History:
-    """The messages this process saw, per conversation, newest kept. Bounded; lost on restart."""
-
-    def __init__(self, per_chat: int = 300, chats: int = 200):
-        self.per_chat, self.chats = per_chat, chats
-        self._lock = threading.Lock()
-        self._chats: collections.OrderedDict[str, collections.OrderedDict[str, tuple[Said, str | None, bool]]] = \
-            collections.OrderedDict()
-
-    def add(self, chat: str, said: Said, parent: str | None = None, in_thread: bool = False) -> None:
-        """`parent`: the channel thread's first message, or the message this one replies to."""
-        with self._lock:
-            msgs = self._chats.pop(chat, None) or collections.OrderedDict()
-            msgs[said.id] = (said, parent, in_thread)
-            while len(msgs) > self.per_chat:
-                msgs.popitem(last=False)
-            self._chats[chat] = msgs
-            while len(self._chats) > self.chats:
-                self._chats.popitem(last=False)
-
-    def conversation(self, chat: str, conversation: str, limit: int) -> list[Said]:
-        kind, _, rest = conversation.partition(":")
-        with self._lock:
-            msgs = dict(self._chats.get(chat) or {})
-        if kind == "thread":            # thread:<channel>:<first message>
-            top = rest.rsplit(":", 1)[-1]
-            return [s for s, parent, _ in msgs.values() if s.id == top or parent == top][-limit:]
-        if kind != "reply":
-            return []
-        found, seen, ref = [], set(), rest
-        while ref and ref in msgs and ref not in seen and len(found) < limit:
-            seen.add(ref)
-            said, ref, _ = msgs[ref]
-            found.append(said)
-        ids = {s.id for s in found}
-        later = [s for s, parent, _ in msgs.values() if parent in ids and s.id not in ids]
-        return (list(reversed(found)) + later)[:limit]
-
-    def since(self, chat: str, since: float, limit: int) -> list[Said]:
-        with self._lock:
-            msgs = [s for s, _, in_thread in (self._chats.get(chat) or {}).values() if not in_thread]
-        return [s for s in msgs if (s.time or 0) > since][-limit:]
-
-
 # --------------------------------------------------------------------------- answering an invoke
 
 class _Dialog:
@@ -207,25 +161,6 @@ class _Dialog:
 
 
 # --------------------------------------------------------------------------- neutral -> Teams
-
-def _chunks(text: str, limit: int = TEXT_CHUNK) -> list[str]:
-    out, buf = [], ""
-    for line in (text or "").split("\n"):
-        while len(line) > limit:
-            if buf:
-                out.append(buf)
-                buf = ""
-            out.append(line[:limit])
-            line = line[limit:]
-        if buf and len(buf) + 1 + len(line) > limit:
-            out.append(buf)
-            buf = line
-        else:
-            buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out or [""]
-
 
 class TeamsMessenger(Messenger):
     name = "teams"
@@ -275,7 +210,8 @@ class TeamsMessenger(Messenger):
     def _send(self, conv: str, content: str | Card, reply_to: str | None = None) -> Sent:
         svc, kind = self._where(conv)
         thread = reply_to if kind == "channel" and reply_to else None   # chats have no threads
-        pieces = [content] if isinstance(content, Card) else _chunks(content)
+        # a blank text still goes out (and is edited in), as one empty message
+        pieces = [content] if isinstance(content, Card) else (chunks(content, TEXT_CHUNK) or [""])
         message = ""
         for piece in pieces:
             message = self.client.send_activity(svc, conv, self._activity(piece), thread)
@@ -312,7 +248,7 @@ class TeamsMessenger(Messenger):
 
     def edit_text(self, channel: str, message: str, text: str) -> None:
         svc, _ = self._where(channel)
-        self.client.update_activity(svc, channel, message, self._activity((_chunks(text) or [text])[0]))
+        self.client.update_activity(svc, channel, message, self._activity((chunks(text, TEXT_CHUNK) or [""])[0]))
 
     def reply_private(self, click: Click, text: str) -> None:
         """Inside a dialog: a message box only the clicker sees. Otherwise (Teams has no such note) a DM."""

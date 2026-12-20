@@ -195,6 +195,12 @@ class MessageTests(TeamsBase):
         self.assertIn("EXP-20261207-01", text_of(sent[-1]))
         self.assertEqual(self.api.named("update")[-1]["id"], sent[0]["id"])
 
+    def test_a_blank_text_is_sent_and_edited_as_one_empty_message(self):
+        sent = self.teams.post(CHANNEL, " \n ")
+        self.assertEqual([text_of(c) for c in self.api.sent_to(CHANNEL)], [""])
+        self.teams.edit_text(CHANNEL, sent.message, " ")
+        self.assertEqual(text_of(self.api.named("update")[-1]), "")
+
     def test_files_outside_1to1_chats_are_ignored(self):
         act = activity(MS_JUN, "", conv=CHANNEL, kind="channel",
                        attachments=[{"contentType": "image/png", "contentUrl": SVC + "v3/attachments/x/views/original"}])

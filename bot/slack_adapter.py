@@ -12,7 +12,7 @@ import logging
 import re
 
 from . import cards, limits
-from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
+from .messenger import (BOLD, MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
                         Messenger, Said, Sent, Submission, fetch_url)
 
 log = logging.getLogger(__name__)
@@ -21,7 +21,6 @@ IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted", "channe
                     "channel_topic", "channel_purpose", "channel_name", "pinned_item", "unpinned_item",
                     "group_join", "group_leave", "ekm_access_denied", "tombstone"}
 SLACK_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
-BOLD = re.compile(r"\*\*(.+?)\*\*")
 REPEAT = re.compile(r"\.\d+$")   # Slack wants unique action_ids in a block: repeats get ".1", ".2"
 
 

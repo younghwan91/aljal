@@ -21,7 +21,7 @@ Like the other adapters this only translates. Callback events become neutral `In
   first (`download_to`, streamed to a spool file) to learn its name and type, so the core can classify
   it; the core's own download then reads the spool file, which is removed when the message is handled.
 - What NAVER WORKS lacks: private notes (a refusal goes to the clicker by DM), reactions, pins, a home
-  tab (the pinned DM is skipped too: no pins), reading history (`History`: what this process saw), and,
+  tab (the pinned DM is skipped too: no pins), reading history (`messenger.History`: what this process saw), and,
   undocumented, mentions in inbound text (in rooms only receipt and proactive channels are read).
 """
 from __future__ import annotations
@@ -38,11 +38,11 @@ from typing import Callable
 
 from .hub import Endpoint
 from .limits import KIND_LIMITS
-from .messenger import MAX_FILE_BYTES, Button, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent
+from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger,
+                        Said, Sent, chunks)
 from .naverworks import render, verify
 from .naverworks.api import NaverWorksAPI, NaverWorksError
 from .statedb import StateDB
-from .telegram_adapter import History, chunks
 from .webhooks import Workers
 
 log = logging.getLogger(__name__)
