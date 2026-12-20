@@ -868,6 +868,7 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
                     "a smaller PDF.")
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
+NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a tool call after `check` ended the turn
 STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
                 "refusal": "처리할 수 없는 요청이라서",
                 "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서"}
@@ -971,6 +972,13 @@ class _TimedOut(Exception):
     pass
 
 
+def reply_text(res: LoopResult) -> str:
+    """What the person is told: the model's last text, and why it stopped when it did not finish."""
+    if res.stop == "end_turn":
+        return res.text or "끝났어요."
+    return (res.text + "\n" if res.text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(res.stop, res.stop)})"
+
+
 def _total_cost(usages: list[Usage]) -> float | None:
     costs = [u.cost_usd() for u in usages]
     return None if not costs or None in costs else sum(costs)
@@ -1018,22 +1026,20 @@ class AgentRunner:
         res = self.loop(system=system, tools=tools, messages=messages, ctx=ctx, model=model,
                         call=lambda n, a: call_tool(toolbox, root, n, a), deadline=deadline, usages=usages,
                         toolbox=toolbox, tags=None)
-        stop, text = res.stop, res.text
         cost = _total_cost(usages)
-        log.info("agent %s: %s turns=%d cost=%s", ctx.flow, stop, len(usages), cost)
-        ok = stop == "end_turn"
-        if not ok:
-            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(stop, stop)})"
-        return AgentOutcome(ok, text or "끝났어요.", ctx.created, ctx.updated, cost)
+        log.info("agent %s: %s turns=%d cost=%s", ctx.flow, res.stop, len(usages), cost)
+        return AgentOutcome(res.stop == "end_turn", reply_text(res), ctx.created, ctx.updated, cost)
 
     def loop(self, *, system: list[dict], tools: list[dict], messages: list[dict], ctx: RunContext, model: str,
              call: Callable[[str, dict], tuple[str, bool]], deadline: float, tags: dict | None = None,
              output_config: dict | None = None,
-             check: Callable[[str, dict, str, bool], str | None] | None = None,
+             check: Callable[[str, object, str, bool], str | None] | None = None,
              usages: list[Usage] | None = None, toolbox: Toolbox | None = None) -> LoopResult:
-        """The Messages API tool loop. `messages` is extended in place; `call(name, args)` runs one tool;
-        `check(name, args, out, is_error)` returning a reason ends the loop once this message's tool results
-        are appended. `usages` (optional) is filled as calls are made, so a caller sees them if the loop raises."""
+        """The Messages API tool loop. `messages` is extended in place; `call(name, input)` runs one tool;
+        `check(name, input, out, is_error)` (`input` as the model sent it) returning a reason ends the loop once
+        this message's tool results are appended: the tool calls after it in the same message are not run and
+        get a NOT_RUN error result, so the history stays valid and nothing changes after the stop. `usages`
+        (optional) is filled as calls are made, so a caller sees them if the loop raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
         for _ in range(self.settings.max_turns):
@@ -1059,18 +1065,22 @@ class AgentRunner:
             results = []
             verdict = None
             for block in message.content:
-                if block.type == "tool_use":
-                    if toolbox is not None:
-                        # a question to the person waits no longer than the run has left (at least a minute)
-                        toolbox.ask_timeout = int(min(self.settings.ask_timeout,
-                                                      max(deadline - time.monotonic(), 60)))
-                    args = block.input if isinstance(block.input, dict) else None
-                    ctx.progress.step(tool_step(block.name, args))
-                    out, is_error = call(block.name, block.input)
-                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
-                                    "is_error": is_error})
-                    if check is not None and verdict is None:
-                        verdict = check(block.name, args or {}, out, is_error)
+                if block.type != "tool_use":
+                    continue
+                if verdict is not None:   # the turn ends: answer the call without running it
+                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": NOT_RUN,
+                                    "is_error": True})
+                    continue
+                if toolbox is not None:
+                    # a question to the person waits no longer than the run has left (at least a minute)
+                    toolbox.ask_timeout = int(min(self.settings.ask_timeout, max(deadline - time.monotonic(), 60)))
+                args = block.input if isinstance(block.input, dict) else None
+                ctx.progress.step(tool_step(block.name, args))
+                out, is_error = call(block.name, block.input)
+                results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
+                                "is_error": is_error})
+                if check is not None:
+                    verdict = check(block.name, block.input, out, is_error)
             if not results:  # tool_use without a tool call: an empty user turn would be refused by the API
                 stop = "tool_use"
                 break
