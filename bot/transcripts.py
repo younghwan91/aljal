@@ -16,36 +16,13 @@ from pathlib import Path
 from typing import Callable
 
 from .people import PEOPLE_PATH, parse_people
-from .store import parse
+from .store import parse, table_rows
 
 SAAS_PATH = Path("records") / "inventory" / "INV-SAAS.md"
 MAX_WORDS = 60
 MAX_PROMPT = 220     # characters; whisper keeps about 220 prompt tokens, Korean runs near one token a syllable
 HONORIFIC = re.compile(r"\s*(?:님|씨)$")
 TITLES = {"대표", "이사", "실장", "본부장", "부장", "팀장", "과장", "차장", "대리", "매니저", "CEO", "CTO", "COO"}
-
-
-def _column(text: str, column: str, heading: str = "## 목록") -> list[str]:
-    """The cells of one column of the first Markdown table under `heading`."""
-    lines = text.split("\n")
-    start = next((i for i, x in enumerate(lines) if x.strip() == heading), None)
-    if start is None:
-        return []
-    header, out = None, []
-    for line in lines[start + 1:]:
-        s = line.strip()
-        if s.startswith("## "):
-            break
-        if not s.startswith("|"):
-            if header is not None and s:
-                break
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if header is None:
-            header = cells
-        elif not all(set(c) <= set("-: ") for c in cells):
-            out.append(dict(zip(header, cells)).get(column, ""))
-    return out
 
 
 def _plain(name: str) -> str:
@@ -78,7 +55,7 @@ def vocabulary(records_dir: Path) -> list[str]:
         words += list(meta.get("counterparts") or [])
     saas_file = root / SAAS_PATH
     if saas_file.exists():
-        words += _column(saas_file.read_text(encoding="utf-8"), "서비스")
+        words += [row.get("서비스", "") for row in table_rows(saas_file.read_text(encoding="utf-8"))]
     out: list[str] = []
     for w in map(_plain, words):
         if w and len(w) <= 30 and "{{" not in w and w not in out:
