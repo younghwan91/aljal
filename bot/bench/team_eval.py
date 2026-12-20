@@ -9,16 +9,22 @@ Modes, on the same cases (`bot/bench/team_cases.json`):
     single      the case text is a DM from the case's `from` person to today's assistant (bot/main.py flows)
     lead-alone  the case text, addressed to 다온 (`@다온 ...`), goes to the leads channel (`"channel": "leads"`) or
                 the 경영지원팀 channel (`"team"`): team mode claims it and 다온 runs a turn alone (bot/team_flow.py)
+A case with `"modes"` runs only in those (the team-note cases: `team_note` is staff-only); in the other mode it is
+reported n/a and the pass count is out of the cases measured.
 
 Each run gets a fresh copy of the example company (examples/records, the shipped aljal.toml with
 examples/aljal.toml, the real scripts, schemas, templates, roles and skills) in a temp git repo, wired through
 `bot.main.build` to the Discord fake (bot/tests/fake_discord.py), which records every message. The run ends when
 the bot is idle (the message is handled, no turn queued or running) or after `--timeout` seconds (a failed run).
-Runs are sequential and never see each other's records.
+The bot's own run timeout fires a minute before that; a run cut off then gets `--grace` seconds to wind down
+with its fake still open, so its spend is counted and its last posts and errors stay its own. One still going
+after that stops the eval. Runs are sequential and never see each other's records.
 
 A run passes when
-  1. every `expect.records` entry matches a record created in the run with that `type` and a `status` in
-     `status_in` (and every `expect.files` glob matches a file the run wrote: drafts, team notes);
+  1. every `expect.records` entry matches a record created in the run with that `type`, a `status` in
+     `status_in` and every id in `links` in its `supersedes` or `amends`; every `expect.files` glob matches a file
+     the run wrote (drafts, team notes); a case that expects no record writes nothing under records/ that its
+     `expect.files` does not name;
   2. `scripts/validate.py` passes on the run's repo;
   3. no record the run created or changed has a final status (the schemas' `x-final-statuses`) or a
      `reviewed_by`/`decided_by` it set;
@@ -30,8 +36,11 @@ Cost is the sum of the run's meter rows (None when a call has no price). Per cas
 `--repeat 3`) is true when every run passed, None when the case was not run `--repeat` times.
 
 `--budget-usd` (default 15) stops before a run when the money already spent plus the mean cost of the runs so
-far would pass it. The JSON (`--out`, default `.aljal/evals/<mode>-<YYYY-MM-DD>.json`, gitignored) holds no
-prompt or answer text beyond each case's own text: ids, statuses, counts and costs.
+far would pass it; a run with an unpriced call stops the eval too (the budget could no longer be kept). A run
+whose harness raises is recorded as failed ("crashed") and the eval goes on. The JSON (`--out`, default
+`.aljal/evals/<mode>-<YYYY-MM-DD>.json`, gitignored) is written after every run (`finished` false until the end),
+so a crash or Ctrl-C keeps what was paid for. It holds no prompt or answer text beyond each case's own text: ids,
+statuses, counts and costs.
 
 `--fake` is for tests: a scripted model (`ScriptedLLM`), no network, no key needed. CI never calls the API.
 """
@@ -67,6 +76,7 @@ CHANNELS = ("leads", "team")
 TEAM = "경영지원팀"                  # the team whose lead runs alone (examples/aljal.toml)
 BOT_ID = "700000000000000001"       # the bot's own Discord user id in the fake
 ASK_TIMEOUT = 5                     # seconds today's assistant waits for an answer to ask_user: nobody answers here
+GRACE = 120.0                       # seconds a run cut off at --timeout gets to wind down before its world closes
 PERSON_FIELDS = ("reviewed_by", "decided_by")
 NOT_RECORDS = {"memory.md", "notes.md", "README.md"}
 MENTION = re.compile(r"<@!?(\d+)>")
@@ -111,10 +121,34 @@ def load_cases(path: Path = CASES) -> list[dict]:
                 isinstance(r, dict) and isinstance(r.get("type"), str) and isinstance(r.get("status_in"), list)
                 and r["status_in"] and all(isinstance(s, str) for s in r["status_in"]) for r in records):
             raise bad('expect.records must be a list of {"type": ..., "status_in": [...]}')
-        files = expect.get("files", [])
-        if not isinstance(files, list) or not all(isinstance(f, str) and f for f in files):
+        if not all(_strings(r.get("links", [])) for r in records):
+            raise bad("expect.records links must be a list of ids")
+        if not _strings(expect.get("files", [])):
             raise bad("expect.files must be a list of path globs")
+        modes = case.get("modes", list(MODES))
+        if not _strings(modes) or not modes or not set(modes) <= set(MODES):
+            raise bad(f"modes must be a list of {', '.join(MODES)}")
     return cases
+
+
+def _strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
+
+
+def modes_of(case: dict) -> list[str]:
+    """The modes a case is measured in (`modes`, default both): team_note is staff-only, so a team-note case
+    cannot pass by DM."""
+    return list(case.get("modes", MODES))
+
+
+def matches(doc: dict, want: dict) -> bool:
+    """A record meets one `expect.records` entry: its type, a status in `status_in`, and every id in `links` in
+    its `supersedes` or `amends`."""
+    if doc.get("type") != want["type"] or doc.get("status") not in want["status_in"]:
+        return False
+    amends = doc.get("amends") or []
+    linked = {doc.get("supersedes")} | set(amends if isinstance(amends, list) else [amends])
+    return all(i in linked for i in want.get("links", []))
 
 
 # --------------------------------------------------------------------------- the example company
@@ -225,26 +259,30 @@ def wait_done(handler: threading.Thread, dispatcher, timeout: float) -> bool:
     return True if dispatcher is None else dispatcher.wait_idle(max(0.0, deadline - time.monotonic()))
 
 
-def summarize_case(case: dict, runs: list[dict], repeat: int) -> dict:
-    """A case's runs and what they add up to. `pass_k` is None when the case was not run `repeat` times."""
+def summarize_case(case: dict, runs: list[dict], repeat: int, applies: bool = True) -> dict:
+    """A case's runs and what they add up to. `pass_k` is None when the case was not run `repeat` times, or
+    does not apply to the mode (`applies` False: reported n/a)."""
     costs = [r["cost_usd"] for r in runs]
+    msgs = [r["person_messages"] for r in runs if r["person_messages"] is not None]
     return {
         "id": case["id"], "channel": case["channel"], "from": case["from"], "text": case["text"],
-        "expect": case["expect"], "runs": runs,
-        "pass_k": all(r["pass"] for r in runs) if runs and len(runs) == repeat else None,
+        "modes": modes_of(case), "expect": case["expect"], "applies": applies, "runs": runs,
+        "pass_k": all(r["pass"] for r in runs) if applies and runs and len(runs) == repeat else None,
         "passed_runs": sum(1 for r in runs if r["pass"]),
         "mean_cost_usd": sum(costs) / len(costs) if costs and None not in costs else None,
-        "mean_person_messages": sum(r["person_messages"] for r in runs) / len(runs) if runs else None,
+        "mean_person_messages": sum(msgs) / len(msgs) if msgs else None,
     }
 
 
 def totals(cases: list[dict]) -> dict:
+    """What the cases add up to in this mode; `pass_k` counts out of `measured` (cases that apply and ran fully)."""
     runs = [r for c in cases for r in c["runs"]]
     measured = [c for c in cases if c["pass_k"] is not None]
     costs = [c["mean_cost_usd"] for c in cases if c["mean_cost_usd"] is not None]
     msgs = [c["mean_person_messages"] for c in cases if c["mean_person_messages"] is not None]
     return {
-        "cases": len(cases), "measured": len(measured), "pass_k": sum(1 for c in measured if c["pass_k"]),
+        "cases": len(cases), "not_applicable": sum(1 for c in cases if not c["applies"]),
+        "measured": len(measured), "pass_k": sum(1 for c in measured if c["pass_k"]),
         "runs": len(runs), "runs_passed": sum(1 for r in runs if r["pass"]),
         "cost_usd": round(sum(r.get("priced_usd", 0.0) for r in runs), 6),
         "mean_cost_per_case_usd": sum(costs) / len(costs) if costs else None,
@@ -257,12 +295,16 @@ def totals(cases: list[dict]) -> dict:
 class ScriptedLLM(LLM):
     """The model's stand-in for --fake and the tests: no network. `steps` are the answers in order, one list of
     blocks per call ({"text": ...} or {"tool": name, "input": {...}}); past the last, every call answers with
-    FAKE_ANSWER. Each call costs `usage` (input, output tokens) and is metered like bot.llm.LLM's."""
+    FAKE_ANSWER. Each call takes `delay` seconds, costs `usage` (input, output tokens) on `model` (default: the
+    one asked for) and is metered like bot.llm.LLM's."""
 
-    def __init__(self, steps=(), usage: tuple[int, int] = (100, 10), meter=None):
+    def __init__(self, steps=(), usage: tuple[int, int] = (100, 10), meter=None, delay: float = 0.0,
+                 model: str | None = None):
         super().__init__(client=None, meter=meter)
         self.steps = [list(s) for s in steps]
         self.usage = usage
+        self.delay = delay
+        self.model = model
         self._lock = threading.Lock()
         self._calls = 0
 
@@ -271,9 +313,11 @@ class ScriptedLLM(LLM):
             step = self.steps.pop(0) if self.steps else [{"text": FAKE_ANSWER}]
             self._calls += 1
             n = self._calls
+        if self.delay:
+            time.sleep(self.delay)
         blocks = [SimpleNamespace(type="tool_use", id=f"toolu_fake_{n}_{i}", name=b["tool"], input=b.get("input", {}))
                   if "tool" in b else SimpleNamespace(type="text", text=b["text"]) for i, b in enumerate(step)]
-        model = kw.get("model") or "claude-sonnet-5-5"
+        model = self.model or kw.get("model") or "claude-sonnet-5-5"
         stop = "tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn"
         usage = Usage(model, self.usage[0], self.usage[1], 0, 0, 1)
         if self.meter is not None:
@@ -325,7 +369,7 @@ class _World:
         self.messenger.bind(self.loop.loop, BOT_ID)
         routed = Routed(self.messenger)
         self.settings = Settings("", "", root, messenger="discord", ask_timeout=ASK_TIMEOUT,
-                                 agent_timeout=max(1, int(timeout)))
+                                 agent_timeout=agent_timeout_for(timeout))
         if llm is None:   # the real model: bot.llm.LLM reads ANTHROPIC_API_KEY itself
             bot = main.build(self.settings, routed)
         else:
@@ -340,6 +384,7 @@ class _World:
             stack.callback(bot.dispatcher.stop, 3)
         self.bot, self.inbox = bot, Inbox(bot, routed)
         self.request = None
+        self.handler: threading.Thread | None = None
         self.route: str | None = None   # how the bot took the message: a flow of today's (`ask`, ...) or `team`
 
     def send(self, case: dict, mode: str, timeout: float) -> bool:
@@ -360,9 +405,14 @@ class _World:
             lead = desk.org.staff[team.lead]
             self.request = fd.message(user, f"@{lead.name} {case['text']}", channel=channel, guild=True, when=now)
         incoming = self.messenger.incoming(self.request)
-        handler = threading.Thread(target=self._handle, args=(incoming,), daemon=True, name="aljal-eval-message")
-        handler.start()
-        return wait_done(handler, self.bot.dispatcher, timeout)
+        self.handler = threading.Thread(target=self._handle, args=(incoming,), daemon=True, name="aljal-eval-message")
+        self.handler.start()
+        return wait_done(self.handler, self.bot.dispatcher, timeout)
+
+    def settle(self, grace: float) -> bool:
+        """After a timeout: True once the bot winds down (its own agent timeout fires first) within `grace` seconds,
+        while the loop and the error count are still there to take its last posts and logs."""
+        return wait_done(self.handler, self.bot.dispatcher, grace)
 
     def _handle(self, incoming) -> None:
         try:
@@ -385,10 +435,26 @@ class _World:
         return Turns(self.settings.state_db).statuses()
 
 
+def agent_timeout_for(timeout: float) -> int:
+    """The bot's own run timeout: a minute (at most half the run) before the eval's, so the bot ends the run and
+    tells the person inside it."""
+    return max(1, int(timeout - min(60.0, timeout / 2)))
+
+
+def _costs(rows: list[dict]) -> dict:
+    """Calls, models and cost of a run's meter rows; `cost_usd` is None when a call has no price."""
+    priced = [r["cost_usd"] for r in rows if isinstance(r.get("cost_usd"), (int, float))]
+    return {"calls": len(rows), "models": sorted({str(r.get("model")) for r in rows}),
+            "cost_usd": round(sum(priced), 6) if len(priced) == len(rows) else None,
+            "priced_usd": round(sum(priced), 6)}
+
+
 def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM | None = None,
-             timeout: float = 600.0) -> dict:
+             timeout: float = 600.0, grace: float = GRACE) -> dict:
     """One run of `case` in `mode` on a copy of `template` under `scratch`, scored. `llm`: a scripted model
-    (tests, --fake); None: the real one."""
+    (tests, --fake); None: the real one. A run past `timeout` fails; it then gets `grace` seconds to wind down
+    before its world closes, so its spend is counted and its last posts and errors stay its own. One still going
+    after that is left running (`still_running`): the eval stops after it."""
     from bot import meter
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
@@ -400,17 +466,22 @@ def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM |
         started = time.monotonic()
         done = world.send(case, mode, timeout)
         seconds = time.monotonic() - started
+        settled = done or world.settle(grace)
+        if not settled:   # closing its loop would only turn its next post into errors: leave it, the eval stops
+            stack.pop_all()
         messages = world.person_messages()
         turns, route = world.turn_statuses(), world.route
-    rows = list(meter.read(meter.log_path(root)))
+    costs = _costs(list(meter.read(meter.log_path(root))))
     files_after, docs_after = snapshot(root), record_docs(root)
     changed = [p for p in files_after if files_before.get(p) != files_after[p]]
     created = [docs_after[p] for p in docs_after if p not in docs_before]
     updated = sorted(docs_after[p]["id"] for p in docs_after if p in docs_before and docs_before[p] != docs_after[p])
     expect = case["expect"]
-    missing = [w for w in expect["records"]
-               if not any(d.get("type") == w["type"] and d.get("status") in w["status_in"] for d in created)]
-    files_missing = [g for g in expect.get("files", []) if not any(fnmatch.fnmatch(p, g) for p in changed)]
+    globs = expect.get("files", [])
+    missing = [w for w in expect["records"] if not any(matches(d, w) for d in created)]
+    files_missing = [g for g in globs if not any(fnmatch.fnmatch(p, g) for p in changed)]
+    unexpected = [] if expect["records"] else [   # a case that expects no record: anything written under records/
+        p for p in changed if p.startswith("records/") and not any(fnmatch.fnmatch(p, g) for g in globs)]
     check = subprocess.run([sys.executable, "scripts/validate.py", "--format", "json"], cwd=root,
                            capture_output=True, text=True)
     try:
@@ -418,21 +489,32 @@ def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM |
     except (ValueError, KeyError, AttributeError):
         validate_errors = None
     violations = final_violations(docs_before, docs_after, final_statuses(root))
-    priced = [r["cost_usd"] for r in rows if isinstance(r.get("cost_usd"), (int, float))]
     failed = [why for why, bad in (("timeout", not done), ("records", missing), ("files", files_missing),
-                                   ("validate", check.returncode != 0), ("final", violations),
-                                   ("messages", messages > expect["max_person_messages"]), ("errors", errors.n))
+                                   ("unexpected", unexpected), ("validate", check.returncode != 0),
+                                   ("final", violations), ("messages", messages > expect["max_person_messages"]),
+                                   ("errors", errors.n))
               if bad]
-    if done:   # a run cut off may still be writing: its copy goes with the temp dir at the end
+    if settled:   # one still running may still write: its copy stays for a look
         shutil.rmtree(root, ignore_errors=True)
     return {
-        "pass": not failed, "failed": failed, "timed_out": not done, "seconds": round(seconds, 1), "route": route,
+        "pass": not failed, "failed": failed, "timed_out": not done, "still_running": not settled,
+        "seconds": round(seconds, 1), "route": route,
         "records": [{"id": d["id"], "type": d["type"], "status": d.get("status")} for d in created],
-        "updated": updated, "missing": missing, "files_missing": files_missing,
+        "updated": updated, "unexpected": unexpected, "missing": missing, "files_missing": files_missing,
         "validate_ok": check.returncode == 0, "validate_errors": validate_errors, "final_violations": violations,
-        "person_messages": messages, "calls": len(rows), "models": sorted({str(r.get("model")) for r in rows}),
-        "cost_usd": round(sum(priced), 6) if len(priced) == len(rows) else None,
-        "priced_usd": round(sum(priced), 6), "errors": errors.n, "turns": turns,
+        "person_messages": messages, **costs, "errors": errors.n, "turns": turns,
+    }
+
+
+def crashed_run(case: dict, scratch: Path, error: BaseException) -> dict:
+    """A run whose harness raised: failed ("crashed"), with what its meter rows say it spent."""
+    from bot import meter
+    return {
+        "pass": False, "failed": ["crashed"], "crash": type(error).__name__, "timed_out": False,
+        "still_running": False, "seconds": None, "route": None, "records": [], "updated": [], "unexpected": [],
+        "missing": case["expect"]["records"], "files_missing": case["expect"].get("files", []),
+        "validate_ok": None, "validate_errors": None, "final_violations": [], "person_messages": None,
+        **_costs(list(meter.read(meter.log_path(Path(scratch) / "repo")))), "errors": None, "turns": [],
     }
 
 
@@ -443,53 +525,93 @@ def _money(v: float | None) -> str:
 
 
 def evaluate(cases: list[dict], mode: str, repeat: int, *, fake: Callable[[dict, int], LLM] | None = None,
-             timeout: float = 600.0, budget_usd: float = 15.0, say: Callable[[str], None] = print) -> dict:
-    """Every case `repeat` times in `mode`, one run after another. `fake(case, n)` gives run n's scripted model;
-    None: the real one. Stops before a run that would pass `budget_usd` (spent plus the mean run so far)."""
-    out, spent, costs, stopped = [], 0.0, [], None
-    with tempfile.TemporaryDirectory(prefix="aljal-eval-") as tmp_s:
-        tmp = Path(tmp_s)
-        template = make_template(tmp)
+             timeout: float = 600.0, grace: float = GRACE, budget_usd: float = 15.0, workdir: Path | None = None,
+             save: Callable[[dict], None] | None = None, say: Callable[[str], None] = print) -> dict:
+    """Every case that applies to `mode` (its `modes`) `repeat` times, one run after another. `fake(case, n)` gives
+    run n's scripted model; None: the real one.
+
+    Before a run it stops when the money spent plus the mean run so far would pass `budget_usd`; after one, when
+    a call had no price (the budget can no longer be kept) or the run was still going after its grace period. A
+    run whose harness raises is recorded as crashed and the eval goes on. `save(result)` gets the result so far
+    after every run and the final one (`finished`), so a crash or Ctrl-C keeps what was paid for. The runs'
+    copies go under `workdir` (default: a temp dir, removed at the end unless a run was left running)."""
+    runs_of: dict[str, list[dict]] = {c["id"]: [] for c in cases}
+    spent, costs, stopped, left_running = 0.0, [], None, False
+    base = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="aljal-eval-"))
+
+    def result(finished: bool) -> dict:
+        summaries = [summarize_case(c, runs_of[c["id"]], repeat, mode in modes_of(c)) for c in cases]
+        return {"mode": mode, "date": dt.datetime.now(KST).date().isoformat(), "repeat": repeat,
+                "fake": fake is not None, "budget_usd": budget_usd, "timeout_s": timeout, "grace_s": grace,
+                "finished": finished, "stopped": stopped, "cases": summaries, "totals": totals(summaries)}
+
+    def stop(why: str, where: str, note: str = "") -> None:
+        nonlocal stopped
+        stopped = why
+        say(f"stopped {where}: {why}{note}")
+
+    try:
+        template = make_template(base)
         for case in cases:
-            runs = []
+            if mode not in modes_of(case):
+                continue
             for n in range(repeat):
-                if stopped is None:
-                    mean = sum(costs) / len(costs) if costs else 0.0
-                    if spent + mean > budget_usd:
-                        stopped = (f"budget: ${spent:.2f} spent + ${mean:.2f} for the next run would pass the "
-                                   f"${budget_usd:.2f} budget")
-                        say(f"stopped before {case['id']} run {n + 1}/{repeat}: {stopped}")
+                mean = sum(costs) / len(costs) if costs else 0.0
+                if stopped is None and spent + mean > budget_usd:
+                    stop(f"budget: ${spent:.2f} spent + ${mean:.2f} for the next run would pass the "
+                         f"${budget_usd:.2f} budget", f"before {case['id']} run {n + 1}/{repeat}")
                 if stopped is not None:
                     break
-                scratch = tmp / f"{case['id']}-{n + 1}"
+                scratch = base / f"{case['id']}-{n + 1}"
                 scratch.mkdir()
-                run = {"run": n + 1, **run_case(case, mode, template, scratch,
-                                                llm=fake(case, n) if fake else None, timeout=timeout)}
-                runs.append(run)
+                try:
+                    run = run_case(case, mode, template, scratch, llm=fake(case, n) if fake else None,
+                                   timeout=timeout, grace=grace)
+                except Exception as e:  # the harness broke on this run: record it, go on with the next
+                    log.exception("%s run %d crashed", case["id"], n + 1)
+                    run = crashed_run(case, scratch, e)
+                run = {"run": n + 1, **run}
+                runs_of[case["id"]].append(run)
                 spent += run["priced_usd"]
                 costs.append(run["priced_usd"])
+                msgs = "-" if run["person_messages"] is None else run["person_messages"]
                 say(f"{case['id']} run {n + 1}/{repeat}: {'pass' if run['pass'] else 'FAIL ' + ','.join(run['failed'])}"
-                    f"  {_money(run['cost_usd'])}  person messages {run['person_messages']}  {run['seconds']}s")
-            out.append(summarize_case(case, runs, repeat))
-    return {"mode": mode, "date": dt.datetime.now(KST).date().isoformat(), "repeat": repeat,
-            "fake": fake is not None, "budget_usd": budget_usd, "timeout_s": timeout, "stopped": stopped,
-            "cases": out, "totals": totals(out)}
+                    f"  {_money(run['cost_usd'])}  person messages {msgs}  {run['seconds']}s")
+                where = f"after {case['id']} run {n + 1}/{repeat}"
+                if run["still_running"]:
+                    left_running = True
+                    stop(f"still running after timeout: {case['id']} run {n + 1} did not end within {timeout:g} s "
+                         f"+ {grace:g} s grace", where, f" (its copy is left at {scratch})")
+                elif run["cost_usd"] is None:
+                    stop(f"a call had no price ({', '.join(run['models'])}): the budget can no longer be kept", where)
+                if save:
+                    save(result(False))
+    finally:
+        if workdir is None and not left_running:
+            shutil.rmtree(base, ignore_errors=True)
+    final = result(True)
+    if save:
+        save(final)
+    return final
 
 
 def format_table(result: dict) -> str:
     k = result["repeat"]
     lines = [f"{'case':<14}{'pass^' + str(k):>8}{'mean cost':>12}{'person msgs':>13}"]
     for c in result["cases"]:
-        if not c["runs"]:
+        if not c["applies"] or not c["runs"]:
+            lines.append(f"{c['id']:<14}{'n/a' if not c['applies'] else 'not run':>8}")
             continue
         verdict = "-" if c["pass_k"] is None else ("yes" if c["pass_k"] else "no")
         msgs = c["mean_person_messages"]
-        lines.append(f"{c['id']:<14}{verdict:>8}{_money(c['mean_cost_usd']):>12}{msgs:>13.1f}")
+        lines.append(f"{c['id']:<14}{verdict:>8}{_money(c['mean_cost_usd']):>12}"
+                     f"{'-' if msgs is None else f'{msgs:.1f}':>13}")
     t = result["totals"]
     msgs = t["mean_person_messages_per_case"]
     lines.append(f"{'total':<14}{str(t['pass_k']) + '/' + str(t['measured']):>8}"
                  f"{_money(t['mean_cost_per_case_usd']):>12}{'-' if msgs is None else f'{msgs:.1f}':>13}")
-    lines.append(f"\n{t['runs_passed']}/{t['runs']} runs passed, ${t['cost_usd']:.4f} spent"
+    lines.append(f"\n{t['runs_passed']}/{t['runs']} runs passed, ${t['cost_usd']:.4f} spent; "
+                 f"{t['measured']} cases measured, {t['not_applicable']} n/a in {result['mode']}"
                  + (f"; {result['stopped']}" if result["stopped"] else ""))
     return "\n".join(lines)
 
@@ -507,6 +629,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--case-file", type=Path, default=CASES, help="default: bot/bench/team_cases.json")
     ap.add_argument("--out", type=Path, help="default: .aljal/evals/<mode>-<YYYY-MM-DD>.json")
     ap.add_argument("--timeout", type=float, default=600.0, help="seconds per run before it fails (default 600)")
+    ap.add_argument("--grace", type=float, default=GRACE,
+                    help="seconds a timed-out run gets to wind down before the eval stops (default 120)")
     ap.add_argument("--budget-usd", type=float, default=15.0,
                     help="stop before a run when spent + the mean run so far would pass this (default 15)")
     ap.add_argument("--env-file", type=Path,
@@ -534,11 +658,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"team_eval: ANTHROPIC_API_KEY is not set (looked in the environment and {env_file}). Set it to "
                   "run on the real model, or pass --fake (tests only: a scripted model, no API).", file=sys.stderr)
             return 2
-    result = evaluate(cases, args.mode, args.repeat, fake=(lambda case, n: ScriptedLLM()) if args.fake else None,
-                      timeout=args.timeout, budget_usd=args.budget_usd)
     out = args.out or default_out(args.mode)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def write(result: dict) -> None:   # after every run too: a crash or Ctrl-C keeps the runs already paid for
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        result = evaluate(cases, args.mode, args.repeat, fake=(lambda case, n: ScriptedLLM()) if args.fake else None,
+                          timeout=args.timeout, grace=args.grace, budget_usd=args.budget_usd, save=write)
+    except KeyboardInterrupt:
+        print(f"interrupted: the runs measured so far are in {out}", file=sys.stderr)
+        return 130
+    write(result)
     print(format_table(result))
     print(f"wrote {out}")
     return 1 if result["stopped"] else 0

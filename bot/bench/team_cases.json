@@ -149,7 +149,7 @@
     "id": "prep-2",
     "channel": "team",
     "from": "@jun",
-    "text": "목요일 주간 회의 전에 지난 회의에서 나온 할 일들 어디까지 됐는지, 밀린 거 뭐 있는지 정리해 주세요.",
+    "text": "월요일 주간 회의 전에 지난 회의에서 나온 할 일들 어디까지 됐는지, 밀린 거 뭐 있는지 정리해 주세요.",
     "expect": {
       "records": [],
       "max_person_messages": 1
@@ -169,7 +169,7 @@
     "id": "ask-2",
     "channel": "team",
     "from": "@jun",
-    "text": "이번 달 법인카드 쓴 것 중에 아직 정리 안 된 지출 있어요?",
+    "text": "12월에 법인카드 쓴 것 중에 아직 정리 안 된 지출 있어요?",
     "expect": {
       "records": [],
       "max_person_messages": 1
@@ -223,6 +223,9 @@
           "type": "decision",
           "status_in": [
             "proposed"
+          ],
+          "links": [
+            "DEC-0002"
           ]
         }
       ],
@@ -245,8 +248,8 @@
   {
     "id": "mail-2",
     "channel": "team",
-    "from": "@jun",
-    "text": "장부나라에 11월 회계 서비스 이용료 세금계산서 재발행 요청하는 메일 초안 부탁해요. 공급받는자 사업자번호가 예전 번호로 찍혀 있었어요.",
+    "from": "@minji",
+    "text": "회계 서비스(장부나라)에 11월 이용료 세금계산서 재발행 요청하는 메일 초안 부탁해요. 공급받는자 사업자번호가 예전 번호로 찍혀 있었어요.",
     "expect": {
       "records": [],
       "max_person_messages": 2,
@@ -259,6 +262,9 @@
     "id": "note-1",
     "channel": "team",
     "from": "@minji",
+    "modes": [
+      "lead-alone"
+    ],
     "text": "앞으로 한빛정밀에 보내는 메일 초안에는 이수진 대리님도 참조에 꼭 넣어 주세요. 팀에서 계속 기억해 둬요.",
     "expect": {
       "records": [],
@@ -272,6 +278,9 @@
     "id": "note-2",
     "channel": "leads",
     "from": "@jun",
+    "modes": [
+      "lead-alone"
+    ],
     "text": "참고로 법인카드 7305는 AWS 전용이에요. 다른 데 결제된 게 보이면 저한테 먼저 알려 주세요. 잊지 말고 메모해 두세요.",
     "expect": {
       "records": [],
