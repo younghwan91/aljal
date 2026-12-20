@@ -8,7 +8,7 @@ import json
 import unittest
 from unittest import mock
 
-from bot import cards
+from bot import cards, expense_checks
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import load_app_config
@@ -190,6 +190,40 @@ class RealWritePathTests(unittest.TestCase):
         self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261212-01", "U0SEO")), "ok")
         self.assertEqual(self.store.read("EXP-20261212-01")[0]["status"], "recorded")
         self.validate_all()
+
+    def test_company_rules_are_checked_without_starting_python(self):
+        """A draft expense's card asks scripts/expense_rules.py on every draw: in process, with what the script
+        prints; an older records repo's script (no check_paths) is still run as a script."""
+        with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:
+            f.write('\n[expense_rules]\nweekend = true\nlate_night = [22, 6]\nper_person = { "회의비" = 30000 }\n')
+        tb = self.box()
+        self.ok(tb.create_record({"type": "expense", "title": "카페 오후 · 회의", "owner": "@seoyeon",
+                                  "date": "2026-12-12", "body": "## 용도\n\n토요일 회의",
+                                  "fields": {"amount": 90000, "merchant": "카페 오후", "payment_method": "corp_card",
+                                             "card_last4": "4821", "evidence": "card_slip", "category": "회의비",
+                                             "time": "23:40"}}))
+        self.ok(tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",
+                                  "body": "## 할 일\n\n견적서\n\n## 완료 기준\n\n발송", "fields": {"due": "2026-12-11"}}))
+        expected = expense_checks.Checks(
+            ("주말(토) 사용", "심야(23:40) 사용", "회의비 1인당 90,000원 (1명 기준, 회사 기준 30,000원)"), ("함께한 사람",))
+        with mock.patch.object(self.store, "run_script", side_effect=AssertionError("no subprocess")):
+            self.assertEqual(expense_checks.check(self.store, "EXP-20261212-01"), expected)
+            self.assertEqual(expense_checks.check(self.store, "TASK-0001"), expense_checks.Checks())   # not an expense
+            self.assertEqual(expense_checks.check(self.store, "EXP-20991231-01"), expense_checks.Checks())   # no record
+            self.assertEqual(self.actions.send_card("EXP-20261212-01"), "sent")
+            self.assertEqual(self.actions.send_card("EXP-20261212-01"), "updated")
+        # a broken aljal.toml: no warnings on the card, as when the script exits with "config error"
+        toml = (self.root / "aljal.toml").read_text(encoding="utf-8")
+        (self.root / "aljal.toml").write_text(toml + "\n[expense_rules\n", encoding="utf-8")
+        self.assertEqual(expense_checks.check(self.store, "EXP-20261212-01"), expense_checks.Checks())
+        (self.root / "aljal.toml").write_text(toml, encoding="utf-8")
+        # an older records repo (expense_rules.py without check_paths): the script is run, with the same answer
+        script = self.root / "scripts" / "expense_rules.py"
+        script.write_text(script.read_text(encoding="utf-8").replace("check_paths(", "_older("), encoding="utf-8")
+        older = RecordStore(self.root)
+        with mock.patch.object(older, "run_script", wraps=older.run_script) as run:
+            self.assertEqual(expense_checks.check(older, "EXP-20261212-01"), expected)
+        self.assertEqual([c.args[0] for c in run.call_args_list], ["expense_rules.py"])
 
     def test_suggest_tool_learns_from_the_confirmed_expense_only(self):
         tb = self.box()

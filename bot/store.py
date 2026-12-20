@@ -7,7 +7,7 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
 - new.py, validate.py and index.py are imported from the records repo's scripts/ and called in process
   (`new.create`, `validate.Validator`, `index.update`): only the written files are checked against the cached
   rest, and only their rows of .aljal/index.db change. An older records repo whose scripts lack these gets
-  the subprocesses as before.
+  the subprocesses as before (`script(name, *needs)` is how to ask).
 - Locks: one per document id (`doc_lock`), a worktree lock (writes share it from their first file write to
   their commit; the background rebase takes it alone) and one git lock. A write that fails validation is
   rolled back (new files removed, changed files restored), nothing is committed, and the validator's errors
@@ -665,6 +665,12 @@ class RecordStore:
             self._modules[name] = module
             return module
 
+    def script(self, name: str, *needs: str):
+        """scripts/<name>.py as a module when it has every name in `needs`, else None (missing, or an older
+        records repo's script: run it with `run_script` as before)."""
+        module = self._script(name)
+        return module if module is not None and all(hasattr(module, n) for n in needs) else None
+
     def _scripts_stamp(self) -> tuple:
         try:
             return tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in self.scripts.glob("*.py")))
@@ -688,8 +694,8 @@ class RecordStore:
                     sys.modules.pop(name, None)
 
     def _validator_obj(self):
-        mod = self._script("validate")
-        if mod is None or not hasattr(mod, "Validator"):
+        mod = self.script("validate", "Validator")
+        if mod is None:
             return None
         with self._validator_lock:
             if self._validator is None:
@@ -907,8 +913,8 @@ class RecordStore:
     def _update_db(self, paths: list[Path] | None) -> None:
         """Keep .aljal/index.db current for the CLI and SQL search: the rows of `paths`, or all (None).
         The index is disposable, so failures only log."""
-        mod = self._script("index")
-        if mod is None or not hasattr(mod, "update"):
+        mod = self.script("index", "update")
+        if mod is None:
             if paths and (self.scripts / "index.py").exists():
                 self._reindex()   # an older records repo: the whole index, as before
             return
@@ -980,8 +986,8 @@ class RecordStore:
     # ---------------------------------------------------------------- writing
 
     def _new(self, args: dict) -> Path:
-        new = self._script("new")
-        if new is not None and hasattr(new, "create"):
+        new = self.script("new", "create")
+        if new is not None:
             try:
                 _, path = new.create(args["type"], title=args["title"], owner=args["owner"], date=args["date"],
                                      by=args.get("by", "agent"), handle=args.get("handle") or None,

@@ -81,24 +81,31 @@ def check(data: dict, cfg: dict, schema: validate.Schema) -> dict:
     return {"id": data.get("id"), "warnings": warnings(data, cfg["expense_rules"]), "missing": missing(data, schema)}
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Company-rule warnings and missing fields of expenses.")
-    ap.add_argument("paths", nargs="+", help="expense files or folders")
-    ap.add_argument("--config", help="aljal.toml (default: search from the first path)")
-    args = ap.parse_args(argv)
-    try:
-        cfg = config.load(args.config, start=Path(args.paths[0]).resolve().parent)
-    except config.ConfigError as e:
-        sys.exit(f"config error: {e}")
-    schema = validate.load_schemas()["expense"]
+def check_paths(paths: list[str], config_path: str | None = None) -> list[dict]:
+    """What main prints: check() of every expense under `paths`."""
+    cfg = config.load(config_path, start=Path(paths[0]).resolve().parent)
+    # this repo's schemas (in the bot, `validate` may have been imported from another records repo)
+    schema = validate.load_schemas(Path(__file__).resolve().parent.parent / "schemas")["expense"]
     out = []
-    for f in validate.collect(args.paths):
+    for f in validate.collect(paths):
         try:
             data, _, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
         except (validate.FrontmatterError, UnicodeDecodeError):
             continue
         if data.get("type") == "expense":
             out.append(check(data, cfg, schema))
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Company-rule warnings and missing fields of expenses.")
+    ap.add_argument("paths", nargs="+", help="expense files or folders")
+    ap.add_argument("--config", help="aljal.toml (default: search from the first path)")
+    args = ap.parse_args(argv)
+    try:
+        out = check_paths(args.paths, args.config)
+    except config.ConfigError as e:
+        sys.exit(f"config error: {e}")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
