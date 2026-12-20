@@ -1,0 +1,455 @@
+"""The AI team's turn queue: every staff turn passes through the bot's state db, not through Discord.
+
+A turn is one staff member answering one or more messages in one conversation (a thread). `Dispatcher.submit`
+writes it to `turns` as `queued`; a pool of worker threads claims and runs them. The caps of the spec (§6) are
+code here, not prompt text:
+
+- one running turn per staff member, `TEAM_CONCURRENCY` per team (`TurnQueue.claim`);
+- `MAX_TURNS_WITHOUT_PERSON` staff-made turns per conversation until a person writes again; past that the
+  conversation is paused and later turns are refused without a second notice (`Dispatcher.submit`);
+- the team's daily budget and the conversation's budget, checked before a turn starts against the estimated cost
+  of this turn and of the team's other running turns (the budget is only known between requests, so it can be
+  overshot by one turn each);
+- a paused conversation runs no staff turn until a person writes (`pause`, set by the runner after
+  `MAX_CONSECUTIVE_FAILURES`).
+
+The state db outlives restarts (§12): `recover` puts a turn that was running back in the queue when no tool with a
+side effect had run yet, and marks it `interrupted` (the person is told) when one had.
+Turn events use OpenTelemetry GenAI span names and never carry prompt or answer text.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import secrets
+import threading
+import time
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING, Callable
+
+from .statedb import StateDB
+
+if TYPE_CHECKING:
+    from .staff import Org
+
+log = logging.getLogger(__name__)
+
+MAX_TURNS_WITHOUT_PERSON = 30   # staff-made turns in one conversation before a person must write again
+TEAM_CONCURRENCY = 2            # running turns per team
+MAX_CONSECUTIVE_FAILURES = 3    # failed tool calls in a row of one staff member before the conversation pauses
+REPEAT_LIMIT = 3                # the same tool with the same arguments this often in one turn ends the turn
+TURN_COST_DEFAULT = 0.12        # USD; the estimate of a turn with no price (a Sonnet turn, spec §6)
+EST_WINDOW = 20                 # finished turns of a staff member behind its cost estimate
+
+NOTICES: dict[str, str] = {
+    "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
+                   "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올려 주세요."),
+    "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
+                            "계속하려면 새로 맡겨 주세요."),
+    "turn_cap": "사람 메시지 없이 {n}번 이어져서 멈췄어요. 계속하려면 이 스레드에 한마디 남겨 주세요.",
+    "failures": "도구가 연속 {n}번 실패해서 멈췄어요. 막힌 내용은 위에 적었어요. 확인하고 다시 말씀해 주세요.",
+    "interrupted": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록은 그대로예요. "
+                    "이어서 하려면 다시 말씀해 주세요."),
+}
+
+TERMINAL = frozenset({"done", "failed", "loop", "refused_budget", "refused_cap", "interrupted", "merged"})
+STATUSES = frozenset({"queued", "running"}) | TERMINAL
+RAN = ("done", "failed", "loop", "interrupted")   # turns that called the model: they count as spent
+_RAN_SQL = f"status IN ({', '.join(repr(s) for s in RAN)}) AND finished_at IS NOT NULL"
+SPANS = frozenset({"invoke_agent", "chat", "execute_tool"})
+PHASES = frozenset({"start", "end", "error"})
+SOURCES = frozenset({"person", "staff"})
+
+
+def turn_id() -> str:
+    return "T" + secrets.token_hex(6)
+
+
+@dataclass(frozen=True)
+class Said:
+    """One message a turn answers: who said it (a handle), `person` or `staff`, their title, the text."""
+    speaker: str
+    kind: str                 # person | staff
+    title: str
+    text: str
+    message: str = ""         # the messenger's message id
+    at: float | None = None   # when it was said (epoch seconds)
+
+
+@dataclass
+class Turn:
+    id: str                   # "" until enqueued
+    staff: str
+    team: str
+    conversation: str         # the thread id (or reply:<message id>)
+    channel: str
+    thread: str | None
+    source: str               # person | staff: who made this turn
+    requester: str            # the person's handle the work is for
+    requester_user: str       # their messenger user id
+    inputs: list[Said]
+    status: str = "queued"
+    side_effects: int = 0
+    cost_usd: float | None = None
+
+
+COLUMNS = ("id, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status, "
+           "side_effects, cost_usd")
+
+
+def _turn(row) -> Turn:
+    (tid, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status,
+     side_effects, cost) = row
+    return Turn(tid, staff, team, conversation, channel, thread, source, requester, requester_user,
+                [Said(**s) for s in json.loads(inputs)], status, side_effects, cost)
+
+
+def _inputs(inputs: list[Said]) -> str:
+    return json.dumps([asdict(s) for s in inputs], ensure_ascii=False)
+
+
+class TurnQueue(StateDB):
+    """Turns, their events, and the per-staff and per-conversation counters the caps use."""
+
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, staff TEXT NOT NULL, team TEXT NOT NULL, "
+        "conversation TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT, source TEXT NOT NULL, "
+        "requester TEXT NOT NULL, requester_user TEXT NOT NULL, inputs TEXT NOT NULL, status TEXT NOT NULL, "
+        "side_effects INTEGER NOT NULL DEFAULT 0, cost_usd REAL, merged_into TEXT, created_at TEXT NOT NULL, "
+        "started_at TEXT, finished_at TEXT)",
+        "CREATE INDEX IF NOT EXISTS turns_status ON turns (status)",
+        "CREATE INDEX IF NOT EXISTS turns_conversation ON turns (conversation)",
+        "CREATE INDEX IF NOT EXISTS turns_team_finished ON turns (team, finished_at)",
+        "CREATE INDEX IF NOT EXISTS turns_staff_finished ON turns (staff, finished_at)",
+        "CREATE TABLE IF NOT EXISTS turn_events (id INTEGER PRIMARY KEY, turn TEXT NOT NULL, span TEXT NOT NULL, "
+        "phase TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS staff_state (staff TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS conversation_state (conversation TEXT PRIMARY KEY, "
+        "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '')",
+    )
+
+    # ------------------------------------------------------------------ turns
+
+    def enqueue(self, turn: Turn) -> str:
+        """Write `turn` (a new id when it has none) as it is: `queued`, or already refused. Returns its id."""
+        if turn.status not in STATUSES - {"running"}:
+            raise ValueError(f"a new turn cannot be {turn.status!r}")
+        if turn.source not in SOURCES:
+            raise ValueError(f"turn source must be person or staff, not {turn.source!r}")
+        tid, now = turn.id or turn_id(), self._now()
+        with self._db() as db:
+            db.execute(f"INSERT INTO turns ({COLUMNS}, created_at, finished_at) VALUES "
+                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (tid, turn.staff, turn.team, turn.conversation, turn.channel, turn.thread, turn.source,
+                        turn.requester, turn.requester_user, _inputs(turn.inputs), turn.status, turn.side_effects,
+                        turn.cost_usd, now, now if turn.status in TERMINAL else None))
+        return tid
+
+    def get(self, turn: str) -> Turn | None:
+        with self._db() as db:
+            row = db.execute(f"SELECT {COLUMNS} FROM turns WHERE id = ?", (turn,)).fetchone()
+        return _turn(row) if row else None
+
+    def claim(self, busy_staff: set[str], busy_teams: dict[str, int]) -> Turn | None:
+        """The oldest queued turn whose staff member is free and whose team runs fewer than TEAM_CONCURRENCY, now
+        `running`, with the inputs of the later queued turns of the same staff member and conversation (those
+        become `merged`). One `BEGIN IMMEDIATE` transaction, so two claimers never get the same turn."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'queued' "
+                                                 "ORDER BY rowid")]
+            free = [i for i, t in enumerate(rows)
+                    if t.staff not in busy_staff and busy_teams.get(t.team, 0) < TEAM_CONCURRENCY]
+            if not free:
+                return None
+            turn = rows[free[0]]
+            later = [t for t in rows[free[0] + 1:] if (t.staff, t.conversation) == (turn.staff, turn.conversation)]
+            inputs = [s for t in (turn, *later) for s in t.inputs]
+            now = self._now()
+            db.execute("UPDATE turns SET status = 'running', started_at = ?, inputs = ? WHERE id = ?",
+                       (now, _inputs(inputs), turn.id))
+            db.executemany("UPDATE turns SET status = 'merged', merged_into = ?, finished_at = ? WHERE id = ?",
+                           [(turn.id, now, t.id) for t in later])
+        return replace(turn, status="running", inputs=inputs)
+
+    def event(self, turn: str, span: str, phase: str, name: str = "") -> None:
+        """One turn event: span `invoke_agent` (the turn), `chat` (an LLM call) or `execute_tool` (a tool call, `name`
+        its tool); phase `start`, `end` or `error`. No prompt or answer text."""
+        if span not in SPANS:
+            raise ValueError(f"span must be one of {sorted(SPANS)}, not {span!r}")
+        if phase not in PHASES:
+            raise ValueError(f"phase must be one of {sorted(PHASES)}, not {phase!r}")
+        with self._db() as db:
+            db.execute("INSERT INTO turn_events (turn, span, phase, name, at) VALUES (?, ?, ?, ?, ?)",
+                       (turn, span, phase, name, self._now()))
+
+    def mark_side_effect(self, turn: str) -> None:
+        """Called before a tool that changes something runs: after a restart this turn is not run again."""
+        with self._db() as db:
+            db.execute("UPDATE turns SET side_effects = side_effects + 1 WHERE id = ?", (turn,))
+
+    def finish(self, turn: str, status: str, cost_usd: float | None) -> None:
+        if status not in TERMINAL:
+            raise ValueError(f"a turn finishes as one of {sorted(TERMINAL)}, not {status!r}")
+        with self._db() as db:
+            db.execute("UPDATE turns SET status = ?, cost_usd = ?, finished_at = ? WHERE id = ?",
+                       (status, cost_usd, self._now(), turn))
+
+    def recover(self) -> tuple[list[Turn], list[Turn]]:
+        """After a restart: (running turns put back in the queue, running turns now `interrupted`). A turn goes back
+        only when no tool with a side effect had run, so nothing is done twice."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'running' "
+                                                 "ORDER BY rowid")]
+            requeued = [replace(t, status="queued") for t in rows if not t.side_effects]
+            interrupted = [replace(t, status="interrupted") for t in rows if t.side_effects]
+            db.executemany("UPDATE turns SET status = 'queued', started_at = NULL WHERE id = ?",
+                           [(t.id,) for t in requeued])
+            db.executemany("UPDATE turns SET status = 'interrupted', finished_at = ? WHERE id = ?",
+                           [(self._now(), t.id) for t in interrupted])
+        return requeued, interrupted
+
+    def active(self) -> int:
+        """Turns queued or running."""
+        with self._db() as db:
+            return db.execute("SELECT COUNT(*) FROM turns WHERE status IN ('queued', 'running')").fetchone()[0]
+
+    def owner_of(self, conversation: str) -> str | None:
+        """The staff member of the conversation's first turn."""
+        with self._db() as db:
+            row = db.execute("SELECT staff FROM turns WHERE conversation = ? ORDER BY rowid LIMIT 1",
+                             (conversation,)).fetchone()
+        return row[0] if row else None
+
+    # ------------------------------------------------------------------ cost
+
+    def _spent(self, where: str, args: tuple) -> float:
+        """Cost of the finished turns that ran (an unpriced one counts as TURN_COST_DEFAULT: unpriced is not free)."""
+        with self._db() as db:
+            row = db.execute(f"SELECT SUM(COALESCE(cost_usd, ?)) FROM turns WHERE {_RAN_SQL} AND {where}",
+                             (TURN_COST_DEFAULT, *args)).fetchone()
+        return float(row[0] or 0.0)
+
+    def spent_today(self, team: str, day: dt.date, tz: dt.tzinfo) -> float:
+        """What `team`'s turns finished on `day` (in `tz`) cost."""
+        start = dt.datetime.combine(day, dt.time(), tzinfo=tz)
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), tzinfo=tz)
+        utc = [t.astimezone(dt.timezone.utc).isoformat(timespec="seconds") for t in (start, end)]
+        return self._spent("team = ? AND finished_at >= ? AND finished_at < ?", (team, *utc))
+
+    def spent_in(self, conversation: str) -> float:
+        """What the conversation's finished turns cost so far."""
+        return self._spent("conversation = ?", (conversation,))
+
+    def est_turn_cost(self, staff: str) -> float:
+        """The mean cost of the staff member's last EST_WINDOW finished turns (unpriced ones at TURN_COST_DEFAULT);
+        TURN_COST_DEFAULT before its first."""
+        with self._db() as db:
+            costs = [TURN_COST_DEFAULT if c is None else c for (c,) in db.execute(
+                f"SELECT cost_usd FROM turns WHERE staff = ? AND {_RAN_SQL} "
+                "ORDER BY finished_at DESC, rowid DESC LIMIT ?", (staff, EST_WINDOW))]
+        return sum(costs) / len(costs) if costs else TURN_COST_DEFAULT
+
+    # ------------------------------------------------------------------ counters
+
+    def failures(self, staff: str) -> int:
+        with self._db() as db:
+            row = db.execute("SELECT failures FROM staff_state WHERE staff = ?", (staff,)).fetchone()
+        return row[0] if row else 0
+
+    def set_failures(self, staff: str, n: int) -> None:
+        with self._db() as db:
+            db.execute("INSERT INTO staff_state (staff, failures) VALUES (?, ?) "
+                       "ON CONFLICT(staff) DO UPDATE SET failures = excluded.failures", (staff, n))
+
+    def person_said(self, conversation: str) -> None:
+        """A person wrote: the staff-turn count starts again and a pause ends."""
+        with self._db() as db:
+            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, '') "
+                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = 0, paused = ''", (conversation,))
+
+    def count_staff_turn(self, conversation: str) -> int:
+        """Count one more staff-made turn; returns the count since a person last wrote."""
+        with self._db() as db:
+            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 1, '') "
+                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = staff_turns + 1", (conversation,))
+            return db.execute("SELECT staff_turns FROM conversation_state WHERE conversation = ?",
+                              (conversation,)).fetchone()[0]
+
+    def pause(self, conversation: str, reason: str) -> None:
+        """Run no more staff turns there until a person writes. `reason`: the NOTICES key that told the person."""
+        if not reason:
+            raise ValueError("a pause needs a reason")
+        with self._db() as db:
+            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, ?) "
+                       "ON CONFLICT(conversation) DO UPDATE SET paused = excluded.paused", (conversation, reason))
+
+    def paused(self, conversation: str) -> str:
+        """The pause reason, "" when the conversation is not paused."""
+        with self._db() as db:
+            row = db.execute("SELECT paused FROM conversation_state WHERE conversation = ?",
+                             (conversation,)).fetchone()
+        return row[0] if row else ""
+
+
+class Dispatcher:
+    """Worker threads that run queued turns under the caps. Every worker waits on one condition, notified when a
+    turn is submitted and when one ends; claims happen under its lock (and in one SQLite transaction)."""
+
+    def __init__(self, queue: TurnQueue, run: Callable[[Turn], None], org: Callable[[], Org],
+                 refuse: Callable[[Turn, str], None], tz: Callable[[], dt.tzinfo], workers: int = 4):
+        self.queue = queue
+        self.run = run
+        self.org = org
+        self.refuse = refuse
+        self.tz = tz
+        self.workers = workers
+        self._cond = threading.Condition()
+        self._running: dict[str, Turn] = {}
+        self._threads: list[threading.Thread] = []
+        self._started = False
+        self._stopping = False
+
+    def submit(self, turn: Turn) -> str | None:
+        """Queue `turn`; its id, or None when it was refused (the person is told once)."""
+        notice = ""
+        with self._cond:
+            turn = replace(turn, id=turn.id or turn_id(), status="queued")
+            if turn.source == "person":
+                self.queue.person_said(turn.conversation)
+                self.queue.set_failures(turn.staff, 0)   # a person answered: the staff member starts fresh
+            if self.queue.paused(turn.conversation):
+                turn.status = "refused_cap"   # the pause already told the person
+            elif (turn.source == "staff"
+                  and self.queue.count_staff_turn(turn.conversation) > MAX_TURNS_WITHOUT_PERSON):
+                self.queue.pause(turn.conversation, "turn_cap")
+                turn.status, notice = "refused_cap", NOTICES["turn_cap"].format(n=MAX_TURNS_WITHOUT_PERSON)
+            self.queue.enqueue(turn)
+            self._cond.notify_all()
+        if turn.status == "queued":
+            return turn.id
+        if notice:
+            self._tell(turn, notice)
+        return None
+
+    def start(self) -> None:
+        """Recover the turns a restart cut off, tell the people whose turn was interrupted, start the workers.
+        Only the first call does anything (Discord's on_ready comes again after a reconnect)."""
+        with self._cond:
+            if self._started:
+                return
+            self._started = True
+        requeued, interrupted = self.queue.recover()
+        if requeued or interrupted:
+            log.info("turn queue: %d turns queued again, %d interrupted after a restart", len(requeued),
+                     len(interrupted))
+        for turn in interrupted:
+            self._tell(turn, NOTICES["interrupted"])
+        with self._cond:
+            if self._stopping:
+                return
+            self._threads = [threading.Thread(target=self._work, daemon=True, name=f"aljal-turn-{i}")
+                             for i in range(self.workers)]
+            for thread in self._threads:
+                thread.start()
+
+    def stop(self, timeout: float = 10) -> None:
+        """Let the running turns end and stop the workers; queued turns stay for the next start."""
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+            threads = list(self._threads)
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if alive := [t.name for t in threads if t.is_alive()]:
+            log.warning("turn workers still running after %ss: %s", timeout, ", ".join(alive))
+
+    def wait_idle(self, timeout: float = 10) -> bool:
+        """True once no turn is queued or running (within `timeout` seconds)."""
+        with self._cond:
+            return self._cond.wait_for(lambda: not self._running and not self.queue.active(), timeout)
+
+    # ------------------------------------------------------------------ workers
+
+    def _work(self) -> None:
+        while True:
+            with self._cond:
+                claimed = None
+                while not self._stopping and claimed is None:
+                    try:
+                        claimed = self._claim()
+                    except Exception:  # a db error must not end the worker; the next submit or end wakes it
+                        log.exception("claiming a turn failed")
+                    if claimed is None:
+                        self._cond.wait()
+                if claimed is None:
+                    return
+            turn, others = claimed
+            try:
+                self._handle(turn, others)
+            finally:
+                with self._cond:
+                    self._running.pop(turn.id, None)
+                    self._cond.notify_all()
+
+    def _claim(self) -> tuple[Turn, int] | None:
+        """(turn, running turns of its team besides it) under the lock."""
+        busy_teams = Counter(t.team for t in self._running.values())
+        turn = self.queue.claim({t.staff for t in self._running.values()}, dict(busy_teams))
+        if turn is None:
+            return None
+        self._running[turn.id] = turn
+        return turn, busy_teams[turn.team]
+
+    def _handle(self, turn: Turn, others: int) -> None:
+        try:
+            if turn.source == "staff" and self.queue.paused(turn.conversation):
+                self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
+                return
+            if notice := self._over_budget(turn, others):
+                self.queue.finish(turn.id, "refused_budget", None)
+                self._tell(turn, notice)
+                return
+            self.run(turn)
+        except Exception:  # a failed turn must not end the worker
+            log.exception("turn %s of %s failed", turn.id, turn.staff)
+        finally:
+            self._close(turn)
+
+    def _close(self, turn: Turn) -> None:
+        """A turn its runner left `running` (it raised, or forgot `finish`) ends as `failed`, so a restart does not
+        run it again."""
+        try:
+            got = self.queue.get(turn.id)
+            if got and got.status == "running":
+                log.warning("turn %s of %s ended without finish; marked failed", turn.id, turn.staff)
+                self.queue.finish(turn.id, "failed", None)
+        except Exception:
+            log.exception("closing turn %s failed", turn.id)
+
+    def _over_budget(self, turn: Turn, others: int) -> str:
+        """The refusal notice when what is left of a budget is below the estimated cost of this turn and of the
+        team's other running turns; "" when the turn may start."""
+        team = self.org().teams.get(turn.team)
+        if team is None:   # the team left aljal.toml: the runner finds no staff member and fails the turn
+            return ""
+        need = self.queue.est_turn_cost(turn.staff) * (others + 1)
+        tz = self.tz()
+        spent = self.queue.spent_today(team.name, dt.datetime.now(tz).date(), tz)
+        if team.budget_usd_per_day - spent < need:
+            return NOTICES["budget_day"].format(team=team.name, budget=team.budget_usd_per_day, spent=spent)
+        spent = self.queue.spent_in(turn.conversation)
+        if team.budget_usd_per_project - spent < need:
+            return NOTICES["budget_conversation"].format(budget=team.budget_usd_per_project, spent=spent)
+        return ""
+
+    def _tell(self, turn: Turn, text: str) -> None:
+        """`refuse`, outside the lock (it posts to the messenger); a failed post is logged, never raised."""
+        try:
+            self.refuse(turn, text)
+        except Exception:
+            log.exception("telling the person about turn %s failed", turn.id)
