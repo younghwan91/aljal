@@ -11,6 +11,8 @@ Done criteria: the spec's "완료 기준" (deterministic team integration test i
 20 requests x 3 runs against a lead-alone baseline, tests and validate green). Decided by the user 2026-12-21: people give
 work to leads in the leads channel; each lead splits it in its own team channel, supervises and reports back.
 Staff tick PRJ work lines with evidence (the evidence's recommendation, not objected to).
+Leads may also discuss and settle cross-team coordination among themselves without a person (user
+2026-12-21): bounded threads run by the lead who opened them, escalated to the sponsor when they do not agree.
 
 ## Goal (v2, user 2026-12-07)
 
