@@ -335,6 +335,22 @@ def real_repo() -> Path:
     return root
 
 
+def example_repo(team_toml: str | None = None) -> Path:
+    """A copy of the example company (examples/records) with this repository's real scripts, schemas, templates,
+    roles, skills, AGENTS.md and policy.yaml, and the shipped aljal.toml; `team_toml` is appended to it."""
+    root = _tempdir("aljal-example-")
+    for d in ("scripts", "schemas", "templates", "roles", "skills"):
+        shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REPO / "examples" / "records", root / "records")
+    for name in ("AGENTS.md", "policy.yaml"):
+        shutil.copy(REPO / name, root / name)
+    toml = (REPO / "aljal.toml").read_text(encoding="utf-8")
+    (root / "aljal.toml").write_text(toml + ("\n" + team_toml if team_toml else ""), encoding="utf-8")
+    (root / ".gitignore").write_text(".aljal/\n__pycache__/\n", encoding="utf-8")
+    _init(root)
+    return root
+
+
 def git_log(root: Path) -> list[str]:
     return _git(root, "log", "--format=%an <%ae>|%s").strip().splitlines()
 

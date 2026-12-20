@@ -74,6 +74,13 @@ class Route:
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
 
+    @classmethod
+    def of(cls, msg: Incoming, kind: str = "") -> "Route":
+        """The message as a route of `kind`, every field as received."""
+        return cls(kind=kind, channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
+                   reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
+                   mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
+
 
 def file_kind(f: FileRef) -> str:
     ext = (f.filetype or f.name.rsplit(".", 1)[-1]).lower()
@@ -98,9 +105,7 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
              receipt_channels: frozenset[str] | set[str] = frozenset(),
              proactive_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
     """Return the flow for a message, or None to ignore it."""
-    route = Route(kind="", channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
-                  reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
-                  mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
+    route = Route.of(msg)
 
     asked = waiting(msg.channel, msg.in_thread, msg.user)
     if address_in(msg.text):   # a secret calendar address: code only, before anything could hand it to the agent

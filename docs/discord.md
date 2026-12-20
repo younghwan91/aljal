@@ -16,7 +16,7 @@
 아래 주소의 `<APPLICATION_ID>`를 바꿔 브라우저에서 열고 회사 서버를 고릅니다.
 
 ```
-https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=274877992000
+https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=309774601280
 ```
 
 | 범위·권한 | 쓰는 곳 |
@@ -27,6 +27,8 @@ https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permis
 | Embed Links | 카드(임베드)를 보냅니다 |
 | Read Message History | 부른 메시지에 답장으로 붙이고, `정리`를 부른 스레드나 답장 사슬, `놓친 거`를 부른 채널을 읽어 옵니다 |
 | Add Reactions | 받은 메시지에 👀를 답니다 |
+| Manage Webhooks | 팀 채널에서 AI 직원이 자기 이름(예: `다온 (경영지원팀장)`)으로 말하게 합니다. 채널마다 `aljal-staff` 웹훅 하나를 만들어 씁니다. 권한이 없으면 봇 이름으로 올리고 이름을 굵게 앞에 붙입니다 |
+| Create Public Threads | 요청마다 스레드를 하나씩 엽니다 |
 
 DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 멤버 목록에서 알잘을 눌러 *메시지 보내기*로 DM을 엽니다. 서버 설정에서 "서버 멤버가 보내는 다이렉트 메시지 허용"을 끈 사람에게는 봇이 카드나 브리핑을 보낼 수 없습니다.
 

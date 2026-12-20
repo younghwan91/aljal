@@ -1,0 +1,474 @@
+"""Team mode end to end on Discord, through bot.main.build: a person's text in the leads channel or a team channel
+becomes a staff turn (bot/team_flow.py) that the dispatcher runs in the lead's own context, answered under the
+lead's name in a thread on that message. Files, DMs and other channels stay today's flows.
+
+The example company (examples/records with the real scripts), FakeClient from fake_discord, FakeLLM for the model.
+"""
+import asyncio
+import concurrent.futures
+import contextlib
+import importlib.util
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from bot import main, meter, repo_tools, staff
+from bot.config import Settings
+from bot.discord_adapter import DiscordMessenger
+from bot.dispatcher import NOTICES
+from bot.hub import Inbox, Routed
+from bot.tests import fake_discord as fd
+from bot.tests import fakes
+from bot.tests.fakes import D_JUN, D_MINJI
+from bot.tests.test_agent_loop import reply, text, tool_use, usage
+from bot.tests.test_main import IMAGE
+from bot.tests.test_staff_runner import LLM
+
+BOT = "700000000000000001"
+LEADS = "300000000000000100"        # examples/aljal.toml [company] leads_channel
+OPS_CHANNEL = "300000000000000101"  # 경영지원팀
+MKT_CHANNEL = "300000000000000102"  # 마케팅팀 (this test's own)
+D_HANA = "100000000000000004"       # @hana in the example INV-PEOPLE: 재직, not an owner
+OPS, MKT = "경영지원팀", "마케팅팀"
+MARKETING = f"""
+[[team]]
+name = "마케팅팀"
+channel = "{MKT_CHANNEL}"
+lead = "@mkt-lead"
+sponsor = "@minji"
+
+[[staff]]
+handle = "@mkt-lead"
+name = "가람"
+role = "lead"
+team = "마케팅팀"
+"""
+TEAMS = (fakes.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8") + MARKETING
+OPS_NOTE = "한빛정밀 견적은 @jun이 맡아요"
+APPROVAL = {"type": "approval", "title": "개발용 노트북 2대", "owner": "@minji", "date": "2026-12-07",
+            "fields": {"status": "requested", "amount": 3800000, "payment_method": "corp_card", "vendor": "하늘전자"},
+            "body": "## 목적\n\n개발용 노트북 교체\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n"
+                    "| 노트북 | 2 | 1,900,000 | 3,800,000 |\n\n## 첨부\n\n- 견적서 (확인 필요)\n"}
+
+
+class HeldLLM(LLM):
+    """FakeLLM whose first call waits until `release` is set (a turn that is still running)."""
+
+    def __init__(self, *responses, **kw):
+        super().__init__(*responses, **kw)
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def stream(self, **kw):
+        if not self.started.is_set():
+            self.started.set()
+            self.release.wait(10)
+        return super().stream(**kw)
+
+
+class TeamBase(unittest.TestCase):
+    team_toml: str | None = TEAMS
+
+    def setUp(self):
+        self.root = fakes.example_repo(self.team_toml)
+        self.loop = fd.LoopThread()
+        self.addCleanup(self.loop.stop)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        self.addCleanup(pool.shutdown)
+        self.client = fd.FakeClient()
+        self.messenger = DiscordMessenger(self.client, lib=fd.LIB, pool=pool, fetch=lambda url: IMAGE, timeout=10)
+        self.messenger.bind(self.loop.loop, BOT)
+        self.routed = Routed(self.messenger)
+        self.llm = self.make_llm()
+
+    def make_llm(self) -> LLM:
+        return LLM()
+
+    def build(self):
+        def fake_llm(meter=None):
+            self.llm.meter = meter   # the shared usage log of the records repo, as LLM gets it
+            return self.llm
+        with mock.patch.object(main, "LLM", fake_llm):
+            bot = main.build(Settings("", "", self.root, messenger="discord"), self.routed)
+        self.routed.people = bot.people                         # as hub.run wires it
+        bot.secretary.l1 = fakes.FakeL1(bot.settings, {"receipt": fakes.expense_answer()})
+        if bot.dispatcher is not None:
+            bot.dispatcher.start()                              # what on_ready does
+            self.addCleanup(bot.dispatcher.stop, 3)
+        self.bot = bot
+        self.inbox = Inbox(bot, self.routed)
+        return bot
+
+    # ------------------------------------------------------------------ helpers
+
+    def send(self, msg):
+        return self.inbox.message(self.messenger.incoming(msg))
+
+    def settle(self):
+        self.assertTrue(self.bot.dispatcher.wait_idle(10), "turns still queued or running")
+
+    def turns(self) -> list[tuple]:
+        """(staff, status, conversation, inputs) of every turn, oldest first."""
+        with contextlib.closing(sqlite3.connect(self.bot.settings.state_db)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'turns'").fetchone():
+                return []
+            return [(s, st, c, json.loads(i)) for s, st, c, i in
+                    db.execute("SELECT staff, status, conversation, inputs FROM turns ORDER BY rowid")]
+
+    def leads(self, text_, user=D_MINJI, **kw):
+        return fd.message(user, text_, channel=LEADS, guild=True, **kw)
+
+
+class TeamModeTests(TeamBase):
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_leads_channel_request_runs_the_lead(self):
+        self.llm.responses = [
+            (reply(text("지난 품의부터 볼게요"), tool_use("s1", "search", {"query": "노트북", "type": "approval"}),
+                   stop="tool_use"), usage()),
+            (reply(tool_use("c1", "create_record", APPROVAL), stop="tool_use"), usage()),
+            (reply(text("품의를 올렸어요: APR-0003")), usage()),
+        ]
+        msg = self.leads("@다온 노트북 두 대 품의 올려줘, 190만원씩")
+        self.assertEqual(self.send(msg), "team")
+        (thread,) = self.client.threads                          # a thread on that message, named after it
+        self.assertEqual((thread.parent, thread.message, thread.name), (int(LEADS), msg.id, msg.content[:40]))
+        self.assertEqual(self.client.reactions, [(int(LEADS), msg.id, "\N{EYES}")])
+        self.settle()
+
+        (post,) = self.client.webhook_sends                      # the lead answers under its own name
+        self.assertEqual((post.username, post.thread.id, post.webhook.channel, post.content),
+                         ("다온 (경영지원팀장)", thread.id, int(LEADS), "품의를 올렸어요: APR-0003"))
+        doc = self.bot.store.read("APR-0003")[0]
+        self.assertEqual((doc["status"], doc["created_by"], doc["owner"], doc["amount"]),
+                         ("requested", "agent", "@minji", 3800000))
+        self.assertFalse(doc.get("decided_by"))
+
+        out = subprocess.run([sys.executable, "scripts/config.py", "approver", "3800000"], cwd=self.root,
+                             capture_output=True, text=True, check=True).stdout
+        approver = json.loads(out)["approvers"][0]
+        self.assertEqual(doc["approver"], approver)
+        (card,) = self.client.posts_to(fd.dm_of(self.bot.people.user_for(approver)))
+        self.assertIn("APR-0003", card.embed.title)
+        self.assertEqual(self.client.sent, [card], "no bot post besides the approval card")
+
+        ((who, status, conversation, inputs),) = self.turns()
+        self.assertEqual((who, status, conversation), ("@ops-lead", "done", str(thread.id)))
+        self.assertEqual([(s["speaker"], s["kind"], s["text"]) for s in inputs],
+                         [("@minji", "person", "@다온 노트북 두 대 품의 올려줘, 190만원씩")])
+        rows = list(meter.read(meter.log_path(self.root)))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({(r["staff"], r["team"], r["owner"], r["span"]) for r in rows},
+                         {("@ops-lead", OPS, "@minji", "chat")})
+
+        check = subprocess.run([sys.executable, "scripts/validate.py"], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_isolation(self):
+        notes = self.root / "records" / "teams" / OPS / "notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text(f"# 팀 노트\n\n- {OPS_NOTE} (@ops-lead, 2026-12-20)\n", encoding="utf-8")
+        path = f"records/teams/{OPS}/notes.md"
+        self.llm.responses = [(reply(tool_use("r1", "read_file", {"path": path}), stop="tool_use"), usage()),
+                              (reply(text("그 노트는 볼 수 없어요")), usage())]
+        self.assertEqual(self.send(fd.message(D_MINJI, "블로그 글 초안 부탁해요", channel=MKT_CHANNEL, guild=True)),
+                         "team")
+        self.settle()
+
+        org, _, _ = staff.load_org(self.root)
+        ops_system = json.dumps(staff.system_blocks_for(org.staff["@ops-lead"], org, self.root), ensure_ascii=False)
+        self.assertIn(OPS_NOTE, ops_system)                      # what 경영지원팀's lead is told
+        self.assertIn("approval-request", ops_system)
+        system = json.dumps(self.llm.calls[0]["system"], ensure_ascii=False)
+        self.assertNotIn(OPS_NOTE, system)                       # ... the 마케팅팀 lead is not
+        self.assertNotIn("approval-request", system)
+        self.assertIn("가람 (마케팅팀장)", system)
+
+        (result,) = self.llm.calls[1]["messages"][-1]["content"]
+        missing = repo_tools.read_file(self.root, {"path": "records/teams/없는팀/notes.md"})
+        self.assertEqual((result["is_error"], result["content"]), (True, missing["content"][0]["text"]))
+        (post,) = self.client.webhook_sends
+        self.assertEqual((post.username, post.webhook.channel), ("가람 (마케팅팀장)", int(MKT_CHANNEL)))
+        self.assertEqual([t[0] for t in self.turns()], ["@mkt-lead"])
+
+    def test_only_owners_give_work(self):
+        msg = self.leads("@다온 내 노트북도 품의 올려줘", user=D_HANA)
+        self.assertEqual(self.send(msg), "team")
+        (said,) = self.client.sent
+        self.assertEqual(said.content, "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요.")
+        self.assertEqual((said.channel, said.reference.message_id), (int(LEADS), msg.id))
+        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+        self.assertEqual(self.llm.calls, [])
+
+    def test_no_lead_mentioned_makes_no_turn(self):
+        self.assertIsNone(self.send(self.leads("점심 뭐 먹지")))
+        self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.client.webhook_sends),
+                         ([], [], [], []))
+        self.assertEqual(self.turns(), [])
+
+    def test_receipt_in_team_channel_uses_todays_flow(self):
+        photo = fd.message(D_JUN, f"<@{BOT}> 회의 커피", channel=OPS_CHANNEL, guild=True, mentions=[BOT],
+                           attachments=[fd.attachment("r.png", "image/png")])
+        self.assertEqual(self.send(photo), "receipt")
+        self.assertEqual([flow for flow, _, _ in self.bot.secretary.l1.runs], ["receipt"])
+        reply_ = self.client.posts_to(OPS_CHANNEL)[-1]
+        self.assertEqual(reply_.reference.message_id, photo.id)
+        self.assertIn("EXP-20261207-01", reply_.content)
+        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+
+    def test_answers_and_calendar_addresses_stay_todays_flows(self):
+        asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)   # a flow of today's bot asked @jun here
+        self.assertEqual(self.send(fd.message(D_JUN, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
+        self.assertEqual(asked.result(1), "법인카드요")
+        ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
+        self.assertIsNone(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)))   # never to a model
+        self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
+
+    def test_duplicate_delivery_makes_one_turn(self):
+        self.llm.responses = [(reply(text("네, 볼게요")), usage())]
+        msg = self.leads("@다온 이번 주 할 일 정리해 줘")
+        self.assertEqual(self.send(msg), "team")
+        self.assertIsNone(self.send(msg))                        # the Gateway delivers it again
+        self.settle()
+        self.assertEqual(len(self.client.threads), 1)
+        self.assertEqual([t[1] for t in self.turns()], ["done"])
+        self.assertEqual(len(self.client.webhook_sends), 1)
+        self.assertEqual(len(self.llm.calls), 1)
+
+    def test_persona_posts_coming_back_make_no_turn(self):
+        self.llm.responses = [(reply(text("@다온 확인했어요, 이어서 할게요")), usage())]
+        self.send(self.leads("@다온 이번 주 할 일 정리해 줘"))
+        self.settle()
+        (thread,), (post,) = self.client.threads, self.client.webhook_sends
+        echo = fd.message(str(post.webhook.id), post.content, channel=str(thread.id), guild=True, thread_of=LEADS,
+                          webhook_id=post.webhook.id)   # the Gateway hands the lead's own post back
+        self.assertIsNone(self.send(echo))
+        self.assertEqual(self.bot.dispatcher.wait_idle(1), True)
+        self.assertEqual([t[1] for t in self.turns()], ["done"])
+        self.assertEqual((len(self.client.webhook_sends), self.client.sent), (1, []))
+
+    # ------------------------------------------------------------------ who may give work in a team channel
+
+    def test_owner_plain_text_in_a_team_channel_is_a_lead_turn(self):
+        self.llm.responses = [(reply(text("정리해 볼게요")), usage())]
+        msg = fd.message(D_MINJI, "이번 주 지출 정리해 줘", channel=OPS_CHANNEL, guild=True)
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        (thread,) = self.client.threads
+        self.assertEqual((thread.parent, thread.message), (int(OPS_CHANNEL), msg.id))
+        self.assertEqual([(t[0], t[1], t[2]) for t in self.turns()], [("@ops-lead", "done", str(thread.id))])
+        (post,) = self.client.webhook_sends
+        self.assertEqual((post.username, post.thread.id), ("다온 (경영지원팀장)", thread.id))
+
+    def test_non_owner_plain_text_in_a_team_channel_is_not_claimed(self):
+        self.assertIsNone(self.send(fd.message(D_HANA, "오늘 회의실 비어 있나요?", channel=OPS_CHANNEL, guild=True)))
+        self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.turns()),
+                         ([], [], [], []))
+
+    def test_a_non_owner_is_told_once_per_conversation(self):
+        thread = "400000000000000001"                            # a thread a person opened in the team channel
+        for line in ("@다온 이 견적 봐 줄래요?", "@다온 급해요"):
+            self.assertEqual(self.send(fd.message(D_HANA, line, channel=thread, guild=True, thread_of=OPS_CHANNEL)),
+                             "team")
+        (notice,) = self.client.posts_to(thread)
+        self.assertEqual(notice.content, "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요.")
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+    def test_an_unknown_person_naming_the_lead_is_told_once(self):
+        for line in ("@다온 도와줘요", "@다온 계세요?"):
+            self.assertEqual(self.send(fd.message("123456789012345678", line, channel=OPS_CHANNEL, guild=True)),
+                             "team")
+        (notice,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("`Discord ID` 칸", notice.content)
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+    def test_owner_addressing_the_bot_in_a_team_channel_uses_todays_flows(self):
+        remember = fd.message(D_MINJI, f"<@{BOT}> 기억해: 회의실 예약은 @seoyeon이 맡아요", channel=OPS_CHANNEL,
+                              guild=True, mentions=[BOT])
+        self.assertEqual(self.send(remember), "memory")
+        (card,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("회의실 예약은 @seoyeon이 맡아요", card.embed.description)
+        self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+
+class FollowUpTests(TeamBase):
+    def make_llm(self):
+        return HeldLLM((reply(text("보고 있어요")), usage()), (reply(text("둘 다 반영할게요")), usage()))
+
+    def test_follow_up_while_running_is_one_next_turn(self):
+        self.build()
+        self.send(self.leads("@다온 한빛정밀 미팅 준비해 줘"))
+        self.assertTrue(self.llm.started.wait(5))
+        (thread,) = self.client.threads
+        for line in ("자료는 지난주 회의록 위주로", "견적서도 같이 봐 줘"):   # no lead named: the thread's owner
+            self.assertEqual(self.send(fd.message(D_MINJI, line, channel=str(thread.id), guild=True,
+                                                  thread_of=LEADS)), "team")
+        self.llm.release.set()
+        self.settle()
+
+        self.assertEqual(len(self.client.threads), 1)
+        self.assertEqual([(t[0], t[1], t[2]) for t in self.turns()],
+                         [("@ops-lead", "done", str(thread.id)), ("@ops-lead", "done", str(thread.id)),
+                          ("@ops-lead", "merged", str(thread.id))])
+        self.assertEqual(len(self.llm.calls), 2)
+        last = [b["text"] for b in self.llm.calls[1]["messages"][-1]["content"] if b.get("type") == "text"]
+        self.assertEqual(last[1:], ["[@minji · 사람] 자료는 지난주 회의록 위주로", "[@minji · 사람] 견적서도 같이 봐 줘"])
+        self.assertEqual([(p.thread.id, p.content) for p in self.client.webhook_sends],
+                         [(thread.id, "보고 있어요"), (thread.id, "둘 다 반영할게요")])
+
+
+class RefusalTests(TeamBase):
+    team_toml = TEAMS.replace('lead = "@mkt-lead"\n', 'lead = "@mkt-lead"\nbudget_usd_per_day = 0.0\n')
+
+    def test_a_refused_turn_is_told_in_its_thread(self):
+        self.build()
+        self.send(fd.message(D_MINJI, "블로그 글 초안 부탁해요", channel=MKT_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        (notice,) = self.client.posts_to(thread.id)              # the bot itself, mentioning the requester
+        self.assertEqual(notice.content,
+                         f"<@{D_MINJI}> " + NOTICES["budget_day"].format(team=MKT, budget=0.0, spent=0.0))
+        self.assertEqual((self.client.webhook_sends, self.llm.calls), ([], []))
+        self.assertEqual([t[1] for t in self.turns()], ["refused_budget"])
+
+    def test_without_a_thread_the_work_goes_on_in_replies(self):
+        self.build()
+        self.llm.responses = [(reply(text("볼게요")), usage())]
+
+        async def no_threads(message, *, name):   # Create Public Threads missing
+            raise fd.Forbidden(None, "threads")
+        ops = fd.message(D_MINJI, "이번 주 지출 정리해 줘", channel=OPS_CHANNEL, guild=True)
+        mkt = fd.message(D_MINJI, "블로그 글 초안 부탁해요", channel=MKT_CHANNEL, guild=True)
+        with mock.patch.object(fd.PartialMessage, "create_thread", no_threads), \
+                self.assertLogs("bot.team_flow", "WARNING"):
+            self.send(ops)
+            self.send(mkt)
+            self.settle()
+        self.assertEqual([(t[0], t[1], t[2]) for t in self.turns()],
+                         [("@ops-lead", "done", f"reply:{ops.id}"), ("@mkt-lead", "refused_budget", f"reply:{mkt.id}")])
+        (post,) = self.client.webhook_sends                      # in the channel itself
+        self.assertEqual((post.username, post.webhook.channel, post.thread, post.content),
+                         ("다온 (경영지원팀장)", int(OPS_CHANNEL), None, "볼게요"))
+        (notice,) = self.client.posts_to(MKT_CHANNEL)            # a reply to the message
+        self.assertEqual(notice.reference.message_id, mkt.id)
+        self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> 오늘 {MKT} 예산"), notice.content)
+
+
+class OrgErrorTests(TeamBase):
+    team_toml = TEAMS + '\n[[staff]]\nhandle = "@ops2"\nname = "누리"\nrole = "nosuch"\nteam = "경영지원팀"\n'
+
+    def test_org_errors_keep_team_mode_off_and_tell_admin(self):
+        with self.assertLogs("aljal", "ERROR") as logs:
+            self.build()
+        self.assertIn("nosuch", "\n".join(logs.output))
+        self.assertIsNone(self.bot.secretary.team)
+        self.assertIsNone(self.bot.dispatcher)
+        admin = self.bot.people.user_for("@minji")               # the shipped aljal.toml's approver
+        (notice,) = self.client.posts_to(fd.dm_of(admin))
+        self.assertIn("팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.",
+                      notice.content)
+        self.assertIn("nosuch", notice.content)
+
+        self.assertIsNone(self.send(self.leads("@다온 노트북 품의 올려줘")))   # no team: today's bot ignores it
+        photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])
+        self.assertEqual(self.send(photo), "receipt")             # a DM receipt still works
+        self.assertEqual(self.bot.store.read("EXP-20261207-01")[0]["owner"], "@jun")
+        (card,) = self.client.posts_to(fd.dm_of(D_JUN))
+        self.assertIn("EXP-20261207-01", card.embed.title)
+
+    def test_the_notice_waits_for_discord_to_connect(self):
+        self.messenger.loop = None                               # build runs before the Gateway connects
+        admin = fd.dm_of(fakes.D_MINJI)
+        with mock.patch.object(main, "ADMIN_RETRY", 0.01), self.assertLogs("aljal", "ERROR"):
+            self.build()
+            self.assertEqual(self.client.sent, [])
+            self.messenger.bind(self.loop.loop, BOT)             # on_ready
+            fakes.wait_until(lambda: self.client.posts_to(admin))
+        (notice,) = self.client.posts_to(admin)
+        self.assertIn("`python3 scripts/config.py org`", notice.content)
+
+
+class NoTeamTests(TeamBase):
+    team_toml = None   # the shipped aljal.toml: no [[team]]
+
+    def test_no_team_config_is_todays_bot(self):
+        self.build()
+        self.assertIsNone(self.bot.secretary.team)
+        self.assertIsNone(self.bot.dispatcher)
+        self.assertIsNone(self.send(self.leads("@다온 노트북 품의 올려줘")))
+        self.assertEqual((self.client.sent, self.client.threads), ([], []))
+
+
+@unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py not installed")
+class GatewayTests(unittest.TestCase):
+    def test_on_ready_starts_the_turn_queue_off_the_loop(self):
+        import discord
+
+        from bot import discord_adapter
+        events, ran, started = {}, [], threading.Event()
+
+        def start():   # Dispatcher.start may post (the "interrupted" notices): never on the client's loop
+            try:
+                asyncio.get_running_loop()
+                ran.append("dispatcher on the loop")
+            except RuntimeError:
+                ran.append("dispatcher")
+            started.set()
+
+        class Client:
+            user = SimpleNamespace(id=int(BOT))
+
+            def __init__(self, *, intents):
+                pass
+
+            def event(self, fn):
+                events[fn.__name__] = fn
+                return fn
+
+            def run(self, token, log_handler=None):
+                asyncio.run(events["on_ready"]())
+
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: ran.append("scheduler")),
+                              dispatcher=SimpleNamespace(start=start), actions=SimpleNamespace(confirm_for=None))
+        with mock.patch.object(discord, "Client", Client):
+            settings = Settings("", "", fakes.REPO, messenger="discord", discord_bot_token="t")
+            discord_adapter.endpoint(settings).serve(SimpleNamespace(bot=bot))
+        self.assertTrue(started.wait(5))
+        self.assertEqual(ran, ["scheduler", "dispatcher"])
+
+
+class ImageTests(unittest.TestCase):
+    PROBE = """
+import sys, types
+from pathlib import Path
+import bot.main, bot.staff, bot.staff_runner
+kit = Path("scripts").resolve()
+mods = list(sys.modules.values())
+mods += [v for m in mods if getattr(m, "__name__", "").startswith("bot") for v in vars(m).values()
+         if isinstance(v, types.ModuleType)]   # scripts loaded by path are kept as module attributes
+print("\\n".join(sorted({Path(m.__file__).name for m in mods
+                          if getattr(m, "__file__", None) and Path(m.__file__).resolve().parent == kit})))
+"""
+
+    def test_the_image_has_the_scripts_the_bot_loads(self):
+        """bot/staff.py and bot/approvals.py load scripts next to bot/; deploy/Dockerfile copies only bot/ and the
+        files it names, so a script missing there stops the bot in the container."""
+        loaded = subprocess.run([sys.executable, "-c", self.PROBE], cwd=fakes.REPO, capture_output=True, text=True,
+                                check=True).stdout.split()
+        self.assertTrue({"org.py", "config.py", "validate.py", "spend.py"} <= set(loaded), loaded)
+        dockerfile = (fakes.REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+        copied = {Path(src).name for line in dockerfile.splitlines() if line.startswith("COPY ")
+                  for src in line.split()[1:-1]}
+        self.assertEqual(set(loaded) - copied, set())
+
+
+if __name__ == "__main__":
+    unittest.main()

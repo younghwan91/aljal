@@ -265,6 +265,14 @@ class Messenger:
     def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
         raise NotImplementedError
 
+    def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
+        """Post `text` as a staff member. Platforms that cannot show another name write it as a bold first line."""
+        return self.post(thread or channel, f"**{persona.name}**\n{text}")
+
+    def open_thread(self, channel: str, message: str, name: str) -> str | None:
+        """Start a thread on `message` and return its id; None where the platform has no such thread."""
+        return None
+
     def update(self, channel: str, message: str, card: Card) -> None:
         raise NotImplementedError
 

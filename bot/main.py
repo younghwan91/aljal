@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -26,6 +27,7 @@ from . import (calendars, cards, catchup, drafts, flows, l1, person_settings, pr
 from .actions import Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
+from .dispatcher import Dispatcher, TurnQueue
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
 from .l1 import L1Error, L1Runner
@@ -38,7 +40,9 @@ from .people import People
 from .progress import Progress
 from .router import Route, classify
 from .scheduler import Scheduler
+from .staff_memory import StaffTurns
 from .store import RecordStore, State
+from .team_flow import TeamDesk
 from .whisper import IdleModel
 
 log = logging.getLogger("aljal")
@@ -130,6 +134,7 @@ class Secretary:
         self.chase = ExpenseChase(self)
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
+        self.team: TeamDesk | None = None   # team mode (team_flow.py): set by build on the Discord core
 
     # ------------------------------------------------------------------ plumbing
 
@@ -256,7 +261,19 @@ class Secretary:
         return AgentOutcome(bool(ctx.created), "\n".join(lines), ctx.created, ctx.updated)
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
-        """Send the cards for every record the agent made or changed, then its reply."""
+        """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
+        notes = self._send_cards(ctx)
+        self._reply(route, ctx, "\n".join([outcome.text] + notes))
+        self._offer(ctx)
+
+    def finish_cards(self, ctx: RunContext) -> list[str]:
+        """`finish` without the reply (a staff turn posts its own, staff_runner.py): the cards and the DM offers.
+        Returns the notes about cards that could not go out, for the caller to post."""
+        notes = self._send_cards(ctx)
+        self._offer(ctx)
+        return notes
+
+    def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             result = self.actions.send_card(doc_id)
@@ -264,7 +281,9 @@ class Secretary:
                 who = result.split(":", 1)[1]
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요.")
-        self._reply(route, ctx, "\n".join([outcome.text] + notes))
+        return notes
+
+    def _offer(self, ctx: RunContext) -> None:
         self.offer_open_items(ctx)
         self.offer_settings(ctx)
         self.offer_drafts(ctx, self.reply_drafts(ctx))
@@ -372,8 +391,10 @@ class Secretary:
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
-        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
-                         proactive_channels=self.settings.proactive_channels)
+        route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
+        if route is None:
+            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+                             proactive_channels=self.settings.proactive_channels)
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -388,6 +409,10 @@ class Secretary:
         return route.kind
 
     # ------------------------------------------------------------------ flows
+
+    def flow_team(self, route: Route) -> None:
+        """A message team mode claimed: a staff member's turn (team_flow.py)."""
+        self.team.take(route)
 
     def flow_answer(self, route: Route) -> None:
         self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))
@@ -714,16 +739,74 @@ class Bot:
     actions: Actions
     secretary: Secretary
     scheduler: Scheduler
+    dispatcher: Dispatcher | None = None   # team mode's turn queue (Discord with [[team]]); on_ready starts it
+
+
+TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
+ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
+ADMIN_TRIES = 120
 
 
 def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
-    """The background git sync failed: a DM to the admin (GIT_ADMIN, else aljal.toml's approver)."""
+    """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, or the team
+    settings have errors."""
     person = people.by_handle(handle)
     user = people.address(person) if person else None
     if not user:
-        log.error("git sync failed and %s has no messenger ID in INV-PEOPLE to tell", handle)
+        log.error("%s has no messenger ID in INV-PEOPLE to be told: %s", handle, text.splitlines()[0])
         return
     messenger.send_dm(user, text)
+
+
+def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: str) -> None:
+    """`_tell_admin` now, or once the messenger can send: build runs before Discord connects (hub.run), and its
+    messenger refuses calls until then (RuntimeError). The tries after the first run in a thread."""
+    def send() -> bool:
+        try:
+            _tell_admin(people, messenger, handle, text)
+        except RuntimeError:   # not connected yet
+            return False
+        except Exception:  # the bot starts all the same; the log has the notice
+            log.exception("could not tell %s: %s", handle, text.splitlines()[0])
+        return True
+
+    def retry() -> None:
+        for _ in range(ADMIN_TRIES):
+            time.sleep(ADMIN_RETRY)
+            if send():
+                return
+        log.error("could not tell %s, the messenger never connected: %s", handle, text.splitlines()[0])
+
+    if not send():
+        threading.Thread(target=retry, daemon=True, name="aljal-admin-notice").start()
+
+
+def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: AgentRunner,
+               secretary: Secretary, config: Callable[[], AppConfig]) -> Dispatcher | None:
+    """The AI team (team_flow.py) on the Discord core: its turn queue, or None when aljal.toml has no
+    [[team]] or the team settings have errors (team mode off, the admin is told, everything else works)."""
+    from . import staff                       # loads scripts/org.py and config.py next to bot/: team mode only
+    from .staff_runner import StaffRunner
+    org, errors, warnings = staff.load_org(settings.records_dir)
+    for warning in warnings:
+        log.warning("team settings: %s", warning)
+    if errors:
+        log.error("team settings have errors, team mode is off:\n%s", "\n".join(errors))
+        _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
+                         TEAM_ERRORS + "\n".join(errors))
+        return None
+    if org is None:
+        return None
+    queue, memory = TurnQueue(settings.state_db), StaffTurns(settings.state_db)
+    # the dispatcher runs the runner, which posts through the desk, which submits to the dispatcher: the first
+    # two calls are bound late (no turn runs before start)
+    dispatcher = Dispatcher(queue, lambda turn: runner.run(turn), lambda: org,
+                            lambda turn, text: desk.refuse(turn, text), lambda: config().tz)
+    desk = TeamDesk(secretary, org, dispatcher, queue)
+    runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse)
+    secretary.team = desk
+    log.info("team mode: %s", ", ".join(f"{t.name} ({t.lead})" for t in org.teams.values()))
+    return dispatcher
 
 
 def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
@@ -737,7 +820,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     state = State(settings.state_db)
     questions = PendingQuestions()
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
-    agent = GatedAgent(AgentRunner(settings, store, people, config, questions, llm=llm), settings.agent_concurrency)
+    runner = AgentRunner(settings, store, people, config, questions, llm=llm)
+    agent = GatedAgent(runner, settings.agent_concurrency)
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
@@ -749,7 +833,10 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,
                                                          settings.git_admin or config().approval.approver, text)
-    return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
+    # team mode is Discord only (phase 1); staff turns run beside the agent gate, under the dispatcher's caps
+    dispatcher = _team_mode(settings, people, messenger, runner, secretary, config) \
+        if messenger.name == "discord" else None
+    return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler, dispatcher)
 
 
 def main() -> None:

@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .messenger import MENTION, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent, Submission
+from .messenger import MENTION, Card, Click, FileRef, Form, Incoming, Messenger, Persona, Said, Sent, Submission
 
 log = logging.getLogger(__name__)
 
@@ -151,6 +151,17 @@ class Routed(Messenger):
         if target is not None:
             return self._tag(target, target.post(native, self._for(content, target), reply_to))
         return self.own.post(native, content, reply_to)
+
+    def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
+        target, native = self._target(channel)
+        if target is not None:
+            return self._tag(target, target.post_as(native, persona, self._mentions_for(text, target),
+                                                    self._target(thread)[1] if thread else None))
+        return self.own.post_as(native, persona, text, self._target(thread)[1] if thread else None)
+
+    def open_thread(self, channel: str, message: str, name: str) -> str | None:
+        target, native = self._target(channel)
+        return (target or self.own).open_thread(native, message, name)
 
     def update(self, channel: str, message: str, card: Card) -> None:
         target, native = self._target(channel)
