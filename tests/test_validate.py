@@ -279,8 +279,7 @@ class ShippedFilesTests(unittest.TestCase):
         self.assertEqual({str(k): v for k, v in errors.items()}, {})
 
     def test_every_schema_has_a_template(self):
-        for s in (ROOT / "schemas").glob("[!_]*.schema.json"):
-            name = s.name.removesuffix(".schema.json")
+        for name in validate.load_schemas():
             self.assertTrue((ROOT / "templates" / f"{name}.md").exists(), name)
 
 
@@ -653,7 +652,7 @@ class ExamplesCoverTypesTests(unittest.TestCase):
                 continue
             data, _, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
             types.add(data["type"])
-        schemas = {s.name.removesuffix(".schema.json") for s in (ROOT / "schemas").glob("[!_]*.schema.json")}
+        schemas = set(validate.load_schemas())
         self.assertEqual(schemas - types, set())
 
 

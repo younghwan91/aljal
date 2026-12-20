@@ -29,6 +29,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `examples/records/` | A fictional company's filled documents. Copy their style. |
 | `skills/<name>/SKILL.md` | Step-by-step procedures (also installable as a Claude Code plugin) |
 | `aljal.toml` | Company settings: approval threshold and approvers, brief time and channel, card CSV and Hometax tax invoice list column names, expense rules (warnings only), business days before the bot asks whether a sent mail got a reply |
+| `roles/<role>/` | A job description of an AI staff member: `role.md` (instructions) and `role.toml` (title, model, tools; schema `schemas/role.schema.json`) |
+| `scripts/org.py` | Loads roles (`org.load_role(root, "lead")`) with defaults filled; refuses unknown tools and lead-only tools in other roles |
 | `scripts/config.py` | Reads `aljal.toml`; `python3 scripts/config.py approver 450000` says whether a 품의서 is needed and who approves |
 | `scripts/new.py` | Creates a document with the next free id |
 | `scripts/validate.py` | Checks every document; your work is done only when it passes |
