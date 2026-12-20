@@ -152,6 +152,8 @@ class OrgTests(unittest.TestCase):
         self.assertError(b + t + s.replace('team = "경영지원팀"', 'team = "경영지원팀"\navatar = "a.png"'), "avatar")
         self.assertError(b.replace('leads_channel = "1"', 'leads_channel = ""') + t + s, "leads_channel")
         self.assertError(b + t.replace('tools = ["suggest"]', 'skills = ["nope"]') + s, "skills")
+        for name in ('""', '" "'):   # an empty name would make every "@님" address the lead
+            self.assertError(b + t + s.replace('name = "다온"', f"name = {name}"), "[[staff]] @ops-lead name")
 
     def test_warnings(self):
         b = self.BASE + self.team() + self.staff()

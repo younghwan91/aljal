@@ -247,6 +247,8 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
         elif h in seen:
             errs.append(f"[[staff]] handle: {h} is used twice")
         seen.add(h)
+        if not m["name"].strip():   # people address staff as `@name`: an empty one would match `@님`
+            errs.append(f"[[staff]] {h} name: required")
         if m["team"] not in team_names:
             errs.append(f"[[staff]] {h} team: unknown team {m['team']!r}")
         if m["avatar"] and not m["avatar"].startswith("https://"):

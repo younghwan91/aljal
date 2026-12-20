@@ -107,6 +107,18 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(handles("@다온이네요"), [])
         self.assertEqual(handles("@온유 확인"), [])
 
+    def test_leads_in_honorifics_particles_and_brackets(self):
+        def handles(text):
+            return [m.handle for m in self.org.leads_in(text)]
+        for text in ("@다온님께 부탁해요", "@다온님이 봐 주세요", "@다온님한테 물어봐요", "@다온씨한테 넘겨요", "@다온도 봐 줘",
+                     "@다온: 확인해 줘", "이거 (@다온) 확인", "[@다온] 확인", "@다온님께서 하셨어요", "@다온님, 이거요",
+                     "@다온씨가 해요", "@ops-lead님께"):
+            with self.subTest(text=text):
+                self.assertEqual(handles(text), ["@ops-lead"])
+        for text in ("@다온이네요", "@다온님이네요", "@다온님들", "@다온씨네"):
+            with self.subTest(text=text):
+                self.assertEqual(handles(text), [])
+
     def test_team_of_and_members(self):
         self.assertEqual(self.org.team_of("101").name, "경영지원팀")
         self.assertEqual(self.org.team_of("999", "102").name, "마케팅팀")

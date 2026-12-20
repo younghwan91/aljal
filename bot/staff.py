@@ -33,8 +33,11 @@ org_script = _load("org")
 config_script = _load("config")
 
 NEVER_FOR_STAFF = frozenset({"ask_user", "propose_setting", "propose_tasks"})
-TAILS = ("님", "씨", "에게", "한테", "께", "이", "가", "은", "는", "을", "를", "아", "야")
+HONORIFICS = ("", "님", "씨")
+PARTICLES = ("", "에게", "한테", "께", "께서", "이", "가", "은", "는", "을", "를", "아", "야", "도")
+TAILS = frozenset(h + p for h in HONORIFICS for p in PARTICLES)   # what may follow a lead's name: `님께`, `씨한테`, `도`
 MENTION_TOKEN = re.compile(r"@([^\s@]+)")
+TOKEN_EDGES = ",.!?~:()[]"   # `@다온:`, `(@다온)`, `[@다온]`
 
 PLATFORM = "discord"   # team mode runs on Discord only
 STAFF_RULES = """You are an AI staff member of a small Korean company. People own every decision: you prepare, \
@@ -136,14 +139,15 @@ class Org:
         return [m for m in self.staff.values() if m.team.name == team]
 
     def leads_in(self, text: str) -> list[Staff]:
-        """Leads addressed as `@name` or `@handle` (a particle may follow), in text order, each once."""
+        """Leads addressed as `@name` or `@handle` (`님` or `씨`, then a particle, may follow), in text order, each
+        once."""
         found: list[Staff] = []
         for m in MENTION_TOKEN.finditer(text):
-            token = m.group(1).rstrip(",.!?~")
+            token = m.group(1).strip(TOKEN_EDGES)
             for lead in self.staff.values():
                 if not lead.is_lead or lead in found:
                     continue
-                if any(token.startswith(n) and token[len(n):] in ("", *TAILS)
+                if any(token.startswith(n) and token[len(n):] in TAILS
                        for n in (lead.name, lead.handle.lstrip("@"))):
                     found.append(lead)
                     break
