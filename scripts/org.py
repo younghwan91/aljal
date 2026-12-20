@@ -235,6 +235,12 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
             errs.append(f"[[team]] {n} lead: {t['lead']} is not in [[staff]]")
         elif not any(m["handle"] == t["lead"] for m in members):
             errs.append(f"[[team]] {n} lead: {t['lead']} belongs to another team")
+        else:
+            named = next(m for m in members if m["handle"] == t["lead"])
+            if named["role"] != "lead":
+                errs.append(f"[[team]] {n} lead: {t['lead']} has role {named['role']!r}, not 'lead'")
+        if not leads:
+            errs.append(f"[[team]] {n} lead: no staff member with role 'lead' in this team")
         if len(leads) > 1:
             errs.append(f"[[team]] {n} lead: {len(leads)} staff have role lead, want exactly one")
         elif leads and leads[0]["handle"] != t["lead"]:

@@ -7,8 +7,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import config  # noqa: E402
 import org  # noqa: E402
 import validate  # noqa: E402
+
+EXAMPLES = ROOT / "examples"
 
 
 class RoleTests(unittest.TestCase):
@@ -63,13 +66,6 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("role", validate.load_schemas())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-EXAMPLES = ROOT / "examples"
-sys.path.insert(0, str(ROOT / "scripts"))
-import config  # noqa: E402
 
 
 class OrgTests(unittest.TestCase):
@@ -126,6 +122,8 @@ class OrgTests(unittest.TestCase):
         self.assertError(b + t + s + self.staff("@ops-2", "lead"), "lead")
         self.assertError(b + t + self.staff("@minji"), "handle")
         self.assertError(b + t + s + self.staff(role="reviewer"), "handle")
+        self.assertError(b + t + self.staff(role="reviewer"), "has role 'reviewer', not 'lead'")
+        self.assertError(b + t + self.staff(role="reviewer"), "no staff member with role 'lead'")
         self.assertError(b + t + self.staff(role="nobody"), "role")
         self.assertError(b + t + s + self.staff("@x", "reviewer", "없는팀"), "team")
         self.assertError(b.replace('"@minji"', '"@dohyun"') + t.replace("@minji", "@dohyun") + s, "owners")
@@ -168,3 +166,7 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(row["직원"], "@ops-lead")
         self.assertEqual(row["직무"], "팀장")
         self.assertGreaterEqual(row["도구 수"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
