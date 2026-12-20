@@ -407,6 +407,44 @@ class PersonaTests(DiscordBase):
         self.assertEqual([m.content for m in self.client.sent], ["**다온 (경영지원팀장)**\n하나", "**다온 (경영지원팀장)**\n둘"])
         self.assertEqual([m.channel for m in self.client.sent], [int(self.CHANNEL), int(self.THREAD)])
         self.assertEqual(self.client.webhook_sends, [])
+        self.assertEqual(self.client.webhook_calls, 1)   # the second post did not ask again
+
+    def test_post_as_creates_one_webhook_under_concurrent_first_posts(self):
+        async def both():
+            return await asyncio.gather(*(self.messenger._post_as(self.CHANNEL, self.DAON, t, None)
+                                          for t in ("하나", "둘")))
+        self.loop.run(both())
+        self.assertEqual(len(self.client.created_webhooks), 1)
+        self.assertEqual(len(self.client.webhook_sends), 2)
+
+    def test_post_as_falls_back_only_for_the_unsent_rest(self):
+        text = "가" * 1500 + "\n" + "나" * 1500 + "\n" + "다" * 1500
+        sends = fd.Webhook.send
+
+        async def second_is_forbidden(hook, **kw):
+            if self.client.webhook_sends:
+                raise fd.Forbidden("send")
+            return await sends(hook, **kw)
+        fd.Webhook.send = second_is_forbidden
+        self.addCleanup(setattr, fd.Webhook, "send", sends)
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, text)
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["가" * 1500])
+        self.assertEqual([m.content for m in self.client.sent], ["**다온 (경영지원팀장)**\n" + "나" * 1500, "다" * 1500])
+
+    def test_post_as_fallback_does_not_break_a_hard_cut_line(self):
+        sends = fd.Webhook.send
+
+        async def second_is_forbidden(hook, **kw):
+            if self.client.webhook_sends:
+                raise fd.Forbidden("send")
+            return await sends(hook, **kw)
+        fd.Webhook.send = second_is_forbidden
+        self.addCleanup(setattr, fd.Webhook, "send", sends)
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, "가" * 4500)
+        first, *rest = [m.content for m in self.client.sent]
+        self.assertEqual((first, "".join(rest)), ("**다온 (경영지원팀장)**", "가" * 2500))
 
     def test_post_as_recreates_a_deleted_webhook(self):
         self.messenger.post_as(self.CHANNEL, self.DAON, "하나")

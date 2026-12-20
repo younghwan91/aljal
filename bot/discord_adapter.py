@@ -194,7 +194,8 @@ class DiscordMessenger(Messenger):
         self.loop: asyncio.AbstractEventLoop | None = None
         self.bot_user_id = ""
         self._webhooks: dict[str, object] = {}   # parent channel id -> its aljal-staff webhook (on the loop only)
-        self._warned: set[str] = set()           # channels where a missing webhook permission was already logged
+        self._hook_locks: dict[str, asyncio.Lock] = {}   # one per channel: find-or-create runs one at a time
+        self._no_webhook: set[str] = set()       # channels where Manage Webhooks is missing (logged once)
         self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
 
     @property
@@ -270,22 +271,26 @@ class DiscordMessenger(Messenger):
         return Sent(str(channel.id), str(last.id) if last else "")
 
     async def _webhook(self, channel: str):
-        """The channel's aljal-staff webhook: cached, else found among its webhooks, else created."""
-        hook = self._webhooks.get(channel)
-        if hook is None:
-            parent = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
-            hook = next((w for w in await parent.webhooks() if w.name == WEBHOOK_NAME), None) \
-                or await parent.create_webhook(name=WEBHOOK_NAME)
-            self._webhooks[channel] = hook
-        return hook
+        """The channel's aljal-staff webhook: cached, else found among its webhooks, else created.
+        One lock per channel, so two first posts at once do not each create one."""
+        async with self._hook_locks.setdefault(channel, asyncio.Lock()):
+            hook = self._webhooks.get(channel)
+            if hook is None:
+                parent = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
+                hook = next((w for w in await parent.webhooks() if w.name == WEBHOOK_NAME), None) \
+                    or await parent.create_webhook(name=WEBHOOK_NAME)
+                self._webhooks[channel] = hook
+            return hook
 
     async def _post_as(self, channel: str, persona: Persona, text: str, thread: str | None) -> Sent:
         pieces = chunks(text, MESSAGE_LIMIT)
         where = thread or channel
-        last = None
+        last, pos = None, 0
         try:
-            while pieces:
-                kwargs = {"content": pieces[0], "username": persona.name[:80], "wait": True}
+            if channel in self._no_webhook:
+                raise self.lib.Forbidden("webhooks are not allowed in this channel")
+            for piece in pieces:
+                kwargs = {"content": piece, "username": persona.name[:80], "wait": True}
                 if persona.avatar_url:
                     kwargs["avatar_url"] = persona.avatar_url
                 if thread:
@@ -295,14 +300,15 @@ class DiscordMessenger(Messenger):
                 except self.lib.NotFound:   # the webhook was deleted: make a new one and try this piece once more
                     self._webhooks.pop(channel, None)
                     last = await (await self._webhook(channel)).send(**kwargs)
-                pieces.pop(0)
+                pos = text.index(piece, pos) + len(piece)
         except self.lib.Forbidden:
-            if channel not in self._warned:
-                self._warned.add(channel)
+            if channel not in self._no_webhook:   # remembered: later posts go straight to the bot, one warning
+                self._no_webhook.add(channel)
                 log.warning("no permission to use webhooks in channel %s (Manage Webhooks); staff post as the bot",
                             channel)
+            rest = text[pos:]
             return await self._send(self.client.get_partial_messageable(int(where)),
-                                    f"**{persona.name}**\n" + "\n".join(pieces))
+                                    f"**{persona.name}**\n" + (rest[1:] if rest.startswith("\n") else rest))
         return Sent(where, str(last.id) if last else "")
 
     async def _open_thread(self, channel: str, message: str, name: str) -> str:

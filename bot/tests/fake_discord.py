@@ -76,9 +76,9 @@ class Object:
         self.id = int(id)
 
 
-LIB = SimpleNamespace(Object=Object, Embed=Embed, ButtonStyle=ButtonStyle, TextStyle=TextStyle, MessageReference=MessageReference,
+LIB = SimpleNamespace(Object=Object, Embed=Embed, ButtonStyle=ButtonStyle, TextStyle=TextStyle,
+                      MessageReference=MessageReference,
                       ui=SimpleNamespace(View=View, Button=Button, Modal=Modal, TextInput=TextInput))
-
 
 
 
@@ -98,8 +98,10 @@ class Channel:
         return PartialMessage(self.client, self.id, int(message_id))
 
     async def webhooks(self):
+        self.client.webhook_calls += 1
         if self.client.webhooks_forbidden:
             raise Forbidden("webhooks")
+        await asyncio.sleep(0)   # a real call goes over the network: other tasks run meanwhile
         return list(self.client.channel_webhooks.get(self.id, []))
 
     async def create_webhook(self, *, name):
@@ -205,6 +207,7 @@ class FakeClient:
         self.history: dict[int, list] = {}    # channel id -> messages already there (oldest first), to read back
         self.channel_webhooks: dict[int, list[Webhook]] = {}   # channel id -> its webhooks
         self.webhook_sends, self.created_webhooks, self.threads = [], [], []
+        self.webhook_calls = 0              # webhooks() calls, to see a Forbidden is not retried
         self.webhooks_forbidden = False     # raise Forbidden on every webhook call
         self.webhook_not_found = 0          # raise NotFound (and drop the webhook) on this many sends
 
