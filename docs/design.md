@@ -318,7 +318,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
 | `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음)은 여기 한 곳에만 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
-| `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 돌림) |
+| `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 프로세스 안에서 부름. 예전 scripts면 하위 프로세스로 돌림) |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 영수증 없는 카드 결제 소명, 업무 수락·완료·미루기·넘기기, 회의 할 일 정리). 그리기는 어댑터가 한다 |
 | `bot/approvals.py` | 품의 후속: 승인·집행·잔액(`scripts/spend.py`), 승인 대기 리마인드, 사후 품의 초안 |
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자, 회의 정리 카드는 녹취 올린 사람·회의 진행자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
