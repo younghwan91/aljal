@@ -8,8 +8,9 @@ teams, only the team lead reports to the one or two humans. Design:
 (agent engineering) and `docs/research/startup-org-2026/` (org design: one owner per outcome, lead decision
 rights, fixed report fields, a human sponsor per team, a starter org of one ops team).
 Done criteria: the spec's "완료 기준" (deterministic team integration test in CI, a manual real-model eval of
-20 requests x 3 runs against a lead-alone baseline, tests and validate green). Open with the user: whether a
-person gives work in the leads channel, and whether staff may tick PRJ work lines (evidence says yes).
+20 requests x 3 runs against a lead-alone baseline, tests and validate green). Decided by the user 2026-12-21: people give
+work to leads in the leads channel; each lead splits it in its own team channel, supervises and reports back.
+Staff tick PRJ work lines with evidence (the evidence's recommendation, not objected to).
 
 ## Goal (v2, user 2026-12-07)
 
