@@ -1,0 +1,182 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from bot import staff_memory as sm
+from bot.llm import Usage
+
+CLEARED = "[이전 도구 결과 생략]"
+
+
+def user(t):
+    return {"role": "user", "content": [{"type": "text", "text": t}]}
+
+
+def asst_tool(i):
+    return {"role": "assistant", "content": [{"type": "tool_use", "id": f"t{i}", "name": "read_file", "input": {}}]}
+
+
+def result(i, body="x"):
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": body}]}
+
+
+def asst(t):
+    return {"role": "assistant", "content": [{"type": "text", "text": t}]}
+
+
+def rows(n_turns, body="x"):
+    """n_turns of: user text, assistant tool_use, user tool_result, assistant text."""
+    out, i = [], 0
+    for n in range(n_turns):
+        for m in (user(f"q{n}"), asst_tool(n), result(n, body), asst(f"a{n}")):
+            i += 1
+            out.append((i, m))
+    return out
+
+
+def has_result(m):
+    return any(b.get("type") == "tool_result" for b in m["content"])
+
+
+class WindowTest(unittest.TestCase):
+    def test_window_starts_at_a_turn_boundary(self):
+        w = sm.window(rows(8), recent_turns=5, max_input_tokens=10**6, summary=None)
+        first = w.messages[0]
+        self.assertEqual(first["role"], "user")
+        self.assertFalse(has_result(first))
+        roles = [m["role"] for m in w.messages]
+        self.assertTrue(all(a != b for a, b in zip(roles, roles[1:])))
+        self.assertEqual(w.messages[-1]["content"][0]["text"], "a7")
+
+    def test_consecutive_user_rows_merge(self):
+        r = [(1, user("a")), (2, user("b")), (3, asst("c"))]
+        w = sm.window(r, recent_turns=10, max_input_tokens=10**6, summary=None)
+        self.assertEqual(len(w.messages), 2)
+        self.assertEqual([b["text"] for b in w.messages[0]["content"]], ["a", "b"])
+
+    def test_old_tool_results_cleared_first(self):
+        r = rows(4, body="y" * 4000)
+        w = sm.window(r, recent_turns=100, max_input_tokens=6000, summary=None)
+        self.assertEqual(w.older, [])
+        results = [m for m in w.messages if has_result(m)]
+        self.assertEqual(len(results), 4)
+        cleared = [m["content"][0]["content"] == CLEARED for m in results]
+        self.assertEqual(cleared, [True, True, True, False])
+
+    def test_summary_when_still_over(self):
+        r = rows(10, body="y" * 4000)
+        w = sm.window(r, recent_turns=100, max_input_tokens=3000, summary=(0, "옛 요약"))
+        self.assertTrue(w.older)
+        ids = [i for i, _ in w.older]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(ids[0], 1)
+        first = w.messages[0]
+        self.assertEqual(first["role"], "user")
+        self.assertEqual(first["content"][0], {"type": "text", "text": "[이전 대화 요약]\n옛 요약"})
+        self.assertLessEqual(sm.estimate_tokens(w.messages), 3000)
+
+    def test_summarized_rows_are_never_sent(self):
+        w = sm.window(rows(3), recent_turns=100, max_input_tokens=10**6, summary=(4, "s"))
+        self.assertEqual(w.messages[0]["content"][0]["text"], "[이전 대화 요약]\ns")
+        self.assertEqual(w.messages[0]["content"][1]["text"], "q1")
+        self.assertEqual(w.older, [])
+
+    def test_recent_turns_overflow_goes_to_older(self):
+        w = sm.window(rows(8), recent_turns=5, max_input_tokens=10**6, summary=None)
+        self.assertTrue(w.older)
+        self.assertEqual(w.older[0][0], 1)
+
+    def test_assistant_first_is_dropped(self):
+        r = [(1, asst("a")), (2, user("q")), (3, asst("b"))]
+        w = sm.window(r, recent_turns=10, max_input_tokens=10**6, summary=None)
+        self.assertEqual(w.messages[0]["role"], "user")
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = sm.StaffTurns(Path(self.tmp.name) / "s.db")
+
+    def test_append_and_read_isolated(self):
+        self.db.append("mkt1", "c1", "T1", [user("hi"), asst("yo")])
+        self.db.append("mkt2", "c1", "T1", [user("other")])
+        got = self.db.messages("mkt1", "c1")
+        self.assertEqual([m for _, m in got], [user("hi"), asst("yo")])
+        self.assertEqual(self.db.messages("mkt1", "c2"), [])
+
+    def test_append_is_atomic(self):
+        bad = {"role": "assistant", "content": [{"type": "text", "text": object()}]}
+        with self.assertRaises(TypeError):
+            self.db.append("mkt1", "c1", "T1", [user("ok"), bad])
+        self.assertEqual(self.db.messages("mkt1", "c1"), [])
+
+    def test_pin_keeps_the_first_request(self):
+        self.db.pin("mkt1", "c1", "first")
+        self.db.pin("mkt1", "c1", "second")
+        self.assertEqual(self.db.pinned("mkt1", "c1"), "first")
+        self.assertIsNone(self.db.pinned("mkt1", "c2"))
+
+    def test_summary_roundtrip(self):
+        self.assertIsNone(self.db.summary("a", "c"))
+        self.db.set_summary("a", "c", 3, "t1")
+        self.db.set_summary("a", "c", 7, "t2")
+        self.assertEqual(self.db.summary("a", "c"), (7, "t2"))
+
+
+class HelpersTest(unittest.TestCase):
+    def test_tag(self):
+        self.assertEqual(sm.tag("mkt1", "마케터", "안녕"), "[@mkt1 · 마케터] 안녕")
+
+    def test_serialize(self):
+        out = sm.serialize([
+            SimpleNamespace(type="thinking", thinking="hmm"),
+            SimpleNamespace(type="text", text="hello"),
+            SimpleNamespace(type="tool_use", id="t1", name="grep", input={"q": 1}),
+        ])
+        self.assertEqual(out, [{"type": "text", "text": "hello"},
+                               {"type": "tool_use", "id": "t1", "name": "grep", "input": {"q": 1}}])
+        self.assertEqual(sm.serialize("plain"), [{"type": "text", "text": "plain"}])
+        self.assertEqual(sm.serialize([{"type": "tool_result", "tool_use_id": "t1", "content": "r"}]),
+                         [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}])
+
+    def test_estimate_tokens(self):
+        m = [user("가나")]
+        self.assertEqual(sm.estimate_tokens(m), len(json.dumps([m[0]["content"]], ensure_ascii=False)) // 2 + 1)
+
+
+class SummarizeTest(unittest.TestCase):
+    def run_it(self, previous):
+        calls = []
+
+        class LLM:
+            def call(self, **kw):
+                calls.append(kw)
+                return (SimpleNamespace(content=[SimpleNamespace(type="text", text="요약본")]),
+                        Usage("m", 1, 1, 0, 0, 1))
+        text, u = sm.summarize(LLM(), model="claude-haiku-5-5", schema=("결정", "남은 일"),
+                               older=[user("hi"), asst("yo")], previous=previous, tags={"staff": "a"})
+        return text, u, calls[0]
+
+    def test_summarize(self):
+        text, u, kw = self.run_it("")
+        self.assertEqual(text, "요약본")
+        self.assertEqual(kw["model"], "claude-haiku-5-5")
+        self.assertEqual(kw["tags"], {"staff": "a", "span": "chat"})
+        self.assertEqual(kw["tools"], [])
+        sys_text = kw["system"][0]["text"]
+        self.assertIn("결정", sys_text)
+        self.assertIn("남은 일", sys_text)
+        self.assertNotIn("이전 요약", kw["messages"][0]["content"])
+
+    def test_summarize_merges_previous(self):
+        _, _, kw = self.run_it("옛 요약")
+        body = kw["messages"][0]["content"]
+        self.assertIn("옛 요약", body)
+        self.assertIn("합쳐", body)
+
+
+if __name__ == "__main__":
+    unittest.main()
