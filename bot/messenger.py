@@ -41,6 +41,13 @@ class Confirm:
 
 
 @dataclass(frozen=True)
+class Persona:
+    """Who a message appears to come from: a staff member's name and picture (empty: the platform's default)."""
+    name: str
+    avatar_url: str = ""
+
+
+@dataclass(frozen=True)
 class Button:
     label: str
     action_id: str        # cards.ACTION_IDS; actions.py dispatches on it

@@ -31,6 +31,12 @@ class TeamNotesTests(unittest.TestCase):
     def notes_file(self, team="경영지원팀"):
         return self.root / team_notes.path(team)
 
+    def test_unsafe_team_names_are_refused(self):
+        for name in ("../x", "a/b", "a\\b", ".hidden", "", ".."):
+            with self.assertRaises(ValueError, msg=name):
+                team_notes.path(name)
+        self.assertEqual(team_notes.path("경영지원팀"), "records/teams/경영지원팀/notes.md")
+
     def test_note_is_appended_with_provenance(self):
         before = len(fakes.git_log(self.root))
         r = self.box().team_note({"text": NOTE})

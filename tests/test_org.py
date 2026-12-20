@@ -154,6 +154,17 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertTrue(any("20" in w for w in warns), warns)
 
+    def test_wrong_types_are_errors_not_crashes(self):
+        b, s = self.BASE, self.staff()
+        for extra, key in (('budget_usd_per_day = "x"', "budget_usd_per_day"), ("budget_usd_per_project = true", "budget_usd_per_project"),
+                           ('skills = "abc"', "skills"), ("tools = 5", "tools"), ("skills = [1]", "skills")):
+            toml = b + self.team(extra=extra).replace('tools = ["suggest"]\n', "" if extra.startswith("tools") else 'tools = ["suggest"]\n') + s
+            self.assertError(toml, key)
+
+    def test_team_name_is_one_safe_path_component(self):
+        for name in ("../x", "a/b", ".hidden", ".."):
+            self.assertError(self.BASE + self.team(name=name, lead="@ops-lead") + self.staff(team=name), "name")
+
     def test_load_errors_come_first(self):
         o = {"owners": [], "leads_channel": "", "teams": [], "staff": [], "roles": {}, "errors": ["boom"]}
         self.assertEqual(org.check(o, {})[0][0], "boom")

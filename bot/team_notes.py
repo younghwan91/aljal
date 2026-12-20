@@ -29,6 +29,9 @@ TOOL_SCHEMA = {"type": "object", "properties": {
 
 
 def path(team: str) -> str:
+    """The notes file of a team; ValueError when the name is not one plain folder name."""
+    if not team or "/" in team or "\\" in team or ".." in team or team.startswith("."):
+        raise ValueError(f"team name {team!r} must be one plain folder name")
     return f"records/teams/{team}/notes.md"
 
 
