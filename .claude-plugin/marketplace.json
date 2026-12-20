@@ -3,7 +3,7 @@
   "owner": {
     "name": "younghwan91"
   },
-  "description": "알잘딱깔센 스타트업 AI 비서 스킬",
+  "description": "알잘딱깔센 스타트업 AI 직원 스킬",
   "plugins": [
     {
       "name": "aljal",

@@ -5,7 +5,7 @@
 # (team brief) or RECEIPT_CHANNELS.
 display_information:
   name: aljal
-  description: 영수증, 품의서, 회의록, 업무 지시를 챙기는 스타트업 AI 비서
+  description: 영수증, 품의서, 회의록, 업무 지시를 챙기는 스타트업 AI 직원
   background_color: "#2c2d30"
 features:
   app_home:
