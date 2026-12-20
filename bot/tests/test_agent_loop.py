@@ -61,9 +61,9 @@ class FakeLLM:
         self.calls = []
 
     def stream(self, *, model, system, messages, tools, max_tokens=16000, timeout=None, on_text=None, on_tool=None,
-               flow="", tier=""):
+               flow="", tier="", tags=None, output_config=None):
         self.calls.append({"model": model, "system": system, "messages": list(messages), "tools": tools,
-                           "timeout": timeout, "flow": flow, "tier": tier})
+                           "timeout": timeout, "flow": flow, "tier": tier, "tags": tags})
         if self.error:
             raise self.error
         if self.sleep:
@@ -446,6 +446,29 @@ class LoopTests(unittest.TestCase):
         self.runner(llm).run("p", self.ctx("routine"))
         self.assertEqual([t["name"] for t in llm.calls[0]["tools"]],
                          ["read_file", "glob", "grep", "search", "suggest", "prep_meeting"])
+
+    def test_loop_check_ends_the_turn(self):
+        same = reply(tool_use("tu_1", "search", {"query": "a"}), stop="tool_use")
+        llm = FakeLLM(repeat=(same, usage()))
+        runner = self.runner(llm)
+        seen = []
+
+        def check(name, args, out, is_error):
+            seen.append(name)
+            return "loop" if len(seen) == 3 else None
+
+        messages = [{"role": "user", "content": "hi"}]
+        res = runner.loop(system=[], tools=[], messages=messages, ctx=self.ctx(), model=SONNET,
+                          call=lambda n, a: ("x", False), deadline=time.monotonic() + 60,
+                          tags={"staff": "@a"}, check=check)
+        self.assertEqual(res.stop, "loop")
+        self.assertEqual(len(res.usages), 3)
+        self.assertIs(res.messages, messages)
+        self.assertEqual(sum(1 for m in messages if m["role"] == "user" and isinstance(m["content"], list)), 3)
+        self.assertEqual(messages[-1]["role"], "user")      # every tool_use got its tool_result
+        self.assertEqual(llm.calls[0]["tags"], {"staff": "@a"})
+        self.assertIn("loop", agent.STOP_REASONS)
+        self.assertIn("failures", agent.STOP_REASONS)
 
 
 if __name__ == "__main__":

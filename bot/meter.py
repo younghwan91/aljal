@@ -34,6 +34,9 @@ def _rotated(path: Path) -> Path:
     return path.with_name(path.name + ".1")
 
 
+TAG_KEYS = ("staff", "team", "prj", "turn", "owner", "span")
+
+
 class Meter:
     _shared: dict[Path, "Meter"] = {}
     _shared_lock = threading.Lock()
@@ -53,14 +56,19 @@ class Meter:
                 cls._shared[path] = cls(path)
             return cls._shared[path]
 
-    def record(self, usage, flow: str = "", tier: str = "") -> None:
+    def record(self, usage, flow: str = "", tier: str = "", tags: dict | None = None) -> None:
         cost = usage.cost_usd()
-        line = json.dumps({
+        row = {
             "ts": round(self.clock(), 3), "flow": flow, "tier": tier, "model": usage.model,
             "in": usage.input_tokens, "out": usage.output_tokens, "cache_read": usage.cache_read,
             "cache_write": usage.cache_write, "ms": usage.ms, "first_ms": usage.first_ms,
             "cost_usd": None if cost is None else round(cost, 6),
-        }, ensure_ascii=False) + "\n"
+        }
+        for key in TAG_KEYS:  # who and what the call was for; scalars only, never prompt or answer text
+            value = (tags or {}).get(key)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                row[key] = value
+        line = json.dumps(row, ensure_ascii=False) + "\n"
         data = line.encode("utf-8")
         try:
             with self._lock:
