@@ -74,6 +74,14 @@ source does, `이름 (직함)`, and never turn them into handles.
 Ids look like `MTG-20261207-01`, `EXT-20261203-01`, `DEC-0007`, `TASK-0012`, `APR-0003`,
 `EXP-20261205-01`, `ONB-20270104-dohyun`.
 
+## Team mode
+
+With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners` write in the leads channel or a
+team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). Staff are AI, not people: they are
+not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
+status. `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool; never
+edit it by hand.
+
 ## How to write a document
 
 ```bash

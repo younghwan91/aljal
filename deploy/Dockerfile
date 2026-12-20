@@ -20,8 +20,9 @@ ARG WITH_WHISPER=0
 RUN if [ "$WITH_WHISPER" = "1" ]; then pip install --no-cache-dir faster-whisper==1.2.1; fi
 
 COPY bot/ bot/
-# the approval money rule (approved / spent / remaining) is shared with scripts/report.py
-COPY scripts/spend.py scripts/spend.py
+# scripts the bot loads from next to bot/, not from the records repo: the approval money rule (approved / spent /
+# remaining, shared with scripts/report.py) and the team settings check (scripts/config.py org, team mode)
+COPY scripts/spend.py scripts/config.py scripts/org.py scripts/validate.py scripts/
 
 # The mounted records repo must be writable by this uid (1000 by default; see compose.yaml).
 RUN useradd --create-home --uid 1000 bot
