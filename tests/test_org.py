@@ -1,4 +1,5 @@
 """Role folders, the role schema, and the role loader (scripts/org.py)."""
+import re
 import shutil
 import sys
 import tempfile
@@ -102,6 +103,25 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
         self.assertEqual(o["staff"][0]["avatar"], "")
 
+    def test_shipped_team_block_uncommented_is_the_example(self):
+        """aljal.toml says to uncomment its team block: done for the first team, it must check clean and be
+        examples/aljal.toml (so [company] keys never land in the table above them)."""
+        lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if line.startswith("# --- AI 팀"))
+        stop = next(i for i, line in enumerate(lines) if line.startswith("# 마케팅팀:"))
+        toml_line = re.compile(r"^# (\[|[a-z_]+ = )")
+        on = lines[:start] + [line[2:] if toml_line.match(line) else line for line in lines[start:stop]] + lines[stop:]
+        (self.root / "aljal.toml").write_text("".join(on), encoding="utf-8")
+        cfg = config.load(self.root / "aljal.toml")
+        o = org.load(cfg, self.root)
+        self.assertEqual(org.check(o, org.people(self.root)), ([], []))
+        example = (EXAMPLES / "aljal.toml").read_text(encoding="utf-8")
+        self.assertEqual("".join(on).split("\n[company]\n", 1)[1], example.split("\n[company]\n", 1)[1])
+        ex = config.load(EXAMPLES / "aljal.toml")
+        for key in ("company", "team", "staff"):
+            self.assertEqual(cfg[key], ex[key], key)
+        self.assertEqual(cfg["expense_rules"], config.DEFAULTS["expense_rules"])
+
     def test_label(self):
         self.assertEqual(org.label("다온", "경영지원팀", "lead", "팀장"), "다온 (경영지원팀장)")
         self.assertEqual(org.label("보라", "마케팅팀", "marketer", "마케터"), "보라 (마케팅팀 · 마케터)")
@@ -132,6 +152,8 @@ class OrgTests(unittest.TestCase):
         self.assertError(b + t + s.replace('team = "경영지원팀"', 'team = "경영지원팀"\navatar = "a.png"'), "avatar")
         self.assertError(b.replace('leads_channel = "1"', 'leads_channel = ""') + t + s, "leads_channel")
         self.assertError(b + t.replace('tools = ["suggest"]', 'skills = ["nope"]') + s, "skills")
+        for name in ('""', '" "'):   # an empty name would make every "@님" address the lead
+            self.assertError(b + t + s.replace('name = "다온"', f"name = {name}"), "[[staff]] @ops-lead name")
 
     def test_warnings(self):
         b = self.BASE + self.team() + self.staff()

@@ -39,6 +39,7 @@ late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 
 per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }: 1인당 금액이 넘으면 표시 (함께한 사람 수로 나눔)
 
 # --- AI 팀 (팀 모드). 쓰려면 주석을 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
+# [company]
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 

@@ -242,10 +242,11 @@ class L1Runner:
         try:
             parsed, usage = self.llm.parse(model=model, system=system, messages=messages, output=output, flow=flow,
                                            max_tokens=MAX_TOKENS.get(flow, DEFAULT_MAX_TOKENS),
-                                           timeout=self.settings.agent_timeout)
+                                           timeout=self.settings.agent_timeout,
+                                           **({"tags": ctx.tags} if ctx.tags else {}))   # a staff turn's call
         except OutputInvalid as e:
             log.warning("l1 %s: answer not in shape (%s) cost=%s", flow, e, e.usage.cost_usd())
-            self._metered(flow, e.usage)
+            self._metered(flow, e.usage, ctx)
             raise L1Error(INVALID) from e
         except anthropic.APITimeoutError as e:
             log.error("l1 %s timed out", flow)
@@ -262,10 +263,11 @@ class L1Runner:
         finally:
             self.gate.leave()
         log.info("l1 %s model=%s cost=%s", flow, usage.model, usage.cost_usd())
-        self._metered(flow, usage)
+        self._metered(flow, usage, ctx)
         return parsed
 
-    def _metered(self, flow: str, usage) -> None:
+    def _metered(self, flow: str, usage, ctx: RunContext) -> None:
+        ctx.usages.append(usage)
         if self.on_usage:
             try:
                 self.on_usage(flow, usage)

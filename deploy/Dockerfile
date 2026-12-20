@@ -23,6 +23,11 @@ COPY bot/ bot/
 # scripts the bot loads from next to bot/, not from the records repo: the approval money rule (approved / spent /
 # remaining, shared with scripts/report.py) and the team settings check (scripts/config.py org, team mode)
 COPY scripts/spend.py scripts/config.py scripts/org.py scripts/validate.py scripts/
+# what scripts/org.py falls back to when the records repo has no roles/: the kit's roles, the skill names a team may
+# list, and the role and people schemas
+COPY roles/ roles/
+COPY skills/ skills/
+COPY schemas/ schemas/
 
 # The mounted records repo must be writable by this uid (1000 by default; see compose.yaml).
 RUN useradd --create-home --uid 1000 bot

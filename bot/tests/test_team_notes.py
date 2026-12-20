@@ -1,7 +1,7 @@
 import datetime as dt
 import unittest
 
-from bot import team_notes
+from bot import team_memory, team_notes
 from bot.agent import PendingQuestions, RunContext, Toolbox, call_tool
 from bot.config import load_app_config
 from bot.people import People
@@ -47,6 +47,23 @@ class TeamNotesTests(unittest.TestCase):
         self.assertEqual([e.text for e in team_notes.read(self.root, "경영지원팀")], [NOTE])
         self.assertEqual(team_notes.read(self.root, "마케팅팀"), [])
         self.assertTrue(self.box().team_note({"text": NOTE}).get("is_error"))   # duplicate
+
+    def test_full_notes_ask_for_a_person_to_tidy_them(self):
+        """`잊어:` is a person's command for records/memory.md: the full team notes never point staff at it."""
+        f = self.notes_file()
+        f.parent.mkdir(parents=True)
+        f.write_text(team_notes.HEADER + "\n" + "".join(f"- 메모 {i} (@ops-lead, 2026-12-20)\n"
+                                                      for i in range(team_memory.MAX_ENTRIES)), encoding="utf-8")
+        before = f.read_text(encoding="utf-8")
+        r = self.box().team_note({"text": NOTE})
+        self.assertTrue(r.get("is_error"))
+        self.assertIn(f"팀 노트가 {team_memory.MAX_ENTRIES}줄로 꽉 찼어요", text_of(r))
+        self.assertIn("records/teams/경영지원팀/notes.md", text_of(r))
+        self.assertIn("사람에게", text_of(r))
+        self.assertNotIn("잊어", text_of(r))
+        self.assertEqual(f.read_text(encoding="utf-8"), before)
+        r = self.box().team_note({"text": "메모 3"})      # a duplicate is still refused as one
+        self.assertEqual(text_of(r), "not saved: 이미 기억하고 있어요.")
 
     def test_directive_and_secret_notes_are_refused(self):
         tb = self.box()

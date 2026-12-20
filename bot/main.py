@@ -333,7 +333,7 @@ class Secretary:
         """The reply mail of an external meeting, from the record and its transcript (L1). Its path, or None."""
         follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
                             channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
-                            say=ctx.say)
+                            say=ctx.say, tags=ctx.tags, usages=ctx.usages)   # a staff turn's: metered as the turn
         transcript = self.store.root / ctx.attachment if ctx.attachment else None
         prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, today=ctx.today,
                               weekday=weekday(ctx.today), record=l1.file_text(self.store.path_of(doc_id)),

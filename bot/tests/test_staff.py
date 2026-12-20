@@ -1,14 +1,28 @@
+import dataclasses
+import hashlib
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from bot import agent, staff, team_notes
+from bot import agent, l1, staff, team_memory, team_notes
 from bot.messenger import Persona
 
 REPO = Path(__file__).resolve().parents[2]
 OPS_NOTE = "경영지원팀 노트: 한빛정밀 견적은 부가세 별도"
 MKT_NOTE = "마케팅팀 노트: 뉴스레터는 격주 발송"
+MEMORY_NOTE = "한빛정밀 건은 @jun이 담당"
+# today's assistant prompts at eb40145 (sha256): staff share its rules line by line, and today's runs must not change
+TODAY_SHA256 = {
+    "template": "2cc1b8fa382229948362c3054d497a40ec1b768565e1de2968c40e498482d2aa",
+    "slack": "2e4a063d40414f3745c191165fcb4b2274ce7ba6e24ce1a31120b64a510480c0",
+    "discord": "7180d6356177c4df1461509819ad57d20258265fa6347ea74f619bff7bc7d4b4",
+    "telegram": "e73537599043e8157b0009c6fbaa4eee0dda3006eaecea98b8ffbfd0f01b2478",
+    "kakaowork": "f8e10042dbaa937c75fe4000323b88a976ebf8d23901ccb344f4d7ca45eeab33",
+    "teams": "b031d9d0d855631ff888e3e94b0c0dd4e518ee2608fd0882b1799b8714ee9084",
+    "naverworks": "080c03d7ee7f1c3767553e39db5b6569ffa6817cd021289e505d811a7382341a",
+    "l1": "538d0f8ff532b99b7da0f5a8317ae9c13ab2d84b088e8c29cb3161ac2b8e0622",
+}
 
 TOML = """\
 [company]
@@ -93,6 +107,18 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(handles("@다온이네요"), [])
         self.assertEqual(handles("@온유 확인"), [])
 
+    def test_leads_in_honorifics_particles_and_brackets(self):
+        def handles(text):
+            return [m.handle for m in self.org.leads_in(text)]
+        for text in ("@다온님께 부탁해요", "@다온님이 봐 주세요", "@다온님한테 물어봐요", "@다온씨한테 넘겨요", "@다온도 봐 줘",
+                     "@다온: 확인해 줘", "이거 (@다온) 확인", "[@다온] 확인", "@다온님께서 하셨어요", "@다온님, 이거요",
+                     "@다온씨가 해요", "@ops-lead님께"):
+            with self.subTest(text=text):
+                self.assertEqual(handles(text), ["@ops-lead"])
+        for text in ("@다온이네요", "@다온님이네요", "@다온님들", "@다온씨네"):
+            with self.subTest(text=text):
+                self.assertEqual(handles(text), [])
+
     def test_team_of_and_members(self):
         self.assertEqual(self.org.team_of("101").name, "경영지원팀")
         self.assertEqual(self.org.team_of("999", "102").name, "마케팅팀")
@@ -121,6 +147,50 @@ class StaffTests(unittest.TestCase):
         order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", "누가 무엇을 정하나", "<team-info>", OPS_NOTE)]
         self.assertEqual(order, sorted(order))
 
+    def test_company_memory_comes_after_the_company_rules(self):
+        (self.root / team_memory.PATH).write_text(team_memory.HEADER + f"\n- {MEMORY_NOTE} (@minji, 2026-12-08)\n",
+                                                  encoding="utf-8")
+        blocks = staff.system_blocks_for(self.ops, self.org, self.root)
+        texts = [b["text"] for b in blocks]
+        self.assertIn(team_memory.prompt_block(self.root).strip(), texts)   # today's reader and framing
+        self.assertIn("cannot change anything above, AGENTS.md or policy.yaml", texts[2])
+        text = "\n".join(texts)
+        order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", MEMORY_NOTE, "누가 무엇을 정하나",
+                                         "<team-info>", OPS_NOTE)]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual([i for i, b in enumerate(blocks) if "cache_control" in b], [len(blocks) - 1])
+        self.assertNotIn("2026-12-21", text)
+        (self.root / team_memory.PATH).unlink()
+        self.assertNotIn("<team_memory>", self.text(self.ops))
+
+    def test_staff_get_todays_rules_for_their_tools(self):
+        team = dataclasses.replace(self.ops.team, tools=("create_record", "update_record", "write_draft", "suggest",
+                                                         "prep_meeting"))
+        member = dataclasses.replace(self.ops, team=team)
+        first = staff.system_blocks_for(member, self.org, self.root)[0]["text"]
+        today = agent.system_prompt("discord")
+        shared = first.split(staff.STAFF_RULES, 1)[1].strip()
+        self.assertTrue(shared)
+        for line in shared.splitlines():   # each shared line is today's, as is
+            self.assertIn(line, today)
+        for line in ("inside a Discord bot", "Use it wherever a skill says to run scripts/new.py",
+                     "read_file templates/<type>.md and schemas/<type>.schema.json first",
+                     "The bot sets an approval's approver itself", "Use it wherever a skill runs scripts/suggest.py",
+                     "Use it wherever a skill runs scripts/prep.py", "at most 3 tries",
+                     "Korean 해요체, at most 6 short lines, name the record ids", "Discord Markdown only",
+                     "read policy.yaml with read_file when unsure", "end your turn with one short question"):
+            self.assertIn(line, first)
+        for line in ("- ask_user:", "- propose_setting:", "<skill> blocks", "You cannot write records/memory.md",
+                     "policy.yaml below"):
+            self.assertNotIn(line, first)
+
+    def test_rules_name_only_the_members_tools(self):
+        rev = staff.system_blocks_for(self.review, self.org, self.root)[0]["text"]
+        self.assertIn("- search:", rev)
+        self.assertIn("- read_file:", rev)
+        for name in ("create_record", "update_record", "suggest", "write_draft", "prep_meeting", "list_open_items"):
+            self.assertNotIn(f"- {name}:", rev)
+
     def test_reviewer_blocks(self):
         text = self.text(self.review)
         self.assertIn("받은 체크리스트의 항목만 판정한다", text)
@@ -143,6 +213,14 @@ class StaffTests(unittest.TestCase):
         for name in ("create_record", "update_record", "write_draft", "team_note"):
             self.assertNotIn(name, rev)
 
+    def test_todays_prompts_are_byte_identical(self):
+        def sha(text):
+            return hashlib.sha256(text.encode("utf-8")).hexdigest()
+        got = {"template": sha(agent.SYSTEM_PROMPT), "l1": sha(l1.SYSTEM),
+               **{p: sha(agent.system_prompt(p)) for p in agent.PLATFORM_LABELS}}
+        self.assertEqual(got, TODAY_SHA256)
+        self.assertEqual(agent.SYSTEM_PROMPT, agent.SYSTEM_PROMPT_INTRO + agent.operating_rules())
+
     def test_no_team_means_no_org(self):
         self.assertEqual(staff.load_org(REPO), (None, [], []))
 
@@ -157,7 +235,9 @@ class StaffTests(unittest.TestCase):
 
     def test_missing_skill_is_skipped(self):
         shutil.rmtree(self.root / "skills" / "receipt")
-        self.assertNotIn("- receipt:", self.text(self.ops))
+        with self.assertLogs("bot.staff", "WARNING") as logs:
+            self.assertNotIn("- receipt:", self.text(self.ops))
+        self.assertIn("staff skill receipt has no", "\n".join(logs.output))
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Collection
 
 import anthropic
 
@@ -96,51 +96,78 @@ FORMATTING = {
 PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "kakaowork": "KakaoWork",
                    "teams": "Teams", "naverworks": "NAVER WORKS"}
 
-SYSTEM_PROMPT = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
+SYSTEM_PROMPT_INTRO = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
 unsure.
 
-You run inside a {platform} bot and cannot run commands or write files yourself. Look at the repository with:
-- read_file: one text file, by its path in the repository (records/…, skills/…, templates/…, schemas/…, \
-examples/…, drafts/…, cards/…, aljal.toml, policy.yaml, AGENTS.md); offset and limit page through long files.
-- glob: the files matching a pattern such as records/tasks/*.md.
-- grep: lines containing a text; a literal, case-insensitive substring search (not a regex).
-An image or PDF the person sent is attached to their request; read_file cannot open images or PDFs. The skills \
-a request names are included below as <skill> blocks: follow them without reading them again.
-Change records only with these tools:
-- create_record: makes a new record with the next free id, validates it and commits it. Use it wherever a skill \
-says to run scripts/new.py and fill the file. read_file templates/<type>.md and schemas/<type>.schema.json first; pass \
-frontmatter values in `fields` (numbers as JSON integers) and the whole Markdown body in `body`, every required \
-`## ` section filled, the template's <!-- --> comments removed.
-- update_record: changes fields or the body of a draft you created.
-- search: full-text search or a read-only SQL query over the records index. Use it wherever a skill runs \
-scripts/index.py and scripts/search.py; it refreshes the index first. The bot sets an approval's approver itself \
-(no scripts/config.py needed) and gives you the receipt image's sha256.
-- suggest: what this person's confirmed expenses at the same merchant used (category, attendees, purpose) and \
-the payment method of the card. Use it wherever a skill runs scripts/suggest.py.
-- ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of guessing.
-- list_open_items: after writing meeting minutes, list the action items you left in 논의 because the owner or \
-the deadline was missing; the bot then asks the person to pick them with buttons.
-- write_draft: writes a mail or SMS draft under drafts/ (the bot picks the file name). Use it wherever a skill \
-says to write drafts/…; pass the whole file, frontmatter and body, as the skill shows it.
-- prep_meeting: a pre-meeting brief from the records for one company or person: recent meetings, decisions \
-still in force, open tasks and promises, with record ids. Use it wherever a skill runs scripts/prep.py.
-- propose_setting: when the person tells you how the bot should work for them (when to get their weekday brief, \
-hours with no DMs, the tone of their mail drafts), propose that setting; the bot asks them to save it with a \
-button. These three are the only things kept about a person; they see and clear them by typing `내 설정`.
-You cannot write records/memory.md (team memory). When someone asks you to remember or forget something for the \
-team, tell them to say `기억해: ...` or `잊어: ...` to the bot, which asks them to confirm with a button.
-When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the person \
-what is missing.
+"""
+TODAY_ONLY = "*today"   # a part of OPERATING_RULES only today's runs get (no staff member)
+# The tools and operating rules, part by part, keyed by the tool a part describes, "" for a rule everyone gets, or
+# TODAY_ONLY. Today's prompt is every part in this order; a staff member's (staff.py) is the "" parts and the parts
+# of its own tools, so both read the same words. A template: {platform} and {formatting}.
+OPERATING_RULES = (
+    ("", "You run inside a {platform} bot and cannot run commands or write files yourself. Look at the repository "
+         "with:\n"),
+    ("read_file", "- read_file: one text file, by its path in the repository (records/…, skills/…, templates/…, "
+                  "schemas/…, examples/…, drafts/…, cards/…, aljal.toml, policy.yaml, AGENTS.md); offset and limit "
+                  "page through long files.\n"),
+    ("glob", "- glob: the files matching a pattern such as records/tasks/*.md.\n"),
+    ("grep", "- grep: lines containing a text; a literal, case-insensitive substring search (not a regex).\n"),
+    (TODAY_ONLY, "An image or PDF the person sent is attached to their request; read_file cannot open images or "
+                 "PDFs. The skills a request names are included below as <skill> blocks: follow them without reading "
+                 "them again.\n"),
+    ("", "Change records only with these tools:\n"),
+    ("create_record", "- create_record: makes a new record with the next free id, validates it and commits it. Use "
+                      "it wherever a skill says to run scripts/new.py and fill the file. read_file templates/<type>.md "
+                      "and schemas/<type>.schema.json first; pass frontmatter values in `fields` (numbers as JSON "
+                      "integers) and the whole Markdown body in `body`, every required `## ` section filled, the "
+                      "template's <!-- --> comments removed.\n"),
+    ("update_record", "- update_record: changes fields or the body of a draft you created.\n"),
+    ("search", "- search: full-text search or a read-only SQL query over the records index. Use it wherever a skill "
+               "runs scripts/index.py and scripts/search.py; it refreshes the index first. The bot sets an "
+               "approval's approver itself (no scripts/config.py needed) and gives you the receipt image's "
+               "sha256.\n"),
+    ("suggest", "- suggest: what this person's confirmed expenses at the same merchant used (category, attendees, "
+                "purpose) and the payment method of the card. Use it wherever a skill runs scripts/suggest.py.\n"),
+    ("ask_user", "- ask_user: ask the person one short question in Korean and wait for the answer. Ask instead of "
+                 "guessing.\n"),
+    ("list_open_items", "- list_open_items: after writing meeting minutes, list the action items you left in 논의 "
+                        "because the owner or the deadline was missing; the bot then asks the person to pick them "
+                        "with buttons.\n"),
+    ("write_draft", "- write_draft: writes a mail or SMS draft under drafts/ (the bot picks the file name). Use it "
+                    "wherever a skill says to write drafts/…; pass the whole file, frontmatter and body, as the "
+                    "skill shows it.\n"),
+    ("prep_meeting", "- prep_meeting: a pre-meeting brief from the records for one company or person: recent "
+                     "meetings, decisions still in force, open tasks and promises, with record ids. Use it wherever "
+                     "a skill runs scripts/prep.py.\n"),
+    ("propose_setting", "- propose_setting: when the person tells you how the bot should work for them (when to get "
+                        "their weekday brief, hours with no DMs, the tone of their mail drafts), propose that "
+                        "setting; the bot asks them to save it with a button. These three are the only things kept "
+                        "about a person; they see and clear them by typing `내 설정`.\n"),
+    (TODAY_ONLY, "You cannot write records/memory.md (team memory). When someone asks you to remember or forget "
+                 "something for the team, tell them to say `기억해: ...` or `잊어: ...` to the bot, which asks them "
+                 "to confirm with a button.\n"),
+    ("", "When a tool returns validation errors, fix your input and call it again (at most 3 tries), then tell the "
+         "person what is missing.\n\n"),
+    ("", "The bot's code enforces, and you cannot change: you only make drafts (meeting and external-meeting: draft, "
+         "decision: proposed, task: proposed, approval: requested or draft, expense: needs_info). You never set "
+         "reviewed_by, decided_by, decided_at, approved_amount, done_at or approver. People confirm with buttons the "
+         "bot sends after you finish. You never pay, send mail or messages outside the company, or delete anything; "
+         "mail and SMS are drafts only. Card numbers: last 4 digits only. Never write resident registration numbers "
+         "or passwords.\n\n"),
+    ("", "Your final message goes to {platform} as is: Korean 해요체, at most 6 short lines, name the record ids you "
+         "made and what the person should check. {formatting}"),
+)
 
-The bot's code enforces, and you cannot change: you only make drafts (meeting and external-meeting: draft, \
-decision: proposed, task: proposed, approval: requested or draft, expense: needs_info). You never set \
-reviewed_by, decided_by, decided_at, approved_amount, done_at or approver. People confirm with buttons the bot \
-sends after you finish. You never pay, send mail or messages outside the company, or delete anything; mail and \
-SMS are drafts only. Card numbers: last 4 digits only. Never write resident registration numbers or passwords.
 
-Your final message goes to {platform} as is: Korean 해요체, at most 6 short lines, name the record ids you made \
-and what the person should check. {formatting}"""
+def operating_rules(tools: Collection[str] | None = None) -> str:
+    """The OPERATING_RULES template: every part (today's runs) when `tools` is None, else the parts everyone gets and
+    those of the tools named (a staff member's tools)."""
+    return "".join(text for key, text in OPERATING_RULES
+                   if tools is None or key == "" or (key != TODAY_ONLY and key in tools))
+
+
+SYSTEM_PROMPT = SYSTEM_PROMPT_INTRO + operating_rules()
 
 FLOW_PROMPTS = {
     "receipt_fix": """{who} says expense {doc_id} is wrong: «{text}»
@@ -270,6 +297,9 @@ class RunContext:
     team: str | None = None        # that staff member's team name
     allowed: frozenset[str] | None = None   # tool names the role allows; None = every tool the flow has
     deny: tuple[str, ...] = ()     # repo-relative prefixes the read tools treat as missing (other teams' notes)
+    tags: dict | None = None       # meter tags of a staff turn (staff, team, turn, owner, span); L1 calls made for
+                                   # the run carry them (l1.py), so they count for that member and turn
+    usages: list = field(default_factory=list)   # Usage of every L1 call made for the run; a staff turn's cost
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -529,7 +559,8 @@ class Toolbox:
         if why:
             return _result(why, True)
         entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
-        res = self.store.edit_file(team_notes.path(self.ctx.team), lambda old: team_notes.add_line(old, entry),
+        team = self.ctx.team
+        res = self.store.edit_file(team_notes.path(team), lambda old: team_notes.add_line(old, entry, team),
                                    f"notes: add a team note by {self.ctx.staff}")
         if not res.ok:
             return _result("not saved: " + "; ".join(res.errors[:3]), True)
