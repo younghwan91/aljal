@@ -24,7 +24,6 @@ What people get:
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import hashlib
 import html
@@ -33,7 +32,6 @@ import json
 import logging
 import re
 import socket
-import sqlite3
 import subprocess
 import threading
 import time
@@ -47,6 +45,7 @@ from typing import TYPE_CHECKING, Callable
 from . import cards, person_settings
 from .limits import BoundedCache
 from .messenger import Button, Card, Click
+from .statedb import StateDB
 from .store import ScriptError
 
 if TYPE_CHECKING:
@@ -331,24 +330,13 @@ def parse(data: bytes, start: dt.datetime, end: dt.datetime, tz: dt.tzinfo) -> F
 
 # --------------------------------------------------------------------------- the store and the cache
 
-class CalendarDB:
+class CalendarDB(StateDB):
     """Secret addresses in the state db (`calendars` table), keyed by @handle. Not records; never logged."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS calendars (handle TEXT PRIMARY KEY, url TEXT NOT NULL, "
-                       "at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS calendars (handle TEXT PRIMARY KEY, url TEXT NOT NULL, "
+        "at TEXT NOT NULL)",
+    )
 
     def get(self, handle: str | None) -> str | None:
         if not handle:
@@ -358,7 +346,7 @@ class CalendarDB:
         return row[0] if row else None
 
     def set(self, handle: str, url: str) -> None:
-        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        at = self._now()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO calendars (handle, url, at) VALUES (?, ?, ?)", (handle, url, at))
 

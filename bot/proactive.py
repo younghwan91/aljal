@@ -18,16 +18,14 @@ bot's state db (`proactive_offers`), not records.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import re
-import sqlite3
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import cards
 from .messenger import Button, Card, Click
+from .statedb import StateDB
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -126,30 +124,19 @@ def note(platform: str, who: str, clicker: str, flow: str) -> str:
 
 # ------------------------------------------------------------------ bookkeeping
 
-class OfferBook:
+class OfferBook(StateDB):
     """Offers in the bot's state db (never committed, like `store.State`). One row per message."""
 
     COLUMNS = ("id", "channel", "message", "author", "mentions", "text", "thread", "reply_to", "conversation",
                "kinds", "card_channel", "card_message", "state", "at")
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS proactive_offers (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "channel TEXT NOT NULL, message TEXT NOT NULL, author TEXT NOT NULL, mentions TEXT NOT NULL, "
-                       "text TEXT NOT NULL, thread TEXT, reply_to TEXT, conversation TEXT, kinds TEXT NOT NULL, "
-                       "card_channel TEXT NOT NULL DEFAULT '', card_message TEXT NOT NULL DEFAULT '', "
-                       "state TEXT NOT NULL, at REAL NOT NULL, UNIQUE (channel, message))")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS proactive_offers (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "channel TEXT NOT NULL, message TEXT NOT NULL, author TEXT NOT NULL, mentions TEXT NOT NULL, "
+        "text TEXT NOT NULL, thread TEXT, reply_to TEXT, conversation TEXT, kinds TEXT NOT NULL, "
+        "card_channel TEXT NOT NULL DEFAULT '', card_message TEXT NOT NULL DEFAULT '', "
+        "state TEXT NOT NULL, at REAL NOT NULL, UNIQUE (channel, message))",
+    )
 
     def add(self, offer: dict, now: float, cap: int = HOURLY_CAP) -> int | None:
         """Store a new offer; None when this message already had one or the channel is at its hourly cap."""
