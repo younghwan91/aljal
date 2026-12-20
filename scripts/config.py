@@ -170,17 +170,44 @@ def today(cfg: dict) -> dt.date:
     return dt.datetime.now(timezone(cfg)).date()
 
 
+def _org(cfg: dict, path: Path | None) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import org
+    root = path.resolve().parent if path else ROOT
+    try:
+        o = org.load(cfg, root)
+    except org.OrgError as e:
+        print(f"error: {e}")
+        sys.exit(1)
+    errors, warnings = org.check(o, org.people(root))
+    cols = ["팀", "직원", "이름", "직무", "도구 수"]
+    print(" | ".join(cols))
+    for row in org.table(o):
+        print(" | ".join(str(row[c]) for c in cols))
+    for e in errors:
+        print(f"error: {e}")
+    for w in warnings:
+        print(f"warning: {w}")
+    if errors:
+        sys.exit(1)
+    print("ok")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Show aljal settings.")
     ap.add_argument("--config", help="path to aljal.toml (default: search from the current folder)")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("approver", help="who approves a purchase of this amount")
     p.add_argument("amount", type=int, help="won, VAT included")
+    sub.add_parser("org", help="teams and staff from [[team]] and [[staff]], with their checks")
     args = ap.parse_args(argv)
     try:
         cfg = load(args.config)
     except ConfigError as e:
         sys.exit(f"config error: {e}")
+    if args.cmd == "org":
+        return _org(cfg, Path(args.config) if args.config else find())
     if args.cmd == "approver":
         print(json.dumps({"amount": args.amount, "needs_approval": needs_approval(args.amount, cfg),
                           "approvers": approvers(args.amount, cfg),

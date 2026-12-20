@@ -1,4 +1,5 @@
 """Role folders, the role schema, and the role loader (scripts/org.py)."""
+import shutil
 import sys
 import tempfile
 import unittest
@@ -64,3 +65,106 @@ class RoleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+EXAMPLES = ROOT / "examples"
+sys.path.insert(0, str(ROOT / "scripts"))
+import config  # noqa: E402
+
+
+class OrgTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        shutil.copytree(EXAMPLES / "records", self.root / "records")
+
+    BASE = '[company]\nowners = ["@minji"]\nleads_channel = "1"\n'
+
+    def team(self, name="경영지원팀", lead="@ops-lead", extra=""):
+        return (f'[[team]]\nname = "{name}"\nchannel = "2"\nlead = "{lead}"\nsponsor = "@minji"\n'
+                f'tools = ["suggest"]\n{extra}\n')
+
+    def staff(self, handle="@ops-lead", role="lead", team="경영지원팀", extra=""):
+        return f'[[staff]]\nhandle = "{handle}"\nname = "다온"\nrole = "{role}"\nteam = "{team}"\n{extra}\n'
+
+    def run_check(self, toml):
+        (self.root / "aljal.toml").write_text(toml, encoding="utf-8")
+        o = org.load(config.load(self.root / "aljal.toml"), self.root)
+        return org.check(o, org.people(self.root))
+
+    def assertError(self, toml, key):
+        errs, _ = self.run_check(toml)
+        self.assertTrue(any(key in e for e in errs), (key, errs))
+
+    def test_example_org_is_valid(self):
+        o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
+        self.assertEqual(org.check(o, org.people(EXAMPLES)), ([], []))
+        self.assertEqual([t["name"] for t in o["teams"]], ["경영지원팀"])
+        self.assertEqual(o["teams"][0]["lead"], "@ops-lead")
+        self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
+        self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
+        self.assertEqual(o["staff"][0]["avatar"], "")
+
+    def test_label(self):
+        self.assertEqual(org.label("다온", "경영지원팀", "lead", "팀장"), "다온 (경영지원팀장)")
+        self.assertEqual(org.label("보라", "마케팅팀", "marketer", "마케터"), "보라 (마케팅팀 · 마케터)")
+
+    def test_people(self):
+        p = org.people(EXAMPLES)
+        self.assertEqual(p["@minji"], "재직")
+        self.assertEqual(p["@dohyun"], "입사 예정")
+        self.assertEqual(org.people(self.root / "nowhere"), {})
+
+    def test_good_config_has_no_problems(self):
+        self.assertEqual(self.run_check(self.BASE + self.team() + self.staff()), ([], []))
+
+    def test_errors(self):
+        b, t, s = self.BASE, self.team(), self.staff()
+        self.assertError(b + t, "lead")
+        self.assertError(b + t + self.staff(team="마케팅팀"), "team")
+        self.assertError(b + t + s + self.staff("@ops-2", "lead"), "lead")
+        self.assertError(b + t + self.staff("@minji"), "handle")
+        self.assertError(b + t + s + self.staff(role="reviewer"), "handle")
+        self.assertError(b + t + self.staff(role="nobody"), "role")
+        self.assertError(b + t + s + self.staff("@x", "reviewer", "없는팀"), "team")
+        self.assertError(b.replace('"@minji"', '"@dohyun"') + t.replace("@minji", "@dohyun") + s, "owners")
+        self.assertError(b + t.replace('sponsor = "@minji"', 'sponsor = "@jun"') + s, "sponsor")
+        self.assertError(b + self.team(extra='') .replace('["suggest"]', '["suggest", "shell"]') + s, "tools")
+        self.assertError(b + t + s.replace('team = "경영지원팀"', 'team = "경영지원팀"\navatar = "a.png"'), "avatar")
+        self.assertError(b.replace('leads_channel = "1"', 'leads_channel = ""') + t + s, "leads_channel")
+        self.assertError(b + t.replace('tools = ["suggest"]', 'skills = ["nope"]') + s, "skills")
+
+    def test_warnings(self):
+        b = self.BASE + self.team() + self.staff()
+        members = "".join(self.staff(f"@m{i}", "reviewer") for i in range(4))
+        errs, warns = self.run_check(b + members)
+        self.assertEqual(errs, [])
+        self.assertTrue(any("3" in w for w in warns), warns)
+        teams = "".join(self.team(f"팀{i}", f"@l{i}") + self.staff(f"@l{i}", "lead", f"팀{i}") for i in range(6))
+        errs, warns = self.run_check(self.BASE + teams)
+        self.assertEqual(errs, [])
+        self.assertTrue(any("5" in w and "@minji" in w for w in warns), warns)
+
+    def test_too_many_tools_warning(self):
+        o = {"owners": ["@minji"], "leads_channel": "1", "errors": [],
+             "teams": [{"name": "T", "lead": "@l", "sponsor": "@minji", "channel": "2", "tools": [], "skills": [],
+                        "budget_usd_per_day": 5.0, "budget_usd_per_project": 10.0}],
+             "staff": [{"handle": "@l", "name": "n", "role": "lead", "team": "T", "avatar": ""}],
+             "roles": {"lead": {"name": "lead", "title": "팀장", "tools": [f"t{i}" for i in range(21)]}}}
+        errs, warns = org.check(o, {"@minji": "재직"})
+        self.assertEqual(errs, [])
+        self.assertTrue(any("20" in w for w in warns), warns)
+
+    def test_load_errors_come_first(self):
+        o = {"owners": [], "leads_channel": "", "teams": [], "staff": [], "roles": {}, "errors": ["boom"]}
+        self.assertEqual(org.check(o, {})[0][0], "boom")
+
+    def test_table(self):
+        o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
+        row = org.table(o)[0]
+        self.assertEqual(row["이름"], "다온 (경영지원팀장)")
+        self.assertEqual(row["팀"], "경영지원팀")
+        self.assertEqual(row["직원"], "@ops-lead")
+        self.assertEqual(row["직무"], "팀장")
+        self.assertGreaterEqual(row["도구 수"], 5)

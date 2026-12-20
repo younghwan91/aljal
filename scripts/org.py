@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -110,6 +111,158 @@ def load_role(root: Path, name: str) -> dict:
     out["name"] = name
     out["text"] = text
     return out
+
+
+# ---- org settings from aljal.toml: [company], [[team]], [[staff]] ----
+
+HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
+MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
+
+
+def label(name: str, team: str, role_name: str, title: str) -> str:
+    """The name people see: `다온 (경영지원팀장)` for a lead, `보라 (마케팅팀 · 마케터)` for the rest."""
+    return f"{name} ({team}장)" if role_name == "lead" else f"{name} ({team} · {title})"
+
+
+def _skills_dir(root: Path) -> Path:
+    return root / "skills" if (root / "roles").is_dir() else KIT / "skills"
+
+
+def load(cfg: dict, root: Path) -> dict:
+    """Teams, staff and their roles from the merged config. Problems found while reading go to `errors`."""
+    company = cfg.get("company") or {}
+    teams_raw, staff_raw = cfg.get("team") or [], cfg.get("staff") or []
+    owners = list(company.get("owners") or [])
+    errors: list[str] = []
+    if not isinstance(teams_raw, list) or not isinstance(staff_raw, list):
+        raise OrgError("[[team]] and [[staff]] must be arrays of tables")
+    skills_known = {p.name for p in _skills_dir(root).iterdir() if p.is_dir()} if _skills_dir(root).is_dir() else set()
+    tool_enum = set(role_schema(root)["properties"]["tools"]["items"]["enum"])
+    teams = []
+    for t in teams_raw:
+        team = {
+            "name": str(t.get("name", "")), "channel": str(t.get("channel", "")), "lead": str(t.get("lead", "")),
+            "sponsor": str(t.get("sponsor") or (owners[0] if owners else "")),
+            "budget_usd_per_day": float(t.get("budget_usd_per_day", 5.0)),
+            "budget_usd_per_project": float(t.get("budget_usd_per_project", 10.0)),
+            "skills": list(t.get("skills", [])), "tools": list(t.get("tools", [])),
+        }
+        for skill in team["skills"]:
+            if skill not in skills_known:
+                errors.append(f"[[team]] {team['name']} skills: unknown skill {skill!r}")
+        for tool in team["tools"]:
+            if tool not in tool_enum:
+                errors.append(f"[[team]] {team['name']} tools: unknown tool {tool!r}")
+        teams.append(team)
+    staff = [{"handle": str(m.get("handle", "")), "name": str(m.get("name", "")), "role": str(m.get("role", "")),
+              "team": str(m.get("team", "")), "avatar": str(m.get("avatar", ""))} for m in staff_raw]
+    roles: dict[str, dict] = {}
+    for name in sorted({m["role"] for m in staff}):
+        try:
+            roles[name] = load_role(root, name)
+        except OrgError as e:
+            errors.append(f"[[staff]] role: {e}")
+    return {"owners": owners, "leads_channel": str(company.get("leads_channel", "")), "teams": teams,
+            "staff": staff, "roles": roles, "errors": errors}
+
+
+def people(root: Path) -> dict[str, str]:
+    """INV-PEOPLE handle -> 상태. Empty when the register does not exist."""
+    path = root / "records" / "inventory" / "INV-PEOPLE.md"
+    if not path.is_file():
+        return {}
+    try:
+        _, body, _ = validate.parse_frontmatter(path.read_text(encoding="utf-8"))
+    except validate.FrontmatterError:
+        return {}
+    header = people_header(root)
+    rows = validate.table_rows(body.split("\n"), header) or []
+    return {r["핸들"]: r["상태"] for r in rows if r.get("핸들")}
+
+
+def people_header(root: Path) -> list[str]:
+    path = root / "schemas" / "people.schema.json"
+    if not path.is_file():
+        path = KIT / "schemas" / "people.schema.json"
+    return json.loads(path.read_text(encoding="utf-8"))["x-section-rules"]["목록"]["table_header"]
+
+
+def _tool_names(org: dict, member: dict) -> list[str]:
+    names = list(org["roles"].get(member["role"], {}).get("tools", []))
+    if member["role"] == "lead":
+        for team in org["teams"]:
+            if team["name"] == member["team"]:
+                names += [t for t in team["tools"] if t not in names]
+    return names
+
+
+def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(errors, warnings). Errors recorded by `load` come first."""
+    errs, warns = list(org.get("errors", [])), []
+    teams, staff = org["teams"], org["staff"]
+    if teams and not org["leads_channel"]:
+        errs.append("company.leads_channel: required when [[team]] is used")
+    for o in org["owners"]:
+        if people.get(o) != "재직":
+            errs.append(f"company.owners: {o} is not 재직 in INV-PEOPLE")
+    team_names = [t["name"] for t in teams]
+    for name in {n for n in team_names if team_names.count(n) > 1}:
+        errs.append(f"[[team]] name: {name!r} is used twice")
+    seen: set[str] = set()
+    for m in staff:
+        h = m["handle"]
+        if not HANDLE.match(h):
+            errs.append(f"[[staff]] handle: {h!r} must look like @handle")
+        if h in people:
+            errs.append(f"[[staff]] handle: {h} is a person in INV-PEOPLE")
+        elif h in seen:
+            errs.append(f"[[staff]] handle: {h} is used twice")
+        seen.add(h)
+        if m["team"] not in team_names:
+            errs.append(f"[[staff]] {h} team: unknown team {m['team']!r}")
+        if m["avatar"] and not m["avatar"].startswith("https://"):
+            errs.append(f"[[staff]] {h} avatar: must start with https://")
+        if m["role"] not in org["roles"] and not any(f"role {m['role']!r}" in e for e in org.get("errors", [])):
+            errs.append(f"[[staff]] {h} role: unknown role {m['role']!r}")
+    sponsored: dict[str, int] = {}
+    for t in teams:
+        n = t["name"]
+        members = [m for m in staff if m["team"] == n]
+        leads = [m for m in members if m["role"] == "lead"]
+        if not t["lead"]:
+            errs.append(f"[[team]] {n} lead: required")
+        elif not any(m["handle"] == t["lead"] for m in staff):
+            errs.append(f"[[team]] {n} lead: {t['lead']} is not in [[staff]]")
+        elif not any(m["handle"] == t["lead"] for m in members):
+            errs.append(f"[[team]] {n} lead: {t['lead']} belongs to another team")
+        if len(leads) > 1:
+            errs.append(f"[[team]] {n} lead: {len(leads)} staff have role lead, want exactly one")
+        elif leads and leads[0]["handle"] != t["lead"]:
+            errs.append(f"[[team]] {n} lead: role lead is {leads[0]['handle']}, not {t['lead']}")
+        if t["sponsor"] not in org["owners"]:
+            errs.append(f"[[team]] {n} sponsor: {t['sponsor']!r} is not one of company.owners")
+        sponsored[t["sponsor"]] = sponsored.get(t["sponsor"], 0) + 1
+        others = [m for m in members if m["handle"] != t["lead"]]
+        if len(others) > MAX_MEMBERS:
+            warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
+    for who, count in sponsored.items():
+        if count > MAX_SPONSORED:
+            warns.append(f"sponsor {who}: sponsors {count} teams, more than {MAX_SPONSORED}")
+    for m in staff:
+        n = len(_tool_names(org, m))
+        if n > MAX_TOOLS:
+            warns.append(f"staff {m['handle']}: {n} tools, more than {MAX_TOOLS}")
+    return errs, warns
+
+
+def table(org: dict) -> list[dict]:
+    rows = []
+    for m in org["staff"]:
+        role = org["roles"].get(m["role"], {})
+        rows.append({"팀": m["team"], "직원": m["handle"],
+                     "이름": label(m["name"], m["team"], m["role"], role.get("title", m["role"])),
+                     "직무": role.get("title", m["role"]), "도구 수": len(_tool_names(org, m))})
+    return rows
 
 
 if __name__ == "__main__":
