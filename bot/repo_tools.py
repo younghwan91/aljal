@@ -131,8 +131,15 @@ def _glob_matcher(pattern: str):
     return match
 
 
-def resolve(root: Path, path: str) -> Path | None:
-    """The resolved path if the model may read it, else None (also None when it does not exist)."""
+def _denied(rel: PurePosixPath | Path, deny: tuple[str, ...]) -> bool:
+    """True when a repo-relative path is a denied prefix or inside one (compared by path components)."""
+    parts = tuple(rel.parts)
+    return any(parts[:len(d)] == d for d in (PurePosixPath(x).parts for x in deny))
+
+
+def resolve(root: Path, path: str, deny: tuple[str, ...] = ()) -> Path | None:
+    """The resolved path if the model may read it, else None (also None when it does not exist).
+    `deny` lists repo-relative prefixes (another team's notes) that behave as missing."""
     try:
         if not isinstance(path, str) or not path.strip() or "\x00" in path:
             return None
@@ -150,10 +157,12 @@ def resolve(root: Path, path: str) -> Path | None:
         return None
     if any(_blocked_part(p) for p in rel.parts):
         return None
+    if deny and (_denied(rel, deny) or _denied(Path(os.path.relpath(target, base)), deny)):
+        return None
     return real
 
 
-def _walk_files(root: Path, start: Path):
+def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = ()):
     """Yield allowed files under start (a resolved allowed file or directory), sorted."""
     base = root.resolve()
     if start.is_file():
@@ -164,7 +173,7 @@ def _walk_files(root: Path, start: Path):
         for name in sorted(filenames):
             if _blocked_part(name):
                 continue
-            real = resolve(base, str(Path(dirpath) / name))
+            real = resolve(base, str(Path(dirpath) / name), deny)
             if real is not None and real.is_file():
                 yield real
 
@@ -173,9 +182,9 @@ def _rel(root: Path, p: Path) -> str:
     return p.relative_to(root.resolve()).as_posix()
 
 
-def read_file(root: Path, args: dict) -> dict:
+def read_file(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
     try:
-        real = resolve(root, args.get("path"))
+        real = resolve(root, args.get("path"), deny)
         if real is None:
             return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 파일).")
         if real.is_dir():
@@ -209,7 +218,7 @@ def read_file(root: Path, args: dict) -> dict:
         return _err(f"읽지 못했어요: {type(e).__name__}")
 
 
-def glob(root: Path, args: dict) -> dict:
+def glob(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
     try:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or not pattern.strip():
@@ -231,7 +240,7 @@ def glob(root: Path, args: dict) -> dict:
             start = resolve(base, top)
             if start is None:
                 continue
-            for f in _walk_files(base, start):
+            for f in _walk_files(base, start, deny):
                 rel = _rel(base, f)
                 # a symlinked file is listed (and matched) under its target's path, which resolve() allowed
                 if matches(rel):
@@ -246,7 +255,7 @@ def glob(root: Path, args: dict) -> dict:
         return _err(f"찾지 못했어요: {type(e).__name__}")
 
 
-def grep(root: Path, args: dict) -> dict:
+def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
     try:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or not pattern:
@@ -256,7 +265,7 @@ def grep(root: Path, args: dict) -> dict:
         needle = pattern.lower()  # literal, case-insensitive: a regex from the model could hang `re`
         base = root.resolve()
         if args.get("path"):
-            start = resolve(base, args["path"])
+            start = resolve(base, args["path"], deny)
             if start is None:
                 return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 경로).")
             starts = [start]
@@ -268,7 +277,7 @@ def grep(root: Path, args: dict) -> dict:
         out: list[str] = []
         capped = False
         for start in starts:
-            for f in _walk_files(base, start):
+            for f in _walk_files(base, start, deny):
                 rel = _rel(base, f)
                 if name_glob and not (PurePosixPath(rel).match(name_glob) or PurePosixPath(f.name).match(name_glob)):
                     continue

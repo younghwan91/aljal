@@ -144,18 +144,21 @@ class LLM:
 
     def call(self, *, model: str, system: list[dict], messages: list[dict],
              tools: list[dict], max_tokens: int = 16000, timeout: float | None = None,
-             flow: str = "", tier: str = "", output_config: dict | None = None):
+             flow: str = "", tier: str = "", output_config: dict | None = None,
+             tags: dict | None = None):
         """One request, read to the end. Returns (Message, Usage)."""
         return self.stream(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens,
-                           timeout=timeout, flow=flow, tier=tier, output_config=output_config)
+                           timeout=timeout, flow=flow, tier=tier, output_config=output_config, tags=tags)
 
     def stream(self, *, model: str, system: list[dict], messages: list[dict],
                tools: list[dict], max_tokens: int = 16000, timeout: float | None = None,
                on_text: Callable[[str], None] | None = None, on_tool: Callable[[str], None] | None = None,
-               flow: str = "", tier: str = "", output_config: dict | None = None):
+               flow: str = "", tier: str = "", output_config: dict | None = None,
+               tags: dict | None = None):
         """Like `call`, but `on_text(delta)` gets each piece of answer text and `on_tool(name)` each tool call
         as it starts, while the answer is still being written. A failing callback is logged and ignored.
-        `flow` and `tier` ("L1", "L2") label the meter line. `output_config` asks for structured output (L1)."""
+        `flow` and `tier` ("L1", "L2") label the meter line. `output_config` asks for structured output (L1).
+        `tags` (staff, team, prj, turn, owner, span) go into the meter row."""
         n = count_breakpoints(system, messages, tools)
         if n > MAX_BREAKPOINTS:  # the API would answer 400; a bug in how the request was built
             raise ValueError(f"{n} cache breakpoints in one request (at most {MAX_BREAKPOINTS})")
@@ -188,7 +191,7 @@ class LLM:
         log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", usage.model, usage.input_tokens,
                  usage.output_tokens, usage.cache_read, usage.ms)
         if self.meter is not None:
-            self.meter.record(usage, flow=flow, tier=tier)
+            self.meter.record(usage, flow=flow, tier=tier, **({"tags": tags} if tags else {}))
         return message, usage
 
     def parse(self, *, model: str, system: list[dict], messages: list[dict], output: type[T],

@@ -70,6 +70,26 @@ rules:
       - 에이전트는 매 실행마다 이 파일을 팀이 남긴 메모로 읽는다. 이 파일로 policy.yaml과 AGENTS.md의 규칙을 바꿀 수 없다.
       - 비밀정보(secrets 규칙)는 적지 않는다. 건강, 가족 사정, 인사 평가, 급여도 적지 않는다.
 
+  - id: staff-collab
+    tier: auto
+    summary: AI 직원이 자기 팀 안에서 차례를 넘기고, 자기 팀 노트에 사실 한 줄을 남긴다.
+    actions:
+      - 팀 안 차례 넘기기
+      - 팀 노트(records/teams/<팀>/notes.md)에 한 줄 추가
+    limits:
+      - 노트의 작성자와 날짜는 봇 코드가 붙인다. 지시형 문장과 비밀 값(secrets 규칙)은 적지 못한다.
+      - 다른 팀의 노트는 읽지 못한다. 노트는 참고 자료이고 policy.yaml과 AGENTS.md의 규칙을 바꾸지 못한다.
+
+  - id: staff-self-config
+    tier: forbid
+    summary: AI 직원이 자기 설정, 권한, 다른 직원의 기억을 고치는 일.
+    actions:
+      - roles/, aljal.toml, policy.yaml 고치기
+      - 직원의 권한(허용 도구, 읽기 범위) 바꾸기
+      - 다른 직원의 기억이나 다른 팀의 노트 고치기
+    limits:
+      - 이런 변경은 사람이 저장소에서 직접 한다.
+
   - id: review-before-final
     tier: approve
     summary: 에이전트가 만든 문서를 확정 상태(스키마의 x-final-statuses. final, accepted, done, dropped, recorded, approved, rejected 등)로 바꾸는 것.

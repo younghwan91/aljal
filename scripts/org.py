@@ -130,23 +130,45 @@ def _skills_dir(root: Path) -> Path:
 
 def load(cfg: dict, root: Path) -> dict:
     """Teams, staff and their roles from the merged config. Problems found while reading go to `errors`."""
-    company = cfg.get("company") or {}
-    teams_raw, staff_raw = cfg.get("team") or [], cfg.get("staff") or []
-    owners = list(company.get("owners") or [])
     errors: list[str] = []
+    company = cfg.get("company") or {}
+    if not isinstance(company, dict):
+        errors.append(f"company: must be a table ([company]), got {company!r}")
+        company = {}
+    teams_raw, staff_raw = cfg.get("team") or [], cfg.get("staff") or []
+    owners = company.get("owners") or []
+    if not isinstance(owners, list) or not all(isinstance(o, str) for o in owners):
+        errors.append(f"company.owners: must be a list of @handles, got {owners!r}")
+        owners = []
+    if not isinstance(company.get("leads_channel", ""), str):
+        errors.append(f"company.leads_channel: must be a string, got {company['leads_channel']!r}")
+        company = {**company, "leads_channel": ""}
     if not isinstance(teams_raw, list) or not isinstance(staff_raw, list):
         raise OrgError("[[team]] and [[staff]] must be arrays of tables")
     skills_known = {p.name for p in _skills_dir(root).iterdir() if p.is_dir()} if _skills_dir(root).is_dir() else set()
     tool_enum = set(role_schema(root)["properties"]["tools"]["items"]["enum"])
     teams = []
     for t in teams_raw:
+        if not isinstance(t, dict):
+            errors.append(f"[[team]]: each entry must be a table, got {t!r}")
+            continue
+        tname = str(t.get("name", ""))
         team = {
-            "name": str(t.get("name", "")), "channel": str(t.get("channel", "")), "lead": str(t.get("lead", "")),
+            "name": tname, "channel": str(t.get("channel", "")), "lead": str(t.get("lead", "")),
             "sponsor": str(t.get("sponsor") or (owners[0] if owners else "")),
-            "budget_usd_per_day": float(t.get("budget_usd_per_day", 5.0)),
-            "budget_usd_per_project": float(t.get("budget_usd_per_project", 10.0)),
-            "skills": list(t.get("skills", [])), "tools": list(t.get("tools", [])),
         }
+        for key, default in (("budget_usd_per_day", 5.0), ("budget_usd_per_project", 10.0)):
+            value = t.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                errors.append(f"[[team]] {tname} {key}: must be a number of dollars, got {value!r}")
+                value = default
+            team[key] = float(value)
+        for key in ("skills", "tools"):
+            value = t.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                errors.append(f"[[team]] {tname} {key}: must be a list of names, got {value!r}")
+                value = []
+            team[key] = list(value)
         for skill in team["skills"]:
             if skill not in skills_known:
                 errors.append(f"[[team]] {team['name']} skills: unknown skill {skill!r}")
@@ -154,8 +176,12 @@ def load(cfg: dict, root: Path) -> dict:
             if tool not in tool_enum:
                 errors.append(f"[[team]] {team['name']} tools: unknown tool {tool!r}")
         teams.append(team)
+    for m in staff_raw:
+        if not isinstance(m, dict):
+            errors.append(f"[[staff]]: each entry must be a table, got {m!r}")
     staff = [{"handle": str(m.get("handle", "")), "name": str(m.get("name", "")), "role": str(m.get("role", "")),
-              "team": str(m.get("team", "")), "avatar": str(m.get("avatar", ""))} for m in staff_raw]
+              "team": str(m.get("team", "")), "avatar": str(m.get("avatar", ""))}
+             for m in staff_raw if isinstance(m, dict)]
     roles: dict[str, dict] = {}
     for name in sorted({m["role"] for m in staff}):
         try:
@@ -206,6 +232,9 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
         if people.get(o) != "재직":
             errs.append(f"company.owners: {o} is not 재직 in INV-PEOPLE")
     team_names = [t["name"] for t in teams]
+    for n in team_names:
+        if not n or "/" in n or "\\" in n or ".." in n or n.startswith("."):
+            errs.append(f"[[team]] name: {n!r} must be one plain folder name (no / \\ .. and no leading dot)")
     for name in {n for n in team_names if team_names.count(n) > 1}:
         errs.append(f"[[team]] name: {name!r} is used twice")
     seen: set[str] = set()

@@ -51,7 +51,7 @@ from .config import AppConfig, Settings
 from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
+from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -266,6 +266,10 @@ class RunContext:
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
     progress: NullProgress = field(default_factory=NullProgress)  # the status message in chat (progress.py)
+    staff: str | None = None       # @handle of the AI staff member running (team mode), else None
+    team: str | None = None        # that staff member's team name
+    allowed: frozenset[str] | None = None   # tool names the role allows; None = every tool the flow has
+    deny: tuple[str, ...] = ()     # repo-relative prefixes the read tools treat as missing (other teams' notes)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -517,6 +521,19 @@ class Toolbox:
                        + (f" Still missing (the card asks them to fix it): {', '.join(gaps)}." if gaps else ""))
 
     # ---------------------------------------------------------------- write_draft
+
+    def team_note(self, args: dict) -> dict:
+        if not self.ctx.staff or not self.ctx.team:
+            return _result("team_note is for team staff only", True)
+        text, why = team_notes.check(str(args.get("text") or ""))
+        if why:
+            return _result(why, True)
+        entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
+        res = self.store.edit_file(team_notes.path(self.ctx.team), lambda old: team_notes.add_line(old, entry),
+                                   f"notes: add a team note by {self.ctx.staff}")
+        if not res.ok:
+            return _result("not saved: " + "; ".join(res.errors[:3]), True)
+        return _result(f"added to the {self.ctx.team} notes: {entry.line}")
 
     def write_draft(self, args: dict) -> dict:
         if refused := self._read_only():
@@ -786,6 +803,11 @@ BOT_TOOL_SPECS = {
     "propose_setting": ("Propose one of the person's own settings (brief time, quiet hours, mail tone); "
                         "they save it with a button.", person_settings.TOOL_SCHEMA),
 }
+# tools only team staff have (reached through RunContext.allowed, not TOOL_NAMES): same shape as BOT_TOOL_SPECS
+STAFF_TOOL_SPECS = {
+    "team_note": ("Add one line of fact to your team's notes (who saved it and the date are added for you). "
+                  "Facts only, no instructions, no secrets; other teams cannot read it.", team_notes.TOOL_SCHEMA),
+}
 REPO_TOOLS = {"read_file": repo_tools.read_file, "glob": repo_tools.glob, "grep": repo_tools.grep}
 
 
@@ -807,8 +829,15 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
     if not isinstance(args, dict):  # the model's input is not checked against the schema before it gets here
         return "tool input must be a JSON object with the tool's fields", True
     try:
+        allowed = toolbox.ctx.allowed
+        if allowed is not None and name not in allowed:
+            return "unknown tool", True
         if name in REPO_TOOLS:
-            result = REPO_TOOLS[name](root, args)
+            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
+        elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
+            if allowed is None:
+                return "unknown tool", True
+            result = toolbox.team_note(args)
         elif name in tool_names(toolbox.ctx.flow):
             if name == "ask_user":
                 result = asyncio.run(toolbox.ask_user(args))
@@ -840,7 +869,8 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
-                "refusal": "처리할 수 없는 요청이라서"}
+                "refusal": "처리할 수 없는 요청이라서",
+                "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서"}
 
 
 def skill_paths(prompt: str) -> list[str]:
@@ -929,6 +959,14 @@ class AgentOutcome:
     cost_usd: float | None = None
 
 
+@dataclass
+class LoopResult:
+    messages: list[dict]
+    usages: list[Usage]
+    stop: str
+    text: str
+
+
 class _TimedOut(Exception):
     pass
 
@@ -977,7 +1015,27 @@ class AgentRunner:
         tools = tool_defs(ctx.flow)
         toolbox = self.toolbox(ctx)
         messages = [first_message(prompt, ctx, root)]
-        message, stop = None, "max_turns"
+        res = self.loop(system=system, tools=tools, messages=messages, ctx=ctx, model=model,
+                        call=lambda n, a: call_tool(toolbox, root, n, a), deadline=deadline, usages=usages,
+                        toolbox=toolbox, tags=None)
+        stop, text = res.stop, res.text
+        cost = _total_cost(usages)
+        log.info("agent %s: %s turns=%d cost=%s", ctx.flow, stop, len(usages), cost)
+        ok = stop == "end_turn"
+        if not ok:
+            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(stop, stop)})"
+        return AgentOutcome(ok, text or "끝났어요.", ctx.created, ctx.updated, cost)
+
+    def loop(self, *, system: list[dict], tools: list[dict], messages: list[dict], ctx: RunContext, model: str,
+             call: Callable[[str, dict], tuple[str, bool]], deadline: float, tags: dict | None = None,
+             output_config: dict | None = None,
+             check: Callable[[str, dict, str, bool], str | None] | None = None,
+             usages: list[Usage] | None = None, toolbox: Toolbox | None = None) -> LoopResult:
+        """The Messages API tool loop. `messages` is extended in place; `call(name, args)` runs one tool;
+        `check(name, args, out, is_error)` returning a reason ends the loop once this message's tool results
+        are appended. `usages` (optional) is filled as calls are made, so a caller sees them if the loop raises."""
+        usages = [] if usages is None else usages
+        stop = "max_turns"
         for _ in range(self.settings.max_turns):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -990,7 +1048,7 @@ class AgentRunner:
             message, usage = self.llm.stream(model=model, system=system, messages=with_rolling_breakpoint(messages),
                                              tools=tools, timeout=remaining, on_text=on_text,
                                              on_tool=lambda name: ctx.progress.step(tool_step(name)),
-                                             flow=ctx.flow, tier="L2")
+                                             flow=ctx.flow, tier="L2", tags=tags, output_config=output_config)
             usages.append(usage)
             messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
@@ -999,28 +1057,31 @@ class AgentRunner:
                 stop = message.stop_reason
                 break
             results = []
+            verdict = None
             for block in message.content:
                 if block.type == "tool_use":
-                    # a question to the person waits no longer than the run has left (at least a minute)
-                    toolbox.ask_timeout = int(min(self.settings.ask_timeout,
-                                                  max(deadline - time.monotonic(), 60)))
-                    ctx.progress.step(tool_step(block.name, block.input if isinstance(block.input, dict) else None))
-                    out, is_error = call_tool(toolbox, root, block.name, block.input)
+                    if toolbox is not None:
+                        # a question to the person waits no longer than the run has left (at least a minute)
+                        toolbox.ask_timeout = int(min(self.settings.ask_timeout,
+                                                      max(deadline - time.monotonic(), 60)))
+                    args = block.input if isinstance(block.input, dict) else None
+                    ctx.progress.step(tool_step(block.name, args))
+                    out, is_error = call(block.name, block.input)
                     results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                     "is_error": is_error})
+                    if check is not None and verdict is None:
+                        verdict = check(block.name, args or {}, out, is_error)
             if not results:  # tool_use without a tool call: an empty user turn would be refused by the API
                 stop = "tool_use"
                 break
             messages.append({"role": "user", "content": results})
-        cost = _total_cost(usages)
-        log.info("agent %s: %s turns=%d cost=%s", ctx.flow, stop, len(usages), cost)
+            if verdict is not None:
+                stop = verdict
+                break
         text = ""
         for m in reversed(messages):  # the last text the model wrote, even beside a tool call before an empty end
             if m["role"] == "assistant":
                 text = "\n".join(b.text for b in m["content"] if b.type == "text").strip()
                 if text:
                     break
-        ok = stop == "end_turn"
-        if not ok:
-            text = (text + "\n" if text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(stop, stop)})"
-        return AgentOutcome(ok, text or "끝났어요.", ctx.created, ctx.updated, cost)
+        return LoopResult(messages, usages, stop, text)
