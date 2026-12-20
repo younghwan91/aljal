@@ -15,11 +15,9 @@ here runs. The items and the picks so far are bookkeeping, kept in the bot's sta
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import logging
 import re
-import sqlite3
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Callable
@@ -27,6 +25,7 @@ from typing import Callable
 from . import cards
 from .messenger import Button, Card, Form, Messenger
 from .people import People
+from .statedb import StateDB
 from .store import Change, RecordStore
 
 log = logging.getLogger(__name__)
@@ -239,29 +238,18 @@ def triage_card(meeting: dict, items: list[Item], today: dt.date, owners: list[s
 
 # --------------------------------------------------------------------------- bookkeeping
 
-class TriageBook:
+class TriageBook(StateDB):
     """Open items per meeting, in the bot's state db (never committed, like `store.State`)."""
 
     COLUMNS = [f.name for f in fields(Item)]
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS triage_meetings (meeting TEXT PRIMARY KEY, uploader TEXT NOT NULL,"
-                       " channel TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '')")
-            db.execute("CREATE TABLE IF NOT EXISTS triage_items (meeting TEXT NOT NULL, n INTEGER NOT NULL, "
-                       "title TEXT NOT NULL, detail TEXT, quote TEXT, volunteer TEXT, owner TEXT, due TEXT, "
-                       "due_text TEXT, state TEXT NOT NULL, task TEXT, PRIMARY KEY (meeting, n))")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS triage_meetings (meeting TEXT PRIMARY KEY, uploader TEXT NOT NULL,"
+        " channel TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS triage_items (meeting TEXT NOT NULL, n INTEGER NOT NULL, "
+        "title TEXT NOT NULL, detail TEXT, quote TEXT, volunteer TEXT, owner TEXT, due TEXT, "
+        "due_text TEXT, state TEXT NOT NULL, task TEXT, PRIMARY KEY (meeting, n))",
+    )
 
     def save(self, meeting: str, uploader: str, items: list[dict]) -> list[Item]:
         saved = [Item(meeting=meeting, n=n, **{k: v for k, v in it.items() if k in self.COLUMNS})

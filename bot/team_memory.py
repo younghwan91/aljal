@@ -17,19 +17,17 @@ change policy.yaml or AGENTS.md, at most MAX_PROMPT characters. The agent has no
 """
 from __future__ import annotations
 
-import contextlib
-import datetime as dt
 import hashlib
 import json
 import logging
 import re
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import cards
 from .messenger import MENTION, Button, Card, Click
+from .statedb import StateDB
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -170,31 +168,20 @@ class Proposal:
     state: str                # open, saved, removed, skipped
 
 
-class Proposals:
+class Proposals(StateDB):
     """Open `기억해:` / `잊어:` cards in the bot's state db. The notes themselves are only in records/memory.md."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "handle TEXT NOT NULL, kind TEXT NOT NULL, entries TEXT NOT NULL, state TEXT NOT NULL, "
-                       "at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "handle TEXT NOT NULL, kind TEXT NOT NULL, entries TEXT NOT NULL, state TEXT NOT NULL, "
+        "at TEXT NOT NULL)",
+    )
 
     def propose(self, handle: str, kind: str, entries: list[Entry]) -> str:
         data = json.dumps([[e.text, e.by, e.date] for e in entries], ensure_ascii=False)
         with self._db() as db:
             cur = db.execute("INSERT INTO memory_proposals (handle, kind, entries, state, at) VALUES (?, ?, ?, 'open', ?)",
-                             (handle, kind, data, dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")))
+                             (handle, kind, data, self._now()))
         return str(cur.lastrowid)
 
     def get(self, pid: str) -> Proposal | None:

@@ -26,13 +26,11 @@ Like the other adapters this only translates. Callback events become neutral `In
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import logging
 import re
 import secrets
 import shutil
-import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -43,6 +41,7 @@ from .limits import KIND_LIMITS
 from .messenger import MAX_FILE_BYTES, Button, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent
 from .naverworks import render, verify
 from .naverworks.api import NaverWorksAPI, NaverWorksError
+from .statedb import StateDB
 from .telegram_adapter import History, chunks
 from .webhooks import Workers
 
@@ -62,28 +61,20 @@ ID_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업무 �
 
 # --------------------------------------------------------------------------- sent cards
 
-class CardStore:
+class CardStore(StateDB):
     """The cards this bot sent: card key -> (channel, message, kind, sent at, origin). Bounded.
 
     `origin` is set for a confirm message: the message of the card it asks about."""
 
-    def __init__(self, path: Path, limit: int = 20000):
-        self.path = Path(path)
-        self.limit = limit
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS naverworks_cards (key TEXT PRIMARY KEY, channel TEXT NOT NULL, "
-                       "message TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL, origin TEXT NOT NULL DEFAULT '')")
-            db.execute("CREATE INDEX IF NOT EXISTS naverworks_cards_message ON naverworks_cards (channel, message)")
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS naverworks_cards (key TEXT PRIMARY KEY, channel TEXT NOT NULL, "
+        "message TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL, origin TEXT NOT NULL DEFAULT '')",
+        "CREATE INDEX IF NOT EXISTS naverworks_cards_message ON naverworks_cards (channel, message)",
+    )
 
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    def __init__(self, path: Path, limit: int = 20000):
+        super().__init__(path)
+        self.limit = limit
 
     @staticmethod
     def new_key() -> str:

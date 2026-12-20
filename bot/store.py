@@ -15,8 +15,8 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
 - `GitSync` pulls (rebase) and pushes in a worker thread after commits, so the answer goes out right after
   `git commit`. A conflict keeps the local commit, tells the admin once and shows in the morning brief.
 
-Also here: the small frontmatter reader/writer the bot needs, and `State`, the bot's own SQLite file
-(`.aljal/state.db`) for sent reminders and card messages.
+Also here: the small frontmatter reader/writer the bot needs, and `State`, the bot's own tables for sent
+reminders and card messages in the state db (`.aljal/state.db`, statedb.py).
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ import os
 import queue
 import random
 import re
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -39,6 +38,8 @@ import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from .statedb import StateDB
 
 log = logging.getLogger(__name__)
 
@@ -1127,31 +1128,16 @@ class RecordStore:
 
 # --------------------------------------------------------------------------- state.db
 
-class State:
+class State(StateDB):
     """The bot's own bookkeeping. Not records: never committed, safe to delete."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, at TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS cards (doc_id TEXT PRIMARY KEY, channel TEXT NOT NULL, "
-                       "ts TEXT NOT NULL, at TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS photo_waits (user TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
-                       "at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    @staticmethod
-    def _now() -> str:
-        return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS cards (doc_id TEXT PRIMARY KEY, channel TEXT NOT NULL, "
+        "ts TEXT NOT NULL, at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS photo_waits (user TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
+        "at TEXT NOT NULL)",
+    )
 
     def was_sent(self, key: str) -> bool:
         with self._db() as db:

@@ -24,8 +24,6 @@ from __future__ import annotations
 
 import base64
 import collections
-import contextlib
-import datetime as dt
 import hashlib
 import hmac
 import html
@@ -34,7 +32,6 @@ import json
 import logging
 import re
 import secrets
-import sqlite3
 import ssl
 import threading
 from pathlib import Path
@@ -43,6 +40,7 @@ from typing import Any, Callable
 from . import limits
 from .hub import Endpoint
 from .messenger import MENTION, Button, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent
+from .statedb import StateDB
 from .webhooks import Workers
 
 log = logging.getLogger(__name__)
@@ -162,25 +160,17 @@ class BotAPI:
 
 # --------------------------------------------------------------------------- buttons
 
-class CallbackStore:
+class CallbackStore(StateDB):
     """callback_data too long for Telegram's 64 bytes, as tokens in the state db. Bounded."""
 
-    def __init__(self, path: Path, limit: int = 20000):
-        self.path = Path(path)
-        self.limit = limit
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS telegram_callbacks (token TEXT PRIMARY KEY, action TEXT NOT NULL, "
-                       "value TEXT NOT NULL, at TEXT NOT NULL)")
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS telegram_callbacks (token TEXT PRIMARY KEY, action TEXT NOT NULL, "
+        "value TEXT NOT NULL, at TEXT NOT NULL)",
+    )
 
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    def __init__(self, path: Path, limit: int = 20000):
+        super().__init__(path)
+        self.limit = limit
 
     @staticmethod
     def token(action: str, value: str) -> str:
@@ -189,7 +179,7 @@ class CallbackStore:
 
     def put(self, action: str, value: str) -> str:
         token = self.token(action, value)
-        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        at = self._now()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO telegram_callbacks (token, action, value, at) VALUES (?, ?, ?, ?)",
                        (token, action, value, at))

@@ -18,17 +18,15 @@ At most MAX_PER_PERSON active routines per person.
 from __future__ import annotations
 
 import calendar
-import contextlib
 import datetime as dt
 import logging
 import re
-import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import cards
 from .messenger import Button, Card, Click
+from .statedb import StateDB
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -137,28 +135,17 @@ class Routine:
     activated_at: str     # ISO, with the company timezone; "" before [등록]
 
 
-class RoutineDB:
+class RoutineDB(StateDB):
     """Routines in the state db, next to `store.State`'s tables. Not records."""
 
     COLUMNS = "id, handle, channel, kind, day, time, text, state, activated_at"
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "handle TEXT NOT NULL, channel TEXT NOT NULL, kind TEXT NOT NULL, day INTEGER NOT NULL, "
-                       "time TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, "
-                       "activated_at TEXT NOT NULL DEFAULT '')")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "handle TEXT NOT NULL, channel TEXT NOT NULL, kind TEXT NOT NULL, day INTEGER NOT NULL, "
+        "time TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, "
+        "activated_at TEXT NOT NULL DEFAULT '')",
+    )
 
     @staticmethod
     def _routine(row) -> Routine:
@@ -169,7 +156,7 @@ class RoutineDB:
             cur = db.execute("INSERT INTO routines (handle, channel, kind, day, time, text, state, at) "
                              "VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?)",
                              (handle, channel, schedule.kind, schedule.day, schedule.time, text,
-                              dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")))
+                              self._now()))
         return str(cur.lastrowid)
 
     def get(self, rid: str | None) -> Routine | None:

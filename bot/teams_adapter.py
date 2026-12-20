@@ -24,11 +24,9 @@ Card rendering, REST calls, tokens) and this module wires it into the core's `Me
 from __future__ import annotations
 
 import collections
-import contextlib
 import datetime as dt
 import json
 import logging
-import sqlite3
 import threading
 import time
 from dataclasses import replace
@@ -39,6 +37,7 @@ from . import cards
 from .hub import Endpoint
 from .messenger import MAX_FILE_BYTES, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent, \
     Submission
+from .statedb import StateDB
 from .teams import api, render, verify
 from .webhooks import Workers
 
@@ -59,30 +58,22 @@ WORKING = "처리하고 있어요. 끝나면 메시지로 알려 드릴게요."
 
 # --------------------------------------------------------------------------- where to send (state db)
 
-class TeamsStore:
+class TeamsStore(StateDB):
     """Conversation references, people's 1:1 chats and card messages, in the platform's state db. Bounded."""
 
-    def __init__(self, path: Path, limit: int = 20000):
-        self.path = Path(path)
-        self.limit = limit
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._seen: dict[str, tuple] = {}     # what was last written, so a busy chat does not write per message
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS teams_conversations (id TEXT PRIMARY KEY, service_url TEXT NOT NULL, "
-                       "tenant_id TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS teams_users (user TEXT PRIMARY KEY, conversation TEXT NOT NULL, "
-                       "service_url TEXT NOT NULL, tenant_id TEXT NOT NULL, at TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS teams_cards (conversation TEXT NOT NULL, value TEXT NOT NULL, "
-                       "message TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (conversation, value))")
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS teams_conversations (id TEXT PRIMARY KEY, service_url TEXT NOT NULL, "
+        "tenant_id TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS teams_users (user TEXT PRIMARY KEY, conversation TEXT NOT NULL, "
+        "service_url TEXT NOT NULL, tenant_id TEXT NOT NULL, at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS teams_cards (conversation TEXT NOT NULL, value TEXT NOT NULL, "
+        "message TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (conversation, value))",
+    )
 
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    def __init__(self, path: Path, limit: int = 20000):
+        super().__init__(path)
+        self.limit = limit
+        self._seen: dict[str, tuple] = {}     # what was last written, so a busy chat does not write per message
 
     @staticmethod
     def _now() -> str:
@@ -133,8 +124,7 @@ class TeamsStore:
         with self._db() as db:
             db.executemany("INSERT OR REPLACE INTO teams_cards (conversation, value, message, at) VALUES (?, ?, ?, ?)",
                            [(conv, v, message, self._now()) for v in dict.fromkeys(values)])
-            db.execute("DELETE FROM teams_cards WHERE rowid IN (SELECT rowid FROM teams_cards ORDER BY at DESC "
-                       "LIMIT -1 OFFSET ?)", (self.limit,))
+            self._trim(db, "teams_cards", "rowid")
 
     def card(self, conv: str, value: str) -> str:
         """The last card message in `conv` with a button for `value` (an invoke may not say which card it came from)."""
