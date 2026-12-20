@@ -47,8 +47,13 @@ def _num(v) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
-def rows(meter_rows: list[dict], turns: list[dict], since: dt.date) -> list[dict]:
-    """One dict per (team, staff) seen since `since`, sorted by team and staff."""
+def _ratio_of(read: float, tokens_in: float, write: float) -> float | None:
+    total = tokens_in + read + write
+    return read / total if total else None
+
+
+def groups(meter_rows: list[dict], turns: list[dict], since: dt.date) -> list[dict]:
+    """rows() with the token sums (`_in`, `_read`, `_write`) kept, so totals can be exact."""
     out: dict[tuple[str, str], dict] = {}
 
     def entry(team, staff) -> dict:
@@ -80,11 +85,15 @@ def rows(meter_rows: list[dict], turns: list[dict], since: dt.date) -> list[dict
     result = []
     for key in sorted(out):
         e = out[key]
-        total = e.pop("_in") + e["_read"] + e.pop("_write")
-        e["cache_read_ratio"] = e.pop("_read") / total if total else None
+        e["cache_read_ratio"] = _ratio_of(e["_read"], e["_in"], e["_write"])
         e["cost_usd"] = round(e["cost_usd"], 6)
         result.append(e)
     return result
+
+
+def rows(meter_rows: list[dict], turns: list[dict], since: dt.date) -> list[dict]:
+    """One dict per (team, staff) seen since `since`, sorted by team and staff."""
+    return [{k: v for k, v in g.items() if not k.startswith("_")} for g in groups(meter_rows, turns, since)]
 
 
 def read_meter(root: Path) -> list[dict]:
@@ -133,15 +142,12 @@ def _ratio(r: dict) -> str:
 
 
 def _total(team: str, group: list[dict]) -> dict:
-    # The ratio of a team is not an average of ratios; it needs the tokens, which rows() does not keep,
-    # so the total shows the call-weighted mean of the members that have one.
-    have = [r for r in group if r["cache_read_ratio"] is not None]
-    calls = sum(r["calls"] for r in have)
-    ratio = (sum(r["cache_read_ratio"] * r["calls"] for r in have) / calls) if calls else None
+    """The team's own row: sums, and the cache ratio from the summed tokens (not a mean of ratios)."""
     return {"team": team, "staff": "합계", "turns": sum(r["turns"] for r in group),
             "failed": sum(r["failed"] for r in group), "calls": sum(r["calls"] for r in group),
             "cost_usd": sum(r["cost_usd"] for r in group), "unpriced": sum(r["unpriced"] for r in group),
-            "cache_read_ratio": ratio}
+            "cache_read_ratio": _ratio_of(sum(r["_read"] for r in group), sum(r["_in"] for r in group),
+                                          sum(r["_write"] for r in group))}
 
 
 def text(result: list[dict], since: dt.date, have_turns: bool) -> str:
@@ -176,11 +182,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"--since must be YYYY-MM-DD, got {args.since!r}")
     root = Path(args.root)
     turns = read_turns(root)
-    result = rows(read_meter(root), turns or [], since)
+    full = groups(read_meter(root), turns or [], since)
+    result = [{k: v for k, v in g.items() if not k.startswith("_")} for g in full]
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(text(result, since, turns is not None))
+        print(text(full, since, turns is not None))
     return 0
 
 

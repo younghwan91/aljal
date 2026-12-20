@@ -116,9 +116,16 @@ class CliTests(unittest.TestCase):
         self.write_log([call(), call(staff="@min", cost=0.05)])
         out = self.run_cli()
         self.assertIn("@dao", out)
-        self.assertIn("합계", out)
-        self.assertIn("$0.15", out)
-        self.assertIn("60%", out)
+        total = next(ln for ln in out.splitlines() if "합계" in ln).split()
+        # team, label, turns, failed, calls, cost, ratio
+        self.assertEqual(total, ["경영지원", "합계", "0", "0", "2", "$0.15", "60%"])
+
+    def test_team_total_ratio_is_token_weighted(self):
+        small = call(staff="@a", **{"in": 0, "cache_read": 1000, "cache_write": 0})
+        big = call(staff="@b", **{"in": 100000, "cache_read": 0, "cache_write": 0})
+        self.write_log([small, big])
+        total = next(ln for ln in self.run_cli().splitlines() if "합계" in ln).split()
+        self.assertEqual(total[-1], "1%")
 
     def test_never_writes(self):
         self.write_log([call()])
