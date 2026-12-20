@@ -39,7 +39,7 @@ from . import cards
 from .expense_chase import HANDLE
 from .messenger import FileRef
 from .router import Route, file_kind
-from .store import Change, ScriptError
+from .store import Change, ScriptError, table_rows
 
 if TYPE_CHECKING:
     from .main import Secretary
@@ -80,27 +80,6 @@ class Service:
     def card_last4(self) -> str | None:
         m = re.search(r"(?<!\d)(\d{4})(?!\d)", self.payment)
         return m.group(1) if m and self.payment_method in ("corp_card", "personal_card") else None
-
-
-def table_rows(text: str, heading: str = "## 목록") -> list[dict]:
-    """The rows of the first Markdown table under `heading`, as {header: cell}."""
-    lines = text.split("\n")
-    start = next((i for i, x in enumerate(lines) if x.strip() == heading), None)
-    if start is None:
-        return []
-    header, out = None, []
-    for line in lines[start + 1:]:
-        s = line.strip()
-        if s.startswith("## ") or (not s.startswith("|") and header is not None and s):
-            break
-        if not s.startswith("|"):
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if header is None:
-            header = cells
-        elif not all(set(c) <= set("-: ") for c in cells):
-            out.append(dict(zip(header, cells)))
-    return out
 
 
 def services(root: Path) -> list[Service]:

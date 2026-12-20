@@ -15,8 +15,9 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
 - `GitSync` pulls (rebase) and pushes in a worker thread after commits, so the answer goes out right after
   `git commit`. A conflict keeps the local commit, tells the admin once and shows in the morning brief.
 
-Also here: the small frontmatter reader/writer the bot needs, and `State`, the bot's own tables for sent
-reminders and card messages in the state db (`.aljal/state.db`, statedb.py).
+Also here: the small frontmatter reader/writer the bot needs, `table_rows` (the `## 목록` table of a register),
+and `State`, the bot's own tables for sent reminders and card messages in the state db (`.aljal/state.db`,
+statedb.py).
 """
 from __future__ import annotations
 
@@ -121,6 +122,27 @@ def parse(text: str) -> tuple[dict, str]:
         else:
             data[key] = _scalar(raw)
     return data, "\n".join(lines[end + 1:])
+
+
+def table_rows(text: str, heading: str = "## 목록") -> list[dict]:
+    """The rows of the first Markdown table under `heading`, as {header: cell}."""
+    lines = text.split("\n")
+    start = next((i for i, x in enumerate(lines) if x.strip() == heading), None)
+    if start is None:
+        return []
+    header, out = None, []
+    for line in lines[start + 1:]:
+        s = line.strip()
+        if s.startswith("## ") or (not s.startswith("|") and header is not None and s):
+            break
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if header is None:
+            header = cells
+        elif not all(set(c) <= set("-: ") for c in cells):
+            out.append(dict(zip(header, cells)))
+    return out
 
 
 def format_value(value) -> str:
