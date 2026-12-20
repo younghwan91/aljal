@@ -1,5 +1,14 @@
 # Ledger
 
+## Goal (v3 AI company, user 2026-12-21, design proposed)
+
+AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
+teams, only the team lead reports to the one or two humans. Design:
+`docs/superpowers/specs/2026-12-21-ai-company-design.md`; evidence: `docs/research/agent-engineering-2026/`.
+Done criteria: the spec's "완료 기준" (deterministic team integration test in CI, a manual real-model eval of
+20 requests x 3 runs against a lead-alone baseline, tests and validate green). Open with the user: whether a
+person gives work in the leads channel, and whether staff may tick PRJ work lines (evidence says yes).
+
 ## Goal (v2, user 2026-12-07)
 
 An AI secretary for a 3–5 person startup that takes practitioner chores off
