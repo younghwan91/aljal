@@ -63,7 +63,8 @@ class FakeLLM:
     def stream(self, *, model, system, messages, tools, max_tokens=16000, timeout=None, on_text=None, on_tool=None,
                flow="", tier="", tags=None, output_config=None):
         self.calls.append({"model": model, "system": system, "messages": list(messages), "tools": tools,
-                           "timeout": timeout, "flow": flow, "tier": tier, "tags": tags})
+                           "timeout": timeout, "flow": flow, "tier": tier, "tags": tags,
+                           "output_config": output_config})
         if self.error:
             raise self.error
         if self.sleep:
@@ -469,6 +470,32 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(llm.calls[0]["tags"], {"staff": "@a"})
         self.assertIn("loop", agent.STOP_REASONS)
         self.assertIn("failures", agent.STOP_REASONS)
+
+    def test_after_a_verdict_the_rest_of_the_message_is_not_run(self):
+        both = reply(tool_use("a", "search", "노트북"), tool_use("b", "create_record", {"type": "task"}),
+                     tool_use("c", "glob", {"pattern": "*"}), stop="tool_use")
+        llm = FakeLLM((both, usage()), (reply(text("never")), usage()))
+        ran, checked = [], []
+
+        def check(name, raw, out, is_error):
+            checked.append((name, raw))
+            return "loop"
+
+        messages = [{"role": "user", "content": "hi"}]
+        res = self.runner(llm).loop(system=[], tools=[], messages=messages, ctx=self.ctx(), model=SONNET,
+                                    call=lambda n, a: (ran.append(n), ("x", False))[1],
+                                    deadline=time.monotonic() + 60, check=check)
+        self.assertEqual(res.stop, "loop")
+        self.assertEqual(len(llm.calls), 1)
+        self.assertEqual(ran, ["search"])                       # nothing runs after the verdict
+        self.assertEqual(checked, [("search", "노트북")])        # check gets the raw input, not args-or-{}
+        results = messages[-1]["content"]
+        self.assertEqual([r["tool_use_id"] for r in results], ["a", "b", "c"])   # every tool_use is answered
+        self.assertFalse(results[0]["is_error"])
+        for r in results[1:]:
+            self.assertTrue(r["is_error"])
+            self.assertEqual(r["content"], agent.NOT_RUN)
+        self.assertEqual(agent.NOT_RUN, "차례를 끝내서 실행하지 않았어요")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,419 @@
+import contextlib
+import dataclasses
+import datetime as dt
+import json
+import shutil
+import sqlite3
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+import anthropic
+import httpx2 as httpx
+
+from bot import agent, meter, staff
+from bot.agent import AgentRunner, PendingQuestions
+from bot.config import Settings, load_app_config
+from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQueue
+from bot.people import People
+from bot.staff_memory import SUMMARY_HEAD, StaffTurns, serialize
+from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
+from bot.store import RecordStore
+from bot.tests import fakes
+from bot.tests.test_agent_loop import FakeLLM, reply, text, tool_use, usage
+
+REPO = Path(__file__).resolve().parents[2]
+SONNET, HAIKU = "claude-sonnet-5-5", "claude-haiku-5-5"
+NOW = dt.datetime(2026, 12, 21, 10, 30, 12, tzinfo=ZoneInfo("Asia/Seoul"))
+OPS, MKT = "경영지원팀", "마케팅팀"
+LEAD = "@ops-lead"
+SECOND_TEAM = """
+[[team]]
+name = "마케팅팀"
+channel = "300000000000000102"
+lead = "@mkt-lead"
+sponsor = "@minji"
+
+[[staff]]
+handle = "@mkt-lead"
+name = "가람"
+role = "lead"
+team = "마케팅팀"
+"""
+
+
+class LLM(FakeLLM):
+    """FakeLLM that meters every call like bot.llm.LLM, answers `call` (summaries), and raises a queued
+    exception instead of answering."""
+
+    def __init__(self, *responses, meter=None, **kw):
+        super().__init__(*responses, **kw)
+        self.meter = meter
+
+    def stream(self, **kw):
+        out = super().stream(**kw)
+        if isinstance(out, Exception):
+            raise out
+        if self.meter is not None:
+            self.meter.record(out[1], flow=kw.get("flow", ""), tier=kw.get("tier", ""), tags=kw.get("tags"))
+        return out
+
+    def call(self, **kw):
+        return self.stream(**kw)
+
+
+def user(t):
+    return {"role": "user", "content": [{"type": "text", "text": t}]}
+
+
+def asst(t):
+    return {"role": "assistant", "content": [{"type": "text", "text": t}]}
+
+
+def search_answers(is_error: bool):
+    """A stand-in for Toolbox.search that always succeeds or always fails, whatever the fixture has."""
+    def search(toolbox, args):
+        out = {"content": [{"type": "text", "text": "검색 실패" if is_error else "[]"}]}
+        return {**out, "is_error": True} if is_error else out
+    return mock.patch.object(agent.Toolbox, "search", search)
+
+
+def texts(message: dict) -> list[str]:
+    return [b["text"] for b in message["content"] if b.get("type") == "text"]
+
+
+class StaffRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        shutil.copytree(REPO / "roles", self.root / "roles")
+        shutil.copytree(REPO / "skills", self.root / "skills")
+        (self.root / "AGENTS.md").write_text("# 회사 규칙\n", encoding="utf-8")
+        with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:   # the example company's org
+            f.write("\n" + (REPO / "examples" / "aljal.toml").read_text(encoding="utf-8") + SECOND_TEAM)
+        self.org, errors, _ = staff.load_org(self.root)
+        self.assertIsNotNone(self.org, errors)
+        self.ops = self.org.staff[LEAD]
+        db = self.root / ".aljal" / "state.db"
+        self.queue = TurnQueue(db)
+        self.memory = StaffTurns(db)
+        self.posts: list[tuple[str, str, str]] = []
+        self.refused: list[tuple[str, str]] = []
+        self.carded: list[agent.RunContext] = []
+        self.notes: list[str] = []
+
+    # ------------------------------------------------------------------ helpers
+
+    def post(self, member, turn, text_):
+        self.posts.append((member.handle, turn.id, text_))
+
+    def refuse(self, turn, text_):
+        self.refused.append((turn.id, text_))
+
+    def cards(self, ctx):
+        self.carded.append(ctx)
+        return list(self.notes)
+
+    def runner(self, llm, org=None, **settings) -> StaffRunner:
+        s = Settings("x", "y", self.root, model=SONNET, messenger="discord", **settings)
+        runner = AgentRunner(s, RecordStore(self.root), People(self.root), lambda: load_app_config(self.root),
+                             PendingQuestions(), llm=llm)
+        the_org = org or self.org
+        return StaffRunner(runner, lambda: the_org, self.queue, self.memory, self.post, self.cards, self.refuse,
+                           now=lambda: NOW)
+
+    def turn(self, said="미팅 자료부터 봐 줘", conversation="th1", staff_=LEAD) -> Turn:
+        t = Turn(id="", staff=staff_, team=OPS, conversation=conversation, channel="300000000000000101",
+                 thread=conversation, source="person", requester="@minji", requester_user=fakes.D_MINJI,
+                 inputs=[Said("@minji", "person", "사람", said, "m1", 1766280600.0)])
+        self.queue.enqueue(t)
+        return self.queue.claim(set(), {})
+
+    def events(self, turn_id: str) -> list[tuple[str, str, str]]:
+        with contextlib.closing(sqlite3.connect(self.queue.path)) as db:
+            return db.execute("SELECT span, phase, name FROM turn_events WHERE turn = ? ORDER BY id",
+                              (turn_id,)).fetchall()
+
+    def rows(self, conversation="th1") -> list[dict]:
+        return [m for _, m in self.memory.messages(LEAD, conversation)]
+
+    # ------------------------------------------------------------------ the staff member's own context
+
+    def test_turn_runs_in_the_staff_context(self):
+        self.memory.pin(LEAD, "th1", "[@minji · 사람] 한빛정밀 건 전부 맡아 줘")
+        llm = LLM((reply(text("준비할게요")), usage()))
+        t = self.turn()
+        self.runner(llm).run(t)
+        (call,) = llm.calls
+        self.assertEqual(call["system"], staff.system_blocks_for(self.ops, self.org, self.root))
+        self.assertEqual([d["name"] for d in call["tools"]], [d["name"] for d in staff.tool_defs_for(self.ops)])
+        self.assertEqual(call["tools"], staff.tool_defs_for(self.ops))
+        self.assertEqual(call["output_config"], {"effort": "medium"})
+        self.assertEqual(call["model"], SONNET)
+        self.assertEqual(call["flow"], "staff")
+        (message,) = call["messages"]
+        self.assertEqual(message["role"], "user")
+        self.assertEqual(texts(message), ["[원래 요청] [@minji · 사람] 한빛정밀 건 전부 맡아 줘",
+                                          "[지금] 2026-12-21(월) 10:30",
+                                          "[@minji · 사람] 미팅 자료부터 봐 줘"])
+        self.assertNotIn("2026-12-21", json.dumps(call["system"], ensure_ascii=False))   # no date in system
+        self.assertEqual(self.posts, [(LEAD, t.id, "준비할게요")])
+        got = self.queue.get(t.id)
+        self.assertEqual(got.status, "done")
+        self.assertAlmostEqual(got.cost_usd, usage().cost_usd())
+
+    def test_first_person_input_is_pinned(self):
+        llm = LLM((reply(text("네")), usage()))
+        self.runner(llm).run(self.turn("한빛정밀 미팅 준비해 줘"))
+        self.assertEqual(self.memory.pinned(LEAD, "th1"), "[@minji · 사람] 한빛정밀 미팅 준비해 줘")
+        self.assertEqual(texts(llm.calls[0]["messages"][0]), ["[지금] 2026-12-21(월) 10:30",
+                                                              "[@minji · 사람] 한빛정밀 미팅 준비해 줘"])
+
+    def test_run_context(self):
+        llm = LLM((reply(text("네")), usage()))
+        t = self.turn()
+        self.runner(llm).run(t)
+        (ctx,) = self.carded
+        self.assertEqual((ctx.flow, ctx.requester, ctx.requester_user, ctx.channel, ctx.thread, ctx.platform),
+                         ("staff", "@minji", fakes.D_MINJI, "300000000000000101", "th1", "discord"))
+        self.assertEqual((ctx.staff, ctx.team, ctx.today), (LEAD, OPS, dt.date(2026, 12, 21)))
+        self.assertEqual(ctx.allowed, frozenset(d["name"] for d in staff.tool_defs_for(self.ops)))
+        self.assertEqual(ctx.deny, (f"records/teams/{MKT}",))   # other teams' notes
+
+        no_notes = dataclasses.replace(self.ops, role=dataclasses.replace(self.ops.role, team_notes="none"))
+        org = dataclasses.replace(self.org, staff={**self.org.staff, LEAD: no_notes})
+        self.runner(LLM((reply(text("네")), usage())), org=org).run(self.turn(conversation="th2"))
+        self.assertEqual(set(self.carded[1].deny), {f"records/teams/{MKT}", f"records/teams/{OPS}"})
+        self.assertNotIn("team_note", self.carded[1].allowed)
+
+    def test_history_is_saved_and_reused(self):
+        first = reply(text("찾아볼게요"), tool_use("tu_1", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        llm = LLM((first, usage()), (reply(text("다 봤어요")), usage()), (reply(text("네")), usage()),
+                  (reply(text("다른 일")), usage()))
+        runner = self.runner(llm)
+        runner.run(self.turn("설정 봐 줘"))
+        runner.run(self.turn("고마워요"))
+        runner.run(self.turn("새 일이에요", conversation="th2"))
+
+        sent = llm.calls[2]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["user", "assistant", "user", "assistant", "user"])
+        self.assertEqual(texts(sent[0]), ["[지금] 2026-12-21(월) 10:30", "[@minji · 사람] 설정 봐 줘"])
+        self.assertEqual(sent[1]["content"], serialize(first.content))
+        self.assertEqual(sent[2]["content"][0]["tool_use_id"], "tu_1")
+        self.assertEqual(texts(sent[3]), ["다 봤어요"])
+        # the original request is still in the window: it is not repeated
+        self.assertEqual(texts(sent[4]), ["[지금] 2026-12-21(월) 10:30", "[@minji · 사람] 고마워요"])
+        self.assertEqual(len(self.rows()), 6)
+        other = llm.calls[3]["messages"]
+        self.assertEqual(len(other), 1)                       # another conversation starts empty
+        self.assertNotIn("설정 봐 줘", json.dumps(other, ensure_ascii=False))
+
+    # ------------------------------------------------------------------ meter, events, side effects
+
+    def test_meter_and_events(self):
+        log = meter.log_path(self.root)
+        first = reply(tool_use("a", "read_file", {"path": "aljal.toml"}), tool_use("b", "glob", {"pattern": "roles/*"}),
+                      stop="tool_use")
+        llm = LLM((first, usage()), (reply(text("끝났어요 비밀답")), usage()), meter=meter.Meter(log))
+        t = self.turn("비밀 프롬프트 문구")
+        self.runner(llm).run(t)
+        rows = list(meter.read(log))
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual({k: row.get(k) for k in ("staff", "team", "turn", "owner", "span")},
+                             {"staff": LEAD, "team": OPS, "turn": t.id, "owner": "@minji", "span": "chat"})
+        self.assertEqual(self.events(t.id), [("invoke_agent", "start", ""),
+                                             ("execute_tool", "start", "read_file"),
+                                             ("execute_tool", "end", "read_file"),
+                                             ("execute_tool", "start", "glob"),
+                                             ("execute_tool", "end", "glob"),
+                                             ("invoke_agent", "end", "")])
+        dumped = log.read_text(encoding="utf-8") + json.dumps(self.events(t.id), ensure_ascii=False)
+        for secret in ("비밀 프롬프트 문구", "비밀답"):
+            self.assertNotIn(secret, dumped)
+        self.assertEqual(self.queue.get(t.id).side_effects, 0)   # read tools change nothing
+
+    def test_side_effect_marked_before_the_tool_runs(self):
+        self.assertEqual(SIDE_EFFECT_FREE, frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS)
+                         | {"list_open_items"})
+        t = self.turn()
+        seen = []
+
+        def create_record(toolbox, args):
+            seen.append(self.queue.get(t.id).side_effects)
+            raise RuntimeError("disk full")
+        call = reply(tool_use("a", "create_record", {"type": "task", "title": "x", "owner": "@minji",
+                                                     "date": "2026-12-21"}), stop="tool_use")
+        llm = LLM((call, usage()), (reply(text("못 만들었어요")), usage()))
+        with mock.patch.object(agent.Toolbox, "create_record", create_record), self.assertLogs("bot.agent", "ERROR"):
+            self.runner(llm).run(t)
+        self.assertEqual(seen, [1])
+        self.assertEqual(self.queue.get(t.id).side_effects, 1)
+        self.assertEqual(self.events(t.id)[1:3], [("execute_tool", "start", "create_record"),
+                                                  ("execute_tool", "error", "create_record")])
+
+    # ------------------------------------------------------------------ caps
+
+    def test_repeat_call_ends_the_turn(self):
+        same = reply(text("찾아볼게요"), tool_use("s", "search", {"query": "노트북", "limit": 5}), stop="tool_use")
+        swapped = reply(tool_use("s", "search", {"limit": 5, "query": "노트북"}), stop="tool_use")
+        # a repeat ends the turn whether the calls work or fail; when they also fail three times, it is still a
+        # repeat (no pause), and the failures are counted all the same
+        for fails, failures in ((False, 0), (True, MAX_CONSECUTIVE_FAILURES)):
+            with self.subTest(fails=fails):
+                self.posts.clear()
+                llm = LLM((same, usage()), (swapped, usage()), (same, usage()), (reply(text("never")), usage()))
+                t = self.turn(conversation=f"th-{fails}")
+                with search_answers(is_error=fails):
+                    self.runner(llm).run(t)
+                self.assertEqual(len(llm.calls), 3)
+                self.assertEqual(self.queue.get(t.id).status, "loop")
+                (post,) = self.posts
+                self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 같은 도구를 같은 값으로 세 번 불러서)"),
+                                post[2])
+                self.assertEqual(self.queue.paused(t.conversation), "")
+                self.assertEqual(self.queue.failures(LEAD), failures)
+
+    def test_three_failures_pause(self):
+        def search(q):   # every search fails (search_answers), each with other arguments: never a repeat
+            return reply(tool_use(f"s-{q}", "search", {"query": q}), stop="tool_use")
+        ok = reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        llm = LLM(*[(m, usage()) for m in (search("a"), search("b"), ok, search("c"), search("d"), search("e"),
+                                           reply(text("never")))])
+        t = self.turn()
+        with search_answers(is_error=True):
+            self.runner(llm).run(t)
+        self.assertEqual(len(llm.calls), 6)                  # the success in between started the count again
+        self.assertEqual(self.queue.get(t.id).status, "failed")
+        self.assertEqual(self.queue.failures(LEAD), MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(self.queue.paused("th1"), "failures")
+        self.assertEqual(self.refused, [(t.id, NOTICES["failures"].format(n=MAX_CONSECUTIVE_FAILURES))])
+        (post,) = self.posts
+        self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 도구가 연속 세 번 실패해서)"), post[2])
+
+    def test_failures_carry_over_and_a_success_resets_them(self):
+        self.queue.set_failures(LEAD, 2)
+        llm = LLM((reply(tool_use("s", "search", {"query": "a"}), stop="tool_use"), usage()))
+        t = self.turn()
+        with search_answers(is_error=True):
+            self.runner(llm).run(t)
+        self.assertEqual(self.queue.get(t.id).status, "failed")
+        self.assertEqual(self.queue.failures(LEAD), 3)
+
+        self.queue.set_failures(LEAD, 2)
+        llm = LLM((reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use"), usage()),
+                  (reply(text("다 봤어요")), usage()))
+        t = self.turn(conversation="th2")
+        self.runner(llm).run(t)
+        self.assertEqual(self.queue.get(t.id).status, "done")
+        self.assertEqual(self.queue.failures(LEAD), 0)
+
+    # ------------------------------------------------------------------ cards, summary, errors
+
+    def test_cards_for_created_records(self):
+        create = reply(tool_use("a", "create_record", {
+            "type": "approval", "title": "노트북 구매", "owner": "@minji", "date": "2026-12-21",
+            "fields": {"amount": 1500000, "payment_method": "corp_card"}, "body": "## 목적\n\n개발용"}), stop="tool_use")
+        llm = LLM((create, usage()), (reply(text("품의서 만들었어요")), usage()))
+        self.notes = ["`APR-0001` 확인 카드를 보내지 못했어요."]
+        t = self.turn()
+        self.runner(llm).run(t)
+        (ctx,) = self.carded
+        self.assertEqual(ctx.created, ["APR-0001"])
+        self.assertEqual(self.posts, [(LEAD, t.id, "품의서 만들었어요"),
+                                      (LEAD, t.id, "`APR-0001` 확인 카드를 보내지 못했어요.")])
+        self.assertEqual(self.queue.get(t.id).side_effects, 1)
+
+    def test_summary_cost_counts(self):
+        big = "가" * 30000
+        self.memory.append(LEAD, "th1", "old0", [user("[@minji · 사람] 원래 요청"), asst("네")])
+        for i in (1, 2, 3):
+            self.memory.append(LEAD, "th1", f"old{i}", [user(f"[@minji · 사람] 질문{i} {big}"), asst(f"답{i}")])
+        self.memory.pin(LEAD, "th1", "[@minji · 사람] 원래 요청")
+        summary = reply(text("## 결정\n없음"), model=HAIKU)
+        llm = LLM((summary, usage(model=HAIKU)), (reply(text("이어서 할게요")), usage()))
+        t = self.turn("계속해 줘")
+        self.runner(llm).run(t)
+        self.assertEqual([c["model"] for c in llm.calls], [HAIKU, SONNET])
+        self.assertEqual(llm.calls[0]["tags"]["turn"], t.id)
+        self.assertEqual(self.memory.summary(LEAD, "th1"), (6, "## 결정\n없음"))
+        sent = llm.calls[1]["messages"]
+        self.assertEqual(texts(sent[0])[0], SUMMARY_HEAD + "## 결정\n없음")
+        self.assertTrue(texts(sent[0])[1].startswith("[@minji · 사람] 질문3 "))
+        # the summarized-away request comes back pinned, first in the new message
+        self.assertEqual(texts(sent[-1]), ["[원래 요청] [@minji · 사람] 원래 요청", "[지금] 2026-12-21(월) 10:30",
+                                           "[@minji · 사람] 계속해 줘"])
+        self.assertAlmostEqual(self.queue.get(t.id).cost_usd, usage(model=HAIKU).cost_usd() + usage().cost_usd())
+
+    def test_empty_answers_are_not_stored(self):
+        thinking = SimpleNamespace(type="thinking", thinking="음", signature="sig")
+        llm = LLM((reply(thinking), usage()))
+        t = self.turn("안녕")
+        self.runner(llm).run(t)
+        self.assertEqual([m["role"] for m in self.rows()], ["user"])
+        self.assertEqual(self.posts, [(LEAD, t.id, "끝났어요.")])
+
+    def test_unanswered_tool_calls_are_not_stored(self):
+        cut = reply(text("정리하다가"), tool_use("x", "write_draft", {"kind": "mail"}), stop="max_tokens")
+        llm = LLM((cut, usage()), (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        t = self.turn()
+        runner.run(t)
+        self.assertEqual(self.queue.get(t.id).status, "failed")
+        self.assertEqual(self.rows()[-1], asst("정리하다가"))       # the text stays, the call without result does not
+        runner.run(self.turn("다시 해 줘"))
+        sent = json.dumps(llm.calls[1]["messages"], ensure_ascii=False)
+        self.assertNotIn("tool_use", sent)
+
+    def test_pin_matches_whole_lines_only(self):
+        self.memory.append(LEAD, "th1", "old", [user("[@minji · 사람] 네 맞아요"), asst("알겠어요")])
+        self.memory.pin(LEAD, "th1", "[@minji · 사람] 네")
+        llm = LLM((reply(text("네")), usage()))
+        self.runner(llm).run(self.turn("다음은요?"))
+        self.assertEqual(texts(llm.calls[0]["messages"][-1])[0], "[원래 요청] [@minji · 사람] 네")
+
+    def test_an_error_fails_the_turn_and_keeps_what_happened(self):
+        create = reply(tool_use("a", "create_record", {
+            "type": "approval", "title": "노트북 구매", "owner": "@minji", "date": "2026-12-21",
+            "fields": {"amount": 1500000, "payment_method": "corp_card"}, "body": "## 목적\n\n개발용"}),
+            stop="tool_use")
+        llm = LLM((create, usage()), RuntimeError("API down"))
+        t = self.turn()
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            self.runner(llm).run(t)                            # never raises
+        got = self.queue.get(t.id)
+        self.assertEqual(got.status, "failed")
+        self.assertAlmostEqual(got.cost_usd, usage().cost_usd())
+        self.assertEqual(self.posts, [(LEAD, t.id, agent.FAILED)])
+        (ctx,) = self.carded                                  # the record made before the error gets its card
+        self.assertEqual(ctx.created, ["APR-0001"])
+        self.assertEqual([m["role"] for m in self.rows()], ["user", "assistant", "user"])   # so it is not redone
+        self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
+
+    def test_unknown_staff_fails_without_raising(self):
+        t = self.turn(staff_="@ghost")
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            self.runner(LLM()).run(t)
+        self.assertEqual(self.queue.get(t.id).status, "failed")
+        self.assertEqual(self.refused, [(t.id, agent.FAILED)])
+        self.assertEqual(self.posts, [])
+
+    def test_a_timeout_fails_the_turn_and_says_so(self):
+        api_timeout = anthropic.APITimeoutError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        cases = {"past deadline": (LLM((reply(text("never")), usage())), {"agent_timeout": 0}),
+                 "API timeout": (LLM(api_timeout), {})}
+        for name, (llm, settings) in cases.items():
+            with self.subTest(name):
+                self.posts.clear()
+                t = self.turn(conversation=name)
+                with self.assertLogs("bot.staff_runner", "ERROR"):
+                    self.runner(llm, **settings).run(t)
+                got = self.queue.get(t.id)
+                self.assertEqual((got.status, got.cost_usd), ("failed", 0.0))
+                self.assertEqual(self.posts, [(LEAD, t.id, agent.TIMED_OUT)])
+                self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
