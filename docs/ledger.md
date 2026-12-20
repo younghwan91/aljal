@@ -1,6 +1,6 @@
 # Ledger
 
-## Goal (v3 AI company, user 2026-12-21, design proposed)
+## Goal (v3 AI company, user 2026-12-21, design approved)
 
 AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
 teams, only the team lead reports to the one or two humans. Design:
@@ -13,6 +13,10 @@ work to leads in the leads channel; each lead splits it in its own team channel,
 Staff tick PRJ work lines with evidence (the evidence's recommendation, not objected to).
 Leads may also discuss and settle cross-team coordination among themselves without a person (user
 2026-12-21): bounded threads run by the lead who opened them, escalated to the sponsor when they do not agree.
+Approved with "시작해" (2026-12-21), framed as scaling: today's single assistant becomes one staff member
+format inside an AI team, then that format is multiplied. Phase 1 plan:
+`docs/superpowers/plans/2026-12-21-ai-team-phase1.md`. Phase 1 done when PRs A-E are merged into develop with
+checks green, the team-mode end-to-end tests pass in CI, and the `single` vs `lead-alone` baseline is recorded here.
 
 ## Goal (v2, user 2026-12-07)
 
