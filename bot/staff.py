@@ -178,7 +178,7 @@ def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
         members = {m["handle"]: Staff(m["handle"], m["name"], roles[m["role"]], teams[m["team"]], m["avatar"])
                    for m in raw["staff"]}
         return Org(tuple(raw["owners"]), raw["leads_channel"], teams, members), [], warnings
-    except (org_script.OrgError, ValueError, TypeError, KeyError, tomllib.TOMLDecodeError, OSError) as e:
+    except (org_script.OrgError, ValueError, TypeError, KeyError, AttributeError, tomllib.TOMLDecodeError, OSError) as e:
         return None, [f"aljal.toml: {e}"], []
 
 

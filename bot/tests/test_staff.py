@@ -111,6 +111,11 @@ class StaffTests(unittest.TestCase):
         self.assertNotIn(MKT_NOTE, text)
         self.assertNotIn("받은 체크리스트의 항목만 판정한다", text)
         self.assertNotIn("## 끝나면 보고", text)
+        body = (self.root / "skills" / "receipt" / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)[1]
+        heading = next(l for l in body.splitlines() if l.startswith("## "))
+        self.assertIn(heading, body)
+        for b in blocks:
+            self.assertNotIn(heading, b["text"])
         self.assertEqual([i for i, b in enumerate(blocks) if "cache_control" in b], [len(blocks) - 1])
         self.assertNotIn("2026-12-21", text)
         order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", "누가 무엇을 정하나", "<team-info>", OPS_NOTE)]
@@ -142,7 +147,9 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(staff.load_org(REPO), (None, [], []))
 
     def test_bad_config_never_raises(self):
-        for toml in ('[[team]]\nname = "x"\nbudget_usd_per_day = "x"\n', "[[team]\n", '[[team]]\nname = "../x"\n'):
+        for toml in ('[[team]]\nname = "x"\nbudget_usd_per_day = "x"\n', "[[team]\n", '[[team]]\nname = "../x"\n',
+                     'company = "x"\n[[team]]\nname = "x"\n', '[company]\nowners = "abc"\n[[team]]\nname = "x"\n',
+                     '[company]\nleads_channel = 5\n[[team]]\nname = "x"\n'):
             (self.root / "aljal.toml").write_text(toml, encoding="utf-8")
             org, errors, _ = staff.load_org(self.root)
             self.assertIsNone(org)

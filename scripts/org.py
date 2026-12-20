@@ -130,10 +130,19 @@ def _skills_dir(root: Path) -> Path:
 
 def load(cfg: dict, root: Path) -> dict:
     """Teams, staff and their roles from the merged config. Problems found while reading go to `errors`."""
-    company = cfg.get("company") or {}
-    teams_raw, staff_raw = cfg.get("team") or [], cfg.get("staff") or []
-    owners = list(company.get("owners") or [])
     errors: list[str] = []
+    company = cfg.get("company") or {}
+    if not isinstance(company, dict):
+        errors.append(f"company: must be a table ([company]), got {company!r}")
+        company = {}
+    teams_raw, staff_raw = cfg.get("team") or [], cfg.get("staff") or []
+    owners = company.get("owners") or []
+    if not isinstance(owners, list) or not all(isinstance(o, str) for o in owners):
+        errors.append(f"company.owners: must be a list of @handles, got {owners!r}")
+        owners = []
+    if not isinstance(company.get("leads_channel", ""), str):
+        errors.append(f"company.leads_channel: must be a string, got {company['leads_channel']!r}")
+        company = {**company, "leads_channel": ""}
     if not isinstance(teams_raw, list) or not isinstance(staff_raw, list):
         raise OrgError("[[team]] and [[staff]] must be arrays of tables")
     skills_known = {p.name for p in _skills_dir(root).iterdir() if p.is_dir()} if _skills_dir(root).is_dir() else set()

@@ -161,6 +161,15 @@ class OrgTests(unittest.TestCase):
             toml = b + self.team(extra=extra).replace('tools = ["suggest"]\n', "" if extra.startswith("tools") else 'tools = ["suggest"]\n') + s
             self.assertError(toml, key)
 
+    def test_bad_company_table_is_an_error(self):
+        t, s = self.team(), self.staff()
+        for company, key in (('company = "x"\n', "company"), ('[company]\nowners = "abc"\nleads_channel = "1"\n', "owners"),
+                             ('[company]\nowners = [1]\nleads_channel = "1"\n', "owners"),
+                             ('[company]\nowners = ["@minji"]\nleads_channel = 5\n', "leads_channel")):
+            (self.root / "aljal.toml").write_text(company + t + s, encoding="utf-8")
+            o = org.load(config.load(self.root / "aljal.toml"), self.root)
+            self.assertTrue(any(key in e for e in o["errors"]), (company, o["errors"]))
+
     def test_team_name_is_one_safe_path_component(self):
         for name in ("../x", "a/b", ".hidden", ".."):
             self.assertError(self.BASE + self.team(name=name, lead="@ops-lead") + self.staff(team=name), "name")
