@@ -525,6 +525,18 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "stale")
         self.assert_secret_nowhere()
 
+    def test_fill_is_refused_for_a_record_that_is_gone_or_already_confirmed(self):
+        self.connect()
+        value = self.buttons(self.expense())[cards.CALENDAR_FILL]
+        gone = "EXP-20261208-09|" + value.partition("|")[2]
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, gone, JUN)), "missing")
+        self.assertEqual(self.slack.named("chat_postEphemeral")[-1]["text"], "`EXP-20261208-09` 기록을 찾을 수 없어요.")
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, EXPENSE["id"], JUN)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "stale")
+        self.assertEqual(self.slack.named("chat_postEphemeral")[-1]["text"],
+                         f"`{EXPENSE['id']}`는 이미 처리됐어요 (지금 상태: recorded).")
+
     def test_entertainment_gets_the_outsiders_as_counterparty(self):
         self.connect()
         value = self.buttons(self.expense(category="기업업무추진비"))[cards.CALENDAR_FILL]

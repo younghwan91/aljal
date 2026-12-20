@@ -206,38 +206,12 @@ class TaskFollowups:
 
     def _check(self, doc_id: str, click: Click, role: str):
         """(outcome, None) when `click.user` may not act as `role` on an open task, else (None, (doc, body))."""
-        loaded = self.a._load(doc_id, "task", click)
-        if not loaded:
-            return "missing", None
-        doc = loaded[0]
         field, label = ROLES[role]
-        if not self.a.people.is_person(click.user, doc.get(field)):
-            return self.a._deny(click, doc.get(field), label), None
-        if doc.get("status") not in OPEN:
-            return self.a._stale(click, doc), None
-        return None, loaded
+        return self.a._check(doc_id, "task", click, field, label, OPEN)
 
     def _check_form(self, sub: Submission, role: str):
         """The same check again for a submitted form (a form can be forged or outlive the card)."""
-        loaded = self.a.store.read(sub.meta.get("id", ""))
-        if not loaded or loaded[0].get("type") != "task":
-            sub.reject("기록을 찾을 수 없어요.")
-            return "missing", None
-        doc = loaded[0]
-        who = doc.get(ROLES[role][0])
-        if not self.a.people.is_person(sub.user, who):
-            sub.reject(f"{who}만 바꿀 수 있어요.")
-            return "denied", None
-        if doc.get("status") not in OPEN:
-            sub.reject(f"지금 상태({doc.get('status')})에서는 바꿀 수 없어요.")
-            return "stale", None
-        return None, loaded
-
-    @staticmethod
-    def _card_click(sub: Submission) -> Click:
-        """The card a form was opened from, to edit it and to answer the person privately."""
-        m = sub.meta
-        return Click("", m.get("id", ""), sub.user, m.get("channel", ""), m.get("ts", ""), sub.handle)
+        return self.a._task_form(sub, ROLES[role][0], OPEN)
 
     def _write(self, doc: dict, body: str, fields: dict, actor: str, what: str, verb: str) -> WriteResult:
         entry = f"{self.a._stamp()} {actor}: {what}"
@@ -287,7 +261,7 @@ class TaskFollowups:
             return "invalid"
         sub.accept()
         phrase = None if ISO_DATE.fullmatch(words) else words
-        return self._owner_moved_due(doc, body, new_due, self._card_click(sub),
+        return self._owner_moved_due(doc, body, new_due, self.a._card_click(sub),
                                      "기한 변경" + (f", {phrase}" if phrase else ""), "due changed", phrase)
 
     def _owner_moved_due(self, doc: dict, body: str, new_due: dt.date, click: Click, how: str, verb: str,
@@ -357,7 +331,7 @@ class TaskFollowups:
         doc_id, actor, old, new = doc["id"], doc[ROLES[role][0]], doc["owner"], person.handle
         how = "넘기기" if role == "owner" else "담당 변경"
         fields = {"owner": new, "status": "proposed", "blocked_reason": None}
-        click = self._card_click(sub)
+        click = self.a._card_click(sub)
         res = self._write(doc, body, fields, actor, f"담당 {old} → {new} ({how})",
                           ("handed to " if role == "owner" else "reassigned to ") + new)
         if not res.ok:
