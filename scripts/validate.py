@@ -48,7 +48,14 @@ SCHEMA_DIR = ROOT / "schemas"
 DEFAULT_PATHS = ["templates", "examples", "records"]
 PLACEHOLDER = re.compile(r"\{\{[^}]*\}\}")
 MEMORY_NAME = "memory.md"
-SKIP_NAMES = {"README.md", MEMORY_NAME}   # not records: other scripts skip them; memory.md has its own check
+NOTES_NAME = "notes.md"
+SKIP_NAMES = {"README.md", MEMORY_NAME, NOTES_NAME}   # not records: other scripts skip them; they have their own check
+
+
+def is_memory_file(f: Path) -> bool:
+    """records/memory.md, or a team's records/teams/<team>/notes.md: lines, not a frontmatter document."""
+    return f.name == MEMORY_NAME or (f.name == NOTES_NAME and f.parent.parent.name == "teams")
+
 MEMORY_LINE = re.compile(r"^- (?P<text>\S.*?) \((?P<by>@[A-Za-z0-9_.-]+), (?P<date>\d{4}-\d{2}-\d{2})\)$")
 MEMORY_MAX_ENTRIES = 30
 MEMORY_MAX_TEXT = 150
@@ -562,7 +569,7 @@ def collect(paths: list[str]) -> list[Path]:
         if not path.is_absolute():
             path = (Path.cwd() / path)
         if path.is_dir():
-            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES or f.name == MEMORY_NAME]
+            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES or is_memory_file(f)]
         elif path.is_file():
             files.append(path)
     return files
@@ -576,7 +583,7 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
     warnings: dict[Path, list[str]] = {}
     docs = []
     for f in collect(paths):
-        if f.name == MEMORY_NAME:
+        if is_memory_file(f):
             if errs := check_memory(f):
                 errors[f] = errs
             continue
@@ -626,7 +633,7 @@ class Validator:
         held = {Path(p).resolve() for p in hold} - set(want)
         seen = set()
         for f in collect([str(root)]):
-            if f.name == MEMORY_NAME:
+            if is_memory_file(f):
                 continue
             if f in held:
                 if f in cache:
@@ -645,7 +652,7 @@ class Validator:
         refs = check_references([doc for _, doc, _ in cache.values() if doc], self.schemas)
         out: dict[Path, list[str]] = {}
         for resolved, given in want.items():
-            if resolved.name == MEMORY_NAME:
+            if is_memory_file(resolved):
                 errs = check_memory(resolved) if resolved.exists() else []
             elif resolved in cache:
                 errs = list(cache[resolved][2]) + refs.get(resolved, [])

@@ -51,7 +51,7 @@ from .config import AppConfig, Settings
 from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import drafts, invoices, repo_tools, person_settings, team_memory, thread_tasks
+from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -266,6 +266,10 @@ class RunContext:
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
     progress: NullProgress = field(default_factory=NullProgress)  # the status message in chat (progress.py)
+    staff: str | None = None       # @handle of the AI staff member running (team mode), else None
+    team: str | None = None        # that staff member's team name
+    allowed: frozenset[str] | None = None   # tool names the role allows; None = every tool the flow has
+    deny: tuple[str, ...] = ()     # repo-relative prefixes the read tools treat as missing (other teams' notes)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -517,6 +521,19 @@ class Toolbox:
                        + (f" Still missing (the card asks them to fix it): {', '.join(gaps)}." if gaps else ""))
 
     # ---------------------------------------------------------------- write_draft
+
+    def team_note(self, args: dict) -> dict:
+        if not self.ctx.staff or not self.ctx.team:
+            return _result("team_note is for team staff only", True)
+        text, why = team_notes.check(str(args.get("text") or ""))
+        if why:
+            return _result(why, True)
+        entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
+        res = self.store.edit_file(team_notes.path(self.ctx.team), lambda old: team_notes.add_line(old, entry),
+                                   f"notes: add a team note by {self.ctx.staff}")
+        if not res.ok:
+            return _result("not saved: " + "; ".join(res.errors[:3]), True)
+        return _result(f"added to the {self.ctx.team} notes: {entry.line}")
 
     def write_draft(self, args: dict) -> dict:
         if refused := self._read_only():
@@ -786,6 +803,11 @@ BOT_TOOL_SPECS = {
     "propose_setting": ("Propose one of the person's own settings (brief time, quiet hours, mail tone); "
                         "they save it with a button.", person_settings.TOOL_SCHEMA),
 }
+# tools only team staff have (reached through RunContext.allowed, not TOOL_NAMES): same shape as BOT_TOOL_SPECS
+STAFF_TOOL_SPECS = {
+    "team_note": ("Add one line of fact to your team's notes (who saved it and the date are added for you). "
+                  "Facts only, no instructions, no secrets; other teams cannot read it.", team_notes.TOOL_SCHEMA),
+}
 REPO_TOOLS = {"read_file": repo_tools.read_file, "glob": repo_tools.glob, "grep": repo_tools.grep}
 
 
@@ -807,8 +829,15 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
     if not isinstance(args, dict):  # the model's input is not checked against the schema before it gets here
         return "tool input must be a JSON object with the tool's fields", True
     try:
+        allowed = toolbox.ctx.allowed
+        if allowed is not None and name not in allowed:
+            return "unknown tool", True
         if name in REPO_TOOLS:
-            result = REPO_TOOLS[name](root, args)
+            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
+        elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
+            if allowed is None:
+                return "unknown tool", True
+            result = toolbox.team_note(args)
         elif name in tool_names(toolbox.ctx.flow):
             if name == "ask_user":
                 result = asyncio.run(toolbox.ask_user(args))
