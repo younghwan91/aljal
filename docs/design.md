@@ -299,7 +299,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/main.py` | 설정 로드(.env: MESSENGER=slack\|discord\|telegram\|kakaowork\|naverworks 또는 `slack,telegram` 같은 목록, 메신저별 토큰, ANTHROPIC_API_KEY, RECORDS_DIR, GIT_PUSH, GIT_ADMIN), 메신저 하나의 코어 만들기(`build`), `hub.run`에 넘김 |
 | `bot/hub.py` | 여러 메신저를 한 프로세스에서: 메신저마다 코어(상태 DB 따로), 기록 저장소 하나. `Routed`(없는 기능 대체, 다른 메신저로 보내기), `Inbox`(어댑터가 받은 것을 넘기는 곳), `Endpoint`. 아래 '어댑터 계약 v2' |
 | `bot/webhooks.py` | HTTP로 받는 메신저들의 공용 aiohttp 웹훅 서버: 경로별 라우팅, 플랫폼별 검증, 본문 크기·시간 제한, 상한 있는 작업 풀 |
-| `bot/messenger.py` | 코어가 메신저에 바라는 것(`Capabilities` 포함): 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기 |
+| `bot/messenger.py` | 코어가 메신저에 바라는 것(`Capabilities` 포함): 중립 카드(제목·줄·버튼·꼬리말), 폼, 받은 메시지, 클릭, DM·채널 보내기·카드 고치기·누른 사람에게만 답하기·폼 열기·반응·첨부 받기·스레드(답장 사슬)와 채널 최근 메시지 읽어 오기. 여러 어댑터가 같이 쓰는 것도 여기 한 벌(`plain`, 긴 글 나누기 `chunks`, 읽어 올 API가 없는 플랫폼의 메모리 기록 `History`) |
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |

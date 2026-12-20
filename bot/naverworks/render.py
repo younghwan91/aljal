@@ -24,10 +24,9 @@ Inbound: `parse_event(body)` returns None for events the bot ignores, else a dic
 from __future__ import annotations
 
 import datetime as dt
-import re
 from typing import Any
 
-from ..messenger import MENTION, Button, Card, Confirm, Form
+from ..messenger import MENTION, Button, Card, Confirm, Form, plain
 
 MAX_BUTTONS = 10          # bot-send-button
 LABEL_MAX = 20            # bot-actionobject: label
@@ -38,10 +37,6 @@ POSTBACK_MAX = 1000       # message action `postback`
 CLICK, ASK, YES, NO = "aljal", "aljal-ask", "aljal-yes", "aljal-no"
 DM_PREFIX = "user:"
 FILE_TYPES = ("image", "file", "audio", "video")
-
-
-def plain(text: str) -> str:
-    return re.sub(r"\*\*|`", "", text)
 
 
 def mention(user: str) -> str:

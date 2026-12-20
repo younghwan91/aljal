@@ -16,14 +16,13 @@ handlers, and the core's cards become an HTML message with an inline keyboard.
   as on Discord. Private notes (refusals) are `answerCallbackQuery` alerts only the clicker sees.
 - What Telegram lacks: forms (the core asks in a message, hub.Routed), a home tab (the pinned DM),
   and history: the Bot API cannot read past messages, so `read_conversation` / `read_channel` use
-  the messages this process saw (`History`, bounded, lost on restart).
+  the messages this process saw (`messenger.History`, bounded, lost on restart).
 - Groups: with privacy mode on (the default) a bot sees only commands, replies to it and
   @mentions; docs/telegram.md says how to turn it off for receipt or proactive groups.
 """
 from __future__ import annotations
 
 import base64
-import collections
 import hashlib
 import hmac
 import html
@@ -39,7 +38,8 @@ from typing import Any, Callable
 
 from . import limits
 from .hub import Endpoint
-from .messenger import MENTION, Button, Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Said, Sent
+from .messenger import (BOLD, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
+                        Sent, chunks, plain)
 from .statedb import StateDB
 from .webhooks import Workers
 
@@ -60,7 +60,6 @@ POLL_SECONDS = 25
 ANSWER_WITHIN = 5.0                 # seconds before a click still being handled gets its spinner stopped
 EMOJI = {"eyes": "\N{EYES}"}
 CLICK, ASK, YES, NO = "a", "c", "y", "n"
-BOLD = re.compile(r"\*\*(.+?)\*\*")
 CODE = re.compile(r"`([^`\n]+)`")
 ESCAPED_MENTION = re.compile(r"&lt;@(\d+)&gt;")
 
@@ -218,10 +217,6 @@ def decode(store: CallbackStore, data: str) -> tuple[str, str, str, str] | None:
 
 # --------------------------------------------------------------------------- neutral markup -> Telegram HTML
 
-def plain(text: str) -> str:
-    return re.sub(r"\*\*|`", "", text)
-
-
 def to_html(text: str, name_of: Callable[[str], str | None] | None = None) -> str:
     """Neutral markup (**bold**, `code`, <@id>) as Telegram HTML; everything else escaped."""
     codes: list[str] = []
@@ -238,27 +233,6 @@ def to_html(text: str, name_of: Callable[[str], str | None] | None = None) -> st
         return f'<a href="tg://user?id={uid}">{html.escape(name, quote=False)}</a>'
     out = ESCAPED_MENTION.sub(mention, out)
     return re.sub(r"\0(\d+)\0", lambda m: f"<code>{html.escape(codes[int(m.group(1))], quote=False)}</code>", out)
-
-
-def chunks(text: str, limit: int = CHUNK) -> list[str]:
-    """Split a long message at line breaks."""
-    out: list[str] = []
-    buf = ""
-    for line in (text or "").split("\n"):
-        while len(line) > limit:
-            if buf:
-                out.append(buf)
-                buf = ""
-            out.append(line[:limit])
-            line = line[limit:]
-        if buf and len(buf) + 1 + len(line) > limit:
-            out.append(buf)
-            buf = line
-        else:
-            buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out
 
 
 def card_html(card: Card, name_of=None) -> str:
@@ -355,48 +329,6 @@ def incoming(m: dict, bot_id: str, username: str) -> Incoming | None:
                     conversation=f"reply:{reply['message_id']}" if reply.get("message_id") else None)
 
 
-class History:
-    """The messages this process saw, per chat, newest kept: the Bot API cannot read history. Bounded."""
-
-    def __init__(self, per_chat: int = 300, chats: int = 200):
-        self.per_chat, self.chats = per_chat, chats
-        self._lock = threading.Lock()
-        self._chats: collections.OrderedDict[str, collections.OrderedDict[str, tuple[Said, str | None]]] = \
-            collections.OrderedDict()
-
-    def add(self, chat: str, said: Said, reply_to: str | None = None) -> None:
-        with self._lock:
-            msgs = self._chats.pop(chat, None) or collections.OrderedDict()
-            msgs[said.id] = (said, reply_to)
-            while len(msgs) > self.per_chat:
-                msgs.popitem(last=False)
-            self._chats[chat] = msgs
-            while len(self._chats) > self.chats:
-                self._chats.popitem(last=False)
-
-    def conversation(self, chat: str, conversation: str, limit: int) -> list[Said]:
-        kind, _, ref = conversation.partition(":")
-        with self._lock:
-            msgs = dict(self._chats.get(chat) or {})
-        if kind != "reply":
-            return []
-        found: list[Said] = []
-        seen = set()
-        while ref and ref in msgs and ref not in seen and len(found) < limit:
-            seen.add(ref)
-            said, ref = msgs[ref]
-            found.append(said)
-        # replies to that chain's messages, after them
-        ids = {s.id for s in found}
-        later = [s for s, r in msgs.values() if r in ids and s.id not in ids]
-        return (list(reversed(found)) + later)[:limit]
-
-    def since(self, chat: str, since: float, limit: int) -> list[Said]:
-        with self._lock:
-            msgs = [s for s, _ in (self._chats.get(chat) or {}).values()]
-        return [s for s in msgs if (s.time or 0) > since][-limit:]
-
-
 # --------------------------------------------------------------------------- answering a click
 
 class _Answer:
@@ -488,7 +420,7 @@ class TelegramMessenger(Messenger):
             msg = self._send_text(chat, content.text, card_html(content, self.name_of), reply_to, markup)
             return Sent(chat, str(msg.get("message_id", "")))
         last: dict = {}
-        for n, part in enumerate(chunks(content)):
+        for n, part in enumerate(chunks(content, CHUNK)):
             last = self._send_text(chat, part, to_html(part, self.name_of), reply_to if n == 0 else None, None)
         return Sent(chat, str(last.get("message_id", "")))
 
@@ -516,7 +448,7 @@ class TelegramMessenger(Messenger):
     def edit_text(self, channel: str, message: str, text: str) -> None:
         params = {"chat_id": channel, "message_id": int(message), "link_preview_options": {"is_disabled": True}}
         try:
-            self.api.call("editMessageText", text=to_html((chunks(text) or [text])[0], self.name_of), parse_mode="HTML", **params)
+            self.api.call("editMessageText", text=to_html((chunks(text, CHUNK) or [text])[0], self.name_of), parse_mode="HTML", **params)
         except TelegramError as e:
             if "not modified" in e.description:
                 return

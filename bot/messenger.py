@@ -7,6 +7,7 @@ exactly one code path whatever the person clicks in.
 
 Text in cards uses a small neutral markup: **bold**, `code`, `> quote` lines and • bullets.
 Adapters turn it into their platform's syntax. Mentions are `<@user id>` everywhere.
+What several adapters need for that is here once too (`plain`, `chunks`, `History`, `BOLD`).
 
 Platforms differ in what they can draw. Each adapter says so in `Messenger.capabilities`, and the
 core's wrapper (`hub.Routed`) stands in for what is missing: no modal -> the form's question as a
@@ -15,7 +16,9 @@ message whose answer is the person's next message, no edit -> a new message, no 
 """
 from __future__ import annotations
 
+import collections
 import re
+import threading
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -24,6 +27,7 @@ from typing import Any, Callable
 MAX_FILE_BYTES = 25 * 1024 * 1024
 # adapters normalise their mentions to this form; Teams user ids look like `29:1AbC-dEf_…`, NAVER WORKS ids have -
 MENTION = re.compile(r"<@([A-Za-z0-9-]+|29:[A-Za-z0-9_.:=+/-]+)>")
+BOLD = re.compile(r"\*\*(.+?)\*\*")   # the neutral markup's **bold**
 
 
 # --------------------------------------------------------------------------- cards and forms
@@ -137,6 +141,81 @@ class Submission:
 class Sent:
     channel: str
     message: str
+
+
+# --------------------------------------------------------------------------- what adapters share
+
+def plain(text: str) -> str:
+    """The neutral markup without ** and backticks, for the places a platform shows plain text."""
+    return re.sub(r"\*\*|`", "", text)
+
+
+def chunks(text: str, limit: int) -> list[str]:
+    """Split a long message at line breaks into pieces of at most `limit` characters; none for a blank one."""
+    out: list[str] = []
+    buf = ""
+    for line in (text or "").split("\n"):
+        while len(line) > limit:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(line[:limit])
+            line = line[limit:]
+        if buf and len(buf) + 1 + len(line) > limit:
+            out.append(buf)
+            buf = line
+        else:
+            buf = f"{buf}\n{line}" if buf else line
+    if buf.strip():
+        out.append(buf)
+    return out
+
+
+class History:
+    """The messages this process saw, per chat, newest kept, for platforms whose API cannot read history.
+    Bounded; lost on restart."""
+
+    def __init__(self, per_chat: int = 300, chats: int = 200):
+        self.per_chat, self.chats = per_chat, chats
+        self._lock = threading.Lock()
+        self._chats: collections.OrderedDict[str, collections.OrderedDict[str, tuple[Said, str | None, bool]]] = \
+            collections.OrderedDict()
+
+    def add(self, chat: str, said: Said, parent: str | None = None, in_thread: bool = False) -> None:
+        """`parent`: the channel thread's first message, or the message this one replies to."""
+        with self._lock:
+            msgs = self._chats.pop(chat, None) or collections.OrderedDict()
+            msgs[said.id] = (said, parent, in_thread)
+            while len(msgs) > self.per_chat:
+                msgs.popitem(last=False)
+            self._chats[chat] = msgs
+            while len(self._chats) > self.chats:
+                self._chats.popitem(last=False)
+
+    def conversation(self, chat: str, conversation: str, limit: int) -> list[Said]:
+        """`Incoming.conversation` read back: a thread's messages, or a reply chain and the replies to it."""
+        kind, _, rest = conversation.partition(":")
+        with self._lock:
+            msgs = dict(self._chats.get(chat) or {})
+        if kind == "thread":            # thread:<channel>:<first message>
+            top = rest.rsplit(":", 1)[-1]
+            return [s for s, parent, _ in msgs.values() if s.id == top or parent == top][-limit:]
+        if kind != "reply":
+            return []
+        found, seen, ref = [], set(), rest
+        while ref and ref in msgs and ref not in seen and len(found) < limit:
+            seen.add(ref)
+            said, ref, _ = msgs[ref]
+            found.append(said)
+        ids = {s.id for s in found}
+        later = [s for s, parent, _ in msgs.values() if parent in ids and s.id not in ids]
+        return (list(reversed(found)) + later)[:limit]
+
+    def since(self, chat: str, since: float, limit: int) -> list[Said]:
+        """The chat's own messages (not thread replies) after `since`, oldest first, the newest `limit`."""
+        with self._lock:
+            msgs = [s for s, _, in_thread in (self._chats.get(chat) or {}).values() if not in_thread]
+        return [s for s in msgs if (s.time or 0) > since][-limit:]
 
 
 # --------------------------------------------------------------------------- the interface
