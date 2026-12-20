@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,22 @@ class ConfigTests(unittest.TestCase):
         with redirect_stdout(buf):
             config.main(["--config", str(ROOT / "aljal.toml"), "approver", "450000"])
         self.assertEqual(json.loads(buf.getvalue())["approvers"], ["@minji"])
+
+    def test_cli_org(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = config.main(["--config", str(ROOT / "examples" / "aljal.toml"), "org"])
+        self.assertEqual(rc, 0)
+        self.assertIn("다온 (경영지원팀장)", buf.getvalue())
+        self.assertIn("ok", buf.getvalue())
+        shutil.copytree(ROOT / "examples" / "records", self.dir / "records")
+        self.write('[company]\nowners = ["@minji"]\nleads_channel = ""\n'
+                   '[[team]]\nname = "T"\nchannel = "2"\nlead = "@l"\n')
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, redirect_stdout(buf):
+            config.main(["--config", str(self.dir / "aljal.toml"), "org"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("error:", buf.getvalue())
 
 
 if __name__ == "__main__":

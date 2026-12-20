@@ -173,6 +173,8 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
         if path.name.startswith("_"):
             continue
         s = json.loads(path.read_text(encoding="utf-8"))
+        if "x-id-pattern" not in s:  # a config schema (role.schema.json), not a document type
+            continue
         props = {**common["properties"], **s["properties"]}
         out[s["$id"]] = Schema(
             name=s["$id"],
