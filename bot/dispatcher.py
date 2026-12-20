@@ -8,8 +8,8 @@ code here, not prompt text:
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per conversation until a person writes again; past that the
   conversation is paused and later turns are refused without a second notice (`Dispatcher.submit`);
 - the team's daily budget and the conversation's budget, checked before a turn starts against the estimated cost
-  of this turn and of the team's other running turns (the budget is only known between requests, so it can be
-  overshot by one turn each);
+  of this turn and of the other turns running against that budget: the team's for the day, the conversation's for
+  the conversation (the budget is only known between requests, so it can be overshot by one turn each);
 - a paused conversation runs no staff turn until a person writes (`pause`, set by the runner after
   `MAX_CONSECUTIVE_FAILURES`).
 
@@ -310,7 +310,8 @@ class Dispatcher:
         self._cond = threading.Condition()
         self._running: dict[str, Turn] = {}
         self._threads: list[threading.Thread] = []
-        self._started = False
+        self._start_lock = threading.Lock()   # one start at a time; held while it recovers
+        self._started = False                 # set once workers run: a second recover would rerun their turns
         self._stopping = False
 
     def submit(self, turn: Turn) -> str | None:
@@ -337,24 +338,31 @@ class Dispatcher:
 
     def start(self) -> None:
         """Recover the turns a restart cut off, tell the people whose turn was interrupted, start the workers.
-        Only the first call does anything (Discord's on_ready comes again after a reconnect)."""
-        with self._cond:
-            if self._started:
+        Once workers run, later calls do nothing (Discord's on_ready comes again after a reconnect). When recovery
+        fails nothing starts and the error is logged; the next call tries again."""
+        with self._start_lock:
+            if self._started or self._stopping:
                 return
-            self._started = True
-        requeued, interrupted = self.queue.recover()
-        if requeued or interrupted:
-            log.info("turn queue: %d turns queued again, %d interrupted after a restart", len(requeued),
-                     len(interrupted))
-        for turn in interrupted:
-            self._tell(turn, NOTICES["interrupted"])
-        with self._cond:
-            if self._stopping:
+            try:
+                requeued, interrupted = self.queue.recover()
+            except Exception:
+                log.exception("turn queue: recovery failed, no turn runs until start succeeds")
                 return
-            self._threads = [threading.Thread(target=self._work, daemon=True, name=f"aljal-turn-{i}")
-                             for i in range(self.workers)]
-            for thread in self._threads:
-                thread.start()
+            if requeued or interrupted:
+                log.info("turn queue: %d turns queued again, %d interrupted after a restart", len(requeued),
+                         len(interrupted))
+            for turn in interrupted:
+                self._tell(turn, NOTICES["interrupted"])
+            for i in range(self.workers):
+                thread = threading.Thread(target=self._work, daemon=True, name=f"aljal-turn-{i}")
+                try:
+                    thread.start()
+                except RuntimeError:   # no more threads: run with the ones that started
+                    log.exception("turn queue: started %d of %d workers", i, self.workers)
+                    break
+                with self._cond:
+                    self._threads.append(thread)
+                self._started = True   # a worker may claim now: never recover again
 
     def stop(self, timeout: float = 10) -> None:
         """Let the running turns end and stop the workers; queued turns stay for the next start."""
@@ -388,29 +396,30 @@ class Dispatcher:
                         self._cond.wait()
                 if claimed is None:
                     return
-            turn, others = claimed
+            turn, busy = claimed
             try:
-                self._handle(turn, others)
+                self._handle(turn, busy)
             finally:
                 with self._cond:
                     self._running.pop(turn.id, None)
                     self._cond.notify_all()
 
-    def _claim(self) -> tuple[Turn, int] | None:
-        """(turn, running turns of its team besides it) under the lock."""
+    def _claim(self) -> tuple[Turn, tuple[int, int]] | None:
+        """(turn, (running turns of its team, running turns of its conversation), both besides it) under the lock."""
         busy_teams = Counter(t.team for t in self._running.values())
         turn = self.queue.claim({t.staff for t in self._running.values()}, dict(busy_teams))
         if turn is None:
             return None
+        in_conversation = sum(t.conversation == turn.conversation for t in self._running.values())
         self._running[turn.id] = turn
-        return turn, busy_teams[turn.team]
+        return turn, (busy_teams[turn.team], in_conversation)
 
-    def _handle(self, turn: Turn, others: int) -> None:
+    def _handle(self, turn: Turn, busy: tuple[int, int]) -> None:
         try:
             if turn.source == "staff" and self.queue.paused(turn.conversation):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
-            if notice := self._over_budget(turn, others):
+            if notice := self._over_budget(turn, *busy):
                 self.queue.finish(turn.id, "refused_budget", None)
                 self._tell(turn, notice)
                 return
@@ -431,19 +440,20 @@ class Dispatcher:
         except Exception:
             log.exception("closing turn %s failed", turn.id)
 
-    def _over_budget(self, turn: Turn, others: int) -> str:
-        """The refusal notice when what is left of a budget is below the estimated cost of this turn and of the
-        team's other running turns; "" when the turn may start."""
+    def _over_budget(self, turn: Turn, team_running: int, conversation_running: int) -> str:
+        """The refusal notice when what is left of a budget is below the estimated cost of this turn and of the other
+        turns running against it (the team's for the day budget, the conversation's for its budget); "" when the
+        turn may start."""
         team = self.org().teams.get(turn.team)
         if team is None:   # the team left aljal.toml: the runner finds no staff member and fails the turn
             return ""
-        need = self.queue.est_turn_cost(turn.staff) * (others + 1)
+        est = self.queue.est_turn_cost(turn.staff)
         tz = self.tz()
         spent = self.queue.spent_today(team.name, dt.datetime.now(tz).date(), tz)
-        if team.budget_usd_per_day - spent < need:
+        if team.budget_usd_per_day - spent < est * (team_running + 1):
             return NOTICES["budget_day"].format(team=team.name, budget=team.budget_usd_per_day, spent=spent)
         spent = self.queue.spent_in(turn.conversation)
-        if team.budget_usd_per_project - spent < need:
+        if team.budget_usd_per_project - spent < est * (conversation_running + 1):
             return NOTICES["budget_conversation"].format(budget=team.budget_usd_per_project, spent=spent)
         return ""
 

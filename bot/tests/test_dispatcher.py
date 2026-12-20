@@ -1,6 +1,7 @@
 import collections
 import datetime as dt
 import re
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -44,6 +45,7 @@ class Base(unittest.TestCase):
         self.ran: list[Turn] = []
         self.lock = threading.Lock()
         self.was_refused = threading.Event()
+        self.releases: list[threading.Event] = []   # blocked runs, let go before a dispatcher stops
 
     def refuse(self, turn: Turn, text: str) -> None:
         with self.lock:
@@ -59,8 +61,13 @@ class Base(unittest.TestCase):
         the_org = the_org or org()
         d = Dispatcher(queue or self.queue, run or self.record, lambda: the_org, self.refuse, lambda: SEOUL,
                        workers=workers)
-        self.addCleanup(d.stop, 3)
+        self.addCleanup(self.stop, d)
         return d
+
+    def stop(self, d: Dispatcher) -> None:
+        for release in self.releases:
+            release.set()
+        d.stop(3)
 
     def status(self, turn_id: str) -> str:
         return self.queue.get(turn_id).status
@@ -218,7 +225,7 @@ class DispatcherTests(Base):
         release, started = threading.Event(), threading.Semaphore(0)
         running: list[Turn] = []
         peak = {"staff": 0, "team": 0}
-        self.addCleanup(release.set)
+        self.releases.append(release)
 
         def run(turn: Turn) -> None:
             with self.lock:
@@ -317,6 +324,31 @@ class DispatcherTests(Base):
         self.assertTrue(self.refused[0][1].startswith("이 일에 정한 비용 $0.50 중 $0.45을 써서"))
         self.assertEqual(self.status(tid), "refused_budget")
 
+    def test_budget_conversation_reserves_only_for_turns_of_that_conversation(self):
+        self.spend("@old", 0.15, conversation="c2")   # 0.15 of 0.30 left: one 0.12 turn fits, two do not
+        self.spend("@old", 0.15, conversation="c3")   # (each turn below is a new staff member's: 0.12 estimate)
+        run, release, started, _ = self.blocking()
+        d = self.dispatcher(run, the_org=org(team(project=0.30)))
+        elsewhere = d.submit(make("@bora", "c1"))
+        d.start()
+        self.assertTrue(started.acquire(timeout=WAIT))
+        fits = d.submit(make("@daon", "c2"))   # @bora runs in another conversation: it reserves nothing here
+        self.assertTrue(started.acquire(timeout=WAIT))
+        release.set()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(self.refused, [])
+        release.clear()
+        same = d.submit(make("@hana", "c3"))
+        self.assertTrue(started.acquire(timeout=WAIT))
+        over = d.submit(make("@jun", "c3"))     # @hana runs in this conversation: 2 x 0.12 > 0.15
+        self.assertTrue(self.was_refused.wait(WAIT))
+        release.set()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual([text for _, text in self.refused],
+                         [NOTICES["budget_conversation"].format(budget=0.30, spent=0.15)])
+        self.assertEqual([self.status(t) for t in (elsewhere, fits, same, over)],
+                         ["done", "done", "done", "refused_budget"])
+
     def test_budget_counts_the_running_turns_of_the_team(self):
         self.spend("@seri", 0.85)   # 0.15 left: one turn at the 0.12 estimate fits, two do not
         run, release, started, _ = self.blocking()
@@ -343,6 +375,31 @@ class DispatcherTests(Base):
         self.assertEqual([t.id for t in self.ran], [clean])
         self.assertEqual([(t.id, text) for t, text in self.refused], [(touched, NOTICES["interrupted"])])
         self.assertEqual((self.status(clean), self.status(touched)), ("done", "interrupted"))
+
+    def test_start_after_a_failed_recovery_tries_again(self):
+        cut_off = self.queue.enqueue(make("@daon", "c1"))
+        self.queue.claim(set(), {})
+        waiting = self.queue.enqueue(make("@bora", "c2"))
+        queue = TurnQueue(self.path)   # the bot started again
+        real, calls = queue.recover, []
+
+        def recover():
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real()
+
+        queue.recover = recover
+        d = self.dispatcher(queue=queue)
+        with self.assertLogs("bot.dispatcher", "ERROR") as logs:
+            d.start()
+        self.assertIn("database is locked", "\n".join(logs.output))
+        self.assertFalse(d.wait_idle(0.01))   # no worker runs the waiting turn
+        self.assertEqual((self.status(cut_off), self.status(waiting)), ("running", "queued"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(sorted(t.id for t in self.ran), sorted([cut_off, waiting]))
+        self.assertEqual(len(calls), 2)
 
     def test_start_twice_does_not_recover_running_turns(self):
         run, release, started, _ = self.blocking()
@@ -380,7 +437,7 @@ class DispatcherTests(Base):
         self.spend("@bora", 0.95)
         the_org = org(team(day=1.0), team(MKT))
         d = Dispatcher(self.queue, self.record, lambda: the_org, refuse, lambda: SEOUL, workers=1)
-        self.addCleanup(d.stop, 3)
+        self.addCleanup(self.stop, d)
         refused = d.submit(make("@daon", "c1"))
         then = d.submit(make("@nari", "c2", team_name=MKT))
         with self.assertLogs("bot.dispatcher", "ERROR"):
