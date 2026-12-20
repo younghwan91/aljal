@@ -18,7 +18,12 @@ class Recorder(Messenger):
         self.name, self.label, self.id_column = name, name.title(), f"{name.title()} ID"
         self.capabilities = capabilities
         self.calls = []
+        self.thread_calls = []
         self.n = 0
+
+    def open_thread(self, channel, message, name):
+        self.thread_calls.append((channel, message, name))
+        return None
 
     def _sent(self, channel):
         self.n += 1
@@ -190,7 +195,8 @@ class RoutingTests(unittest.TestCase):
         tg.post_as("telegram:C2", daon, "여기")
         self.assertEqual(self.tg.calls[-1], ("post", "C2", "**다온**\n여기", None))
         self.assertIsNone(tg.open_thread("slack:C1", "m1", "요청"))
-        self.assertEqual(self.tg.calls[-1], ("post", "C2", "**다온**\n여기", None))
+        self.assertEqual(self.slack.thread_calls, [("C1", "m1", "요청")])   # the slack: prefix was stripped
+        self.assertEqual(self.tg.thread_calls, [])
 
     def test_mentions_are_rewritten_for_the_other_platform(self):
         tg = self.routed["telegram"]

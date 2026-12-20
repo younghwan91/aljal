@@ -409,6 +409,20 @@ class PersonaTests(DiscordBase):
         self.assertEqual(self.client.webhook_sends, [])
         self.assertEqual(self.client.webhook_calls, 1)   # the second post did not ask again
 
+    def test_post_as_tries_webhooks_again_after_ten_minutes(self):
+        now = [1000.0]
+        self.messenger._clock = lambda: now[0]
+        self.client.webhooks_forbidden = True
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, "하나")
+        now[0] += 599
+        self.messenger.post_as(self.CHANNEL, self.DAON, "둘")
+        self.assertEqual((self.client.webhook_calls, len(self.client.sent)), (1, 2))
+        self.client.webhooks_forbidden = False   # an admin granted the permission
+        now[0] += 2
+        self.messenger.post_as(self.CHANNEL, self.DAON, "셋")
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["셋"])
+
     def test_post_as_creates_one_webhook_under_concurrent_first_posts(self):
         async def both():
             return await asyncio.gather(*(self.messenger._post_as(self.CHANNEL, self.DAON, t, None)
@@ -423,7 +437,7 @@ class PersonaTests(DiscordBase):
 
         async def second_is_forbidden(hook, **kw):
             if self.client.webhook_sends:
-                raise fd.Forbidden("send")
+                raise fd.Forbidden(None, "send")
             return await sends(hook, **kw)
         fd.Webhook.send = second_is_forbidden
         self.addCleanup(setattr, fd.Webhook, "send", sends)
@@ -437,7 +451,7 @@ class PersonaTests(DiscordBase):
 
         async def second_is_forbidden(hook, **kw):
             if self.client.webhook_sends:
-                raise fd.Forbidden("send")
+                raise fd.Forbidden(None, "send")
             return await sends(hook, **kw)
         fd.Webhook.send = second_is_forbidden
         self.addCleanup(setattr, fd.Webhook, "send", sends)

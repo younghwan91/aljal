@@ -100,13 +100,14 @@ class Channel:
     async def webhooks(self):
         self.client.webhook_calls += 1
         if self.client.webhooks_forbidden:
-            raise Forbidden("webhooks")
-        await asyncio.sleep(0)   # a real call goes over the network: other tasks run meanwhile
-        return list(self.client.channel_webhooks.get(self.id, []))
+            raise Forbidden(None, "webhooks")
+        found = list(self.client.channel_webhooks.get(self.id, []))   # what the server answers
+        await asyncio.sleep(0)   # the answer takes a while to arrive: other tasks run meanwhile
+        return found
 
     async def create_webhook(self, *, name):
         if self.client.webhooks_forbidden:
-            raise Forbidden("create_webhook")
+            raise Forbidden(None, "create_webhook")
         hook = Webhook(self.client, self.id, name)
         self.client.channel_webhooks.setdefault(self.id, []).append(hook)
         self.client.created_webhooks.append(hook)
@@ -135,7 +136,7 @@ class PartialMessage:
 
     async def edit(self, *, embed=None, view=None, content=None):
         if self.id in self.client.deleted:
-            raise NotFound(f"message {self.id}")
+            raise NotFound(None, f"message {self.id}")
         self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view,
                                                  content=content))
 
@@ -165,11 +166,19 @@ def dm_of(user_id) -> str:
     return "9" + str(user_id)
 
 
-class NotFound(Exception):
+class _HTTPException(Exception):
+    """discord.HTTPException: built from (response, message) like discord.py's, so a wrong call fails here too."""
+
+    def __init__(self, response, message):
+        super().__init__(message)
+        self.response, self.text = response, message
+
+
+class NotFound(_HTTPException):
     """discord.NotFound: the message was deleted."""
 
 
-class Forbidden(Exception):
+class Forbidden(_HTTPException):
     """discord.Forbidden: the bot lacks a permission (here: Manage Webhooks)."""
 
 
@@ -187,11 +196,11 @@ class Webhook:
 
     async def send(self, content=None, *, username=None, avatar_url=OMITTED, thread=None, wait=False):
         if self.client.webhooks_forbidden:
-            raise Forbidden("webhook send")
+            raise Forbidden(None, "webhook send")
         if self.client.webhook_not_found > 0:   # a person deleted the webhook: it is gone from the channel
             self.client.webhook_not_found -= 1
             self.client.channel_webhooks[self.channel].remove(self)
-            raise NotFound("webhook")
+            raise NotFound(None, "webhook")
         msg = SimpleNamespace(id=next(_ids), channel=self.channel, content=content, username=username,
                               avatar_url=avatar_url,
                               thread=thread, webhook=self)

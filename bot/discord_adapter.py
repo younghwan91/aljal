@@ -32,6 +32,7 @@ import datetime as dt
 import logging
 import re
 import threading
+import time
 from typing import Callable
 
 from . import cards, limits
@@ -48,6 +49,7 @@ EMOJI = {"eyes": "\N{EYES}"}
 ANSWER_WITHIN = 2.5     # seconds before an unanswered interaction is deferred
 USER_MESSAGE_TYPES = ("default", "reply")
 THREAD_TYPES = ("public_thread", "private_thread", "news_thread")
+NO_WEBHOOK_FOR = 600   # seconds a channel without Manage Webhooks goes straight to the bot post, then it is tried again
 WEBHOOK_NAME = "aljal-staff"   # the one webhook per channel that staff members post through
 
 
@@ -195,7 +197,8 @@ class DiscordMessenger(Messenger):
         self.bot_user_id = ""
         self._webhooks: dict[str, object] = {}   # parent channel id -> its aljal-staff webhook (on the loop only)
         self._hook_locks: dict[str, asyncio.Lock] = {}   # one per channel: find-or-create runs one at a time
-        self._no_webhook: set[str] = set()       # channels where Manage Webhooks is missing (logged once)
+        self._no_webhook: dict[str, float] = {}  # channel id -> when to try webhooks there again (Manage Webhooks missing)
+        self._clock = time.monotonic
         self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
 
     @property
@@ -286,30 +289,29 @@ class DiscordMessenger(Messenger):
         pieces = chunks(text, MESSAGE_LIMIT)
         where = thread or channel
         last, pos = None, 0
-        try:
-            if channel in self._no_webhook:
-                raise self.lib.Forbidden("webhooks are not allowed in this channel")
-            for piece in pieces:
-                kwargs = {"content": piece, "username": persona.name[:80], "wait": True}
-                if persona.avatar_url:
-                    kwargs["avatar_url"] = persona.avatar_url
-                if thread:
-                    kwargs["thread"] = self.lib.Object(id=int(thread))
-                try:
-                    last = await (await self._webhook(channel)).send(**kwargs)
-                except self.lib.NotFound:   # the webhook was deleted: make a new one and try this piece once more
-                    self._webhooks.pop(channel, None)
-                    last = await (await self._webhook(channel)).send(**kwargs)
-                pos = text.index(piece, pos) + len(piece)
-        except self.lib.Forbidden:
-            if channel not in self._no_webhook:   # remembered: later posts go straight to the bot, one warning
-                self._no_webhook.add(channel)
-                log.warning("no permission to use webhooks in channel %s (Manage Webhooks); staff post as the bot",
-                            channel)
-            rest = text[pos:]
-            return await self._send(self.client.get_partial_messageable(int(where)),
-                                    f"**{persona.name}**\n" + (rest[1:] if rest.startswith("\n") else rest))
-        return Sent(where, str(last.id) if last else "")
+        if self._no_webhook.get(channel, 0) <= self._clock():   # else: a recent Forbidden, go straight to the bot
+            self._no_webhook.pop(channel, None)
+            try:
+                for piece in pieces:
+                    kwargs = {"content": piece, "username": persona.name[:80], "wait": True}
+                    if persona.avatar_url:
+                        kwargs["avatar_url"] = persona.avatar_url
+                    if thread:
+                        kwargs["thread"] = self.lib.Object(id=int(thread))
+                    try:
+                        last = await (await self._webhook(channel)).send(**kwargs)
+                    except self.lib.NotFound:   # the webhook was deleted: make a new one, try this piece once more
+                        self._webhooks.pop(channel, None)
+                        last = await (await self._webhook(channel)).send(**kwargs)
+                    pos = text.index(piece, pos) + len(piece)
+                return Sent(where, str(last.id) if last else "")
+            except self.lib.Forbidden:
+                self._no_webhook[channel] = self._clock() + NO_WEBHOOK_FOR
+                log.warning("no permission to use webhooks in channel %s (Manage Webhooks); staff post as the bot "
+                            "for the next %d minutes", channel, NO_WEBHOOK_FOR // 60)
+        rest = text[pos:]
+        return await self._send(self.client.get_partial_messageable(int(where)),
+                                f"**{persona.name}**\n" + (rest[1:] if rest.startswith("\n") else rest))
 
     async def _open_thread(self, channel: str, message: str, name: str) -> str:
         msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
