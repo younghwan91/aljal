@@ -91,22 +91,6 @@ def _get(block, key, default=None):
     return block.get(key, default) if isinstance(block, dict) else getattr(block, key, default)
 
 
-def answer_text(content) -> str:
-    """The text of an answer's blocks (SDK blocks or dicts). Text blocks next to each other are one passage (the API
-    splits a sentence around each citation) and are joined as they are; passages apart (a tool call between them)
-    go one per line."""
-    passages, run = [], []
-    for b in content:
-        if _get(b, "type") == "text":
-            run.append(_get(b, "text") or "")
-        elif run:
-            passages.append("".join(run))
-            run = []
-    if run:
-        passages.append("".join(run))
-    return "\n".join(p.strip() for p in passages if p.strip())
-
-
 def cited_sources(content) -> list[tuple[str, str]]:
     """(url, title) of each web page the answer's text cites (web_search citations), in order, each url once."""
     out: dict[str, str] = {}
@@ -127,6 +111,42 @@ def sources_text(sources: list[tuple[str, str]]) -> str:
     if len(sources) > MAX_SOURCES:
         lines.append(f"- 외 {len(sources) - MAX_SOURCES}곳")
     return "출처\n" + "\n".join(lines)
+
+
+def serialize(content) -> list[dict]:
+    """Message content (a string, SDK blocks, test namespaces or dicts) as plain dicts: what the history stores and
+    what a person is shown (`answer_text`). Thinking and the web tools' blocks (server_tool_use and their results:
+    large, and only valid in the turn that ran them) are dropped. Text blocks next to each other (a sentence the API
+    splits around its citations) become one, and the pages the text cites go under it."""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    out = []
+    prev = None
+    for b in content:
+        kind = _get(b, "type")
+        if kind == "text" and prev == "text":
+            out[-1]["text"] += _get(b, "text") or ""
+        elif kind == "text":
+            out.append({"type": "text", "text": _get(b, "text") or ""})
+        elif kind == "tool_use":
+            out.append({"type": "tool_use", "id": _get(b, "id"), "name": _get(b, "name"),
+                        "input": _get(b, "input")})
+        elif kind == "tool_result":
+            block = {"type": "tool_result", "tool_use_id": _get(b, "tool_use_id"), "content": _get(b, "content")}
+            if _get(b, "is_error"):
+                block["is_error"] = True
+            out.append(block)
+        prev = kind
+    if sources := cited_sources(content):   # a citation sits on a text block that has text
+        last = next(b for b in reversed(out) if b["type"] == "text" and b["text"].strip())
+        last["text"] = last["text"].rstrip() + "\n\n" + sources_text(sources)
+    return out
+
+
+def answer_text(content) -> str:
+    """What a person is shown of an answer: its text passages one per line (a tool call between them splits them),
+    the pages they cite listed under the last."""
+    return "\n".join(t for b in serialize(content) if b["type"] == "text" and (t := b["text"].strip()))
 
 
 MAX_BREAKPOINTS = 4  # the API's limit of cache_control markers per request (tools, system and messages)

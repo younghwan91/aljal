@@ -29,9 +29,9 @@ import anthropic
 from . import agent, team_notes
 from .agent import AgentRunner, RunContext
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, Turn, TurnQueue
-from .llm import Usage
+from .llm import Usage, serialize
 from .staff import system_blocks_for, tool_defs_for
-from .staff_memory import StaffTurns, serialize, summarize, tag, window
+from .staff_memory import StaffTurns, summarize, tag, window
 
 if TYPE_CHECKING:
     from .staff import Org, Staff
@@ -251,21 +251,14 @@ class StaffRunner:
         """The new user message and every message the loop added, as plain blocks, in one transaction. Messages with
         nothing left once serialized (thinking only) are skipped: the API refuses empty content. Tool calls of a last
         assistant message never got results (the loop raised, or the answer was cut off): they are left out, so the
-        history stays valid. An answer the API paused (a long web search) and its continuation are one message."""
+        history stays valid."""
         if state.saved or state.new is None:
             return
         state.saved = True
         added = [{"role": m["role"], "content": serialize(m["content"])} for m in (state.sent or [])[state.first_added:]]
         if added and added[-1]["role"] == "assistant":
             added[-1]["content"] = [b for b in added[-1]["content"] if b["type"] != "tool_use"]
-        out = [state.new]
-        for m in added:
-            if not m["content"]:
-                continue
-            if m["role"] == "assistant" and out[-1]["role"] == "assistant":
-                out[-1]["content"].extend(m["content"])
-            else:
-                out.append(m)
+        out = [state.new, *(m for m in added if m["content"])]
         self.memory.append(state.member.handle, turn.conversation, turn.id, out)
 
     def _cards(self, member: Staff, turn: Turn, state: _Run) -> None:
