@@ -225,7 +225,8 @@ class StaffTests(unittest.TestCase):
         defs = staff.tool_defs_for(member)
         self.assertEqual(defs[-2:], [
             {"type": "web_search_20260318", "name": "web_search", "max_uses": staff.WEB_MAX_USES},
-            {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES}])
+            {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES,
+             "max_content_tokens": staff.WEB_PAGE_MAX_TOKENS}])
         defs[-1]["max_uses"] = 99   # each member gets a copy
         self.assertEqual(staff.WEB_TOOLS["web_fetch"]["max_uses"], staff.WEB_MAX_USES)
         rules = staff.system_blocks_for(member, self.org, self.root)[0]["text"]

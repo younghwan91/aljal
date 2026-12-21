@@ -130,31 +130,6 @@ class HelpersTest(unittest.TestCase):
     def test_tag(self):
         self.assertEqual(sm.tag("mkt1", "마케터", "안녕"), "[@mkt1 · 마케터] 안녕")
 
-    def test_serialize(self):
-        out = sm.serialize([
-            SimpleNamespace(type="thinking", thinking="hmm"),
-            SimpleNamespace(type="text", text="hello"),
-            SimpleNamespace(type="tool_use", id="t1", name="grep", input={"q": 1}),
-        ])
-        self.assertEqual(out, [{"type": "text", "text": "hello"},
-                               {"type": "tool_use", "id": "t1", "name": "grep", "input": {"q": 1}}])
-        self.assertEqual(sm.serialize("plain"), [{"type": "text", "text": "plain"}])
-        self.assertEqual(sm.serialize([{"type": "tool_result", "tool_use_id": "t1", "content": "r"}]),
-                         [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}])
-
-    def test_serialize_drops_the_web_blocks_and_keeps_the_cited_pages(self):
-        out = sm.serialize([
-            SimpleNamespace(type="text", text="찾아볼게요."),
-            SimpleNamespace(type="server_tool_use", id="srv_1", name="web_search", input={"query": "q"}),
-            SimpleNamespace(type="web_search_tool_result", tool_use_id="srv_1",
-                            content=[{"type": "web_search_result", "encrypted_content": "x" * 50}]),
-            SimpleNamespace(type="text", text="시장은 "),
-            SimpleNamespace(type="text", text="1조 원입니다.", citations=[
-                SimpleNamespace(type="web_search_result_location", url="https://a.example", title="A")]),
-        ])
-        self.assertEqual(out, [{"type": "text", "text": "찾아볼게요."},
-                               {"type": "text", "text": "시장은 1조 원입니다.\n\n출처\n- A <https://a.example>"}])
-
     def test_estimate_tokens(self):
         m = [user("가나")]
         self.assertEqual(sm.estimate_tokens(m), len(json.dumps([m[0]["content"]], ensure_ascii=False)) // 2 + 1)

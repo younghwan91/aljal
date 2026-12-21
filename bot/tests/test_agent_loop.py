@@ -146,12 +146,18 @@ class LoopTests(unittest.TestCase):
             self.assertTrue(r["is_error"])
             self.assertIn("JSON object", r["content"])
 
-    def test_pause_turn_continues_without_a_user_message(self):
-        paused = reply(text("..."), stop="pause_turn")
-        llm = FakeLLM((paused, usage()), (reply(text("다 했어요")), usage()))
-        out = self.runner(llm).run("p", self.ctx())
-        self.assertEqual(out.text, "다 했어요")
+    def test_pause_turn_continues_without_a_user_message_and_is_one_answer(self):
+        paused = reply(text("찾아볼게요."), server("server_tool_use"), stop="pause_turn")
+        rest = reply(server("web_search_tool_result"), text("다 했어요"))
+        llm = FakeLLM((paused, usage()), (rest, usage()))
+        res = self.runner(llm).loop(system=[{"type": "text", "text": "s"}], tools=[],
+                                    messages=[{"role": "user", "content": [{"type": "text", "text": "p"}]}],
+                                    ctx=self.ctx(), model=SONNET, call=lambda name, raw: ("", False),
+                                    deadline=time.monotonic() + 60)
+        self.assertEqual(res.text, "찾아볼게요.\n다 했어요")
         self.assertEqual([m["role"] for m in llm.calls[1]["messages"]], ["user", "assistant"])
+        self.assertEqual([m["role"] for m in res.messages], ["user", "assistant"])   # the rest joins the paused one
+        self.assertEqual(res.messages[1]["content"], [*paused.content, *rest.content])
 
     def test_a_web_answer_joins_its_cited_pieces_and_lists_the_pages(self):
         answer = reply(text("찾아볼게요."), server("server_tool_use"), server("web_search_tool_result"),

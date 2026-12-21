@@ -48,7 +48,7 @@ from typing import Callable, Collection
 import anthropic
 
 from .config import AppConfig, Settings
-from .llm import LLM, Usage, answer_text, cited_sources, sources_text, system_blocks, with_rolling_breakpoint
+from .llm import LLM, Usage, answer_text, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
 from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, thread_tasks
@@ -1089,10 +1089,13 @@ class AgentRunner:
                                              tools=tools, timeout=remaining, on_text=on_text,
                                              on_tool=lambda name: ctx.progress.step(tool_step(name)),
                                              flow=ctx.flow, tier="L2", tags=tags, output_config=output_config,
-                                             **({"container": container} if container else {}))
+                                             container=container)
             container = getattr(getattr(message, "container", None), "id", None) or container
             usages.append(usage)
-            messages.append({"role": "assistant", "content": message.content})
+            if messages[-1]["role"] == "assistant":   # the rest of a paused answer: one answer, one message
+                messages[-1] = {"role": "assistant", "content": [*messages[-1]["content"], *message.content]}
+            else:
+                messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
                 continue
             if message.stop_reason != "tool_use":
@@ -1126,10 +1129,6 @@ class AgentRunner:
                 break
         text = ""
         for m in reversed(messages[start:]):  # the last text the model wrote, even beside a tool call before an empty end
-            if m["role"] == "assistant":
-                text = answer_text(m["content"])
-                if text:
-                    if sources := cited_sources(m["content"]):
-                        text += "\n\n" + sources_text(sources)
-                    break
+            if m["role"] == "assistant" and (text := answer_text(m["content"])):
+                break
         return LoopResult(messages, usages, stop, text)

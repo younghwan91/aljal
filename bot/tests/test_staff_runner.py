@@ -18,7 +18,8 @@ from bot.agent import AgentRunner, PendingQuestions
 from bot.config import Settings, load_app_config
 from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQueue
 from bot.people import People
-from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens, serialize
+from bot.llm import serialize
+from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens
 from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
 from bot.tests import fakes
@@ -384,7 +385,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in rows], ["user", "assistant"])
         self.assertEqual(texts(rows[1]), ["찾아볼게요.", "1조 원입니다.\n\n출처\n- A <https://a.example>"])
         self.assertNotIn("encrypted_content", json.dumps(rows, ensure_ascii=False))
-        self.assertEqual(self.posts, [(LEAD, t.id, "1조 원입니다.\n\n출처\n- A <https://a.example>")])
+        self.assertEqual(self.posts, [(LEAD, t.id, "찾아볼게요.\n1조 원입니다.\n\n출처\n- A <https://a.example>")])
 
     def test_unanswered_tool_calls_are_not_stored(self):
         cut = reply(text("정리하다가"), tool_use("x", "write_draft", {"kind": "mail"}), stop="max_tokens")

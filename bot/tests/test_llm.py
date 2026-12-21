@@ -3,8 +3,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bot import llm as llm_module
-from bot.llm import (LLM, Usage, answer_text, cited_sources, count_breakpoints, sources_text, system_blocks,
-                     with_rolling_breakpoint)
+from bot.tests.test_agent_loop import cited, server, text
+from bot.llm import (LLM, Usage, answer_text, cited_sources, count_breakpoints, serialize, sources_text,
+                     system_blocks, with_rolling_breakpoint)
 
 
 def _message(inp=1000, out=200, read=800, write=0, model=None):
@@ -177,10 +178,6 @@ class MeterTagsTest(unittest.TestCase):
         self.assertNotIn("prj", row)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WebToolTests(unittest.TestCase):
     def test_each_search_costs_a_cent_on_top_of_the_tokens(self):
         base = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5)
@@ -213,7 +210,7 @@ class WebToolTests(unittest.TestCase):
                   {"type": "text", "text": "시장은 "}, {"type": "text", "text": "1조 원", "citations": [
                       {"type": "web_search_result_location", "url": "https://a.example", "title": " A "}]},
                   {"type": "text", "text": "입니다."}]
-        self.assertEqual(answer_text(blocks), "찾아볼게요.\n시장은 1조 원입니다.")
+        self.assertEqual(answer_text(blocks), "찾아볼게요.\n시장은 1조 원입니다.\n\n출처\n- A <https://a.example>")
         self.assertEqual(answer_text([{"type": "text", "text": "  "}]), "")
         self.assertEqual(cited_sources(blocks), [("https://a.example", "A")])
         self.assertEqual(cited_sources([{"type": "text", "text": "x", "citations": None}]), [])
@@ -225,3 +222,25 @@ class WebToolTests(unittest.TestCase):
         self.assertEqual(lines[1], "- P0 <https://p0.example>")
         self.assertEqual(len(lines), 1 + llm_module.MAX_SOURCES + 1)
         self.assertEqual(lines[-1], "- 외 2곳")
+
+    def test_serialize(self):
+        out = serialize([
+            SimpleNamespace(type="thinking", thinking="hmm"),
+            SimpleNamespace(type="text", text="hello"),
+            SimpleNamespace(type="tool_use", id="t1", name="grep", input={"q": 1}),
+        ])
+        self.assertEqual(out, [{"type": "text", "text": "hello"},
+                               {"type": "tool_use", "id": "t1", "name": "grep", "input": {"q": 1}}])
+        self.assertEqual(serialize("plain"), [{"type": "text", "text": "plain"}])
+        self.assertEqual(serialize([{"type": "tool_result", "tool_use_id": "t1", "content": "r"}]),
+                         [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}])
+
+    def test_serialize_drops_the_web_blocks_and_keeps_the_cited_pages(self):
+        out = serialize([text("찾아볼게요."), server("server_tool_use"), server("web_search_tool_result"),
+                         text("시장은 "), cited("1조 원입니다.", ("https://a.example", "A"))])
+        self.assertEqual(out, [{"type": "text", "text": "찾아볼게요."},
+                               {"type": "text", "text": "시장은 1조 원입니다.\n\n출처\n- A <https://a.example>"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
