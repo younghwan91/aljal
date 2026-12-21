@@ -188,12 +188,12 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.tg.calls[-1], ("dm", fakes.T_JUN, "접두어"))
 
     def test_persona_posts_resolve_prefixed_ids_like_posts(self):
-        tg, daon = self.routed["telegram"], Persona("다온")
+        tg, daon = self.routed["telegram"], Persona("Robin")
         sent = tg.post_as("slack:C1", daon, "안녕", "slack:T1")
-        self.assertEqual(self.slack.calls[-1], ("post", "T1", "**다온**\n안녕", None))
+        self.assertEqual(self.slack.calls[-1], ("post", "T1", "**Robin**\n안녕", None))
         self.assertEqual(sent, Sent("slack:T1", "m1"))
         tg.post_as("telegram:C2", daon, "여기")
-        self.assertEqual(self.tg.calls[-1], ("post", "C2", "**다온**\n여기", None))
+        self.assertEqual(self.tg.calls[-1], ("post", "C2", "**Robin**\n여기", None))
         self.assertIsNone(tg.open_thread("slack:C1", "m1", "요청"))
         self.assertEqual(self.slack.thread_calls, [("C1", "m1", "요청")])   # the slack: prefix was stripped
         self.assertEqual(self.tg.thread_calls, [])

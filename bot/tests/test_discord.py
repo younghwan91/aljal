@@ -373,7 +373,7 @@ class BriefTests(DiscordBase):
 
 class PersonaTests(DiscordBase):
     CHANNEL, THREAD = "300000000000000050", "300000000000000060"
-    DAON = Persona("다온 (비서팀장)", "https://example.com/daon.png")
+    DAON = Persona("Robin (Secretary · Lead)", "https://example.com/daon.png")
 
     def test_post_as_uses_one_webhook_per_channel(self):
         first = self.messenger.post_as(self.CHANNEL, self.DAON, "안녕하세요", thread=self.THREAD)
@@ -381,7 +381,7 @@ class PersonaTests(DiscordBase):
         self.assertEqual(len(self.client.created_webhooks), 1)
         self.assertEqual(self.client.created_webhooks[0].name, "aljal-staff")
         a = self.client.webhook_sends[0]
-        self.assertEqual((a.username, a.content, a.avatar_url), ("다온 (비서팀장)", "안녕하세요", self.DAON.avatar_url))
+        self.assertEqual((a.username, a.content, a.avatar_url), ("Robin (Secretary · Lead)", "안녕하세요", self.DAON.avatar_url))
         self.assertEqual(a.thread.id, int(self.THREAD))
         self.assertEqual(first, Sent(self.THREAD, str(a.id)))
         self.assertEqual(self.client.sent, [])
@@ -409,7 +409,7 @@ class PersonaTests(DiscordBase):
             self.messenger.post_as(self.CHANNEL, self.DAON, "하나")
             self.messenger.post_as(self.CHANNEL, self.DAON, "둘", thread=self.THREAD)
         self.assertEqual(len(logs.records), 1)
-        self.assertEqual([m.content for m in self.client.sent], ["**다온 (비서팀장)**\n하나", "**다온 (비서팀장)**\n둘"])
+        self.assertEqual([m.content for m in self.client.sent], ["**Robin (Secretary · Lead)**\n하나", "**Robin (Secretary · Lead)**\n둘"])
         self.assertEqual([m.channel for m in self.client.sent], [int(self.CHANNEL), int(self.THREAD)])
         self.assertEqual(self.client.webhook_sends, [])
         self.assertEqual(self.client.webhook_calls, 1)   # the second post did not ask again
@@ -449,7 +449,7 @@ class PersonaTests(DiscordBase):
         with self.assertLogs("bot.discord_adapter", "WARNING"):
             self.messenger.post_as(self.CHANNEL, self.DAON, text)
         self.assertEqual([m.content for m in self.client.webhook_sends], ["가" * 1500])
-        self.assertEqual([m.content for m in self.client.sent], ["**다온 (비서팀장)**\n" + "나" * 1500, "다" * 1500])
+        self.assertEqual([m.content for m in self.client.sent], ["**Robin (Secretary · Lead)**\n" + "나" * 1500, "다" * 1500])
 
     def test_post_as_fallback_does_not_break_a_hard_cut_line(self):
         sends = fd.Webhook.send
@@ -463,7 +463,7 @@ class PersonaTests(DiscordBase):
         with self.assertLogs("bot.discord_adapter", "WARNING"):
             self.messenger.post_as(self.CHANNEL, self.DAON, "가" * 4500)
         first, *rest = [m.content for m in self.client.sent]
-        self.assertEqual((first, "".join(rest)), ("**다온 (비서팀장)**", "가" * 2500))
+        self.assertEqual((first, "".join(rest)), ("**Robin (Secretary · Lead)**", "가" * 2500))
 
     def test_post_as_recreates_a_deleted_webhook(self):
         self.messenger.post_as(self.CHANNEL, self.DAON, "하나")

@@ -244,9 +244,9 @@ class RegisterTests(Base):
 
 class TeamNotesCheckTests(Base):
     def test_validate_checks_team_notes(self):
-        self.write("records/teams/x/notes.md", "# 노트\n\n- 좋은 줄 (@ops-lead, 2026-12-21)\n")
+        self.write("records/teams/x/notes.md", "# 노트\n\n- 좋은 줄 (@sec-lead, 2026-12-21)\n")
         self.assertEqual(self.errors(), {})
-        self.write("records/teams/x/notes.md", "- 좋은 줄 (@ops-lead, 2026-12-21)\n형식 아님\n")
+        self.write("records/teams/x/notes.md", "- 좋은 줄 (@sec-lead, 2026-12-21)\n형식 아님\n")
         self.assertIn("line 2: expected", self.errors()["records/teams/x/notes.md"][0])
         sys.path.insert(0, str(ROOT / "scripts"))
         import index

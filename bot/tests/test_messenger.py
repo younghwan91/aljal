@@ -45,8 +45,8 @@ class PersonaDefaultTests(unittest.TestCase):
                 return Sent(channel, "1")
 
         m = Plain()
-        sent = m.post_as("C1", Persona("다온 (비서팀장)"), "안녕", thread="T1")
-        self.assertEqual(Plain.posts, [("T1", "**다온 (비서팀장)**\n안녕")])
+        sent = m.post_as("C1", Persona("Robin (Secretary · Lead)"), "안녕", thread="T1")
+        self.assertEqual(Plain.posts, [("T1", "**Robin (Secretary · Lead)**\n안녕")])
         self.assertEqual(sent, Sent("T1", "1"))
         self.assertIsNone(m.open_thread("C1", "M1", "요청"))
 

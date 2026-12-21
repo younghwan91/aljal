@@ -27,20 +27,20 @@ from bot.tests.test_agent_loop import FakeLLM, reply, text, tool_use, usage
 REPO = Path(__file__).resolve().parents[2]
 SONNET, HAIKU = "claude-sonnet-5-5", "claude-haiku-5-5"
 NOW = dt.datetime(2026, 12, 21, 10, 30, 12, tzinfo=ZoneInfo("Asia/Seoul"))
-OPS, MKT = "비서팀", "마케팅팀"
-LEAD = "@ops-lead"
+OPS, MKT = "Secretary", "Marketing"
+LEAD = "@sec-lead"
 SECOND_TEAM = """
 [[team]]
-name = "마케팅팀"
+name = "Marketing"
 channel = "300000000000000102"
 lead = "@mkt-lead"
 sponsor = "@minji"
 
 [[staff]]
 handle = "@mkt-lead"
-name = "가람"
+name = "Casey"
 role = "lead"
-team = "마케팅팀"
+team = "Marketing"
 """
 
 
