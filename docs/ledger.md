@@ -131,6 +131,10 @@ bot tests, ruff and validate.
   descriptions, English default names, one persona label format, case-insensitive lead names, and the
   README reframed around a company of AI staff. Members still take no work until leads can assign it
   (phase 2).
+- 2026-12-22: web research for staff: a Researcher role in Product (Vera, 18 staff, 10 roles) and the
+  web_search / web_fetch server tools for Researcher, Marketer and Account Manager (policy `web-research`).
+  Answers list the pages they cite; searches ($10 per 1,000) count in the cost and the team budget; drafts
+  gain a `doc` kind for research notes and specs. Tested with fake clients only; no live search yet.
 
 ## Open
 

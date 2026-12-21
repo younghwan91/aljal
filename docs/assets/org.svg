@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 566" width="840" height="566" role="img" aria-label="알잘 조직도: 사람이 팀장 회의실을 거쳐 일곱 팀에 일을 준다. Secretary(비서) Robin Lead; Product(기획) Taylor Lead, Nora Product Manager, Iris Designer; Dev(개발) Jordan Lead, Alex Engineer, Ben Engineer, Sam Reviewer; Infra(인프라) Owen Lead, Kai SRE; Marketing(마케팅) Casey Lead, Mika Marketer, Quinn Reviewer; Sales(영업) Leo Lead, Ella Account Manager; Support(고객지원) Zoe Lead, Finn Support Agent. Secretary만 켜져 있다">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 566" width="840" height="566" role="img" aria-label="알잘 조직도: 사람이 팀장 회의실을 거쳐 일곱 팀에 일을 준다. Secretary(비서) Robin Lead; Product(기획) Taylor Lead, Nora Product Manager, Iris Designer, Vera Researcher; Dev(개발) Jordan Lead, Alex Engineer, Ben Engineer, Sam Reviewer; Infra(인프라) Owen Lead, Kai SRE; Marketing(마케팅) Casey Lead, Mika Marketer, Quinn Reviewer; Sales(영업) Leo Lead, Ella Account Manager; Support(고객지원) Zoe Lead, Finn Support Agent. Secretary만 켜져 있다">
   <style>
     text { font-family: 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
     .t { font-size: 18px; font-weight: 700; }
@@ -32,6 +32,7 @@
   <text x="236" y="262" class="n" fill="#33504b">Taylor <tspan class="r" fill="#6b8580">· Lead</tspan></text>
   <text x="236" y="284" class="n" fill="#33504b">Nora <tspan class="r" fill="#6b8580">· Product Manager</tspan></text>
   <text x="236" y="306" class="n" fill="#33504b">Iris <tspan class="r" fill="#6b8580">· Designer</tspan></text>
+  <text x="236" y="328" class="n" fill="#33504b">Vera <tspan class="r" fill="#6b8580">· Researcher</tspan></text>
   <rect x="428" y="210" width="190" height="132" rx="12" fill="#ffffff" stroke="#9bb3ae" stroke-width="2" stroke-dasharray="6 5"/>
   <text x="442" y="236" class="h" fill="#33504b">Dev <tspan class="k" fill="#6b8580">개발</tspan></text>
   <text x="442" y="262" class="n" fill="#33504b">Jordan <tspan class="r" fill="#6b8580">· Lead</tspan></text>

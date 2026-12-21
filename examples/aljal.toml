@@ -19,7 +19,7 @@ name = "Robin"
 role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 team = "Secretary"
 
-# Product (기획): 무엇을 왜 만들지 정리한다. 기획서와 화면 설계를 개발팀에 넘긴다.
+# Product (기획): 시장과 고객을 조사해 무엇을 왜 만들지 정리한다. 기획서와 화면 설계를 개발팀에 넘긴다.
 [[team]]
 name = "Product"
 active = false
@@ -44,6 +44,12 @@ team = "Product"
 handle = "@design1"
 name = "Iris"
 role = "designer"        # 디자이너: 화면 목록과 상태, 문구를 글로 설계한다
+team = "Product"
+
+[[staff]]
+handle = "@research1"
+name = "Vera"
+role = "researcher"      # 리서처: 시장·경쟁사·가격을 웹에서 조사해 출처를 붙인 노트를 쓴다
 team = "Product"
 
 # Dev (개발): 기획서를 코드로 만든다. 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.

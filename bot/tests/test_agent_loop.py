@@ -61,10 +61,10 @@ class FakeLLM:
         self.calls = []
 
     def stream(self, *, model, system, messages, tools, max_tokens=16000, timeout=None, on_text=None, on_tool=None,
-               flow="", tier="", tags=None, output_config=None):
+               flow="", tier="", tags=None, output_config=None, container=None):
         self.calls.append({"model": model, "system": system, "messages": list(messages), "tools": tools,
                            "timeout": timeout, "flow": flow, "tier": tier, "tags": tags,
-                           "output_config": output_config})
+                           "output_config": output_config, "container": container})
         if self.error:
             raise self.error
         if self.sleep:
@@ -72,6 +72,20 @@ class FakeLLM:
         if self.responses:
             return self.responses.pop(0)
         return self.repeat
+
+
+def cited(t: str, *pages):
+    """A text block citing web pages (url, title), as web_search answers come."""
+    return SimpleNamespace(type="text", text=t, citations=[
+        SimpleNamespace(type="web_search_result_location", url=url, title=title, cited_text="…") for url, title in pages])
+
+
+def server(kind: str, id_: str = "srv_1"):
+    """A web tool's block in an answer (server_tool_use or its result), as the API returns them."""
+    if kind == "server_tool_use":
+        return SimpleNamespace(type=kind, id=id_, name="web_search", input={"query": "협업툴 시장 규모"})
+    return SimpleNamespace(type=kind, tool_use_id=id_, content=[{"type": "web_search_result", "url": "https://a.example",
+                                                                 "encrypted_content": "x" * 50}])
 
 
 class LoopTests(unittest.TestCase):
@@ -138,6 +152,34 @@ class LoopTests(unittest.TestCase):
         out = self.runner(llm).run("p", self.ctx())
         self.assertEqual(out.text, "다 했어요")
         self.assertEqual([m["role"] for m in llm.calls[1]["messages"]], ["user", "assistant"])
+
+    def test_a_web_answer_joins_its_cited_pieces_and_lists_the_pages(self):
+        answer = reply(text("찾아볼게요."), server("server_tool_use"), server("web_search_tool_result"),
+                       text("국내 협업툴 시장은 "), cited("2025년 1조 원", ("https://a.example/m", "A 리포트")),
+                       text("이고, "), cited("해마다 12% 큽니다.", ("https://b.example", ""),
+                                            ("https://a.example/m", "A 리포트")))
+        out = self.runner(FakeLLM((answer, usage()))).run("p", self.ctx())
+        self.assertEqual(out.text, "찾아볼게요.\n국내 협업툴 시장은 2025년 1조 원이고, 해마다 12% 큽니다.\n\n"
+                                   "출처\n- A 리포트 <https://a.example/m>\n- <https://b.example>")
+
+    def test_the_web_tools_container_goes_to_every_later_call(self):
+        paused = reply(server("server_tool_use"), stop="pause_turn")
+        paused.container = SimpleNamespace(id="cntr_1", expires_at="2026-12-14T10:00:00Z")
+        then = reply(server("web_search_tool_result"), tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        llm = FakeLLM((paused, usage()), (then, usage()), (reply(text("다 했어요")), usage()))
+        out = self.runner(llm).run("p", self.ctx())
+        self.assertEqual(out.text, "다 했어요")
+        self.assertEqual([c["container"] for c in llm.calls], [None, "cntr_1", "cntr_1"])   # kept when not repeated
+
+    def test_the_answer_comes_from_this_run_never_from_older_history(self):
+        history = [{"role": "user", "content": [{"type": "text", "text": "예전 질문"}]},
+                   {"role": "assistant", "content": [{"type": "text", "text": "예전 답"}]},
+                   {"role": "user", "content": [{"type": "text", "text": "새 질문"}]}]
+        res = self.runner(FakeLLM((reply(stop="end_turn"), usage()))).loop(
+            system=[{"type": "text", "text": "s"}], tools=[], messages=history, ctx=self.ctx(), model=SONNET,
+            call=lambda name, raw: ("", False), deadline=time.monotonic() + 60)
+        self.assertEqual(res.text, "")
+        self.assertEqual(agent.reply_text(res), "끝났어요.")
 
     def test_skill_preloaded_in_system(self):
         llm = FakeLLM((reply(text("ok")), usage()))

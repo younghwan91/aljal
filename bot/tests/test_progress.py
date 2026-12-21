@@ -282,6 +282,18 @@ class StreamMeterTests(unittest.TestCase):
         self.assertAlmostEqual(row["cost_usd"], usage.cost_usd(), places=6)
         self.assertNotIn("hi", self.log.read_text(encoding="utf-8"))   # no prompt or answer text in the log
 
+    def test_a_web_search_shows_as_a_step(self):
+        events = [SimpleNamespace(type="content_block_start",
+                                  content_block=SimpleNamespace(type="server_tool_use", name="web_search"))]
+        message = SimpleNamespace(usage=_usage(), content=[], stop_reason="end_turn", model="claude-sonnet-5-5")
+        tools = []
+        LLM(client=_client(events, message)).stream(model="claude-sonnet-5-5", system=[{"type": "text", "text": "s"}],
+                                                    messages=[{"role": "user", "content": "hi"}], tools=[],
+                                                    on_tool=tools.append)
+        self.assertEqual(tools, ["web_search"])
+        self.assertEqual(progress.tool_step("web_search"), "웹에서 찾는 중")
+        self.assertEqual(progress.tool_step("web_fetch"), "웹 페이지 읽는 중")
+
     def test_call_without_callbacks_does_not_iterate_and_still_meters(self):
         message = SimpleNamespace(usage=_usage(), content=[], stop_reason="end_turn", model=None)
         m = meter.Meter(self.log)
