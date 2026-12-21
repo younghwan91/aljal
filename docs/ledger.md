@@ -122,6 +122,10 @@ bot tests, ruff and validate.
   and KakaoWork (notifications and approvals only). Done criteria are in that document.
 - 2026-12-14: v2 phase 1: claude-agent-sdk removed; the bot runs its own Messages API tool loop
   (bot/llm.py, bot/repo_tools.py, bot/agent.py). Live check pending with a real API key.
+- 2026-12-22: v0.2.0 released from develop: v2 runtime (Messages API loop, L1 extraction, instant ack,
+  metering), Telegram, Teams and NAVER WORKS as full messengers, KakaoWork for notifications and approvals,
+  wave 3 features, and AI team mode phase 1 on Discord. New messengers and team mode are tested with fake
+  clients and models only; the lead-alone baseline is not measured yet (no API key on the dev machine).
 
 ## Open
 
