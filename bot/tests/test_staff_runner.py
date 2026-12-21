@@ -29,19 +29,14 @@ SONNET, HAIKU = "claude-sonnet-5-5", "claude-haiku-5-5"
 NOW = dt.datetime(2026, 12, 21, 10, 30, 12, tzinfo=ZoneInfo("Asia/Seoul"))
 OPS, MKT = "Secretary", "Marketing"
 LEAD = "@sec-lead"
-SECOND_TEAM = """
-[[team]]
-name = "Marketing"
-channel = "300000000000000102"
-lead = "@mkt-lead"
-sponsor = "@minji"
 
-[[staff]]
-handle = "@mkt-lead"
-name = "Casey"
-role = "lead"
-team = "Marketing"
-"""
+
+def example_org_with_marketing_on() -> str:
+    """The example company's org with its Marketing team turned on (it ships off)."""
+    text = (REPO / "examples" / "aljal.toml").read_text(encoding="utf-8")
+    on = text.replace('name = "Marketing"\nactive = false\n', 'name = "Marketing"\nactive = true\n')
+    assert on != text, "examples/aljal.toml: Marketing must ship with active = false"
+    return on
 
 
 class LLM(FakeLLM):
@@ -91,7 +86,7 @@ class StaffRunnerTests(unittest.TestCase):
         shutil.copytree(REPO / "skills", self.root / "skills")
         (self.root / "AGENTS.md").write_text("# 회사 규칙\n", encoding="utf-8")
         with open(self.root / "aljal.toml", "a", encoding="utf-8") as f:   # the example company's org
-            f.write("\n" + (REPO / "examples" / "aljal.toml").read_text(encoding="utf-8") + SECOND_TEAM)
+            f.write("\n" + example_org_with_marketing_on())
         self.org, errors, _ = staff.load_org(self.root)
         self.assertIsNotNone(self.org, errors)
         self.ops = self.org.staff[LEAD]

@@ -227,6 +227,20 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(got, TODAY_SHA256)
         self.assertEqual(agent.SYSTEM_PROMPT, agent.SYSTEM_PROMPT_INTRO + agent.operating_rules())
 
+    def test_inactive_teams_are_checked_but_not_run(self):
+        (self.root / "aljal.toml").write_text(TOML.replace('name = "Marketing"\n', 'name = "Marketing"\nactive = false\n'),
+                                              encoding="utf-8")
+        org, errors, _ = staff.load_org(self.root)
+        self.assertEqual(errors, [])
+        self.assertEqual(list(org.teams), ["Secretary"])
+        self.assertEqual(list(org.staff), ["@sec-lead"])
+        self.assertIsNone(org.team_of("102"))
+        self.assertEqual(org.leads_in("@Casey 이거"), [])
+
+    def test_no_active_team_means_no_org(self):
+        (self.root / "aljal.toml").write_text(TOML.replace("[[team]]\n", "[[team]]\nactive = false\n"), encoding="utf-8")
+        self.assertEqual(staff.load_org(self.root)[:2], (None, []))
+
     def test_no_team_means_no_org(self):
         self.assertEqual(staff.load_org(REPO), (None, [], []))
 

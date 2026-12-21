@@ -36,6 +36,16 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(lead["workspace"], "none")
         self.assertIn("누가 무엇을 정하나", lead["text"])
 
+    def test_every_shipped_role_loads_with_a_job_description(self):
+        # the tech-company org in examples/aljal.toml uses these four; each needs its title and its role.md
+        titles = {name: org.load_role(ROOT, name) for name in ("lead", "engineer", "marketer", "reviewer")}
+        self.assertEqual({n: r["title"] for n, r in titles.items()},
+                         {"lead": "Lead", "engineer": "Engineer", "marketer": "Marketer", "reviewer": "Reviewer"})
+        for name, role in titles.items():
+            with self.subTest(role=name):
+                self.assertTrue(role["text"].startswith("# "), name)
+                self.assertFalse(set(role["tools"]) & set(org.LEAD_ONLY) and name != "lead", name)
+
     def test_tools_required_and_known(self):
         base = 'title = "t"\nmodel = "m"\n'
         for extra in ("", "tools = []\n", 'tools = ["shell"]\n'):
@@ -97,7 +107,12 @@ class OrgTests(unittest.TestCase):
     def test_example_org_is_valid(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         self.assertEqual(org.check(o, org.people(EXAMPLES)), ([], []))
-        self.assertEqual([t["name"] for t in o["teams"]], ["Secretary"])
+        self.assertEqual([(t["name"], t["active"]) for t in o["teams"]],
+                         [("Secretary", True), ("Dev", False), ("Marketing", False)])
+        self.assertEqual([(m["name"], m["role"], m["team"]) for m in o["staff"]], [
+            ("Robin", "lead", "Secretary"),
+            ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Sam", "reviewer", "Dev"),
+            ("Casey", "lead", "Marketing"), ("Mika", "marketer", "Marketing"), ("Quinn", "reviewer", "Marketing")])
         self.assertEqual(o["teams"][0]["lead"], "@sec-lead")
         self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
@@ -108,7 +123,7 @@ class OrgTests(unittest.TestCase):
         examples/aljal.toml (so [company] keys never land in the table above them)."""
         lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
         start = next(i for i, line in enumerate(lines) if line.startswith("# --- AI 팀"))
-        stop = next(i for i, line in enumerate(lines) if line.startswith("# Marketing ("))
+        stop = len(lines)   # the whole team section: teams that start off carry `active = false`
         toml_line = re.compile(r"^# (\[|[a-z_]+ = )")
         on = lines[:start] + [line[2:] if toml_line.match(line) else line for line in lines[start:stop]] + lines[stop:]
         (self.root / "aljal.toml").write_text("".join(on), encoding="utf-8")
@@ -193,6 +208,18 @@ class OrgTests(unittest.TestCase):
             o = org.load(config.load(self.root / "aljal.toml"), self.root)
             self.assertTrue(any(key in e for e in o["errors"]), (company, o["errors"]))
 
+    def test_active_defaults_on_and_must_be_true_or_false(self):
+        errs, _ = self.run_check(self.BASE + self.team() + self.staff())
+        self.assertEqual(errs, [])
+        o = org.load(config.load(self.root / "aljal.toml"), self.root)
+        self.assertTrue(o["teams"][0]["active"])
+        self.assertError(self.BASE + self.team(extra='active = "no"') + self.staff(), "active")
+
+    def test_an_inactive_team_is_still_checked(self):
+        # a template team that is off must still be one a person can turn on
+        self.assertError(self.BASE + self.team() + self.staff()
+                         + self.team(name="Dev", lead="@dev-lead", extra="active = false"), "Dev lead")
+
     def test_team_name_is_one_safe_path_component(self):
         for name in ("../x", "a/b", ".hidden", ".."):
             self.assertError(self.BASE + self.team(name=name, lead="@sec-lead") + self.staff(team=name), "name")
@@ -208,7 +235,10 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(row["팀"], "Secretary")
         self.assertEqual(row["직원"], "@sec-lead")
         self.assertEqual(row["직무"], "Lead")
+        self.assertEqual(row["상태"], "켬")
         self.assertGreaterEqual(row["도구 수"], 5)
+        rows = {r["직원"]: r for r in org.table(o)}
+        self.assertEqual((rows["@dev1"]["이름"], rows["@dev1"]["상태"]), ("Alex (Dev · Engineer)", "꺼짐"))
 
 
 if __name__ == "__main__":

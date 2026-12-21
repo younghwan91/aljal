@@ -165,7 +165,8 @@ def _role(data: dict) -> Role:
 
 
 def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
-    """(org, [], warnings); (None, [], []) when `[[team]]` is not used; (None, errors, warnings) on problems.
+    """(org, [], warnings); (None, [], []) when `[[team]]` is not used; (None, [], warnings) when no team is active;
+    (None, errors, warnings) on problems. The org holds only active teams and their staff.
     Never raises: a typo in aljal.toml must not stop the bot."""
     root = Path(root)
     path = root / "aljal.toml"
@@ -180,11 +181,14 @@ def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
         if errors:
             return None, errors, warnings
         roles = {name: _role(data) for name, data in raw["roles"].items()}
+        # a team with `active = false` was checked above, so it can be turned on; it is not run
         teams = {t["name"]: Team(t["name"], t["channel"], t["lead"], t["sponsor"], t["budget_usd_per_day"],
                                  t["budget_usd_per_project"], tuple(t["skills"]), tuple(t["tools"]))
-                 for t in raw["teams"]}
+                 for t in raw["teams"] if t["active"]}
+        if not teams:
+            return None, [], warnings
         members = {m["handle"]: Staff(m["handle"], m["name"], roles[m["role"]], teams[m["team"]], m["avatar"])
-                   for m in raw["staff"]}
+                   for m in raw["staff"] if m["team"] in teams}
         return Org(tuple(raw["owners"]), raw["leads_channel"], teams, members), [], warnings
     except (org_script.OrgError, ValueError, TypeError, KeyError, AttributeError, tomllib.TOMLDecodeError, OSError) as e:
         return None, [f"aljal.toml: {e}"], []
