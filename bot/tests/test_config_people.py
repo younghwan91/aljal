@@ -175,3 +175,17 @@ class MessengerSourceTests(unittest.TestCase):
         for name in MESSENGERS:
             with self.subTest(messenger=name):
                 self.assertTrue(pattern.match(name), f"schemas/task.schema.json source must allow {name!r}")
+
+    def test_every_messenger_is_listed_where_people_pick_one(self):
+        # The .env template and the README install line are where people learn the MESSENGER values;
+        # teams and kakaowork were missing from both until 2026-12-22.
+        from bot.config import MESSENGERS
+        root = Path(__file__).resolve().parents[2]
+        env = (root / "deploy/.env.example").read_text(encoding="utf-8")
+        env_comment = env.split("# Which chat apps", 1)[1].split("\nMESSENGER=", 1)[0]
+        readme_line = next(line for line in (root / "README.md").read_text(encoding="utf-8").splitlines()
+                           if "# MESSENGER=" in line)
+        for name in MESSENGERS:
+            with self.subTest(messenger=name):
+                self.assertIn(name, env_comment, f"deploy/.env.example must list MESSENGER {name!r}")
+                self.assertIn(name, readme_line, f"README.md's install line must list MESSENGER {name!r}")
