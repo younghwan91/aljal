@@ -43,9 +43,9 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 
-# 경영지원팀: 팀 모드를 켜는 순간 켠다.
+# 비서팀: 팀 모드를 켜는 순간 켠다.
 # [[team]]
-# name = "경영지원팀"
+# name = "비서팀"
 # channel = "300000000000000101"
 # lead = "@ops-lead"
 # sponsor = "@minji"
@@ -56,7 +56,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # handle = "@ops-lead"
 # name = "다온"
 # role = "lead"
-# team = "경영지원팀"
+# team = "비서팀"
 
 # 마케팅팀: 콘텐츠 요청이 반복되고 팀장 혼자서는 상한·컨텍스트 한계에 자주 닿을 때 켠다.
 # (marketer 직무 폴더는 roles/에 만든 뒤에 켭니다)

@@ -27,7 +27,7 @@ from bot.tests.test_agent_loop import FakeLLM, reply, text, tool_use, usage
 REPO = Path(__file__).resolve().parents[2]
 SONNET, HAIKU = "claude-sonnet-5-5", "claude-haiku-5-5"
 NOW = dt.datetime(2026, 12, 21, 10, 30, 12, tzinfo=ZoneInfo("Asia/Seoul"))
-OPS, MKT = "경영지원팀", "마케팅팀"
+OPS, MKT = "비서팀", "마케팅팀"
 LEAD = "@ops-lead"
 SECOND_TEAM = """
 [[team]]

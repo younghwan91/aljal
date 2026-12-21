@@ -78,11 +78,11 @@ class OrgTests(unittest.TestCase):
 
     BASE = '[company]\nowners = ["@minji"]\nleads_channel = "1"\n'
 
-    def team(self, name="경영지원팀", lead="@ops-lead", extra=""):
+    def team(self, name="비서팀", lead="@ops-lead", extra=""):
         return (f'[[team]]\nname = "{name}"\nchannel = "2"\nlead = "{lead}"\nsponsor = "@minji"\n'
                 f'tools = ["suggest"]\n{extra}\n')
 
-    def staff(self, handle="@ops-lead", role="lead", team="경영지원팀", extra=""):
+    def staff(self, handle="@ops-lead", role="lead", team="비서팀", extra=""):
         return f'[[staff]]\nhandle = "{handle}"\nname = "다온"\nrole = "{role}"\nteam = "{team}"\n{extra}\n'
 
     def run_check(self, toml):
@@ -97,7 +97,7 @@ class OrgTests(unittest.TestCase):
     def test_example_org_is_valid(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         self.assertEqual(org.check(o, org.people(EXAMPLES)), ([], []))
-        self.assertEqual([t["name"] for t in o["teams"]], ["경영지원팀"])
+        self.assertEqual([t["name"] for t in o["teams"]], ["비서팀"])
         self.assertEqual(o["teams"][0]["lead"], "@ops-lead")
         self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
@@ -123,7 +123,7 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(cfg["expense_rules"], config.DEFAULTS["expense_rules"])
 
     def test_label(self):
-        self.assertEqual(org.label("다온", "경영지원팀", "lead", "팀장"), "다온 (경영지원팀장)")
+        self.assertEqual(org.label("다온", "비서팀", "lead", "팀장"), "다온 (비서팀장)")
         self.assertEqual(org.label("보라", "마케팅팀", "marketer", "마케터"), "보라 (마케팅팀 · 마케터)")
 
     def test_people(self):
@@ -149,7 +149,7 @@ class OrgTests(unittest.TestCase):
         self.assertError(b.replace('"@minji"', '"@dohyun"') + t.replace("@minji", "@dohyun") + s, "owners")
         self.assertError(b + t.replace('sponsor = "@minji"', 'sponsor = "@jun"') + s, "sponsor")
         self.assertError(b + self.team(extra='') .replace('["suggest"]', '["suggest", "shell"]') + s, "tools")
-        self.assertError(b + t + s.replace('team = "경영지원팀"', 'team = "경영지원팀"\navatar = "a.png"'), "avatar")
+        self.assertError(b + t + s.replace('team = "비서팀"', 'team = "비서팀"\navatar = "a.png"'), "avatar")
         self.assertError(b.replace('leads_channel = "1"', 'leads_channel = ""') + t + s, "leads_channel")
         self.assertError(b + t.replace('tools = ["suggest"]', 'skills = ["nope"]') + s, "skills")
         for name in ('""', '" "'):   # an empty name would make every "@님" address the lead
@@ -203,8 +203,8 @@ class OrgTests(unittest.TestCase):
     def test_table(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         row = org.table(o)[0]
-        self.assertEqual(row["이름"], "다온 (경영지원팀장)")
-        self.assertEqual(row["팀"], "경영지원팀")
+        self.assertEqual(row["이름"], "다온 (비서팀장)")
+        self.assertEqual(row["팀"], "비서팀")
         self.assertEqual(row["직원"], "@ops-lead")
         self.assertEqual(row["직무"], "팀장")
         self.assertGreaterEqual(row["도구 수"], 5)

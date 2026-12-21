@@ -37,10 +37,10 @@ from bot.tests.test_staff_runner import LLM
 
 BOT = "700000000000000001"
 LEADS = "300000000000000100"        # examples/aljal.toml [company] leads_channel
-OPS_CHANNEL = "300000000000000101"  # 경영지원팀
+OPS_CHANNEL = "300000000000000101"  # 비서팀
 MKT_CHANNEL = "300000000000000102"  # 마케팅팀 (this test's own)
 D_HANA = "100000000000000004"       # @hana in the example INV-PEOPLE: 재직, not an owner
-OPS, MKT = "경영지원팀", "마케팅팀"
+OPS, MKT = "비서팀", "마케팅팀"
 MARKETING = f"""
 [[team]]
 name = "마케팅팀"
@@ -150,7 +150,7 @@ class TeamModeTests(TeamBase):
 
         (post,) = self.client.webhook_sends                      # the lead answers under its own name
         self.assertEqual((post.username, post.thread.id, post.webhook.channel, post.content),
-                         ("다온 (경영지원팀장)", thread.id, int(LEADS), "품의를 올렸어요: APR-0003"))
+                         ("다온 (비서팀장)", thread.id, int(LEADS), "품의를 올렸어요: APR-0003"))
         doc = self.bot.store.read("APR-0003")[0]
         self.assertEqual((doc["status"], doc["created_by"], doc["owner"], doc["amount"]),
                          ("requested", "agent", "@minji", 3800000))
@@ -217,7 +217,7 @@ class TeamModeTests(TeamBase):
 
         org, _, _ = staff.load_org(self.root)
         ops_system = json.dumps(staff.system_blocks_for(org.staff["@ops-lead"], org, self.root), ensure_ascii=False)
-        self.assertIn(OPS_NOTE, ops_system)                      # what 경영지원팀's lead is told
+        self.assertIn(OPS_NOTE, ops_system)                      # what 비서팀's lead is told
         self.assertIn("approval-request", ops_system)
         system = json.dumps(self.llm.calls[0]["system"], ensure_ascii=False)
         self.assertNotIn(OPS_NOTE, system)                       # ... the 마케팅팀 lead is not
@@ -298,7 +298,7 @@ class TeamModeTests(TeamBase):
         self.assertEqual((thread.parent, thread.message), (int(OPS_CHANNEL), msg.id))
         self.assertEqual([(t[0], t[1], t[2]) for t in self.turns()], [("@ops-lead", "done", str(thread.id))])
         (post,) = self.client.webhook_sends
-        self.assertEqual((post.username, post.thread.id), ("다온 (경영지원팀장)", thread.id))
+        self.assertEqual((post.username, post.thread.id), ("다온 (비서팀장)", thread.id))
 
     def test_non_owner_plain_text_in_a_team_channel_is_not_claimed(self):
         self.assertIsNone(self.send(fd.message(D_HANA, "오늘 회의실 비어 있나요?", channel=OPS_CHANNEL, guild=True)))
@@ -388,14 +388,14 @@ class RefusalTests(TeamBase):
                          [("@ops-lead", "done", f"reply:{ops.id}"), ("@mkt-lead", "refused_budget", f"reply:{mkt.id}")])
         (post,) = self.client.webhook_sends                      # in the channel itself
         self.assertEqual((post.username, post.webhook.channel, post.thread, post.content),
-                         ("다온 (경영지원팀장)", int(OPS_CHANNEL), None, "볼게요"))
+                         ("다온 (비서팀장)", int(OPS_CHANNEL), None, "볼게요"))
         (notice,) = self.client.posts_to(MKT_CHANNEL)            # a reply to the message
         self.assertEqual(notice.reference.message_id, mkt.id)
         self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> 오늘 {MKT} 예산"), notice.content)
 
 
 class OrgErrorTests(TeamBase):
-    team_toml = TEAMS + '\n[[staff]]\nhandle = "@ops2"\nname = "누리"\nrole = "nosuch"\nteam = "경영지원팀"\n'
+    team_toml = TEAMS + '\n[[staff]]\nhandle = "@ops2"\nname = "누리"\nrole = "nosuch"\nteam = "비서팀"\n'
 
     def test_org_errors_keep_team_mode_off_and_tell_admin(self):
         with self.assertLogs("aljal", "ERROR") as logs:

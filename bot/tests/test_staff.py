@@ -9,7 +9,7 @@ from bot import agent, l1, staff, team_memory, team_notes
 from bot.messenger import Persona
 
 REPO = Path(__file__).resolve().parents[2]
-OPS_NOTE = "경영지원팀 노트: 한빛정밀 견적은 부가세 별도"
+OPS_NOTE = "비서팀 노트: 한빛정밀 견적은 부가세 별도"
 MKT_NOTE = "마케팅팀 노트: 뉴스레터는 격주 발송"
 MEMORY_NOTE = "한빛정밀 건은 @jun이 담당"
 # today's assistant prompts at eb40145 (sha256): staff share its rules line by line, and today's runs must not change
@@ -30,7 +30,7 @@ owners = ["@minji"]
 leads_channel = "100"
 
 [[team]]
-name = "경영지원팀"
+name = "비서팀"
 channel = "101"
 lead = "@ops-lead"
 sponsor = "@minji"
@@ -47,7 +47,7 @@ sponsor = "@minji"
 handle = "@ops-lead"
 name = "다온"
 role = "lead"
-team = "경영지원팀"
+team = "비서팀"
 avatar = "https://example.com/daon.png"
 
 [[staff]]
@@ -69,7 +69,7 @@ def make_root(root: Path) -> Path:
     shutil.copytree(REPO / "skills", root / "skills")
     (root / "AGENTS.md").write_text("# 회사 규칙 문서\n", encoding="utf-8")
     (root / "aljal.toml").write_text(TOML, encoding="utf-8")
-    for team, note in (("경영지원팀", OPS_NOTE), ("마케팅팀", MKT_NOTE)):
+    for team, note in (("비서팀", OPS_NOTE), ("마케팅팀", MKT_NOTE)):
         f = root / team_notes.path(team)
         f.parent.mkdir(parents=True)
         f.write_text(f"# 팀 노트\n\n- {note} (@ops-lead, 2026-12-20)\n", encoding="utf-8")
@@ -90,9 +90,9 @@ class StaffTests(unittest.TestCase):
         return "\n".join(b["text"] for b in staff.system_blocks_for(member, self.org, self.root))
 
     def test_label(self):
-        self.assertEqual(self.ops.label, "다온 (경영지원팀장)")
+        self.assertEqual(self.ops.label, "다온 (비서팀장)")
         self.assertEqual(self.review.label, "온유 (마케팅팀 · 검토자)")
-        self.assertEqual(self.ops.persona, Persona("다온 (경영지원팀장)", "https://example.com/daon.png"))
+        self.assertEqual(self.ops.persona, Persona("다온 (비서팀장)", "https://example.com/daon.png"))
         self.assertTrue(self.ops.is_lead)
         self.assertFalse(self.review.is_lead)
 
@@ -120,7 +120,7 @@ class StaffTests(unittest.TestCase):
                 self.assertEqual(handles(text), [])
 
     def test_team_of_and_members(self):
-        self.assertEqual(self.org.team_of("101").name, "경영지원팀")
+        self.assertEqual(self.org.team_of("101").name, "비서팀")
         self.assertEqual(self.org.team_of("999", "102").name, "마케팅팀")
         self.assertIsNone(self.org.team_of("100"))
         self.assertEqual([m.handle for m in self.org.members("마케팅팀")], ["@mkt-lead", "@mkt-review"])
@@ -131,7 +131,7 @@ class StaffTests(unittest.TestCase):
         self.assertIn(staff.STAFF_RULES, text)
         self.assertIn("회사 규칙 문서", text)
         self.assertIn("누가 무엇을 정하나", text)
-        self.assertIn("경영지원팀", text)
+        self.assertIn("비서팀", text)
         self.assertIn(OPS_NOTE, text)
         self.assertIn("- receipt: 영수증·카드전표", text)
         self.assertNotIn(MKT_NOTE, text)
