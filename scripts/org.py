@@ -120,8 +120,9 @@ MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
 
 
 def label(name: str, team: str, role_name: str, title: str) -> str:
-    """The name people see: `다온 (경영지원팀장)` for a lead, `보라 (마케팅팀 · 마케터)` for the rest."""
-    return f"{name} ({team}장)" if role_name == "lead" else f"{name} ({team} · {title})"
+    """The name people see: `Robin (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
+    and language (`role_name` is kept for callers); the old `{team}장` form only read right for Korean team names."""
+    return f"{name} ({team} · {title})"
 
 
 def _skills_dir(root: Path) -> Path:
@@ -155,8 +156,13 @@ def load(cfg: dict, root: Path) -> dict:
         tname = str(t.get("name", ""))
         team = {
             "name": tname, "channel": str(t.get("channel", "")), "lead": str(t.get("lead", "")),
-            "sponsor": str(t.get("sponsor") or (owners[0] if owners else "")),
+            "sponsor": str(t.get("sponsor") or (owners[0] if owners else "")), "active": True,
         }
+        active = t.get("active", True)   # off: checked and shown, but the bot does not run it
+        if not isinstance(active, bool):
+            errors.append(f"[[team]] {tname} active: must be true or false, got {active!r}")
+        else:
+            team["active"] = active
         for key, default in (("budget_usd_per_day", 5.0), ("budget_usd_per_project", 10.0)):
             value = t.get(key, default)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -293,10 +299,11 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
 
 
 def table(org: dict) -> list[dict]:
+    active = {t["name"]: t.get("active", True) for t in org["teams"]}
     rows = []
     for m in org["staff"]:
         role = org["roles"].get(m["role"], {})
-        rows.append({"팀": m["team"], "직원": m["handle"],
+        rows.append({"팀": m["team"], "상태": "켬" if active.get(m["team"], True) else "꺼짐", "직원": m["handle"],
                      "이름": label(m["name"], m["team"], m["role"], role.get("title", m["role"])),
                      "직무": role.get("title", m["role"]), "도구 수": len(_tool_names(org, m))})
     return rows

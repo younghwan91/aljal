@@ -37,7 +37,7 @@ HONORIFICS = ("", "님", "씨")
 PARTICLES = ("", "에게", "한테", "께", "께서", "이", "가", "은", "는", "을", "를", "아", "야", "도")
 TAILS = frozenset(h + p for h in HONORIFICS for p in PARTICLES)   # what may follow a lead's name: `님께`, `씨한테`, `도`
 MENTION_TOKEN = re.compile(r"@([^\s@]+)")
-TOKEN_EDGES = ",.!?~:()[]"   # `@다온:`, `(@다온)`, `[@다온]`
+TOKEN_EDGES = ",.!?~:()[]"   # `@Robin:`, `(@Robin)`, `[@Robin]`
 
 PLATFORM = "discord"   # team mode runs on Discord only
 STAFF_RULES = """You are an AI staff member of a small Korean company. People own every decision: you prepare, \
@@ -140,15 +140,15 @@ class Org:
 
     def leads_in(self, text: str) -> list[Staff]:
         """Leads addressed as `@name` or `@handle` (`님` or `씨`, then a particle, may follow), in text order, each
-        once."""
+        once. Case is ignored: people type `@robin` for Robin."""
         found: list[Staff] = []
         for m in MENTION_TOKEN.finditer(text):
-            token = m.group(1).strip(TOKEN_EDGES)
+            token = m.group(1).strip(TOKEN_EDGES).casefold()
             for lead in self.staff.values():
                 if not lead.is_lead or lead in found:
                     continue
                 if any(token.startswith(n) and token[len(n):] in TAILS
-                       for n in (lead.name, lead.handle.lstrip("@"))):
+                       for n in (lead.name.casefold(), lead.handle.lstrip("@").casefold())):
                     found.append(lead)
                     break
         return found
@@ -165,7 +165,8 @@ def _role(data: dict) -> Role:
 
 
 def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
-    """(org, [], warnings); (None, [], []) when `[[team]]` is not used; (None, errors, warnings) on problems.
+    """(org, [], warnings); (None, [], []) when `[[team]]` is not used; (None, [], warnings) when no team is active;
+    (None, errors, warnings) on problems. The org holds only active teams and their staff.
     Never raises: a typo in aljal.toml must not stop the bot."""
     root = Path(root)
     path = root / "aljal.toml"
@@ -180,11 +181,14 @@ def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
         if errors:
             return None, errors, warnings
         roles = {name: _role(data) for name, data in raw["roles"].items()}
+        # a team with `active = false` was checked above, so it can be turned on; it is not run
         teams = {t["name"]: Team(t["name"], t["channel"], t["lead"], t["sponsor"], t["budget_usd_per_day"],
                                  t["budget_usd_per_project"], tuple(t["skills"]), tuple(t["tools"]))
-                 for t in raw["teams"]}
+                 for t in raw["teams"] if t["active"]}
+        if not teams:
+            return None, [], warnings
         members = {m["handle"]: Staff(m["handle"], m["name"], roles[m["role"]], teams[m["team"]], m["avatar"])
-                   for m in raw["staff"]}
+                   for m in raw["staff"] if m["team"] in teams}
         return Org(tuple(raw["owners"]), raw["leads_channel"], teams, members), [], warnings
     except (org_script.OrgError, ValueError, TypeError, KeyError, AttributeError, tomllib.TOMLDecodeError, OSError) as e:
         return None, [f"aljal.toml: {e}"], []

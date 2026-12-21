@@ -1,4 +1,4 @@
-title = "검토자"
+title = "Reviewer"
 model = "claude-sonnet-5-5"
 effort = "low"
 tools = ["search", "read_file", "glob", "grep"]

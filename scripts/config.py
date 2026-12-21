@@ -180,7 +180,7 @@ def _org(cfg: dict, path: Path | None) -> int:
         print(f"error: {e}")
         sys.exit(1)
     errors, warnings = org.check(o, org.people(root))
-    cols = ["팀", "직원", "이름", "직무", "도구 수"]
+    cols = ["팀", "상태", "직원", "이름", "직무", "도구 수"]
     print(" | ".join(cols))
     for row in org.table(o):
         print(" | ".join(str(row[c]) for c in cols))
