@@ -17,22 +17,33 @@ import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import calendars, cards, drafts, person_settings, thread_tasks, transcripts
+from . import (calendars, cards, catchup, drafts, flows, l1, person_settings, proactive, routines, team_memory,
+               thread_tasks, transcripts)
 from .actions import Actions
-from .agent import AgentRunner, PendingQuestions, RunContext, build_prompt, weekday
+from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
+from .dispatcher import Dispatcher, TurnQueue
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
+from .l1 import L1Error, L1Runner
+from .limits import BoundedCache, Gate, GatedAgent, check_size, kind_of
+from .llm import LLM
+from .meter import Meter, log_path
 from .messenger import MENTION, FileRef, Incoming, Messenger
 from .mywork import MyWork
 from .people import People
+from .progress import Progress
 from .router import Route, classify
 from .scheduler import Scheduler
+from .staff_memory import StaffTurns
 from .store import RecordStore, State
+from .team_flow import TeamDesk
+from .whisper import IdleModel
 
 log = logging.getLogger("aljal")
 
@@ -44,6 +55,8 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• `노트북 150만원 품의 올려줘` 처럼 말하면 품의서를 만들어 승인자에게만 보내요.\n"
         "• `@jun 견적서 금요일까지` 처럼 말하면 업무 지시를 만들어 담당자에게 보내요.\n"
         "• 스레드에서 저를 불러 `정리`라고 하면 대화 속 할 일을 한 장으로 보여 주고, [모두 만들기]를 누르면 만들어요.\n"
+        "• 켜 둔 채널에서는 할 일·결정·구매로 보이는 말 아래에 '기록할까요?' 카드를 한 번 띄워요. 쓴 사람이나 언급된 "
+        "사람이 누르면 그때 기록해요.\n"
         "• 회의 녹취 파일(.txt .vtt .srt)을 올리면 회의록과 할 일을 정리해요.\n"
         "• 메일 초안은 DM 카드로 드려요. 직접 보낸 뒤 [보냄]을 누르면, 며칠 뒤 답장이 왔는지 물어보고 후속 초안도 써요.\n"
         "• 법인카드 이용내역(.csv)을 보내면 영수증 없는 결제를 찾아 쓴 사람에게 물어봐요.\n"
@@ -54,7 +67,12 @@ HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 �
         "• Google 캘린더의 'iCal 형식의 비공개 주소'를 DM으로 보내면 캘린더를 읽기만 하며 연결해요. 영수증 시각 근처 "
         "일정으로 용도·함께한 사람을 제안하고, 오늘 외부 미팅이 있으면 아침 브리핑에 미팅 전 브리프를 붙여요. "
         "`캘린더`라고 하면 방법을 알려 드려요.\n"
-        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.")
+        "• `매주 월요일 9시에 지난주 지출 합계 알려줘`처럼 말하면 등록할지 물어보고, 그 시각마다 기록에서 찾아 답해요"
+        "(기록은 읽기만 해요). `반복 목록`으로 보고 `반복 취소 N`으로 멈춰요.\n"
+        "• `기억해: 한빛정밀 건은 @jun이 담당`처럼 말하면 [저장]을 누른 뒤 팀 기억에 남기고, 일할 때마다 참고해요. "
+        "`기억 목록`으로 보고 `잊어: 한빛정밀`로 지워요.\n"
+        "• `내 할 일`이라고 하면 오늘·이번 주 할 일, 승인할 것, 남은 초안을 보여 줘요. 월요일 아침에는 주간 정리를 보내요.\n"
+        "• 채널에서 저를 불러 `놓친 거`라고 하면 마지막으로 말한 뒤(최대 7일)의 대화 요약과 그사이 바뀐 기록을 DM으로 보내요.")
 
 
 def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None = None) -> Callable[[Path], str] | None:
@@ -62,15 +80,14 @@ def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None =
     `words` gives the names to spell right (transcripts.vocabulary), read again for every file."""
     if importlib.util.find_spec("faster_whisper") is None:
         return None
-    cache: dict = {}
-    lock = threading.Lock()
+
+    def load():
+        from faster_whisper import WhisperModel   # imported and built only when audio arrives
+        return WhisperModel(model_name, device="cpu", compute_type="int8")
+    holder = IdleModel(load)   # dropped again after 10 idle minutes
 
     def transcribe(path: Path) -> str:
-        from faster_whisper import WhisperModel
-        with lock:
-            if "model" not in cache:
-                cache["model"] = WhisperModel(model_name, device="cpu", compute_type="int8")
-            model = cache["model"]
+        def run(model) -> str:
             try:
                 names = words() if words else []
             except Exception:  # a broken register must not stop the transcription
@@ -79,6 +96,7 @@ def whisper_transcriber(model_name: str, words: Callable[[], list[str]] | None =
             options = transcripts.whisper_options(model.transcribe, names)
             segments, _ = model.transcribe(str(path), language="ko", vad_filter=True, **options)
             return "\n".join(f"[{int(s.start) // 60:02d}:{int(s.start) % 60:02d}] {s.text.strip()}" for s in segments)
+        return holder.use(run)
     return transcribe
 
 
@@ -94,24 +112,29 @@ def decode_text(data: bytes) -> str:
 class Secretary:
     def __init__(self, settings: Settings, store: RecordStore, people: People, messenger: Messenger,
                  agent: AgentRunner, actions: Actions, questions: PendingQuestions, config: Callable[[], AppConfig],
-                 transcriber: Callable[[Path], str] | None = None):
+                 transcriber: Callable[[Path], str] | None = None, l1_runner: L1Runner | None = None):
         self.settings = settings
         self.store = store
         self.people = people
         self.messenger = messenger
         self.agent = agent
+        self.l1 = l1_runner or L1Runner(settings)   # single structured-output calls (bot/l1.py)
         self.actions = actions
         self.questions = questions
         self.config = config
         self.transcriber = transcriber
+        self._downloads = Gate(settings.download_concurrency)
         self._seen: collections.OrderedDict = collections.OrderedDict()
         self._seen_lock = threading.Lock()
+        self._progress: BoundedCache = BoundedCache(512)   # (channel, message) -> Progress, while its flow runs
         actions.on_fix = self.fix_expense
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
+        actions.proactive.record = self.record_offer
         self.chase = ExpenseChase(self)
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
+        self.team: TeamDesk | None = None   # team mode (team_flow.py): set by build on the Discord core
 
     # ------------------------------------------------------------------ plumbing
 
@@ -121,6 +144,37 @@ class Secretary:
         else:
             channel = route_or_channel
         self.messenger.post(channel, text, reply_to)
+
+    def fetch(self, f: FileRef, kind: str | None = None) -> bytes:
+        """The one door for attachment bytes: at most `download_concurrency` at once, and a size cap per kind.
+        Raises what messenger.download raises (OSError, ValueError, PermissionError)."""
+        kind = kind or kind_of(f)
+        cap = check_size(f, kind)
+        self._downloads.enter()
+        try:
+            data = self.messenger.download(f)
+        finally:
+            self._downloads.leave()
+        if len(data) > cap:
+            raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
+        return data
+
+    def fetch_to(self, f: FileRef, dest: Path, kind: str | None = None) -> None:
+        """Like fetch, but straight to the file `dest` where the adapter can stream (audio), else via memory."""
+        kind = kind or kind_of(f)
+        cap = check_size(f, kind)
+        stream = getattr(self.messenger, "download_to", None)
+        self._downloads.enter()
+        try:
+            if stream is not None:
+                stream(f, dest, cap)
+                return
+            data = self.messenger.download(f)
+        finally:
+            self._downloads.leave()
+        if len(data) > cap:
+            raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
+        dest.write_bytes(data)
 
     def _first_time(self, route: Route) -> bool:
         key = (route.channel, route.id)
@@ -132,11 +186,23 @@ class Secretary:
                 self._seen.popitem(last=False)
         return True
 
-    def _react(self, route: Route, name: str = "eyes") -> None:
-        try:
-            self.messenger.react(route.channel, route.id, name)
-        except Exception:  # a missing reaction is cosmetic
-            log.debug("reaction failed", exc_info=True)
+    def _react(self, route: Route) -> None:
+        """Acknowledge the request at once (progress.py): a reaction, or a short message where there are none.
+        Every flow that downloads or runs the model calls this first."""
+        self._progress_for(route).ack()
+
+    def _progress_for(self, route: Route) -> Progress:
+        key = (route.channel, route.id)
+        with self._seen_lock:
+            progress = self._progress.get(key)
+            if progress is None:
+                progress = self._progress[key] = Progress(self.messenger, route.channel, route.reply_to, route.id)
+        return progress
+
+    def _reply(self, route: Route, ctx: RunContext, text: str) -> None:
+        """The agent's answer: in place of the status message where the platform can edit it, else a new message."""
+        if not ctx.progress.done(text):
+            self.say(route, text)
 
     def _who(self, route: Route):
         person = self.people.by_user(route.user)
@@ -153,19 +219,61 @@ class Secretary:
         return MENTION.sub(sub, text)
 
     def _ctx(self, route: Route, person, flow: str, **kw) -> RunContext:
+        progress = self._progress_for(route)
+
+        def say(text: str) -> None:   # a question to the person: the next status goes below it
+            progress.interrupted()
+            self.say(route, text)
         return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
                           thread=route.thread, today=self.config().today(), platform=self.messenger.name,
-                          say=lambda text: self.say(route, text), **kw)
+                          say=say, progress=progress, **kw)
 
     def _prompt(self, flow: str, **values) -> str:
-        prompt = build_prompt(flow, platform=self.messenger.name, **values)
+        if flows.tier(flow) == flows.L1:
+            prompt = self.l1.prompt(flow, self.messenger.name, **values)
+        else:
+            prompt = build_prompt(flow, platform=self.messenger.name, **values)
         if flow in person_settings.TONE_FLOWS:   # the person's mail tone (person_settings.py)
             who = values.get("who")
             prompt += person_settings.tone_note(who, self.actions.prefs.get(who).mail_tone)
         return prompt
 
+    def toolbox(self, ctx: RunContext) -> Toolbox:
+        """The agent's guarded write tools, for L1 flows that write from a parsed answer."""
+        return Toolbox(self.store, self.people, self.config(), ctx, self.questions, self.settings.ask_timeout)
+
+    def l1_expense(self, ctx: RunContext, prompt: str,
+                   owner_of: Callable[[l1.Expense], str | None]) -> AgentOutcome:
+        """One L1 call reads the receipt or invoice; the code creates the expense draft (or nothing).
+        `owner_of` picks the owner from the answer, and may ask the person (outside the L1 gate); None: no owner."""
+        try:
+            x = self.l1.run(ctx.flow, prompt, ctx, l1.Expense)
+        except L1Error as e:
+            return AgentOutcome(False, str(e), ctx.created, ctx.updated)
+        owner = owner_of(x) if x.is_expense else ctx.requester
+        if owner is None:
+            return AgentOutcome(False, "누구의 지출인지 몰라서 기록하지 않았어요. `@담당 이 증빙 기록해줘`처럼 "
+                                       "말하며 다시 보내 주세요.", ctx.created, ctx.updated)
+        cfg = self.config()
+        _, lines = l1.expense(self.toolbox(ctx), x, owner, approvals=l1.candidate_approvals(self.store, owner),
+                              threshold=cfg.approval.threshold,
+                              suggest=lambda **kw: l1.suggestion(self.store, **kw))
+        return AgentOutcome(bool(ctx.created), "\n".join(lines), ctx.created, ctx.updated)
+
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
-        """Send the cards for every record the agent made or changed, then its reply."""
+        """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
+        notes = self._send_cards(ctx)
+        self._reply(route, ctx, "\n".join([outcome.text] + notes))
+        self._offer(ctx)
+
+    def finish_cards(self, ctx: RunContext) -> list[str]:
+        """`finish` without the reply (a staff turn posts its own, staff_runner.py): the cards and the DM offers.
+        Returns the notes about cards that could not go out, for the caller to post."""
+        notes = self._send_cards(ctx)
+        self._offer(ctx)
+        return notes
+
+    def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             result = self.actions.send_card(doc_id)
@@ -173,8 +281,9 @@ class Secretary:
                 who = result.split(":", 1)[1]
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요.")
-        text = "\n".join([outcome.text] + notes)
-        self.say(route, text)
+        return notes
+
+    def _offer(self, ctx: RunContext) -> None:
         self.offer_open_items(ctx)
         self.offer_settings(ctx)
         self.offer_drafts(ctx, self.reply_drafts(ctx))
@@ -204,15 +313,9 @@ class Secretary:
             if not loaded or loaded[0].get("type") != "external-meeting":
                 continue
             written = [p for p in ctx.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
-            if not written:   # the agent did not write it in the same run: one short run just for the mail
-                follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
-                                    channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
-                                    say=ctx.say)
-                prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, path=self.store.path_of(doc_id),
-                                      today=ctx.today, weekday=weekday(ctx.today),
-                                      attachment=f"`{self.store.root / ctx.attachment}`" if ctx.attachment else "none")
-                self.agent.run(prompt, follow)
-                written = [p for p in follow.drafts if Path(p).name.startswith(f"{doc_id}-mail")]
+            if not written:   # the agent did not write it in the same run: one L1 call just for the mail
+                rel = self.reply_draft(ctx, doc_id)
+                written = [rel] if rel else []
             for rel in written:
                 self._draft_card(ctx, rel, f"`{doc_id}` 회신 메일 초안을 `{rel}`에 써 뒀어요. 보내지는 않았어요. "
                                            "읽고 고친 뒤 직접 보내 주세요.")
@@ -225,6 +328,22 @@ class Secretary:
             except Exception:  # only the note is lost
                 log.exception("could not tell %s about the draft of %s", ctx.requester, doc_id)
         return carded
+
+    def reply_draft(self, ctx: RunContext, doc_id: str) -> str | None:
+        """The reply mail of an external meeting, from the record and its transcript (L1). Its path, or None."""
+        follow = RunContext(flow="reply_draft", requester=ctx.requester, requester_user=ctx.requester_user,
+                            channel=ctx.channel, thread=ctx.thread, today=ctx.today, platform=ctx.platform,
+                            say=ctx.say, tags=ctx.tags, usages=ctx.usages)   # a staff turn's: metered as the turn
+        transcript = self.store.root / ctx.attachment if ctx.attachment else None
+        prompt = self._prompt("reply_draft", who=ctx.requester, doc_id=doc_id, today=ctx.today,
+                              weekday=weekday(ctx.today), record=l1.file_text(self.store.path_of(doc_id)),
+                              transcript=l1.source_text(transcript, "transcript"))
+        try:
+            x = self.l1.run("reply_draft", prompt, follow, l1.MailDraft)
+        except L1Error as e:
+            log.warning("reply draft of %s: %s", doc_id, e)
+            return None
+        return l1.mail(self.toolbox(follow), x, doc_id)
 
     def offer_drafts(self, ctx: RunContext, done: set[str]) -> None:
         """A DM card with [보냄] for every other mail draft the agent wrote in this run (mail_followup.py)."""
@@ -246,27 +365,36 @@ class Secretary:
             return None
         cfg = self.config()
         source = str(meta.get("source") or "")
-        if source in ("slack", "discord", ""):   # a draft with no record behind it: same kind of name
+        if source in ("slack", "discord", "telegram", "kakaowork", "teams", "naverworks", ""):   # a draft with no record behind it: same kind of name
             source = self.messenger.name
-        name_rule = f' and name "{drafts.followup_name(rel)}"' if source == self.messenger.name else ""
+        name = drafts.followup_name(rel) if source == self.messenger.name else ""
         ctx = RunContext(flow="mail_followup", requester=person.handle, requester_user=user, channel=channel,
                          thread=None, today=cfg.today(), platform=self.messenger.name,
                          say=lambda t: self.messenger.send_dm(user, t))
-        prompt = self._prompt("mail_followup", who=person.handle, path=self.store.root / rel,
-                              sent_at=meta.get("sent_at") or "-", days=cfg.mail_followup_days, today=ctx.today,
-                              weekday=weekday(ctx.today), draft_source=source, name_rule=name_rule)
-        outcome = self.agent.run(prompt, ctx)
-        written = [p for p in ctx.drafts if drafts.is_mail(p)]
+        record = None if name else self.store.path_of(source)
+        prompt = self._prompt("mail_followup", who=person.handle, path=rel, sent_at=meta.get("sent_at") or "-",
+                              days=cfg.mail_followup_days, today=ctx.today, weekday=weekday(ctx.today),
+                              mail=(self.store.root / rel).read_text(encoding="utf-8"),
+                              record=l1.source_text(record, "record", f' id="{source}"'))
+        try:
+            x = self.l1.run("mail_followup", prompt, ctx, l1.MailDraft)
+        except L1Error as e:
+            log.warning("no follow-up draft for %s: %s", rel, e)
+            return None
+        written = l1.mail(self.toolbox(ctx), x, source, name)
         if not written:
-            log.warning("no follow-up draft for %s: %s", rel, outcome.text[:300])
-        return written[0] if written else None
+            log.warning("no follow-up draft for %s", rel)
+        return written
 
     # ------------------------------------------------------------------ entry
 
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
-        route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels)
+        route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
+        if route is None:
+            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+                             proactive_channels=self.settings.proactive_channels)
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -275,9 +403,16 @@ class Secretary:
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
             self.say(route, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
+        finally:
+            with self._seen_lock:
+                self._progress.pop((route.channel, route.id), None)
         return route.kind
 
     # ------------------------------------------------------------------ flows
+
+    def flow_team(self, route: Route) -> None:
+        """A message team mode claimed: a staff member's turn (team_flow.py)."""
+        self.team.take(route)
 
     def flow_answer(self, route: Route) -> None:
         self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))
@@ -300,6 +435,10 @@ class Secretary:
         """A secret iCal address, or `캘린더`: code only, the message never reaches the agent (calendars.py)."""
         calendars.on_message(self, route)
 
+    def flow_memory(self, route: Route) -> None:
+        """`기억해: ...`, `잊어: ...`, `기억 목록`: code only; a button press writes records/memory.md (team_memory.py)."""
+        team_memory.on_message(self, route)
+
     def flow_mywork(self, route: Route) -> None:
         """`내 할 일`: the person's view as a message here, and their home tab or pinned DM refreshed (mywork.py)."""
         person = self._who(route)
@@ -316,6 +455,32 @@ class Secretary:
             self.mywork.refresh(person.handle, route.user, create=False)
         except Exception:  # the answer went out; the home view catches up on its next refresh
             log.exception("home view of %s failed", person.handle)
+
+    def flow_routine(self, route: Route) -> None:
+        """A request on a schedule, `반복 목록`, `반복 취소 N`: code only (routines.py)."""
+        routines.on_message(self, route)
+
+    def run_routine(self, r: routines.Routine) -> None:
+        """The scheduler's run of a routine: the ask flow with read tools only, the answer to DM or its channel."""
+        user = self.people.user_for(r.handle)
+        if not user:
+            return
+        now = self.config().now()
+        target = r.channel or user
+        ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,
+                         today=now.date(), platform=self.messenger.name)
+        prompt = self._prompt("routine", who=r.handle, today=ctx.today, weekday=weekday(ctx.today),
+                              time=now.strftime("%H:%M"), schedule=r.schedule.describe(), text=r.text)
+        outcome = self.agent.run(prompt, ctx)
+        text = routines.result_text(r, outcome.text)
+        if r.channel:
+            self.messenger.post(r.channel, text)
+        else:
+            self.messenger.send_dm(user, text)
+
+    def flow_catchup(self, route: Route) -> None:
+        """`놓친 거`: the channel since the person last spoke, summarized, and the records changed since (catchup.py)."""
+        catchup.on_message(self, route)
 
     def flow_unsupported(self, route: Route) -> None:
         self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진, 세금계산서·인보이스 PDF나 메일(.eml), "
@@ -336,7 +501,7 @@ class Secretary:
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         for f in route.files[:MAX_FILES]:
             try:
-                data = self.messenger.download(f)
+                data = self.fetch(f, "image")
             except (OSError, ValueError, PermissionError) as e:
                 log.warning("download failed: %s", e)
                 self.say(route, f"파일을 받지 못했어요: {e}")
@@ -350,9 +515,12 @@ class Secretary:
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)
             ctx = self._ctx(route, person, "receipt", attachment=rel, sha256=sha, extra_paths=[rel])
             prompt = self._prompt("receipt", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
-                                  attachment=self.store.root / rel, text=self._handles(route.text) or "(없음)",
-                                  threshold=cards.won(cfg.approval.threshold))
-            outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)
+                                  text=self._handles(route.text) or "(없음)",
+                                  threshold=cards.won(cfg.approval.threshold),
+                                  approvals=l1.approvals_prompt(self.store, person.handle),
+                                  cards=l1.cards_prompt(self.store.root))
+            outcome = self.l1_expense(ctx, prompt, lambda x: x.owner if "owner" in x.from_message and x.owner
+                                      else person.handle)
             if ctx.extra_paths:  # no record took the image
                 self.store.discard_attachment(rel)
             self.finish(route, ctx, outcome)
@@ -380,7 +548,7 @@ class Secretary:
         f = route.files[0] if route.files else FileRef()
         if text is None:
             try:
-                text = decode_text(self.messenger.download(f))
+                text = decode_text(self.fetch(f, "text"))
             except (OSError, ValueError, PermissionError) as e:
                 self.say(route, f"파일을 받지 못했어요: {e}")
                 return
@@ -408,15 +576,14 @@ class Secretary:
         self._react(route)
         f = route.files[0]
         name = f.name or "audio"
-        try:
-            data = self.messenger.download(f)
-        except (OSError, ValueError, PermissionError) as e:
-            self.say(route, f"파일을 받지 못했어요: {e}")
-            return
-        self.say(route, "녹음을 받아 적고 있어요. 길이에 따라 몇 분 걸려요.")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-            path.write_bytes(data)
+            try:
+                self.fetch_to(f, path, "audio")   # streamed to disk, never held whole in memory
+            except (OSError, ValueError, PermissionError) as e:
+                self.say(route, f"파일을 받지 못했어요: {e}")
+                return
+            self.say(route, "녹음을 받아 적고 있어요. 길이에 따라 몇 분 걸려요.")
             text = self.transcriber(path)
         if not text.strip():
             self.say(route, "녹음에서 말소리를 찾지 못했어요. 녹취 텍스트를 올려 주세요.")
@@ -459,8 +626,12 @@ class Secretary:
         ctx = self._ctx(route, person, "thread_tasks")
         prompt = self._prompt("thread_tasks", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=self._handles(route.text), thread=thread)
-        outcome = self.agent.run(prompt, ctx)
-        self.say(route, outcome.text)
+        try:
+            x = self.l1.run("thread_tasks", prompt, ctx, l1.TaskList)
+        except L1Error as e:
+            self._reply(route, ctx, str(e))
+            return
+        self._reply(route, ctx, l1.propose(self.toolbox(ctx), x))
         if ctx.proposed:
             self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
                                        route.reply_to, ctx.proposed)
@@ -488,9 +659,47 @@ class Secretary:
                  for it in preview["items"]]
         prompt = self._prompt("thread_tasks_fix", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=self._handles(text), items=json.dumps(items, ensure_ascii=False), thread=thread)
-        outcome = self.agent.run(prompt, ctx)
-        self.say(channel, outcome.text, reply_to)
+        try:
+            x = self.l1.run("thread_tasks_fix", prompt, ctx, l1.TaskList)
+        except L1Error as e:
+            self.say(channel, str(e), reply_to)
+            return None
+        self.say(channel, l1.propose(self.toolbox(ctx), x), reply_to)
         return ctx.proposed
+
+    def flow_proactive(self, route: Route) -> None:
+        """A channel message that looks like a task, a decision or a purchase: one "기록할까요?" card under it, no
+        agent run (proactive.py). Messages of people not in INV-PEOPLE get no card."""
+        if self.people.by_user(route.user) is None:
+            return
+        kinds = proactive.detect(route.text, route.mentions, threshold=self.config().approval.threshold)
+        if kinds:
+            self.actions.proactive.offer(route, kinds)
+
+    def record_offer(self, offer: dict, flow: str, user: str) -> None:
+        """A record button on the card pressed: the task / decision / approval flow on that message, for the clicker."""
+        person = self.people.by_user(user)
+        if person is None:
+            return
+        route = Route(kind=flow, channel=offer["channel"], user=user, id=offer["message"], thread=offer["thread"] or None,
+                      reply_to=offer["reply_to"] or None, text=offer["text"], mentions=list(offer["mentions"]),
+                      conversation=offer["conversation"] or None)
+        if flow == "task" and any(self.people.handle_for(u) is None for u in route.mentions):
+            self.flow_task(route)   # says who is missing from INV-PEOPLE
+            return
+        cfg = self.config()
+        said_on = dt.datetime.fromtimestamp(offer["at"], cfg.tz).date()   # relative dates count from the message
+        who = self.people.handle_for(offer["author"]) or person.handle
+        ctx = self._ctx(route, person, flow)
+        prompt = self._prompt(flow, who=who, today=said_on, weekday=weekday(said_on), text=self._handles(route.text),
+                              threshold=cards.won(cfg.approval.threshold))
+        prompt += proactive.note(self.messenger.label, who, person.handle, flow)
+        try:
+            outcome = self.agent.run(prompt, ctx)
+            self.finish(route, ctx, outcome)
+        except Exception:  # the card is closed; say so in the thread instead of going quiet
+            log.exception("proactive %s on %s failed", flow, offer["message"])
+            self.say(route, "기록하다가 문제가 생겼어요. 저를 불러서 다시 말해 주세요.")
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")
@@ -505,10 +714,10 @@ class Secretary:
             return
         doc, _ = loaded
         path = self.store.path_of(doc_id)
+        image = doc.get("attachment")
         ctx = RunContext(flow="receipt_fix", requester=owner, requester_user=user, channel=channel,
                          thread=None, today=self.config().today(), platform=self.messenger.name,
-                         say=lambda t: self.say(channel, t))
-        image = doc.get("attachment")
+                         say=lambda t: self.say(channel, t), attachment=image or None)   # sent with the request
         prompt = self._prompt("receipt_fix", who=owner, doc_id=doc_id, text=text, path=path,
                               attachment=self.store.root / image if image else "(없음)")
         outcome = self.agent.run(prompt, ctx, model=self.settings.receipt_model)
@@ -530,23 +739,104 @@ class Bot:
     actions: Actions
     secretary: Secretary
     scheduler: Scheduler
+    dispatcher: Dispatcher | None = None   # team mode's turn queue (Discord with [[team]]); on_ready starts it
 
 
-def build(settings: Settings, messenger: Messenger) -> Bot:
+TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
+ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
+ADMIN_TRIES = 120
+
+
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
+    """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, or the team
+    settings have errors."""
+    person = people.by_handle(handle)
+    user = people.address(person) if person else None
+    if not user:
+        log.error("%s has no messenger ID in INV-PEOPLE to be told: %s", handle, text.splitlines()[0])
+        return
+    messenger.send_dm(user, text)
+
+
+def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: str) -> None:
+    """`_tell_admin` now, or once the messenger can send: build runs before Discord connects (hub.run), and its
+    messenger refuses calls until then (RuntimeError). The tries after the first run in a thread."""
+    def send() -> bool:
+        try:
+            _tell_admin(people, messenger, handle, text)
+        except RuntimeError:   # not connected yet
+            return False
+        except Exception:  # the bot starts all the same; the log has the notice
+            log.exception("could not tell %s: %s", handle, text.splitlines()[0])
+        return True
+
+    def retry() -> None:
+        for _ in range(ADMIN_TRIES):
+            time.sleep(ADMIN_RETRY)
+            if send():
+                return
+        log.error("could not tell %s, the messenger never connected: %s", handle, text.splitlines()[0])
+
+    if not send():
+        threading.Thread(target=retry, daemon=True, name="aljal-admin-notice").start()
+
+
+def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: AgentRunner,
+               secretary: Secretary, config: Callable[[], AppConfig]) -> Dispatcher | None:
+    """The AI team (team_flow.py) on the Discord core: its turn queue, or None when aljal.toml has no
+    [[team]] or the team settings have errors (team mode off, the admin is told, everything else works)."""
+    from . import staff                       # loads scripts/org.py and config.py next to bot/: team mode only
+    from .staff_runner import StaffRunner
+    org, errors, warnings = staff.load_org(settings.records_dir)
+    for warning in warnings:
+        log.warning("team settings: %s", warning)
+    if errors:
+        log.error("team settings have errors, team mode is off:\n%s", "\n".join(errors))
+        _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
+                         TEAM_ERRORS + "\n".join(errors))
+        return None
+    if org is None:
+        return None
+    queue, memory = TurnQueue(settings.state_db), StaffTurns(settings.state_db)
+    # the dispatcher runs the runner, which posts through the desk, which submits to the dispatcher: the first
+    # two calls are bound late (no turn runs before start)
+    dispatcher = Dispatcher(queue, lambda turn: runner.run(turn), lambda: org,
+                            lambda turn, text: desk.refuse(turn, text), lambda: config().tz)
+    desk = TeamDesk(secretary, org, dispatcher, queue)
+    runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse)
+    secretary.team = desk
+    log.info("team mode: %s", ", ".join(f"{t.name} ({t.lead})" for t in org.teams.values()))
+    return dispatcher
+
+
+def build(settings: Settings, messenger: Messenger, store: RecordStore | None = None,
+          order: tuple[str, ...] = ()) -> Bot:
+    """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
         return load_app_config(settings.records_dir)
 
-    store = RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir, platform=messenger.name)
+    store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
+    people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
-    agent = AgentRunner(settings, store, people, config, questions)
+    llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
+    runner = AgentRunner(settings, store, people, config, questions, llm=llm)
+    agent = GatedAgent(runner, settings.agent_concurrency)
     actions = Actions(store, people, messenger, state, config)
     secretary = Secretary(settings, store, people, messenger, agent, actions, questions, config,
                           transcriber=whisper_transcriber(settings.whisper_model,
-                                                          words=lambda: transcripts.vocabulary(settings.records_dir)))
-    scheduler = Scheduler(store, people, messenger, state, config)
-    return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler)
+                                                          words=lambda: transcripts.vocabulary(settings.records_dir)),
+                          l1_runner=L1Runner(settings, llm=llm))
+    scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
+    scheduler.run_routine = secretary.run_routine
+    scheduler.git_admin = settings.git_admin or None
+    if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
+        store.on_sync_failure = lambda text: _tell_admin(people, messenger,
+                                                         settings.git_admin or config().approval.approver, text)
+    # team mode is Discord only (phase 1); staff turns run beside the agent gate, under the dispatcher's caps
+    dispatcher = _team_mode(settings, people, messenger, runner, secretary, config) \
+        if messenger.name == "discord" else None
+    return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler, dispatcher)
 
 
 def main() -> None:
@@ -555,11 +845,8 @@ def main() -> None:
     calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    if settings.messenger == "discord":
-        from . import discord_adapter as adapter
-    else:
-        from . import slack_adapter as adapter
-    adapter.run(settings)
+    from . import hub
+    hub.run(settings)
 
 
 if __name__ == "__main__":

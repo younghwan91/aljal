@@ -1,5 +1,23 @@
 # Ledger
 
+## Goal (v3 AI company, user 2026-12-21, design approved)
+
+AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
+teams, only the team lead reports to the one or two humans. Design:
+`docs/superpowers/specs/2026-12-21-ai-company-design.md`; evidence: `docs/research/agent-engineering-2026/`
+(agent engineering) and `docs/research/startup-org-2026/` (org design: one owner per outcome, lead decision
+rights, fixed report fields, a human sponsor per team, a starter org of one ops team).
+Done criteria: the spec's "완료 기준" (deterministic team integration test in CI, a manual real-model eval of
+20 requests x 3 runs against a lead-alone baseline, tests and validate green). Decided by the user 2026-12-21: people give
+work to leads in the leads channel; each lead splits it in its own team channel, supervises and reports back.
+Staff tick PRJ work lines with evidence (the evidence's recommendation, not objected to).
+Leads may also discuss and settle cross-team coordination among themselves without a person (user
+2026-12-21): bounded threads run by the lead who opened them, escalated to the sponsor when they do not agree.
+Approved with "시작해" (2026-12-21), framed as scaling: today's single assistant becomes one staff member
+format inside an AI team, then that format is multiplied. Phase 1 plan:
+`docs/superpowers/plans/2026-12-21-ai-team-phase1.md`. Phase 1 done when PRs A-E are merged into develop with
+checks green, the team-mode end-to-end tests pass in CI, and the `single` vs `lead-alone` baseline is recorded here.
+
 ## Goal (v2, user 2026-12-07)
 
 An AI secretary for a 3–5 person startup that takes practitioner chores off
@@ -78,6 +96,37 @@ user's request ("난 비서가 필요했던거야").
   Glue added while merging: the reply question of a sent mail waits out a person's quiet hours, the
   follow-up draft uses their mail tone, and the my-work view lists chat drafts by their owner.
 
+## Wave 3 (2026-12-13): features the market has and aljal lacks
+
+Researched current assistant bots (Claude Tag GA, Slackbot, Copilot Facilitator, Notion custom agents,
+Granola, Superhuman, Fyxer, Ramp/Brex agents, 카카오워크 2.0, 플로우, 네이버웍스, 다글로챗). Already covered:
+meeting -> decisions/tasks, task chasing, pre-meeting brief, morning brief, Q&A with cited ids, mail
+follow-up with a drafted reply. Gaps picked:
+
+1. Catch-up: `놓친 거` summarizes a channel since the person last spoke and the records that changed.
+2. Team memory: `기억해: ...` stores a team instruction (after a person confirms) that every agent run reads.
+3. Proactive offers: in opted-in channels, a message that reads like a task, decision or purchase gets a
+   "기록할까요?" button; plain-code detection, the model runs only on the click.
+4. Routines: "매주 월요일 9시에 ..." becomes a scheduled read-only request whose answer is posted back.
+
+Not taken: auto-approving low-risk expenses (policy: a person approves), write access to calendars,
+auto-sending mail.
+
+Done when each of the four is an issue closed by a merged PR with tests, and develop passes record tests,
+bot tests, ruff and validate.
+
+- 2026-12-13: wave 3 merged into develop, issues #49–#52 closed: catch-up (#53), team memory (#55),
+  routines (#54), proactive offers (#56). Tested with fake clients and a fake agent only.
+- 2026-12-14: v2 runtime design approved (docs/superpowers/specs/2026-12-13-v2-runtime-design.md): Messages
+  API loop instead of Agent SDK, three execution tiers, in-memory record index, Telegram, Teams, NAVER WORKS
+  and KakaoWork (notifications and approvals only). Done criteria are in that document.
+- 2026-12-14: v2 phase 1: claude-agent-sdk removed; the bot runs its own Messages API tool loop
+  (bot/llm.py, bot/repo_tools.py, bot/agent.py). Live check pending with a real API key.
+- 2026-12-22: v0.2.0 released from develop: v2 runtime (Messages API loop, L1 extraction, instant ack,
+  metering), Telegram, Teams and NAVER WORKS as full messengers, KakaoWork for notifications and approvals,
+  wave 3 features, and AI team mode phase 1 on Discord. New messengers and team mode are tested with fake
+  clients and models only; the lead-alone baseline is not measured yet (no API key on the dev machine).
+
 ## Open
 
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
@@ -89,6 +138,8 @@ user's request ("난 비서가 필요했던거야").
   server check pending tokens.
 - Run the bot once in a real Slack workspace with a real model: Socket Mode, buttons and
   modals, file download, receipt-reading quality, the ask-and-wait flow.
+- Flaky: bot test `test_ask_user_takes_the_next_dm_message_as_the_answer` (Discord) failed once on timing;
+  fix with the v2 ask_user rework.
 - Known limits: 2-step approval recorded as a body line plus approver swap; an approver can
   approve their own request; HEIC may not be readable; the bot must be invited to the brief
   channel; every card send makes an extra slack_ts commit; card statements CSV only.

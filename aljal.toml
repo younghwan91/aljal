@@ -37,3 +37,72 @@ receipt_type = ["영수/청구 구분", "영수/청구"]
 weekend = false             # true: 토·일 결제를 표시
 late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 표시 (결제 시각 time이 있을 때)
 per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }: 1인당 금액이 넘으면 표시 (함께한 사람 수로 나눔)
+
+# --- AI 팀 (팀 모드). 쓰려면 주석을 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
+# [company]
+# owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
+# leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
+
+# 경영지원팀: 팀 모드를 켜는 순간 켠다.
+# [[team]]
+# name = "경영지원팀"
+# channel = "300000000000000101"
+# lead = "@ops-lead"
+# sponsor = "@minji"
+# skills = ["approval-request", "ask-records", "card-match", "company-registers", "decision-record", "invoice", "mail-draft", "meeting-notes", "meeting-prep", "ops-digest", "people-checklist", "receipt", "sms-draft", "task"]
+# tools = ["create_record", "update_record", "suggest", "prep_meeting", "write_draft"]
+
+# [[staff]]
+# handle = "@ops-lead"
+# name = "다온"
+# role = "lead"
+# team = "경영지원팀"
+
+# 마케팅팀: 콘텐츠 요청이 반복되고 팀장 혼자서는 상한·컨텍스트 한계에 자주 닿을 때 켠다.
+# (marketer 직무 폴더는 roles/에 만든 뒤에 켭니다)
+# [[team]]
+# name = "마케팅팀"
+# channel = "300000000000000102"
+# lead = "@mkt-lead"
+# sponsor = "@minji"
+# skills = []
+# tools = ["write_draft"]
+#
+# [[staff]]
+# handle = "@mkt-lead"
+# name = "가람"
+# role = "lead"
+# team = "마케팅팀"
+#
+# [[staff]]
+# handle = "@mkt1"
+# name = "보라"
+# role = "marketer"
+# team = "마케팅팀"
+#
+# [[staff]]
+# handle = "@mkt-review"
+# name = "온유"
+# role = "reviewer"
+# team = "마케팅팀"
+
+# 개발팀: 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다 (5단계 뒤).
+# [[team]]
+# name = "개발팀"
+# channel = "300000000000000103"
+# lead = "@dev-lead"
+# sponsor = "@jun"
+# skills = []
+# tools = []
+#
+# [[staff]]
+# handle = "@dev-lead"
+# name = "한결"
+# role = "lead"
+# team = "개발팀"
+#
+# [[staff]]
+# handle = "@dev1"
+# name = "도윤"
+# role = "programmer"
+# team = "개발팀"

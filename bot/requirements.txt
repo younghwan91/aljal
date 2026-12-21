@@ -1,12 +1,20 @@
-# aljal bot (Slack or Discord, see MESSENGER). Python 3.11+.
-# claude-agent-sdk ships the Claude Code CLI inside its wheel (no Node.js needed).
+# aljal bot (Slack, Discord, Telegram, KakaoWork, NAVER WORKS; see MESSENGER). Python 3.11+.
+# anthropic: the bot calls the Messages API directly (bot/llm.py); no Claude Code CLI or Node.js.
 slack-bolt==1.31.0
 slack-sdk==3.49.0
 discord.py==2.7.1
-claude-agent-sdk==0.2.190
+# the shared webhook server for platforms that deliver over HTTP (Telegram webhook; bot/webhooks.py)
+aiohttp==3.14.5
+anthropic==2.15.0   # brings pydantic, which bot/l1.py uses for the shapes of structured outputs
 apscheduler==3.11.3
 tzdata==2026.6
+# agent.py: shrinks receipt photos to the size the API uses before sending them
+pillow==13.0.0
 # calendars.py: reads each person's secret iCal address; recurring events (weekly meetings) need the expansion
 icalendar==7.3.2
 recurring-ical-events==3.8.2
 # Optional, for transcribing meeting audio: pip install faster-whisper
+# service-account JWTs (RS256): NAVER WORKS (bot/naverworks/api.py); kakaowork/verify.py: RS256 check of the
+# optional callback JWT
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2

@@ -1,6 +1,6 @@
 # Discord로 쓰기
 
-알잘은 Slack 대신 Discord에서도 같은 일을 합니다. 영수증, 품의, 업무 지시, 회의 녹취, 질문, 아침 브리핑, 버튼까지 모두 Slack과 같은 코드로 처리하고, 승인 버튼도 똑같이 승인자 본인만 누를 수 있습니다. 봇 하나는 메신저 하나만 맡습니다. `.env`에 `MESSENGER=discord`를 적고 띄웁니다.
+알잘은 Slack 대신 Discord에서도 같은 일을 합니다. 영수증, 품의, 업무 지시, 회의 녹취, 질문, 아침 브리핑, 버튼까지 모두 Slack과 같은 코드로 처리하고, 승인 버튼도 똑같이 승인자 본인만 누를 수 있습니다. `.env`에 `MESSENGER=discord`를 적고 띄웁니다. Slack과 함께 쓰려면 `MESSENGER=slack,discord`처럼 적습니다.
 
 ## 1. 앱과 봇 만들기
 
@@ -16,17 +16,19 @@
 아래 주소의 `<APPLICATION_ID>`를 바꿔 브라우저에서 열고 회사 서버를 고릅니다.
 
 ```
-https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=274877992000
+https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=309774601280
 ```
 
 | 범위·권한 | 쓰는 곳 |
 |---|---|
 | `bot` scope | 봇 사용자로 서버에 들어옵니다. 슬래시 명령은 쓰지 않아 `applications.commands`는 필요 없습니다 |
-| View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`를 봅니다 |
+| View Channels | 브리핑 채널과 `RECEIPT_CHANNELS`·`PROACTIVE_CHANNELS`를 봅니다 |
 | Send Messages, Send Messages in Threads | 답장, 팀 브리핑을 올립니다 |
 | Embed Links | 카드(임베드)를 보냅니다 |
-| Read Message History | 부른 메시지에 답장으로 붙이고, `정리`를 부른 스레드나 답장 사슬을 읽어 옵니다 |
+| Read Message History | 부른 메시지에 답장으로 붙이고, `정리`를 부른 스레드나 답장 사슬, `놓친 거`를 부른 채널을 읽어 옵니다 |
 | Add Reactions | 받은 메시지에 👀를 답니다 |
+| Manage Webhooks | 팀 채널에서 AI 직원이 자기 이름(예: `다온 (경영지원팀장)`)으로 말하게 합니다. 채널마다 `aljal-staff` 웹훅 하나를 만들어 씁니다. 권한이 없으면 봇 이름으로 올리고 이름을 굵게 앞에 붙입니다 |
+| Create Public Threads | 요청마다 스레드를 하나씩 엽니다 |
 
 DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 멤버 목록에서 알잘을 눌러 *메시지 보내기*로 DM을 엽니다. 서버 설정에서 "서버 멤버가 보내는 다이렉트 메시지 허용"을 끈 사람에게는 봇이 카드나 브리핑을 보낼 수 없습니다.
 
@@ -35,6 +37,7 @@ DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 �
 - **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다.
 - **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받습니다.
 - **`RECEIPT_CHANNELS`**: 사진을 올리기만 해도 영수증으로 받을 채널의 ID를 쉼표로 적습니다.
+- **`PROACTIVE_CHANNELS`**: 업무·결정·구매로 보이는 말 아래에 봇이 "기록할까요?" 카드를 먼저 띄울 채널의 ID를 쉼표로 적습니다.
 
 ## 4. 띄우기
 
@@ -52,4 +55,4 @@ docker compose up -d
 - **질문에 답하기**: DM에는 스레드가 없어서 알잘이 물으면 그 DM에 보내는 다음 메시지를 답으로 받습니다. 서버 채널에서는 그 채널에 보내는 다음 메시지입니다.
 - **내 할 일**: Slack은 앱의 홈 탭에 보여 주고, Discord는 알잘과의 DM에 고정한 메시지 하나를 30분마다 고쳐 씁니다(고쳐도 알림은 가지 않습니다). 처음 보내는 것만 DM이라 낮 시간과 그 사람의 조용한 시간을 지킵니다. 지우면 다음 번에 다시 보내고 고정합니다.
 - **카드 위치**: Slack은 카드 메시지 위치를 기록의 `slack_ts`에도 적지만, Discord는 봇의 `.aljal/state-discord.db`에만 둡니다.
-- **Slack과 같이 쓰기**: 봇을 하나 더 띄웁니다. 각자 `.env`와 기록 레포 클론을 두고 `GIT_PUSH=1`로 같은 원격 저장소에 올리면 두 봇이 같은 기록을 봅니다. 한 카드를 두 메신저에 같이 보내지는 않습니다.
+- **Slack과 같이 쓰기**: `MESSENGER=slack,discord`로 한 봇이 둘 다 맡습니다. DM·카드는 그 사람의 ID가 있는 메신저 중 `MESSENGER` 순서로 첫 번째로 갑니다([docs/telegram.md](telegram.md)의 '다른 메신저와 같이 쓰기'와 같습니다).

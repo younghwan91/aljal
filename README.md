@@ -4,18 +4,24 @@
 
 # aljal
 
-**알잘딱깔센 스타트업 AI 비서**
+**알잘딱깔센 스타트업 AI 직원**
 
 영수증은 지출로, 품의는 버튼으로, 회의는 할 일로 정리합니다. 보내기·결제·승인은 사람이 합니다.
 
 [![License: CC0-1.0](https://img.shields.io/badge/license-CC0--1.0-lightgrey.svg)](LICENSE)
 [![validate](https://github.com/younghwan91/aljal/actions/workflows/validate.yml/badge.svg)](https://github.com/younghwan91/aljal/actions/workflows/validate.yml)
 
-[빠른 시작](#빠른-시작) · [할 수 있는 일](#할-수-있는-일) · [Claude Code로 쓰기](#claude-code로-쓰기) · [설계 문서](docs/design.md)
+[빠른 시작](#빠른-시작) · [회사에 설치하기](#회사에-설치하기) · [할 수 있는 일](#할-수-있는-일) · [Claude Code로 쓰기](#claude-code로-쓰기) · [설계 문서](docs/design.md)
 
 </div>
 
-알잘(aljal)은 3~5명 스타트업 팀원이 각자 Slack이나 Discord DM으로 쓰는 AI 비서입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 사진이나 한마디를 보내면 비서가 영수증은 지출로, 부탁은 품의서로, 녹취는 회의록으로 만들어 회사 기록에 올리고 담당자나 승인자에게 카드를 보냅니다. DM 대화는 본인만 봅니다.
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="터미널에서 예시 회사 기록으로 아침 브리핑, 한빛정밀 미팅 준비, 품의 잔액을 차례로 보는 화면" width="760">
+</p>
+
+<p align="center"><sub>가상의 회사 예시랩 기록으로 돌린 아침 브리핑, 미팅 준비, 품의 잔액입니다. 화면의 글은 스크립트가 실제로 낸 출력입니다.</sub></p>
+
+알잘(aljal)은 3~5명 스타트업 팀원이 각자 Slack, Discord, Telegram DM으로 쓰는 AI 직원입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 사진이나 한마디를 보내면 직원이 영수증은 지출로, 부탁은 품의서로, 녹취는 회의록으로 만들어 회사 기록에 올리고 담당자나 승인자에게 카드를 보냅니다. DM 대화는 본인만 봅니다.
 
 ```text
 서연의 DM
@@ -45,17 +51,29 @@
 
 ## 빠른 시작
 
+토큰이나 API 키 없이 Python 3.11만 있으면 됩니다. 예시랩의 기록으로 아침 브리핑과 미팅 준비 자료를 봅니다.
+
+```bash
+git clone https://github.com/younghwan91/aljal.git && cd aljal
+python3 scripts/report.py examples/records --today 2026-12-10
+python3 scripts/index.py examples/records && python3 scripts/prep.py 한빛정밀 --today 2026-12-09
+```
+
+첫 명령은 그날 마감인 업무, 승인 대기 품의, 확인할 지출을 모아 보여 줍니다. 둘째 명령은 한빛정밀과의 지난 미팅, 결정 대기, 지켜야 할 약속을 근거 문서 ID와 함께 보여 줍니다.
+
+## 회사에 설치하기
+
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
-2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md)을 따릅니다.
+2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md), 네이버웍스는 [네이버웍스 설정](docs/naverworks.md)을 따릅니다. 카카오워크는 알림과 승인 버튼만 받는 채널로 붙일 수 있습니다([카카오워크 설정](docs/kakaowork.md)).
 3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 `.env`를 채워 실행합니다.
 
 ```bash
 git clone https://github.com/<회사>/<레포>.git && cd <레포>/deploy
-cp .env.example .env   # MESSENGER=slack|discord, 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR
+cp .env.example .env   # MESSENGER=slack|discord|telegram|naverworks (여럿이면 slack,telegram), 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR
 docker compose up -d
 ```
 
-그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID나 Discord ID를 적습니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
+그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID, Telegram ID나 NAVER WORKS ID를 적습니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
 
 ## 할 수 있는 일
 
@@ -65,12 +83,22 @@ docker compose up -d
 | **품의서** | 승인자만 누를 수 있는 [승인] [반려] 카드를 띄우고 연결된 영수증의 집행·잔액을 계산합니다 | `APR-` 품의 |
 | **회의록** | 녹음 파일이나 녹취록을 올리면 회의록·결정·할 일로 나누고, 외부 미팅이면 회신 메일 초안까지 씁니다 | `MTG-` `DEC-` `TASK-` |
 | **업무 지시** | "@jun 견적서 금요일까지"를 [수락] [완료] 카드로 만들고 마감 전후에 알려 줍니다 | `TASK-` 업무 |
+| **먼저 제안하기** | 켜 둔 채널에서 할 일·결정·구매로 보이는 말 아래에 [업무로 기록] [결정으로 기록] [무시] 카드를 한 번 띄웁니다 | `TASK-` `DEC-` `APR-` |
 | **기록 찾기 · 미팅 준비** | "지난달 한빛정밀이랑 뭐 정했지?", "한빛정밀 미팅 준비해줘"에 기록을 근거로 답합니다 | 읽기만 |
+| **팀 기억** | "기억해: 한빛정밀 건은 @jun이 담당"을 [저장]하면 직원이 일할 때마다 참고합니다 | `records/memory.md` |
 | **아침 브리핑** | 평일 아침마다 각자의 마감, 승인 대기, 확인할 지출을 DM으로 보냅니다 | 읽기만 |
+| **반복 요청** | "매주 월요일 9시에 지난주 지출 합계 알려줘"를 등록하면 그 시각마다 기록에서 찾아 답합니다 | 읽기만 |
+| **놓친 거** | 채널에서 "놓친 거"라고 하면 마지막으로 말한 뒤의 대화 요약과 그사이 바뀐 기록을 DM으로 보냅니다 | 읽기만 |
 | **메일·문자 초안** | 고객 메일과 문자·알림톡 초안을 씁니다. 보내기는 사람이 합니다 | `drafts/` |
 | **입퇴사·서비스 목록** | 입퇴사 체크리스트와 회사가 쓰는 SaaS 목록을 챙깁니다 | `ONB-` `OFF-` `INV-` |
 
 기록은 회사 레포에 Markdown + YAML 파일로 남습니다. 사람이 그대로 읽을 수 있고 바뀐 내용은 git 커밋으로 남습니다. 검색할 때는 이 파일을 SQLite로 색인해 씁니다. 녹음 파일은 `faster-whisper`가 설치돼 있으면 받아 적고 없으면 녹취 텍스트를 달라고 합니다.
+
+<p align="center">
+  <img src="docs/assets/guardrail.png" alt="직원이 쓴 품의서를 approved로 바꾸자 validate.py가 사람의 reviewed_by가 없다며 두 건의 오류로 거절하는 터미널 화면" width="760">
+</p>
+
+<p align="center"><sub>직원이 쓴 품의서를 사람 확인 없이 <code>approved</code>로 바꾸면 <code>validate.py</code>가 거절하고, 이 기록은 커밋되지 않습니다. 예시 기록의 사본으로 돌린 실제 출력입니다.</sub></p>
 
 ## Claude Code로 쓰기
 
@@ -97,9 +125,9 @@ python3 scripts/report.py               # 아침 브리핑 내용
 5명이 각자 하루 10번쯤 부르면 Claude 사용료는 월 $30~80 정도로 추정합니다. 실측값이 아니며 사진과 녹취 길이, 고른 모델에 따라 달라집니다. 이미 있는 서버나 PC에서 돌리면 서버비는 따로 들지 않습니다. 아침 브리핑과 리마인드는 Claude를 부르지 않고 기록만 읽어 보냅니다.
 </details>
 <details>
-<summary><b>비서가 실수하면요?</b></summary>
+<summary><b>직원이 실수하면요?</b></summary>
 
-비서가 만든 기록은 초안(`needs_info`, `proposed`, `draft`)으로 시작합니다. 사람이 [맞아요], [수락], [승인]을 눌러야 확정되고 누른 사람이 `reviewed_by`에 남습니다. 형식이 틀린 기록은 커밋되지 않고 같은 영수증을 두 번 올리면 거절합니다. 모든 변경이 git 커밋이라 언제든 되돌릴 수 있습니다.
+직원이 만든 기록은 초안(`needs_info`, `proposed`, `draft`)으로 시작합니다. 사람이 [맞아요], [수락], [승인]을 눌러야 확정되고 누른 사람이 `reviewed_by`에 남습니다. 형식이 틀린 기록은 커밋되지 않고 같은 영수증을 두 번 올리면 거절합니다. 모든 변경이 git 커밋이라 언제든 되돌릴 수 있습니다.
 </details>
 <details>
 <summary><b>다른 팀원이 내 대화를 볼 수 있나요?</b></summary>
@@ -118,9 +146,15 @@ DM으로 나눈 대화는 본인만 봅니다. 회사에 내는 것(지출, 품�
 |---|---|
 | [docs/design.md](docs/design.md) | 구조, 가드레일, 문서 종류와 필드, 설정, 스크립트, 봇 |
 | [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기 |
+| [docs/telegram.md](docs/telegram.md) | Telegram으로 쓰기: 봇 만들기, 웹훅·롱 폴링, 여러 메신저 함께 쓰기 |
+| [docs/kakaowork.md](docs/kakaowork.md) | 카카오워크로 쓰기: 알림·승인 채널, 봇 만들기, 사람 이어 주기, JWT |
+| [docs/teams.md](docs/teams.md) | Microsoft Teams로 쓰기: Azure Bot 등록, 자격 증명, 매니페스트, Teams ID |
+| [docs/naverworks.md](docs/naverworks.md) | 네이버웍스로 쓰기: 앱·서비스 계정·봇 등록, 콜백, Slack과 다른 점 |
 | [AGENTS.md](AGENTS.md) | 에이전트가 기록을 쓸 때 따르는 규칙 (Codex 같은 다른 에이전트는 `.agents/skills/`도 읽습니다) |
 | [policy.yaml](policy.yaml) | 행동별 가드레일 (`auto`, `draft`, `approve`, `forbid`) |
 | [examples/](examples/) | 가상의 회사 예시랩이 쓴 기록 |
+| [AI 팀 설계 (제안)](docs/superpowers/specs/2026-12-21-ai-company-design.md) | 디스코드 채널마다 AI 팀을 두고 팀장만 사람에게 보고하는 구조. 아직 만들기 전입니다 |
+| [docs/research/](docs/research/) | 설계 근거 조사: 에이전트 엔지니어링, 스타트업 조직 구조, AI 비서 시장 |
 | [NOTICE.md](NOTICE.md) | 참고한 자료와 라이선스 |
 
 ## 기여하기

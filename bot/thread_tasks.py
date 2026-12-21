@@ -20,17 +20,15 @@ The meeting triage card (triage.py) shares the item checks (`clean_item`) and th
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import json
 import logging
-import sqlite3
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import cards, triage
 from .messenger import MENTION, Button, Card, Click, Form, Said, Submission
 from .people import People
+from .statedb import StateDB
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -155,29 +153,18 @@ def fix_form(pid: str, channel: str, message: str) -> Form:
 
 # --------------------------------------------------------------------------- bookkeeping
 
-class ThreadBook:
+class ThreadBook(StateDB):
     """Previews in the bot's state db (never committed, like `store.State`)."""
 
     COLUMNS = ("id", "asker", "channel", "conversation", "thread", "reply_to", "card_channel", "card_message",
                "state", "items")
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS thread_previews (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "asker TEXT NOT NULL, channel TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT, "
-                       "reply_to TEXT, card_channel TEXT NOT NULL DEFAULT '', card_message TEXT NOT NULL DEFAULT '', "
-                       "state TEXT NOT NULL, items TEXT NOT NULL, at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS thread_previews (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "asker TEXT NOT NULL, channel TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT, "
+        "reply_to TEXT, card_channel TEXT NOT NULL DEFAULT '', card_message TEXT NOT NULL DEFAULT '', "
+        "state TEXT NOT NULL, items TEXT NOT NULL, at TEXT NOT NULL)",
+    )
 
     def add(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
             items: list[dict]) -> int:
@@ -186,7 +173,7 @@ class ThreadBook:
                              "items, at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
                              (asker, channel, conversation, thread or "", reply_to or "",
                               json.dumps(items, ensure_ascii=False),
-                              dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")))
+                              self._now()))
             return int(cur.lastrowid)
 
     def get(self, pid: str | int) -> dict | None:
@@ -309,7 +296,8 @@ class ThreadTasks:
         return "modal"
 
     def fix_submit(self, sub: Submission, text: str) -> str:
-        with self.a.store.lock:   # check and mark as one step; the agent's run goes to the background
+        # check and mark as one step; the agent's run goes to the background
+        with self.a.store.doc_lock(sub.meta.get("id", "")):   # the same key as the clicks on it
             outcome, preview = self._check(sub.meta.get("id", ""), sub.user, sub.reject)
             if outcome:
                 return outcome

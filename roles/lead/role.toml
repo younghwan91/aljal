@@ -1,0 +1,4 @@
+title = "팀장"
+model = "claude-sonnet-5-5"
+effort = "medium"
+tools = ["search", "read_file", "glob", "grep", "list_open_items", "team_note"]

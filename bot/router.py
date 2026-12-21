@@ -12,9 +12,15 @@
     thread_tasks  "정리" said to the bot inside a thread or reply chain (thread_tasks.py)
     task        mentions another person and a deadline ("@jun 견적서 금요일까지")
     settings    `내 설정`: the person's own settings (person_settings.py)
+    memory      `기억해: ...`, `잊어: ...`, `기억 목록`: team memory, code only (team_memory.py); checked before
+                the words of thread_tasks, approval and task
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
+    routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
+    catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
     ask         anything else said to the bot
     help        an empty mention
+    proactive   a message in a PROACTIVE_CHANNELS channel, not to the bot, that plain code says looks like a
+                task, a decision or a purchase (proactive.detect): the bot offers a "기록할까요?" card
 
 The input is a platform-neutral `messenger.Incoming`; the adapters drop bots, edits and
 system messages before it gets here.
@@ -25,8 +31,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import routines, team_memory
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
+from .proactive import detect
 
 IMAGE_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif"}
 DOCUMENT_EXT = {"pdf", "eml"}
@@ -43,6 +51,9 @@ DEADLINE_WORDS = re.compile(r"까지|마감|기한|데드라인|\d{1,2}\s*[/.]\s
 MYWORK_WORDS = re.compile(r"^내\s*(할\s*일|업무)\s*(보여\s*줘|뭐야|뭐\s*있어|목록)?\s*[?.!]*$")
 SETTINGS_WORDS = re.compile(r"^(내\s*설정|설정\s*(보기|보여\s*줘)?)\s*(보여\s*줘|볼래)?\s*[?.!]*$")
 THREAD_WORDS = re.compile(r"정리")
+CATCHUP_WORDS = re.compile(r"^(놓친\s*(거|것|게|얘기|대화)(\s*(있어|있나|뭐야|뭐\s*있어|알려\s*줘|요약\s*해\s*줘|보여\s*줘))?|"
+                           r"따라\s*잡기)\s*[?.!]*$")
+SUMMARY_WORDS = re.compile(r"^(대화\s*)?요약\s*해\s*줘\s*[?.!]*$")   # outside a thread only (in one it is a question)
 CALENDAR_WORDS = re.compile(r"^(내\s*)?캘린더(\s*(연결|등록|끊기|해제|설정|보기|어떻게\s*연결해|연결\s*방법))?\s*[?.!]*$")
 
 __all__ = ["MENTION", "Route", "classify", "file_kind"]
@@ -62,6 +73,13 @@ class Route:
     mentions: list[str] = field(default_factory=list)  # other people mentioned (user ids)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
+
+    @classmethod
+    def of(cls, msg: Incoming, kind: str = "") -> "Route":
+        """The message as a route of `kind`, every field as received."""
+        return cls(kind=kind, channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
+                   reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
+                   mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
 
 
 def file_kind(f: FileRef) -> str:
@@ -84,11 +102,10 @@ def file_kind(f: FileRef) -> str:
 
 
 def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] = lambda *a: False,
-             receipt_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
+             receipt_channels: frozenset[str] | set[str] = frozenset(),
+             proactive_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
     """Return the flow for a message, or None to ignore it."""
-    route = Route(kind="", channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
-                  reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
-                  mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
+    route = Route.of(msg)
 
     asked = waiting(msg.channel, msg.in_thread, msg.user)
     if address_in(msg.text):   # a secret calendar address: code only, before anything could hand it to the agent
@@ -106,6 +123,10 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
             route.kind = "invoice" if "invoice" in kinds else "receipt"
             route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
             return route
+        if msg.channel in proactive_channels and detect(msg.text, msg.mentions):
+            route.kind = "proactive"
+            route.files = []
+            return route
         return None
 
     if route.files:
@@ -121,7 +142,9 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
                 return route
         route.kind = "unsupported"
         return route
-    if msg.conversation and THREAD_WORDS.search(msg.text):
+    if team_memory.command(msg.text):
+        route.kind = "memory"
+    elif msg.conversation and THREAD_WORDS.search(msg.text):
         route.kind = "thread_tasks"
     elif not msg.text:
         route.kind = "help"
@@ -131,6 +154,10 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
     elif MYWORK_WORDS.match(msg.text.strip()):
         route.kind = "mywork"
+    elif routines.command(msg.text) or routines.parse(msg.text):
+        route.kind = "routine"
+    elif CATCHUP_WORDS.match(msg.text.strip()) or (not msg.conversation and SUMMARY_WORDS.match(msg.text.strip())):
+        route.kind = "catchup"
     elif APPROVAL_WORDS.search(msg.text):
         route.kind = "approval"
     elif msg.mentions and DEADLINE_WORDS.search(msg.text):

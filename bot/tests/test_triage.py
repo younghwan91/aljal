@@ -6,6 +6,7 @@ once against the real validator.
 """
 import datetime as dt
 import json
+import threading
 import unittest
 
 from bot import cards, triage
@@ -204,6 +205,15 @@ class SlackTriageTests(unittest.TestCase):
         self.assertEqual(self.actions.triage.find("MTG-20261207-01|1").state, "open")
         # the meeting owner may finish it too
         self.assertEqual(self.click(cards.TRIAGE_DROP, "MTG-20261207-01|3", MINJI), "ok")
+
+    def test_two_items_picked_at_once_both_link_to_the_meeting(self):
+        clicks = [(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11"), (cards.TRIAGE_OWNER, "MTG-20261207-01|2|@hana")]
+        threads = [threading.Thread(target=self.click, args=c) for c in clicks]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(sorted(self.store.read("MTG-20261207-01")[0]["tasks"]), ["TASK-0001", "TASK-0002"])
 
     def test_owner_and_deadline_make_a_linked_task(self):
         # item 1: the volunteer is preselected, so a deadline completes it

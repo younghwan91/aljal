@@ -1,7 +1,8 @@
 """Timed jobs, in-process (APScheduler), in the company timezone (aljal.toml, default KST).
 
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
-  is set. Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
+  is set, ending with yesterday's model use ("어제 AI 사용: 23건, $0.41, 평균 2.1초", meter.py; left out
+  on a day without calls). Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
   default [brief].time), only when they have something. Checked every minute; a brief a restart
   missed still goes out within BRIEF_LATE. On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
@@ -17,19 +18,24 @@
   the card again, once a day, to the approver (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
+- Every minute: routines (routines.py) whose run slot is due run through the agent with read tools only,
+  in a background thread; `routine:<id>:<date>` is marked in the state db before the run, so a restart never
+  runs a slot twice. They keep the person's quiet hours, not the company night (the person chose the time).
 - Reminder DMs wait out the night (QUIET_FROM to QUIET_BEFORE). A person's own quiet hours
   (person_settings.py) hold every scheduler DM to them, brief included, until they end.
 
-No job calls the LLM: they read records, drafts and scripts output only, so a quiet day costs nothing.
+Only routines call the LLM, and only for routines someone registered: the other jobs read records, drafts and
+scripts output only, so a quiet day costs nothing.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
 import logging
+import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, person_settings, task_followups
+from . import approvals, calendars, cards, mail_followup, meter, person_settings, routines, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -64,6 +70,10 @@ class Scheduler:
         self.prefs = person_settings.SettingsDB(state.path)
         self.mywork = MyWork(store, people, messenger, state.path, lambda: self.clock())
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
+        self.routines = routines.RoutineDB(state.path)
+        self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
+        self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
+        self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
     # ------------------------------------------------------------------ jobs
@@ -97,10 +107,11 @@ class Scheduler:
         cfg = self.config()
         team_key = f"brief:{today.isoformat()}:team"
         team_at = dt.datetime.combine(today, dt.time(*cfg.brief.hour_minute), now.tzinfo)
-        if cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
+        if self.team_brief and cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
-            team = self._report("--format", self.messenger.name)
+            team = "\n".join(x for x in (self._report("--format", self.messenger.name), self._sync_line()) if x)
             if team:
+                team = "\n\n".join(x for x in (team, self.usage_line(today, cfg.tz)) if x)
                 try:
                     self.messenger.post(cfg.brief.channel, team)
                     sent += 1
@@ -124,39 +135,58 @@ class Scheduler:
                     log.exception("%s for %s failed", job.__name__, person.handle)
         return sent
 
+    def usage_line(self, today: dt.date, tz) -> str:
+        """Yesterday's model calls, cost and mean latency (meter.py), for the end of the team brief."""
+        try:
+            return meter.brief_line(meter.log_path(self.store.root), today - dt.timedelta(days=1), tz)
+        except Exception:  # the brief goes out without it
+            log.exception("usage line failed")
+            return ""
+
+    def _sync_line(self, handle: str | None = None) -> str:
+        """"원격 동기화 실패 ..." while the background push fails (bot/store.py GitSync): in the team brief, and in
+        the admin's own brief when `handle` is given."""
+        if handle is not None and handle != (self.git_admin or self.config().approval.approver):
+            return ""
+        return self.store.sync_problem() or ""
+
     def _brief_dm(self, person) -> int:
         data = json.loads(self._report("--format", "json", "--owner", person.handle) or "{}")
         mine = self._report("--format", self.messenger.name, "--owner", person.handle) if has_items(data) else ""
+        mine = "\n\n".join(x for x in (mine, self._sync_line(person.handle)) if x)
         if not mine:
             return 0
-        self._dm(person.user_id(self.people.platform), mine)
+        self._dm(self.people.address(person), mine)
         return 1
 
     def _meeting_prep_dm(self, person) -> int:
         """Today's external meetings on the person's calendar: the pre-meeting brief of each (calendars.py)."""
         found = calendars.meeting_preps(self.calendars, self.store, person.handle, self.clock())
         for card in found:
-            self._dm(person.user_id(self.people.platform), card)
+            self._dm(self.people.address(person), card)
         return len(found)
 
     def _weekly_dm(self, person) -> int:
         text = self.mywork.weekly(person.handle)
         if not text:
             return 0
-        self._dm(person.user_id(self.people.platform), text)
+        self._dm(self.people.address(person), text)
         return 1
 
     def refresh_homes(self) -> list[str]:
         """Discord: edit each person's pinned 내 할 일 DM (bot/mywork.py). Sending the first one is a DM, so that
-        waits for daytime and the person's quiet hours. Slack keeps the view in its App Home tab instead."""
-        if self.messenger.home_tab or not self.mywork.installed:
+        waits for daytime and the person's quiet hours. Slack keeps the view in its App Home tab instead. A
+        platform whose edits expire (NAVER WORKS: 24 h) gets no standing view: past the window every refresh
+        would be a new DM, so there `내 할 일` answers on request only."""
+        caps = self.messenger.capabilities
+        if self.messenger.home_tab or not caps.edit or caps.edit_within or not self.mywork.installed:
             return []
         now = self.clock()
         daytime = QUIET_BEFORE <= now.hour < QUIET_FROM
         done = []
         for person in self.people.reachable():
             try:
-                result = self.mywork.refresh(person.handle, person.user_id(self.people.platform),
+                result = self.mywork.refresh(person.handle, self.people.address(person),
                                              create=daytime and not self.quiet(person.handle, now))
             except Exception:  # one person's view must not keep the others from theirs
                 log.exception("home view of %s failed", person.handle)
@@ -215,6 +245,35 @@ class Scheduler:
         return mail_followup.remind(self.store, self.people, self.state, self._dm, now.date(),
                                     self.config().mail_followup_days, held=lambda handle: self.quiet(handle, now))
 
+    @staticmethod
+    def background(job: Callable[[], None]) -> None:
+        """An agent run off the scheduler's thread, so one slow routine holds up no other job (tests run it inline)."""
+        def run():
+            try:
+                job()
+            except Exception:  # the next slot tries again; the details go to the log
+                log.exception("routine run failed")
+        threading.Thread(target=run, daemon=True, name="aljal-routine").start()
+
+    def run_routines(self) -> list[str]:
+        """Start each routine whose slot is due now, once per slot (routines.py). Returns the slot keys started."""
+        if self.run_routine is None:
+            return []
+        now = self.clock()
+        started = []
+        for r in self.routines.active():
+            person = self.people.by_handle(r.handle)
+            if person is None or self.people.home(person) is None:   # left, or no chat id in INV-PEOPLE
+                continue   # (the routine's own core DMs the result, through the person's home messenger)
+            day = routines.due_day(r, self.prefs.get(r.handle), now)
+            key = f"routine:{r.id}:{day.isoformat()}" if day else ""
+            if not key or self.state.was_sent(key):
+                continue
+            self.state.mark_sent(key)   # before the run: one try per slot, also across restarts
+            self.background(lambda r=r: self.run_routine(r))
+            started.append(key)
+        return started
+
     def _safe(self, job: Callable) -> Callable:
         def run():
             try:
@@ -233,11 +292,14 @@ class Scheduler:
 
         cfg = self.config()
         tz = cfg.tz
+        self.store.start_sync()   # GIT_PUSH: pull and push once now, then after commits (bot/store.py GitSync)
         sched = BackgroundScheduler(timezone=tz, job_defaults={"coalesce": True, "max_instances": 1,
                                                                "misfire_grace_time": 600})
         # every minute on weekdays: each person has their own brief time (person_settings.py)
         sched.add_job(self._safe(self.morning_brief), CronTrigger(day_of_week="mon-fri", minute="*", timezone=tz),
                       id="brief", misfire_grace_time=60)
+        sched.add_job(self._safe(self.run_routines), CronTrigger(minute="*", timezone=tz), id="routines",
+                      misfire_grace_time=60)
         sched.add_job(self._safe(self.remind_due), IntervalTrigger(minutes=30, timezone=tz), id="due",
                       next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=1))
         sched.add_job(self._safe(self.remind_overdue), IntervalTrigger(minutes=30, timezone=tz), id="overdue",
@@ -252,7 +314,7 @@ class Scheduler:
         sched.start()
         self._scheduler = sched
         log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "
-                 "approval and mail-reply checks every 30 minutes", cfg.brief.time,
+                 "approval and mail-reply checks every 30 minutes, routines every minute", cfg.brief.time,
                  cfg.brief.channel or "each person's DM only")
         return sched
 

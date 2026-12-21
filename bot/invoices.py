@@ -3,11 +3,12 @@
 1. A PDF in a DM (세금계산서, a SaaS invoice or receipt, or a PDF receipt), or a forwarded mail saved as
    `.eml` (its PDF attachments; stdlib `email`, no mail server): the router sends it here as `invoice`.
    Per PDF, like a receipt photo: sha256 refused when already recorded, the file kept under
-   `attachments/invoices/`, one agent run (`invoice` prompt, skills/invoice) that creates one expense
-   draft. The prompt carries INV-SAAS read by this code: each service with the owner its 관리자 cell names
-   (one admin who is in INV-PEOPLE), or "owner unclear". The agent sets `service` and that owner, and asks
-   the uploader when the list says unclear, the service is missing, or it is not a service. The owner,
-   not necessarily the uploader, gets a short DM and the usual confirm card.
+   `attachments/invoices/`, one L1 call (bot/l1.py, `invoice` prompt, skills/invoice) that reads the
+   document into one expense. The prompt carries INV-SAAS read by this code: each service with the owner its
+   관리자 cell names (one admin who is in INV-PEOPLE), or "owner unclear". The model names the `service`; the
+   code (`owner_for`) takes that service's one admin as the owner, the person the message names, or the
+   uploader for a plain receipt, and otherwise asks the uploader. The owner, not necessarily the uploader,
+   gets a short DM and the usual confirm card.
 2. The Hometax 전자세금계산서 list (매입, CSV or .xlsx) by DM: `scripts/tax_invoices.py` reads it against
    the expenses (no LLM). Already recorded invoice numbers are skipped, a single matching expense gets the
    `invoice_no` (nothing else changes), possible matches are only listed, and the rest become drafts
@@ -38,7 +39,7 @@ from . import cards
 from .expense_chase import HANDLE
 from .messenger import FileRef
 from .router import Route, file_kind
-from .store import Change, ScriptError
+from .store import Change, ScriptError, table_rows
 
 if TYPE_CHECKING:
     from .main import Secretary
@@ -79,27 +80,6 @@ class Service:
     def card_last4(self) -> str | None:
         m = re.search(r"(?<!\d)(\d{4})(?!\d)", self.payment)
         return m.group(1) if m and self.payment_method in ("corp_card", "personal_card") else None
-
-
-def table_rows(text: str, heading: str = "## 목록") -> list[dict]:
-    """The rows of the first Markdown table under `heading`, as {header: cell}."""
-    lines = text.split("\n")
-    start = next((i for i, x in enumerate(lines) if x.strip() == heading), None)
-    if start is None:
-        return []
-    header, out = None, []
-    for line in lines[start + 1:]:
-        s = line.strip()
-        if s.startswith("## ") or (not s.startswith("|") and header is not None and s):
-            break
-        if not s.startswith("|"):
-            continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
-        if header is None:
-            header = cells
-        elif not all(set(c) <= set("-: ") for c in cells):
-            out.append(dict(zip(header, cells)))
-    return out
 
 
 def services(root: Path) -> list[Service]:
@@ -145,11 +125,11 @@ def services_prompt(root: Path, people: "People") -> str:
     """INV-SAAS as the agent needs it: each service with the owner the bot reads from its 관리자 cell."""
     found = services(root)
     if not found:
-        return "INV-SAAS lists no services: for a service's invoice, ask_user whose expense it is."
+        return "INV-SAAS lists no services: for a service's invoice the bot asks whose expense it is."
     lines = ["Services in INV-SAAS (records/inventory/INV-SAAS.md), with the owner the bot reads from each 관리자 cell:"]
     for s in found[:MAX_SERVICES]:
         owner = owner_of(s, people)
-        who = f"owner {owner}" if owner else f"owner unclear (관리자 {', '.join(s.admins) or '없음'}): ask_user"
+        who = f"owner {owner}" if owner else f"owner unclear (관리자 {', '.join(s.admins) or '없음'}): the bot asks"
         pay = ""
         if s.payment:
             pay = f"; 결제수단 {s.payment}"
@@ -289,7 +269,7 @@ class Invoices:
         done = 0
         for f in docs:
             try:
-                data = self.messenger.download(f)
+                data = self.sec.fetch(f)
             except (OSError, ValueError, PermissionError) as e:
                 log.warning("download failed: %s", e)
                 sec.say(route, f"파일을 받지 못했어요: {e}")
@@ -319,14 +299,16 @@ class Invoices:
         if dup:
             sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요.")
             return
+        from . import l1
         cfg = sec.config()
         rel, _ = store.save_attachment(pdf, "pdf", "invoices", day)
         ctx = sec._ctx(route, person, "invoice", attachment=rel, sha256=sha, extra_paths=[rel])
         prompt = sec._prompt("invoice", who=person.handle, today=ctx.today, weekday=weekday(ctx.today), name=name,
-                             attachment=store.root / rel, mail=note, text=sec._handles(route.text) or "(없음)",
+                             mail=note, text=sec._handles(route.text) or "(없음)",
                              threshold=cards.won(cfg.approval.threshold),
-                             services=services_prompt(store.root, self.people))
-        outcome = sec.agent.run(prompt, ctx, model=sec.settings.receipt_model)
+                             services=services_prompt(store.root, self.people),
+                             approvals=l1.approvals_prompt(store, person.handle))
+        outcome = sec.l1_expense(ctx, prompt, lambda x: self.owner_for(route, person.handle, name, x))
         if ctx.extra_paths:  # no record took the file
             store.discard_attachment(rel)
         for doc_id in dict.fromkeys(ctx.created):
@@ -340,6 +322,24 @@ class Invoices:
             self.actions.notify(owner, f"{person.handle}님이 보낸 증빙(`{name}`)으로 `{doc_id}` 지출 초안을 만들었어요. "
                                        f"{why} 확인을 부탁드려요. 맞으면 [맞아요], 다르면 [고칠게요]를 눌러 주세요.")
         sec.finish(route, ctx, outcome)
+
+    def owner_for(self, route: Route, uploader: str, name: str, x) -> str | None:
+        """Whose expense a document read by L1 is: the person the message names, the INV-SAAS service's one admin,
+        the uploader for a plain receipt; otherwise the uploader is asked (None: no answer, nothing recorded)."""
+        if "owner" in x.from_message and x.owner:
+            return x.owner
+        if x.evidence not in ("tax_invoice", "invoice"):
+            return uploader
+        found = find_services(x.service, services(self.store.root)) if x.service else []
+        owner = owner_of(found[0], self.people) if len(found) == 1 else None
+        if owner:
+            return owner
+        why = (f"INV-SAAS에서 `{x.service}` 관리자를 한 명으로 정할 수 없어요" if found
+               else "INV-SAAS에 없는 서비스예요" if x.service else "서비스 인보이스가 아니에요")
+        answer = self.ask(route, f"`{name}` ({x.merchant or '?'}, {x.amount or '?'}원)은 누구의 지출인가요? {why}. "
+                                 "@핸들로 알려 주세요.")
+        handles = [h for h in HANDLE.findall(answer or "") if self.people.by_handle(h)]
+        return handles[0] if len(set(handles)) == 1 else None
 
     # ---------------------------------------------------------------- the Hometax list
 
@@ -356,7 +356,7 @@ class Invoices:
                 or not (self.store.scripts / "tax_invoices.py").exists()):
             return False, None
         try:
-            data = self.messenger.download(f)
+            data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError):
             return False, None        # the card statement flow tries again and says what failed
         result = self._read_list(data, ext)

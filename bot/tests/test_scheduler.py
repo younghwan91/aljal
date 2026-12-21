@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from bot.config import load_app_config
 from bot.people import People
@@ -65,6 +66,30 @@ class SchedulerTests(unittest.TestCase):
     def test_no_brief_on_weekends(self):
         self.assertEqual(self.scheduler(day=12, hour=8, minute=30).morning_brief(), 0)
         self.assertEqual(self.slack.calls, [])
+
+    def test_sync_failure_is_one_line_of_the_brief(self):
+        s = self.scheduler(hour=8, minute=30)
+        problem = "원격 동기화 실패: 원격 저장소에 기록을 올리지 못했어요."
+        s.store.sync_problem = lambda: problem
+        self.assertEqual(s.morning_brief(), 3)                       # the admin hears it even with nothing due
+        self.assertTrue(self.slack.posts_to("#ops")[0]["text"].endswith(problem))
+        self.assertIn(problem, self.slack.posts_to("DU0MINJI")[0]["text"])   # aljal.toml's approver
+        self.assertNotIn(problem, self.slack.posts_to("DU0JUN")[0]["text"])
+
+    def test_git_admin_gets_the_sync_line(self):
+        s = self.scheduler(hour=8, minute=30)
+        s.git_admin = "@jun"
+        s.store.sync_problem = lambda: "원격 동기화 실패: x"
+        s.morning_brief()
+        self.assertEqual(self.slack.posts_to("DU0MINJI"), [])
+        self.assertIn("원격 동기화 실패: x", self.slack.posts_to("DU0JUN")[0]["text"])
+
+    def test_start_starts_the_git_sync(self):
+        s = self.scheduler(hour=8, minute=30)
+        with mock.patch.object(s.store, "start_sync") as start, \
+                mock.patch("apscheduler.schedulers.background.BackgroundScheduler"):
+            s.start()
+        start.assert_called_once()
 
     def test_has_items(self):
         self.assertFalse(has_items({"today": "2026-12-08", "overdue": [], "upcoming": []}))

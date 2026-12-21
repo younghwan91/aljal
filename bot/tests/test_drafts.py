@@ -117,8 +117,10 @@ class ReplyFlowTests(unittest.TestCase):
         actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state.db"), config)
         questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, config, questions)
-        self.sec = Secretary(Settings("x", "y", self.root), self.store, self.people, self.messenger, self.agent,
-                             actions, questions, config)
+        settings = Settings("x", "y", self.root)
+        self.l1 = fakes.FakeL1(settings)
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent,
+                             actions, questions, config, l1_runner=self.l1)
 
     def upload(self):
         e = dm_photo(user="U0MINJI")
@@ -147,24 +149,23 @@ class ReplyFlowTests(unittest.TestCase):
                          [("draft_sent", "EXT-20261207-01-mail")])               # [보냄] (bot/mail_followup.py)
         self.assertEqual(fakes.git_status(self.root), "")
 
-    def test_written_in_a_follow_up_run_when_missing(self):
-        def behaviour(tb):
-            if tb.ctx.flow == "transcript":
-                external_meeting(tb)
-            else:
-                reply(tb)
-        self.agent.behaviour = behaviour
+    def test_written_in_a_follow_up_call_when_missing(self):
+        self.agent.behaviour = external_meeting
+        self.l1.answers["reply_draft"] = {"text": MAIL}
         self.upload()
-        self.assertEqual([r[0] for r in self.agent.runs], ["transcript", "reply_draft"])
-        prompt = self.agent.runs[1][1]
-        self.assertIn("source EXT-20261207-01 and kind mail", prompt)
-        self.assertIn("records/external-meetings/EXT-20261207-01.md", prompt)
-        self.assertIn("attachments/transcripts/", prompt)
+        self.assertEqual([r[0] for r in self.agent.runs], ["transcript"])
+        self.assertEqual([r[0] for r in self.l1.runs], ["reply_draft"])   # one L1 call, not a second agent run
+        prompt = self.l1.runs[0][1]
+        self.assertIn('<record id="EXT-20261207-01">', prompt)
+        self.assertIn("type: external-meeting", prompt)                     # the record, inline
+        self.assertIn("<transcript>\n박상훈: 반갑습니다", prompt)             # and its transcript
         self.assertIn("drafts/EXT-20261207-01-mail.md", self.note())
-        self.assertTrue((self.root / "drafts/EXT-20261207-01-mail.md").exists())
+        meta, _ = parse((self.root / "drafts/EXT-20261207-01-mail.md").read_text(encoding="utf-8"))
+        self.assertEqual((meta["source"], meta["status"], meta["owner"]), ("EXT-20261207-01", "draft", "@minji"))
+        self.assertEqual(fakes.git_status(self.root), "")
 
     def test_says_so_when_no_draft_came(self):
-        self.agent.behaviour = lambda tb: external_meeting(tb) if tb.ctx.flow == "transcript" else None
+        self.agent.behaviour = external_meeting      # and the L1 call gives nothing
         self.upload()
         self.assertIn("회신 메일 초안은 쓰지 못했어요", self.note())
         self.assertFalse((self.root / "drafts").exists())

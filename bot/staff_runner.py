@@ -1,0 +1,292 @@
+"""One staff turn, run in that staff member's own context (spec §5, §6).
+
+`StaffRunner.run(turn)` is the Dispatcher's `run`: it builds the member's RunContext (its tools only, other teams'
+notes hidden), windows the member's own history of the conversation plus the new message (summarizing what no
+longer fits), runs `AgentRunner.loop` with the role's model and effort, stores the new messages, posts the reply
+as the member, sends the cards of the records it made, and finishes the turn in the queue.
+
+The new user message holds what system blocks must not (they stay cached): the conversation's original request
+when it is no longer in the window, the time, then what was said, one tagged line each.
+
+Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
+MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
+success or a person's message) end the turn and pause the conversation until a person writes. A tool that can
+change something is marked in the queue before it runs, so a restart never runs that turn again.
+"""
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Callable
+
+import anthropic
+
+from . import agent, team_notes
+from .agent import AgentRunner, RunContext
+from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, Turn, TurnQueue
+from .llm import Usage
+from .staff import system_blocks_for, tool_defs_for
+from .staff_memory import StaffTurns, serialize, summarize, tag, window
+
+if TYPE_CHECKING:
+    from .staff import Org, Staff
+
+log = logging.getLogger(__name__)
+
+SIDE_EFFECT_FREE = frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS) | {"list_open_items"}
+PIN_HEAD = "[원래 요청] "
+STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
+
+
+def said_line(kind: str, speaker: str, title: str, text: str) -> str:
+    """A person as `[@minji · 사람] …`, a staff member with its title."""
+    return tag(speaker.lstrip("@"), "사람" if kind == "person" else title, text)
+
+
+def time_line(now: dt.datetime) -> str:
+    return f"[지금] {now:%Y-%m-%d}({agent.weekday(now.date())[0]}) {now:%H:%M}"
+
+
+def _text(t: str) -> dict:
+    return {"type": "text", "text": t}
+
+
+def _has_line(messages: list[dict], line: str) -> bool:
+    """True when a text block is `line` as said, or as an earlier pinned copy."""
+    return any(b.get("type") == "text" and b.get("text") in (line, PIN_HEAD + line)
+               for m in messages for b in m["content"])
+
+
+def _cost(usages: list[Usage]) -> float | None:
+    """The turn's cost: every call, summaries included; None when one has no price; 0.0 when none was made."""
+    return agent._total_cost(usages) if usages else 0.0
+
+
+def deny_for(member: Staff, org: Org) -> tuple[str, ...]:
+    """The notes folders the member's read tools treat as missing: other teams', and its own when the role reads
+    no team notes."""
+    teams = [name for name in org.teams if name != member.team.name]
+    if member.role.team_notes == "none":
+        teams.append(member.team.name)
+    return tuple(str(PurePosixPath(team_notes.path(name)).parent) for name in teams)
+
+
+@dataclass
+class _Run:
+    """What one turn has done so far, for the error path."""
+    usages: list[Usage] = field(default_factory=list)
+    member: Staff | None = None
+    ctx: RunContext | None = None
+    new: dict | None = None            # the new user message, as stored
+    sent: list[dict] | None = None     # the messages given to the loop (it extends the list)
+    first_added: int = 0               # index in `sent` of the first message the loop added
+    saved: bool = False
+    carded: bool = False
+
+
+class StaffRunner:
+    def __init__(self, agent: AgentRunner, org: Callable[[], Org], queue: TurnQueue, memory: StaffTurns,
+                 post: Callable[[Staff, Turn, str], None], cards: Callable[[RunContext], list[str]],
+                 refuse: Callable[[Turn, str], None], *, now: Callable[[], dt.datetime] | None = None):
+        self.agent = agent
+        self.org = org
+        self.queue = queue
+        self.memory = memory
+        self.post = post
+        self.cards = cards
+        self.refuse = refuse
+        self.now = now or (lambda: self.agent.config().now())
+
+    def run(self, turn: Turn) -> None:
+        """Run `turn` to the end and finish it in the queue. Never raises: an error fails the turn and the person
+        is told."""
+        state = _Run()
+        status, phase = "failed", "error"
+        try:
+            self.queue.event(turn.id, "invoke_agent", "start")
+            status, phase = self._run(turn, state), "end"
+        except Exception as e:
+            log.exception("staff turn %s of %s failed", turn.id, turn.staff)
+            timed_out = isinstance(e, (agent._TimedOut, anthropic.APITimeoutError))
+            self._failed(turn, state, agent.TIMED_OUT if timed_out else agent.FAILED)
+        cost = _cost(state.usages)
+        try:
+            self.queue.event(turn.id, "invoke_agent", phase)
+        except Exception:
+            log.exception("turn %s: could not write its end event", turn.id)
+        try:
+            self.queue.finish(turn.id, status, cost)
+        except Exception:   # the dispatcher marks a turn left running as failed
+            log.exception("turn %s: could not finish it", turn.id)
+        log.info("staff turn %s of %s: %s cost=%s calls=%d", turn.id, turn.staff, status, cost, len(state.usages))
+
+    # ------------------------------------------------------------------ the turn
+
+    def _run(self, turn: Turn, state: _Run) -> str:
+        org = self.org()
+        member = org.staff.get(turn.staff)
+        if member is None:
+            raise LookupError(f"{turn.staff} is not a staff member in aljal.toml")
+        state.member = member
+        role = member.role
+        root = self.agent.settings.records_dir
+        now = self.now()
+        tools = tool_defs_for(member)
+        tags = {"staff": member.handle, "team": member.team.name, "turn": turn.id, "owner": turn.requester,
+                "span": "chat"}
+        # tags and usages: the L1 calls the cards make after the loop (a reply draft) are metered as this turn
+        ctx = RunContext(flow="staff", requester=turn.requester, requester_user=turn.requester_user,
+                         channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
+                         staff=member.handle, team=member.team.name,
+                         allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org),
+                         tags=tags, usages=state.usages)
+        state.ctx = ctx
+
+        said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
+        first_person = next((line for s, line in zip(turn.inputs, said) if s.kind == "person"), None)
+        if first_person:
+            self.memory.pin(member.handle, turn.conversation, first_person)   # the first one ever is kept
+        messages = self._window(member, turn, said, now, tags, state)
+        state.sent, state.first_added = messages, len(messages)
+
+        toolbox = self.agent.toolbox(ctx)
+        res = self.agent.loop(system=system_blocks_for(member, org, root), tools=tools, messages=messages, ctx=ctx,
+                              model=role.model, call=self._call(turn, ctx, toolbox), check=self._check(member),
+                              deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
+                              output_config={"effort": role.effort}, usages=state.usages)
+        self._save(turn, state)
+        if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
+            self.queue.pause(turn.conversation, "failures")
+        self.post(member, turn, agent.reply_text(res))
+        self._cards(member, turn, state)
+        if res.stop == "failures":
+            try:
+                self.refuse(turn, NOTICES["failures"].format(n=MAX_CONSECUTIVE_FAILURES))
+            except Exception:   # the reply went out and the pause is set; only the notice is lost
+                log.exception("turn %s: could not post the failures notice", turn.id)
+        return STATUS_OF_STOP.get(res.stop, "failed")
+
+    def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
+                state: _Run) -> list[dict]:
+        """The messages to send: the member's history of this conversation (summarized when it does not fit) and the
+        new user message as the last row. The original request goes first in it when the window lacks it. When the
+        summary call fails or comes back empty, the window goes as it is: the rows that do not fit are left out
+        (oldest first) and the stored summary stays as it was."""
+        role, conversation = member.role, turn.conversation
+        rows = self.memory.messages(member.handle, conversation)
+        next_id = rows[-1][0] + 1 if rows else 1
+        summary = self.memory.summary(member.handle, conversation)
+        pinned = self.memory.pinned(member.handle, conversation)
+
+        def fit(new: dict, summary):
+            return window(rows + [(next_id, new)], recent_turns=role.recent_turns,
+                          max_input_tokens=role.max_input_tokens, summary=summary)
+
+        new = {"role": "user", "content": [_text(time_line(now)), *map(_text, said)]}
+        w = fit(new, summary)
+        if pinned and not _has_line(w.messages, pinned):   # the new message itself counts: said this turn
+            new = {"role": "user", "content": [_text(PIN_HEAD + pinned), *new["content"]]}
+            w = fit(new, summary)
+        state.new = new
+        if w.older:
+            try:
+                text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
+                                        older=[m for _, m in w.older], previous=summary[1] if summary else "",
+                                        tags=tags)
+            except Exception:   # the turn goes on without the rows that no longer fit
+                log.warning("turn %s: summarizing %s's older messages failed; sending the window without a summary "
+                            "of them", turn.id, member.handle, exc_info=True)
+                return w.messages
+            state.usages.append(usage)
+            if not text:
+                log.warning("turn %s: the summary of %s's older messages came back empty; sending the window "
+                            "without a summary of them", turn.id, member.handle)
+                return w.messages
+            summary = (max(i for i, _ in w.older), text)
+            self.memory.set_summary(member.handle, conversation, *summary)
+            w = fit(new, summary)
+        return w.messages
+
+    def _call(self, turn: Turn, ctx: RunContext, toolbox: agent.Toolbox) -> Callable[[str, object], tuple[str, bool]]:
+        root = self.agent.settings.records_dir
+
+        def call(name: str, raw) -> tuple[str, bool]:
+            known = name in ctx.allowed
+            if known and name not in SIDE_EFFECT_FREE:
+                self.queue.mark_side_effect(turn.id)   # before it runs: a restart must not run this turn again
+            label = name if known else "unknown"       # never model-made text in an event
+            self.queue.event(turn.id, "execute_tool", "start", label)
+            out, is_error = agent.call_tool(toolbox, root, name, raw)
+            self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
+            return out, is_error
+        return call
+
+    def _check(self, member: Staff) -> Callable[[str, object, str, bool], str | None]:
+        seen: collections.Counter = collections.Counter()
+        failures = self.queue.failures(member.handle)
+
+        def check(name: str, raw, out: str, is_error: bool) -> str | None:
+            nonlocal failures
+            count = failures + 1 if is_error else 0
+            if count != failures:
+                self.queue.set_failures(member.handle, count)
+                failures = count
+            key = (name, json.dumps(raw, sort_keys=True, default=str))
+            seen[key] += 1
+            if seen[key] >= REPEAT_LIMIT:
+                return "loop"
+            if failures >= MAX_CONSECUTIVE_FAILURES:
+                return "failures"
+            return None
+        return check
+
+    # ------------------------------------------------------------------ after the loop
+
+    def _save(self, turn: Turn, state: _Run) -> None:
+        """The new user message and every message the loop added, as plain blocks, in one transaction. Messages with
+        nothing left once serialized (thinking only) are skipped: the API refuses empty content. Tool calls of a last
+        assistant message never got results (the loop raised, or the answer was cut off): they are left out, so the
+        history stays valid."""
+        if state.saved or state.new is None:
+            return
+        state.saved = True
+        added = [{"role": m["role"], "content": serialize(m["content"])} for m in (state.sent or [])[state.first_added:]]
+        if added and added[-1]["role"] == "assistant":
+            added[-1]["content"] = [b for b in added[-1]["content"] if b["type"] != "tool_use"]
+        out = [state.new, *(m for m in added if m["content"])]
+        self.memory.append(state.member.handle, turn.conversation, turn.id, out)
+
+    def _cards(self, member: Staff, turn: Turn, state: _Run) -> None:
+        """Cards for what the turn made (buttons a person presses); notes about cards that could not go out are posted
+        after the reply. A failure here loses only the cards."""
+        if state.carded or state.ctx is None:
+            return
+        state.carded = True
+        try:
+            notes = self.cards(state.ctx)
+            if notes:
+                self.post(member, turn, "\n".join(notes))
+        except Exception:
+            log.exception("turn %s: sending its cards failed", turn.id)
+
+    def _failed(self, turn: Turn, state: _Run, text: str) -> None:
+        """The error path: keep what happened (records it made are in the history and get their cards), tell the
+        person. Each step on its own: one failing does not skip the others."""
+        try:
+            self._save(turn, state)
+        except Exception:
+            log.exception("turn %s: could not store its messages", turn.id)
+        try:
+            if state.member is not None:
+                self.post(state.member, turn, text)
+            else:
+                self.refuse(turn, text)
+        except Exception:
+            log.exception("turn %s: could not tell the person it failed", turn.id)
+        if state.member is not None:
+            self._cards(state.member, turn, state)

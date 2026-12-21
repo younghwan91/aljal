@@ -310,3 +310,35 @@ CALENDAR_FILL = "calendar_fill"
 CALENDAR_DISCONNECT = "calendar_disconnect"
 CALENDAR_IDS = (CALENDAR_FILL, CALENDAR_DISCONNECT)
 ACTION_IDS += CALENDAR_IDS
+
+
+# --------------------------------------------------------------------------- routines (routines.py)
+
+# [등록] / [취소] on a routine's card; value: the routine's number in the state db
+ROUTINE_SAVE = "routine_save"
+ROUTINE_SKIP = "routine_skip"
+ROUTINE_IDS = (ROUTINE_SAVE, ROUTINE_SKIP)
+ACTION_IDS += ROUTINE_IDS
+
+
+# --------------------------------------------------------------------------- team memory (team_memory.py)
+
+# [저장] [취소] on `기억해:` (value: the proposal id), [n 지우기] [그대로 두기] on `잊어:` (value "id|n", or the id)
+MEMORY_SAVE = "memory_save"
+MEMORY_SKIP = "memory_skip"
+MEMORY_FORGET = "memory_forget"
+MEMORY_KEEP = "memory_keep"
+MEMORY_IDS = (MEMORY_SAVE, MEMORY_SKIP, MEMORY_FORGET, MEMORY_KEEP)
+ACTION_IDS += MEMORY_IDS
+
+
+# --------------------------------------------------------------------------- proactive offers (proactive.py)
+
+# "기록할까요?" under a channel message; value: the offer's number in the state db
+PROACTIVE_TASK = "proactive_task"
+PROACTIVE_DECISION = "proactive_decision"
+PROACTIVE_APPROVAL = "proactive_approval"
+PROACTIVE_IGNORE = "proactive_ignore"
+PROACTIVE_IDS_BY_KIND = {"task": PROACTIVE_TASK, "decision": PROACTIVE_DECISION, "approval": PROACTIVE_APPROVAL}
+PROACTIVE_IDS = (*PROACTIVE_IDS_BY_KIND.values(), PROACTIVE_IGNORE)
+ACTION_IDS += PROACTIVE_IDS

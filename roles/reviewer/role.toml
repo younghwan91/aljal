@@ -1,0 +1,7 @@
+title = "검토자"
+model = "claude-sonnet-5-5"
+effort = "low"
+tools = ["search", "read_file", "glob", "grep"]
+
+[memory]
+team_notes = "read_only"

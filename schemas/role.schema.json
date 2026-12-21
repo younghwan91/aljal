@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "role",
+  "title": "Role (roles/<name>/role.toml)",
+  "description": "A job description's settings. Config, not a document type: scripts/validate.py skips it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "model", "tools"],
+  "x-lead-only": ["assign", "forward", "ask_team", "report", "discuss", "conclude"],
+  "properties": {
+    "title": {"type": "string"},
+    "model": {"type": "string"},
+    "effort": {"type": "string", "enum": ["low", "medium", "high"]},
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting", "create_record", "update_record", "write_draft", "team_note"]
+      }
+    },
+    "skills": {"type": "array", "items": {"type": "string"}},
+    "workspace": {"type": "string", "enum": ["none", "sandbox"]},
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "team_notes": {"type": "string", "enum": ["read_write", "read_only", "none"]},
+        "company_read": {"type": "boolean"}
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recent_turns": {"type": "integer", "minimum": 1},
+        "max_input_tokens": {"type": "integer", "minimum": 1000},
+        "summary_model": {"type": "string"},
+        "summary_schema": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

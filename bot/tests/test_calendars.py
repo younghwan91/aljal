@@ -9,12 +9,13 @@ import logging
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
-from bot import calendars, cards
+from bot import calendars, cards, repo_tools
 from bot.actions import Actions
-from bot.agent import DENY_RULES, PendingQuestions
+from bot.agent import PendingQuestions
 from bot.calendars import CalendarError, address_in, https_address, parse
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
@@ -194,8 +195,14 @@ class AddressTests(unittest.TestCase):
         self.assertNotIn(SECRET, handler.stream.getvalue())
 
     def test_the_agent_cannot_read_the_state_db_or_its_side_files(self):
+        root = fakes.make_repo()
+        (root / ".aljal").mkdir(exist_ok=True)
         for name in ("state.db", "state.db-journal", "state.db-wal", "state-discord.db", "state-discord.db-wal"):
-            self.assertIn(f"Read(./.aljal/{name})", DENY_RULES)
+            (root / ".aljal" / name).write_text(SECRET, encoding="utf-8")
+            for path in (f".aljal/{name}", f"records/../.aljal/{name}", str(root / ".aljal" / name)):
+                result = repo_tools.read_file(root, {"path": path})
+                self.assertTrue(result.get("is_error"), path)
+                self.assertNotIn(SECRET, str(result))
 
 
 class Response(io.BytesIO):
@@ -518,6 +525,18 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "stale")
         self.assert_secret_nowhere()
 
+    def test_fill_is_refused_for_a_record_that_is_gone_or_already_confirmed(self):
+        self.connect()
+        value = self.buttons(self.expense())[cards.CALENDAR_FILL]
+        gone = "EXP-20261208-09|" + value.partition("|")[2]
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, gone, JUN)), "missing")
+        self.assertEqual(self.slack.named("chat_postEphemeral")[-1]["text"], "`EXP-20261208-09` 기록을 찾을 수 없어요.")
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, EXPENSE["id"], JUN)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.CALENDAR_FILL, value, JUN)), "stale")
+        self.assertEqual(self.slack.named("chat_postEphemeral")[-1]["text"],
+                         f"`{EXPENSE['id']}`는 이미 처리됐어요 (지금 상태: recorded).")
+
     def test_entertainment_gets_the_outsiders_as_counterparty(self):
         self.connect()
         value = self.buttons(self.expense(category="기업업무추진비"))[cards.CALENDAR_FILL]
@@ -701,6 +720,13 @@ class BriefTests(unittest.TestCase):
         late = self.scheduler(ics(LUNCH), hour=13, minute=30)           # the lunch is over
         late.calendars.connect("@jun", URL)
         self.assertEqual(calendars.meeting_preps(late.calendars, late.store, "@jun", late.clock()), [])
+
+    def test_the_brief_reads_the_bots_index_without_running_scripts(self):
+        sched = self.scheduler(ics(TODAY_EXT), hour=8, minute=30)
+        sched.calendars.connect("@jun", URL)
+        with mock.patch.object(sched.store, "run_script", side_effect=AssertionError("no subprocess")):
+            cards = calendars.meeting_preps(sched.calendars, sched.store, "@jun", sched.clock())
+        self.assertEqual([c.title for c in cards], ["**오늘 14:00 한빛정밀 PoC 범위 협의 준비**"])
 
     def test_unknown_outsiders_find_nothing_and_send_nothing(self):
         sched = self.scheduler(ics(OTHERS), hour=8, minute=30)          # a call with Dana Kim at 10:00 KST

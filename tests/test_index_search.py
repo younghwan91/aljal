@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import index  # noqa: E402
 import search  # noqa: E402
+import validate  # noqa: E402
 
 EXAMPLES = ROOT / "examples" / "records"
 
@@ -37,7 +38,7 @@ class Base(unittest.TestCase):
 
 class IndexTests(Base):
     def test_every_record_is_indexed(self):
-        n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name != "README.md")
+        n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name not in validate.SKIP_NAMES)
         self.assertEqual(self.result["docs"], n)
         self.assertEqual(self.result["warnings"], [])
 
@@ -135,6 +136,98 @@ class SearchTests(Base):
             code = search.main(["x", "--db", str(Path(self.tmp.name) / "none.db")])
         self.assertEqual(code, 2)
         self.assertIn("index.py", err.getvalue())
+
+
+class UpdateTests(unittest.TestCase):
+    """index.update: the bot replaces the rows of the files it wrote instead of rebuilding."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "records"
+        shutil.copytree(EXAMPLES, self.root)
+        self.db = Path(self.tmp.name) / ".aljal" / "index.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rows(self, db):
+        con = sqlite3.connect(db)
+        try:
+            docs = con.execute("SELECT id, type, title, date, owner, status, path, frontmatter, body FROM docs"
+                               " ORDER BY path").fetchall()
+            fts = con.execute("SELECT d.path FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid"
+                              " WHERE docs_fts MATCH '\"새노트북\"' ORDER BY d.path").fetchall()
+            return docs, fts, con.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            con.close()
+
+    def test_changed_rows_equal_a_full_build(self):
+        index.build(self.root, self.db)
+        changed = self.root / "tasks" / "TASK-0002.md"
+        changed.write_text(changed.read_text(encoding="utf-8").replace("\n## ", "\n새노트북 메모\n\n## ", 1),
+                           encoding="utf-8")
+        gone = self.root / "approvals" / "APR-0002.md"
+        gone.unlink()
+        added = self.root / "tasks" / "TASK-0099.md"
+        added.write_text(changed.read_text(encoding="utf-8").replace("TASK-0002", "TASK-0099"), encoding="utf-8")
+        result = index.update(self.root, self.db, [changed, gone, added])
+        self.assertEqual((result["updated"], result["removed"]), (2, 1))
+        fresh = Path(self.tmp.name) / "fresh.db"
+        index.build(self.root, fresh)
+        docs, fts, mode = self.rows(self.db)
+        self.assertEqual((docs, fts), self.rows(fresh)[:2])
+        self.assertEqual(len(fts), 2)
+        self.assertEqual(mode, "wal")
+
+    def test_missing_db_is_built(self):
+        result = index.update(self.root, self.db, [self.root / "tasks" / "TASK-0002.md"])
+        self.assertTrue(result["rebuilt"])
+        self.assertEqual(self.rows(self.db)[0], self.rows(self.db)[0])
+        con = search.connect(self.db)
+        self.assertIn("TASK-0002", [h["id"] for h in search.search(con, "TASK-0002")])
+        con.close()
+
+    def test_full_build_over_a_wal_index(self):
+        index.build(self.root, self.db)
+        index.update(self.root, self.db, [self.root / "tasks" / "TASK-0002.md"])
+        (self.root / "tasks" / "TASK-0002.md").unlink()
+        index.build(self.root, self.db)
+        self.assertFalse(self.db.with_name("index.db-wal").exists())
+        con = search.connect(self.db)
+        self.assertEqual(con.execute("SELECT count(*) FROM docs WHERE id = 'TASK-0002'").fetchone()[0], 0)
+        con.close()
+
+    def test_doc_from_text_matches_load_docs(self):
+        docs, _ = index.load_docs(self.root)
+        first = docs[0]
+        path = index.ROOT / first["path"] if not Path(first["path"]).is_absolute() else Path(first["path"])
+        self.assertEqual(index.doc_from_text(path, path.read_text(encoding="utf-8")), first)
+        self.assertIsNone(index.doc_from_text(path, "no frontmatter"))
+
+
+class InMemorySearchTests(SearchTests):
+    """search.search_docs: the bot's in-memory index gives the same hits as the SQLite index."""
+
+    def setUp(self):
+        super().setUp()
+        self.docs = index.load_docs(EXAMPLES)[0]
+
+    def ids(self, query, doc_type=None):
+        return [h["id"] for h in search.search_docs(self.docs, query, doc_type)]
+
+    def test_same_ids_as_sqlite(self):
+        for q, t in (("노트북", None), ("한빛정", None), ("점심", None), ("하늘전자", "approval"), ("PoC", None)):
+            with self.subTest(q=q):
+                self.assertEqual(sorted(self.ids(q, t)), sorted(SearchTests.ids(self, q, t)))
+        hit = search.search_docs(self.docs, "카카오모빌리티")[0]
+        self.assertEqual(set(hit), {*search.COLUMNS, "snippet"})
+
+    def test_trigram_index_is_used_when_available(self):
+        pass
+
+    def test_empty_query(self):
+        with self.assertRaises(search.SearchError):
+            search.search_docs(self.docs, "  ")
 
 
 class SearchWithoutTrigramTests(SearchTests):

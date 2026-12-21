@@ -147,7 +147,7 @@ class ExpenseChase:
         """Keep the statement under cards/ (the same bytes sent again reuse their file)."""
         sha = hashlib.sha256(data).hexdigest()
         folder = self.store.root / "cards"
-        with self.store.lock:
+        with self.store.doc_lock("file:cards"):
             folder.mkdir(parents=True, exist_ok=True)
             for old in sorted(folder.glob("*.csv")):
                 if hashlib.sha256(old.read_bytes()).hexdigest() == sha:
@@ -168,7 +168,7 @@ class ExpenseChase:
             sec.say(route, "카드 내역은 저한테 DM으로 보내 주세요. 영수증이 없는 결제는 쓴 사람에게 따로 물어볼게요.")
             return
         try:
-            data = self.messenger.download(f) if data is None else data
+            data = self.sec.fetch(f) if data is None else data
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return
@@ -340,7 +340,7 @@ class ExpenseChase:
                 or doc.get("attachment")):
             return False
         try:
-            data = self.messenger.download(f)
+            data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return True
@@ -369,11 +369,16 @@ class ExpenseChase:
                                       .closed(f"사진 받음 — {stamp}"))
             except Exception:  # an old card that cannot be edited is cosmetic
                 log.debug("could not close the card of %s", doc_id, exc_info=True)
-        ctx = sec._ctx(route, person, "receipt_attach")
-        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id, path=store.path_of(doc_id),
-                             attachment=store.root / rel, text=sec._handles(route.text) or "(없음)")
-        outcome = sec.agent.run(prompt, ctx, model=sec.settings.receipt_model)
+        from . import l1
+        from .l1 import L1Error
+        ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
+        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id,
+                             record=l1.file_text(store.path_of(doc_id)), text=sec._handles(route.text) or "(없음)")
+        try:
+            lines = l1.receipt_onto(sec.toolbox(ctx), sec.l1.run("receipt_attach", prompt, ctx, l1.Expense), doc_id)
+        except L1Error as e:   # the photo is attached already; only reading it failed
+            lines = [f"사진은 `{doc_id}`에 붙였어요. {e}"]
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
-        sec.say(route, outcome.text + note)
+        sec.say(route, "\n".join(lines) + note)
         return True

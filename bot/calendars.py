@@ -4,8 +4,8 @@ iCal 형식의 비공개 주소). No OAuth; nothing is scheduled, sent or answer
 The address is a credential, so code takes it before any model could see it:
 - router.py sends any message holding a calendar address (.ics, Google's /ical/ path, webcal://) to the
   `calendar` flow, ahead of a waiting `answer`: the text never reaches the agent.
-- Only a DM is stored: the `calendars` table of the bot's state db, keyed by @handle (`.aljal/` is gitignored and
-  the agent's Read is denied there). Replies, logs, records, commits and `내 설정` never show it ("캘린더: 연결됨").
+- Only a DM is stored: the `calendars` table of the bot's state db, keyed by @handle (`.aljal/` is gitignored, and the
+  agent's repo tools (read_file, glob, grep in repo_tools.py) refuse it at every depth). Replies, logs, records, commits and `내 설정` never show it ("캘린더: 연결됨").
   `RedactLogs` scrubs it from every log line too, in case a chat library logs raw messages at DEBUG.
 - Fetching: https only (webcal:// is read as https://), redirects only to https, TIMEOUT seconds for the whole
   download, MAX_BYTES at most. A failure is logged as a short reason (`CalendarError`), never with the address.
@@ -24,7 +24,6 @@ What people get:
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import hashlib
 import html
@@ -32,8 +31,6 @@ import http.client
 import json
 import logging
 import re
-import socket
-import sqlite3
 import subprocess
 import threading
 import time
@@ -45,7 +42,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import cards, person_settings
-from .messenger import Button, Card, Click
+from .limits import BoundedCache
+from .messenger import Button, Card, Click, plain
+from .statedb import StateDB
+from .store import ScriptError
 
 if TYPE_CHECKING:
     from .actions import Actions
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+CACHE_MAX = 256                               # most connected calendars kept parsed in memory
 TIMEOUT = 10                                   # seconds for one download, connect to last byte
 MAX_BYTES = 5 * 1024 * 1024
 CACHE_TTL = 15 * 60                            # seconds a parsed calendar is reused
@@ -328,24 +329,13 @@ def parse(data: bytes, start: dt.datetime, end: dt.datetime, tz: dt.tzinfo) -> F
 
 # --------------------------------------------------------------------------- the store and the cache
 
-class CalendarDB:
+class CalendarDB(StateDB):
     """Secret addresses in the state db (`calendars` table), keyed by @handle. Not records; never logged."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS calendars (handle TEXT PRIMARY KEY, url TEXT NOT NULL, "
-                       "at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS calendars (handle TEXT PRIMARY KEY, url TEXT NOT NULL, "
+        "at TEXT NOT NULL)",
+    )
 
     def get(self, handle: str | None) -> str | None:
         if not handle:
@@ -355,7 +345,7 @@ class CalendarDB:
         return row[0] if row else None
 
     def set(self, handle: str, url: str) -> None:
-        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        at = self._now()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO calendars (handle, url, at) VALUES (?, ?, ?)", (handle, url, at))
 
@@ -393,7 +383,7 @@ def _line(text: str) -> str:
 
 def _plain(text: str) -> str:
     """Calendar text inside a card's neutral markup."""
-    return re.sub(r"\*\*|`", "", _line(text))
+    return plain(_line(text))
 
 
 def _name(text: str) -> str:
@@ -414,7 +404,7 @@ class Calendars:
         self.clock = clock
         self.fetch = fetch                       # (https address) -> bytes; tests put a fake here
         self.ticks: Callable[[], float] = time.monotonic
-        self._cache: dict[str, tuple[float, str, dt.date, Feed | None]] = {}
+        self._cache: BoundedCache = BoundedCache(CACHE_MAX)   # handle -> (ticks, digest, day, feed)
         self._lock = threading.Lock()
         self._fetching = threading.Lock()
 
@@ -614,6 +604,14 @@ def known_companies(store: "RecordStore") -> list[str]:
 
 
 def _prep(store: "RecordStore", query: str, today: dt.date) -> dict | None:
+    """scripts/prep.py's brief from the bot's in-memory index; an older records repo runs prep.py."""
+    try:
+        return store.prep(query, today)
+    except ScriptError:
+        pass
+    except Exception as e:  # SearchError for an empty name, or a bug in prep.py: no card, the brief goes on
+        log.warning("prep for a calendar meeting failed: %s", type(e).__name__)
+        return None
     try:
         proc = store.run_script("prep.py", "--json", "--today", today.isoformat(), "--", query, timeout=60)
         return json.loads(proc.stdout) if proc.returncode == 0 else None
@@ -671,11 +669,6 @@ def meeting_preps(cal: Calendars, store: "RecordStore", handle: str, now: dt.dat
             picked.append((e, list(dict.fromkeys(q for q in queries if q))))
     if not picked:
         return []
-    if (store.scripts / "index.py").exists():
-        try:
-            store.run_script("index.py", timeout=120)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            log.warning("index.py before the meeting briefs of %s failed: %s", handle, type(e).__name__)
     out, asked = [], {}
     for e, queries in picked:
         for q in queries:
@@ -767,15 +760,11 @@ class Buttons:
 
     def fill(self, value: str, click: Click) -> str:
         doc_id, _, key = value.partition(SEP)
-        loaded = self.a._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing"
+        outcome, loaded = self.a._own_draft(doc_id, click)
+        if outcome:
+            return outcome
         doc, body = loaded
         owner = doc.get("owner")
-        if not self.a.people.is_person(click.user, owner):
-            return self.a._deny(click, owner, "쓴 사람")
-        if doc.get("status") != "needs_info":
-            return self.a._stale(click, doc)
         s = self.a.calendars.suggestion(doc, body, skip_filled=False)
         if s is None or s.event.key != key:
             self.a.messenger.reply_private(click, "그 일정을 캘린더에서 다시 찾지 못했어요. 일정이 바뀌었으면 "

@@ -304,5 +304,22 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(len(b["action_items"]), 5)   # the EXT's unchecked promises and next steps
 
 
+
+class InMemoryBriefTests(CompanyBriefTests):
+    """prep.brief_docs: the bot passes its in-memory records; the brief is the same as from the index."""
+
+    def brief(self, query, days=prep.DEFAULT_DAYS):
+        return prep.brief_docs(index.load_docs(self.root)[0], query, TODAY, days)
+
+    def test_same_as_the_index(self):
+        for q in ("한빛정밀", "김대표", "박팀장", "없는회사"):
+            with self.subTest(q=q):
+                self.assertEqual(self.brief(q), prep.brief(self.con, q, TODAY))
+
+
+class InMemoryNameTests(NameTests):
+    brief = InMemoryBriefTests.brief
+
+
 if __name__ == "__main__":
     unittest.main()

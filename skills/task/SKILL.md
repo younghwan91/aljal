@@ -42,7 +42,7 @@ metadata:
    - 표에 없는 말("빨리", "ASAP", "다음에", "주말")이거나 기한이 없으면 시킨 사람에게 묻는다. 결과가 기준일보다 앞이어도 묻는다.
 5. **중복 확인**: `python3 scripts/index.py` 다음 `python3 scripts/search.py "<핵심 단어>" --type task`. 같은 담당의 열린 TASK(proposed, open, doing, blocked)가 같은 일이면 새로 만들지 않고 그 ID를 알린다.
 6. **만들기**: `python3 scripts/new.py task --title "<할 일, '~하기'로 끝나게>" --owner @<담당> --date <기준일>`
-   - `requested_by`, `due`, `due_text`, `source`(회의에서 나왔으면 회의 ID, 메신저 한마디면 `slack` 또는 `discord`), `quote`(근거 발화 원문 한 줄)를 채운다. `slack_ts`는 봇이 채운다.
+   - `requested_by`, `due`, `due_text`, `source`(회의에서 나왔으면 회의 ID, 메신저 한마디면 `slack`, `discord`, `telegram`, `teams`, `kakaowork`, `naverworks`), `quote`(근거 발화 원문 한 줄)를 채운다. `slack_ts`는 봇이 채운다.
    - `## 할 일`: 무엇을, 누구에게, 어디에. 원문에 있는 것만 쓴다.
    - `## 완료 기준`: 원문에 있으면 그대로. 없으면 할 일에서 바로 나오는 결과 한 줄 끝에 `(확인 필요)`를 붙인다. 예: "한빛정밀에 견적서 메일 발송 (확인 필요)".
 7. **검증**: `python3 scripts/validate.py records/`. 오류가 없을 때까지 고친다.
@@ -52,8 +52,8 @@ metadata:
 스레드(Slack 스레드, Discord 스레드나 답장 사슬)에서 봇을 불러 `정리`라고 하면 그 대화에서 할 일 여러 개를 한 번에 고른다.
 
 - 위 1·2·4단계로 할 일, 담당, 기한을 고른다. 기준일은 그 말을 쓴 날이다.
-- 기록을 만들지 않는다. `propose_tasks` 도구로 목록만 넘기면 봇이 미리보기 카드 한 장을 스레드에 올리고, 정리를 부른 사람이 [모두 만들기]를 눌러야 TASK가 생긴다(`requested_by`는 누른 사람).
-- INV-PEOPLE에 없는 이름은 `ask_user`로 한 번에 묻는다. 끝내 모르면 `owner_name`에 쓴 그대로 두고 담당은 비운다. 기한을 표로 정할 수 없으면 비운다. 빈칸이 있으면 카드에 [모두 만들기]가 나오지 않고, 사람이 [고치기]로 알려 준다.
+- 기록을 만들지 않는다. 목록만 돌려주면 봇이 미리보기 카드 한 장을 스레드에 올리고, 정리를 부른 사람이 [모두 만들기]를 눌러야 TASK가 생긴다(`requested_by`는 누른 사람).
+- INV-PEOPLE에 없는 이름은 추측하지 않는다. `owner_name`에 쓴 그대로 두고 담당은 비운다. 기한을 표로 정할 수 없으면 비운다. 빈칸이 있으면 카드에 [모두 만들기]가 나오지 않고, 사람이 [고치기]로 알려 준다.
 
 ## 이미 있는 TASK 바꾸기
 

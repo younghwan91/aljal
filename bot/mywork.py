@@ -12,17 +12,16 @@ The bot only runs the script and sends; nothing here reads or writes records. No
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import json
 import logging
-import sqlite3
 import threading
 from pathlib import Path
 from typing import Callable
 
 from .messenger import Card, Messenger
 from .people import People
+from .statedb import StateDB
 from .store import RecordStore, ScriptError
 
 log = logging.getLogger(__name__)
@@ -35,24 +34,13 @@ def has_items(data: dict) -> bool:
     return any(isinstance(v, list) and v for v in data.values())
 
 
-class HomeMessages:
+class HomeMessages(StateDB):
     """Where each person's pinned Discord message is, in the state db next to `store.State`'s tables."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS home_messages (handle TEXT PRIMARY KEY, channel TEXT NOT NULL, "
-                       "message TEXT NOT NULL, at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS home_messages (handle TEXT PRIMARY KEY, channel TEXT NOT NULL, "
+        "message TEXT NOT NULL, at TEXT NOT NULL)",
+    )
 
     def get(self, handle: str) -> tuple[str, str] | None:
         with self._db() as db:
@@ -60,7 +48,7 @@ class HomeMessages:
         return (row[0], row[1]) if row else None
 
     def set(self, handle: str, channel: str, message: str) -> None:
-        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        at = self._now()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO home_messages (handle, channel, message, at) VALUES (?, ?, ?, ?)",
                        (handle, channel, message, at))

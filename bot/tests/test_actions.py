@@ -74,10 +74,14 @@ class ActionTests(unittest.TestCase):
                     cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN)}
         # the follow-through buttons are refused in test_task_followups.py (owner's and requester's),
         # the triage buttons in test_triage.py, the thread preview's in test_thread_tasks.py, the mail draft's
-        # in test_mail_followup.py, the settings buttons in test_person_settings.py, the calendar's in test_calendars.py
+        # in test_mail_followup.py, the settings buttons in test_person_settings.py, the calendar's in test_calendars.py,
+        # the routine card's in test_routines.py, the team memory's in test_team_memory.py, the proactive offer's in
+        # test_proactive.py
         self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TASK_FOLLOWUP_IDS) | set(cards.TRIAGE_IDS)
                          | set(cards.THREAD_IDS) | set(cards.DRAFT_IDS) | set(cards.SETTING_IDS)
-                         | set(cards.CALENDAR_IDS), set(cards.ACTION_IDS))
+                         | set(cards.CALENDAR_IDS) | set(cards.ROUTINE_IDS) | set(cards.MEMORY_IDS)
+                         | set(cards.PROACTIVE_IDS),
+                         set(cards.ACTION_IDS))
         before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
         commits = fakes.git_log(self.root)
         for action, (doc_id, user) in intruder.items():
@@ -102,6 +106,114 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(out, "denied")
         self.assertEqual(ack.calls[0]["response_action"], "errors")
         self.assertEqual(self.doc("TASK-0001")["status"], "proposed")
+
+    def move_on(self) -> dict[str, str]:
+        """Every record confirmed, approved or done by its own person; who that was, by record."""
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261207-01", SEO)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.TASK_DONE, "TASK-0001", SEO)), "ok")
+        return {"EXP-20261207-01": SEO, "APR-0001": MINJI, "TASK-0001": SEO}
+
+    def test_every_button_says_who_may_press_it_and_when_it_is_too_late(self):
+        """The refusal names the person and their part; a card of a record that moved on says its state."""
+        def note():
+            return self.slack.named("chat_postEphemeral")[-1]["text"]
+        who = {cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI, "@seoyeon만 누를 수 있어요 (쓴 사람)"),
+               cards.EXPENSE_FIX: ("EXP-20261207-01", MINJI, "@seoyeon만 누를 수 있어요 (쓴 사람)"),
+               cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI, "@seoyeon만 누를 수 있어요 (쓴 사람)"),
+               cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI, "@seoyeon만 누를 수 있어요 (쓴 사람)"),
+               cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", MINJI, "@seoyeon만 누를 수 있어요 (쓴 사람)"),
+               cards.APPROVAL_APPROVE: ("APR-0001", SEO, "@minji만 누를 수 있어요 (승인자)"),
+               cards.APPROVAL_REJECT: ("APR-0001", SEO, "@minji만 누를 수 있어요 (승인자)"),
+               cards.TASK_ACCEPT: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_DONE: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_BLOCKED: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_RESUME: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),   # asked before the state
+               cards.TASK_POSTPONE: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_DUE: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_HANDOFF: ("TASK-0001", MINJI, "@seoyeon만 누를 수 있어요 (담당자)"),
+               cards.TASK_EXTEND: ("TASK-0001", SEO, "@minji만 누를 수 있어요 (요청한 사람)"),
+               cards.TASK_REASSIGN: ("TASK-0001", SEO, "@minji만 누를 수 있어요 (요청한 사람)"),
+               cards.TASK_DROP: ("TASK-0001", SEO, "@minji만 누를 수 있어요 (요청한 사람)")}
+        requesters = (cards.TASK_EXTEND, cards.TASK_REASSIGN, cards.TASK_DROP)
+        for action, (doc_id, user, text) in who.items():
+            with self.subTest(action=action, case="denied"):
+                self.assertEqual(self.actions.on_click(press(action, doc_id, user)), "denied")
+                self.assertEqual(note(), f"이 버튼은 {text}.")
+            with self.subTest(action=action, case="missing"):   # no such record, or one of another type
+                other = "TASK-0001" if doc_id != "TASK-0001" else "APR-0001"
+                for gone in (doc_id[:-1] + "9", other):
+                    self.assertEqual(self.actions.on_click(press(action, gone, user)), "missing")
+                    self.assertEqual(note(), f"`{gone}` 기록을 찾을 수 없어요.")
+        owner = self.move_on()   # the cards left behind are stale
+        for action, (doc_id, _, _) in who.items():
+            with self.subTest(action=action, case="stale"):
+                user = MINJI if action in requesters else owner[doc_id]
+                self.assertEqual(self.actions.on_click(press(action, doc_id, user)), "stale")
+                self.assertEqual(note(), f"`{doc_id}`는 이미 처리됐어요 (지금 상태: {self.doc(doc_id)['status']}).")
+        self.assertEqual(self.slack.named("views_open"), [])
+
+    def test_every_form_checks_the_person_and_the_state_again_in_its_own_words(self):
+        """A form can be forged or outlive its card. Each refuses with its own sentence and writes nothing."""
+        forms = {   # form: (record, someone else, the refusal for them, the refusal once the record moved on)
+            cards.VIEW_EXPENSE_FIX: ("EXP-20261207-01", JUN, "@seoyeon만 고칠 수 있어요.", "이미 확정된 기록이에요."),
+            cards.VIEW_NO_RECEIPT: ("EXP-20261207-01", JUN, "@seoyeon만 적을 수 있어요.", "이미 확정된 기록이에요."),
+            cards.VIEW_APPROVAL_REJECT: ("APR-0001", SEO, "@minji만 반려할 수 있어요.",
+                                         "이미 처리된 품의예요 (지금 상태: {status})."),
+            cards.VIEW_TASK_BLOCKED: ("TASK-0001", MINJI, "@seoyeon만 바꿀 수 있어요.",
+                                      "지금 상태({status})에서는 바꿀 수 없어요."),
+            cards.VIEW_TASK_DUE: ("TASK-0001", MINJI, "@seoyeon만 바꿀 수 있어요.",
+                                  "지금 상태({status})에서는 바꿀 수 없어요."),
+            cards.VIEW_TASK_HANDOFF: ("TASK-0001", MINJI, "@seoyeon만 바꿀 수 있어요.",
+                                      "지금 상태({status})에서는 바꿀 수 없어요."),
+            cards.VIEW_TASK_REASSIGN: ("TASK-0001", SEO, "@minji만 바꿀 수 있어요.",
+                                       "지금 상태({status})에서는 바꿀 수 없어요."),
+        }
+        records = ("APR-0001", "EXP-20261207-01", "TASK-0001")
+
+        def refused(form, doc_id, user):
+            ack = Ack()
+            outcome = self.actions.on_form(submit(form, doc_id, user, "내일", ack))
+            self.assertEqual(len(ack.calls), 1)
+            self.assertEqual(ack.calls[0].get("response_action"), "errors")
+            return outcome, ack.calls[0]["errors"]["text"]
+        before = {i: self.text(i) for i in records}
+        commits = fakes.git_log(self.root)
+        for form, (doc_id, intruder, denied, _) in forms.items():
+            with self.subTest(form=form, case="denied"):
+                self.assertEqual(refused(form, doc_id, intruder), ("denied", denied))
+            with self.subTest(form=form, case="missing"):   # no such record, or one of another type
+                other = "TASK-0001" if doc_id != "TASK-0001" else "APR-0001"
+                for gone in (doc_id[:-1] + "9", other, ""):
+                    self.assertEqual(refused(form, gone, intruder), ("missing", "기록을 찾을 수 없어요."))
+        self.assertEqual({i: self.text(i) for i in records}, before)
+        self.assertEqual(fakes.git_log(self.root), commits)
+        self.assertEqual((self.fixed, self.slack.named("chat_update")), ([], []))
+        owner = self.move_on()   # a form opened before that is too late
+        after = {i: self.text(i) for i in records}
+        for form, (doc_id, _, _, stale) in forms.items():
+            with self.subTest(form=form, case="stale"):
+                user = MINJI if form == cards.VIEW_TASK_REASSIGN else owner[doc_id]
+                self.assertEqual(refused(form, doc_id, user),
+                                 ("stale", stale.format(status=self.doc(doc_id)["status"])))
+        self.assertEqual({i: self.text(i) for i in records}, after)
+        self.assertEqual(self.fixed, [])
+
+    def test_each_task_button_works_only_from_the_states_its_card_shows_it_in(self):
+        def stale(action):
+            self.assertEqual(self.actions.on_click(press(action, "TASK-0001", SEO)), "stale", action)
+        stale(cards.TASK_RESUME)                                                    # proposed
+        self.assertTrue(self.store.update("TASK-0001", {"status": "open"}).ok)
+        stale(cards.TASK_RESUME)
+        stale(cards.TASK_ACCEPT)
+        self.assertTrue(self.store.update("TASK-0001", {"status": "blocked", "blocked_reason": "대기"}).ok)
+        stale(cards.TASK_ACCEPT)
+        stale(cards.TASK_BLOCKED)
+        ack = Ack()
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_TASK_BLOCKED, "TASK-0001", SEO, "대기", ack)), "stale")
+        self.assertEqual(ack.calls[0]["errors"]["text"], "지금 상태(blocked)에서는 바꿀 수 없어요.")
+        self.assertEqual(self.doc("TASK-0001")["status"], "blocked")
+        self.assertEqual(self.slack.named("views_open"), [])
 
     # ------------------------------------------------------------------ approval
 

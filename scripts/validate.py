@@ -21,6 +21,12 @@ ancestor directory named `records`), so `examples/records/` and a company's
 Files under a `templates/` directory are checked in template mode: keys and
 sections must exist, values may still be {{placeholders}}.
 
+`memory.md` (team memory, records/memory.md) is not a record and has no
+frontmatter: headings, blank lines and <!-- comments --> are free, every other
+line is `- <text> (@handle, YYYY-MM-DD)`, at most MEMORY_MAX_ENTRIES lines of
+at most MEMORY_MAX_TEXT characters of text. The bot adds and removes lines only
+when a person presses its button.
+
 Standard library only. Exit code 1 when any error is found.
 
     python3 scripts/validate.py                 # templates/ examples/ records/
@@ -41,7 +47,18 @@ ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = ROOT / "schemas"
 DEFAULT_PATHS = ["templates", "examples", "records"]
 PLACEHOLDER = re.compile(r"\{\{[^}]*\}\}")
-SKIP_NAMES = {"README.md"}
+MEMORY_NAME = "memory.md"
+NOTES_NAME = "notes.md"
+SKIP_NAMES = {"README.md", MEMORY_NAME, NOTES_NAME}   # not records: other scripts skip them; they have their own check
+
+
+def is_memory_file(f: Path) -> bool:
+    """records/memory.md, or a team's records/teams/<team>/notes.md: lines, not a frontmatter document."""
+    return f.name == MEMORY_NAME or (f.name == NOTES_NAME and f.parent.parent.name == "teams")
+
+MEMORY_LINE = re.compile(r"^- (?P<text>\S.*?) \((?P<by>@[A-Za-z0-9_.-]+), (?P<date>\d{4}-\d{2}-\d{2})\)$")
+MEMORY_MAX_ENTRIES = 30
+MEMORY_MAX_TEXT = 150
 
 
 # --------------------------------------------------------------------------- frontmatter
@@ -163,6 +180,8 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
         if path.name.startswith("_"):
             continue
         s = json.loads(path.read_text(encoding="utf-8"))
+        if "x-id-pattern" not in s:  # a config schema (role.schema.json), not a document type
+            continue
         props = {**common["properties"], **s["properties"]}
         out[s["$id"]] = Schema(
             name=s["$id"],
@@ -518,6 +537,31 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
     return out
 
 
+def check_memory(path: Path) -> list[str]:
+    """Errors of a team memory file (records/memory.md): one `- text (@handle, YYYY-MM-DD)` line per entry."""
+    errs, entries = [], 0
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), path.read_text(encoding="utf-8"),
+                  flags=re.S)
+    for n, line in enumerate(text.split("\n"), start=1):
+        line = line.rstrip()
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = MEMORY_LINE.match(line)
+        if not m:
+            errs.append(f"line {n}: expected '- <text> (@handle, YYYY-MM-DD)', got {line[:80]!r}")
+            continue
+        entries += 1
+        try:
+            dt.date.fromisoformat(m["date"])
+        except ValueError:
+            errs.append(f"line {n}: {m['date']} is not a date")
+        if len(m["text"]) > MEMORY_MAX_TEXT:
+            errs.append(f"line {n}: at most {MEMORY_MAX_TEXT} characters of text ({len(m['text'])})")
+    if entries > MEMORY_MAX_ENTRIES:
+        errs.append(f"at most {MEMORY_MAX_ENTRIES} lines ({entries}); remove old ones")
+    return errs
+
+
 def collect(paths: list[str]) -> list[Path]:
     files = []
     for p in paths:
@@ -525,7 +569,7 @@ def collect(paths: list[str]) -> list[Path]:
         if not path.is_absolute():
             path = (Path.cwd() / path)
         if path.is_dir():
-            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES]
+            files += [f for f in sorted(path.rglob("*.md")) if f.name not in SKIP_NAMES or is_memory_file(f)]
         elif path.is_file():
             files.append(path)
     return files
@@ -539,6 +583,10 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
     warnings: dict[Path, list[str]] = {}
     docs = []
     for f in collect(paths):
+        if is_memory_file(f):
+            if errs := check_memory(f):
+                errors[f] = errs
+            continue
         doc, errs = check_file(f, schemas)
         if errs:
             errors[f] = errs
@@ -554,6 +602,65 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
 
 def run(paths: list[str], schemas: dict[str, Schema] | None = None) -> dict[Path, list[str]]:
     return check(paths, schemas)[0]
+
+
+class Validator:
+    """The same checks as `check`, for a long-running caller (the bot) that writes a few files at a time.
+
+    Every record is parsed once and read again only when its size or mtime changed (or the caller names it),
+    so one write costs its own files plus the cross-file rules (unique ids, references, duplicate expenses)
+    over the parsed rest. `hold` names files another write is still changing: they count as their last
+    checked version, or as absent when this validator has not seen them yet."""
+
+    def __init__(self, schemas: dict[str, Schema] | None = None):
+        self.schemas = schemas or load_schemas()
+        self._roots: dict[Path, dict[Path, tuple[tuple, Doc | None, list[str]]]] = {}
+
+    @staticmethod
+    def _key(path: Path) -> tuple | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def errors(self, records: Path | str, paths: list[Path], hold: list[Path] = ()
+               ) -> dict[Path, list[str]]:
+        """{path: errors} of `paths` (only those with errors), checked against every record under `records`."""
+        root = Path(records).resolve()
+        cache = self._roots.setdefault(root, {})
+        want = {Path(p).resolve(): Path(p) for p in paths}
+        held = {Path(p).resolve() for p in hold} - set(want)
+        seen = set()
+        for f in collect([str(root)]):
+            if is_memory_file(f):
+                continue
+            if f in held:
+                if f in cache:
+                    seen.add(f)
+                continue
+            key = self._key(f)
+            if key is None:
+                continue
+            seen.add(f)
+            cached = cache.get(f)
+            if cached is None or cached[0] != key or f in want:
+                cache[f] = (key, *check_file(f, self.schemas))
+        for f in list(cache):
+            if f not in seen and f not in held:
+                del cache[f]
+        refs = check_references([doc for _, doc, _ in cache.values() if doc], self.schemas)
+        out: dict[Path, list[str]] = {}
+        for resolved, given in want.items():
+            if is_memory_file(resolved):
+                errs = check_memory(resolved) if resolved.exists() else []
+            elif resolved in cache:
+                errs = list(cache[resolved][2]) + refs.get(resolved, [])
+            else:
+                errs = ["file does not exist under " + str(root)]
+            if errs:
+                out[given] = errs
+        return out
 
 
 def main(argv: list[str] | None = None) -> int:

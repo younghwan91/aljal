@@ -15,15 +15,13 @@ tool; after the run the bot DMs the person a card [저장] [건너뛰기]. Only 
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import re
-import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 
 from . import cards
 from .messenger import Button, Card, Messenger
+from .statedb import StateDB
 
 KEYS = {"brief_time": "브리핑 시간", "quiet_hours": "조용한 시간", "mail_tone": "메일 말투"}
 TONES = {"formal": "격식", "normal": "보통", "brief": "간결"}
@@ -131,31 +129,16 @@ class Proposal:
     state: str     # open, saved, skipped
 
 
-class SettingsDB:
+class SettingsDB(StateDB):
     """Settings and open proposals in the state db, next to `store.State`'s tables. Not records."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS person_settings (handle TEXT NOT NULL, key TEXT NOT NULL, "
-                       "value TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (handle, key))")
-            db.execute("CREATE TABLE IF NOT EXISTS setting_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "handle TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, state TEXT NOT NULL, "
-                       "at TEXT NOT NULL)")
-
-    @contextlib.contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    @staticmethod
-    def _now() -> str:
-        return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    TABLES = (
+        "CREATE TABLE IF NOT EXISTS person_settings (handle TEXT NOT NULL, key TEXT NOT NULL, "
+        "value TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (handle, key))",
+        "CREATE TABLE IF NOT EXISTS setting_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "handle TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, state TEXT NOT NULL, "
+        "at TEXT NOT NULL)",
+    )
 
     def get(self, handle: str | None) -> Prefs:
         if not handle:

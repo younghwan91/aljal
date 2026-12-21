@@ -18,14 +18,16 @@ from bot import cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config
+from bot.hub import Routed
 from bot.main import Secretary
+from bot.messenger import Persona, Sent
 from bot.people import People
 from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI, D_SEO
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, TASK
-from bot.tests.test_main import IMAGE, FakeAgent, receipt_behaviour
+from bot.tests.test_main import IMAGE, FakeAgent
 
 BOT = "700000000000000001"
 DM = "300000000000000001"          # the DM a person writes the bot in
@@ -77,20 +79,29 @@ class MessageFlowTests(DiscordBase):
         self.questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, self.config, self.questions)
         settings = Settings("", "", self.root, receipt_model="claude-haiku-5-5", messenger="discord")
+        self.l1 = fakes.FakeL1(settings, {"receipt": fakes.expense_answer()})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
-                             self.questions, self.config)
+                             self.questions, self.config, l1_runner=self.l1)
 
     def send(self, msg):
         return self.sec.on_message(self.messenger.incoming(msg))
 
+    def test_edit_text_replaces_a_plain_message(self):
+        """The progress message (progress.py): its text edited in place, cut to one Discord message."""
+        self.messenger.edit_text("123", "456", "진행 중: 기록 찾는 중")
+        self.messenger.edit_text("123", "456", "가" * 2500)
+        first, second = self.client.edits[-2:]
+        self.assertEqual((str(first.channel), str(first.id), first.content), ("123", "456", "진행 중: 기록 찾는 중"))
+        self.assertLessEqual(len(second.content), 2000)
+
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
-        self.agent.behaviour = receipt_behaviour
         photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])
         self.assertEqual(self.send(photo), "receipt")
         self.assertEqual(self.downloads, [photo.attachments[0].url])
-        flow, prompt, model = self.agent.runs[0]
+        flow, prompt, model = self.l1.runs[0]
         self.assertIn("posted a receipt in Discord on", prompt)
-        self.assertIn(f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png", prompt)
+        self.assertEqual(self.l1.ctxs[0].attachment,
+                         f"attachments/receipts/2026/12/{hashlib.sha256(IMAGE).hexdigest()}.png")
         self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
         card = self.client.posts_to(fd.dm_of(D_JUN))
         self.assertEqual(len(card), 1)
@@ -99,7 +110,8 @@ class MessageFlowTests(DiscordBase):
                          ["aljal:expense_confirm:EXP-20261207-01", "aljal:expense_fix:EXP-20261207-01"])
         self.assertEqual(self.client.reactions, [(int(DM), photo.id, "\N{EYES}")])
         reply = self.client.posts_to(DM)[-1]
-        self.assertEqual((reply.content, reply.reference), ("receipt 끝", None))   # a DM: no reply reference
+        self.assertTrue(reply.content.startswith("`EXP-20261207-01` 카페 12,000원"))
+        self.assertIsNone(reply.reference)                                       # a DM: no reply reference
         self.assertEqual(fakes.git_status(self.root), "")
 
     def test_dm_approval_request_reaches_the_agent(self):
@@ -148,6 +160,11 @@ class MessageFlowTests(DiscordBase):
         self.assertIsNone(self.messenger.incoming(fd.message(BOT, "카드 보냈어요", bot=True)))
         self.assertIsNone(self.messenger.incoming(fd.message("999", "hi", bot=True)))
         self.assertIsNone(self.messenger.incoming(fd.message(D_JUN, "", kind="pins_add")))
+        # a webhook post (a staff member's persona) even when its author does not say bot
+        self.assertIsNone(self.messenger.incoming(fd.message("800000000000000001", "품의를 올렸어요",
+                                                             channel=GUILD_CHANNEL, guild=True,
+                                                             webhook_id="800000000000000001")))
+        self.assertIsNotNone(self.messenger.incoming(fd.message(D_JUN, "hi", channel=GUILD_CHANNEL, guild=True)))
 
     def test_ask_user_takes_the_next_dm_message_as_the_answer(self):
         msg = self.messenger.incoming(fd.message(D_JUN, "카페 영수증"))
@@ -159,10 +176,9 @@ class MessageFlowTests(DiscordBase):
         result = {}
         worker = threading.Thread(target=lambda: result.update(asyncio.run(tb.ask_user({"question": "결제 수단은요?"}))))
         worker.start()
-        for _ in range(200):
-            if self.questions.waiting(DM, None, D_JUN):
-                break
-            time.sleep(0.01)
+        # the question is registered before it is shown; wait for what the test reads, the post itself
+        fakes.wait_until(lambda: self.client.posts_to(DM) and self.client.posts_to(DM)[-1].content == f"<@{D_JUN}> 결제 수단은요?"
+                         and self.questions.waiting(DM, None, D_JUN))
         self.assertEqual(self.client.posts_to(DM)[-1].content, f"<@{D_JUN}> 결제 수단은요?")
         self.assertIsNone(msg.thread)
         self.assertEqual(self.send(fd.message(D_SEO, "저 아니에요")), "ask")   # someone else: not the answer
@@ -297,20 +313,18 @@ class ButtonTests(DiscordBase):
     def test_busy_lock_still_answers_in_time(self):
         self.addCleanup(setattr, self.adapter, "ANSWER_WITHIN", self.adapter.ANSWER_WITHIN)
         self.adapter.ANSWER_WITHIN = 0.05
-        released = threading.Event()
+        released, held = threading.Event(), threading.Event()
 
         def hold():
-            with self.store.lock:
+            with self.store.doc_lock("TASK-0001"):
+                held.set()
                 released.wait(5)
         holder = threading.Thread(target=hold)
         holder.start()
-        time.sleep(0.05)
+        self.assertTrue(held.wait(5))
         inter = fd.FakeInteraction("aljal:task_blocked:TASK-0001", D_SEO, "1", 2)
         fut = asyncio.run_coroutine_threadsafe(self.messenger.on_interaction(inter, self.actions), self.loop.loop)
-        for _ in range(200):
-            if inter.answered:
-                break
-            time.sleep(0.01)
+        fakes.wait_until(lambda: inter.answered)
         self.assertEqual(inter.answered, "defer")                   # answered before Discord's 3 seconds
         released.set()
         fut.result(10)
@@ -355,6 +369,119 @@ class BriefTests(DiscordBase):
         with self.assertLogs("bot.scheduler", "ERROR"):
             self.assertEqual(sched.morning_brief(), 1)               # '#ops' is not a Discord channel id
         self.assertEqual(len(self.client.posts_to(fd.dm_of(D_SEO))), 1)
+
+
+class PersonaTests(DiscordBase):
+    CHANNEL, THREAD = "300000000000000050", "300000000000000060"
+    DAON = Persona("다온 (경영지원팀장)", "https://example.com/daon.png")
+
+    def test_post_as_uses_one_webhook_per_channel(self):
+        first = self.messenger.post_as(self.CHANNEL, self.DAON, "안녕하세요", thread=self.THREAD)
+        self.messenger.post_as(self.CHANNEL, self.DAON, "또 하나", thread=self.THREAD)
+        self.assertEqual(len(self.client.created_webhooks), 1)
+        self.assertEqual(self.client.created_webhooks[0].name, "aljal-staff")
+        a = self.client.webhook_sends[0]
+        self.assertEqual((a.username, a.content, a.avatar_url), ("다온 (경영지원팀장)", "안녕하세요", self.DAON.avatar_url))
+        self.assertEqual(a.thread.id, int(self.THREAD))
+        self.assertEqual(first, Sent(self.THREAD, str(a.id)))
+        self.assertEqual(self.client.sent, [])
+
+    def test_post_as_reuses_a_webhook_already_in_the_channel(self):
+        self.loop.run(fd.Channel(self.client, self.CHANNEL).create_webhook(name="aljal-staff"))
+        self.messenger.post_as(self.CHANNEL, self.DAON, "안녕하세요")
+        self.assertEqual(len(self.client.created_webhooks), 1)
+        sent = self.client.webhook_sends[0]
+        self.assertIsNone(sent.thread)
+
+    def test_post_as_without_a_picture_omits_the_avatar(self):
+        sent = self.messenger.post_as(self.CHANNEL, Persona("x" * 100), "안녕")
+        hook = self.client.webhook_sends[0]
+        self.assertEqual((hook.avatar_url, hook.username, sent.channel), (fd.OMITTED, "x" * 80, self.CHANNEL))
+
+    def test_post_as_splits_long_text(self):
+        sent = self.messenger.post_as(self.CHANNEL, self.DAON, "가" * 4500)
+        self.assertEqual([len(m.content) for m in self.client.webhook_sends], [2000, 2000, 500])
+        self.assertEqual(sent.message, str(self.client.webhook_sends[-1].id))
+
+    def test_post_as_falls_back_without_webhook_permission(self):
+        self.client.webhooks_forbidden = True
+        with self.assertLogs("bot.discord_adapter", "WARNING") as logs:
+            self.messenger.post_as(self.CHANNEL, self.DAON, "하나")
+            self.messenger.post_as(self.CHANNEL, self.DAON, "둘", thread=self.THREAD)
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual([m.content for m in self.client.sent], ["**다온 (경영지원팀장)**\n하나", "**다온 (경영지원팀장)**\n둘"])
+        self.assertEqual([m.channel for m in self.client.sent], [int(self.CHANNEL), int(self.THREAD)])
+        self.assertEqual(self.client.webhook_sends, [])
+        self.assertEqual(self.client.webhook_calls, 1)   # the second post did not ask again
+
+    def test_post_as_tries_webhooks_again_after_ten_minutes(self):
+        now = [1000.0]
+        self.messenger._clock = lambda: now[0]
+        self.client.webhooks_forbidden = True
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, "하나")
+        now[0] += 599
+        self.messenger.post_as(self.CHANNEL, self.DAON, "둘")
+        self.assertEqual((self.client.webhook_calls, len(self.client.sent)), (1, 2))
+        self.client.webhooks_forbidden = False   # an admin granted the permission
+        now[0] += 2
+        self.messenger.post_as(self.CHANNEL, self.DAON, "셋")
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["셋"])
+
+    def test_post_as_creates_one_webhook_under_concurrent_first_posts(self):
+        async def both():
+            return await asyncio.gather(*(self.messenger._post_as(self.CHANNEL, self.DAON, t, None)
+                                          for t in ("하나", "둘")))
+        self.loop.run(both())
+        self.assertEqual(len(self.client.created_webhooks), 1)
+        self.assertEqual(len(self.client.webhook_sends), 2)
+
+    def test_post_as_falls_back_only_for_the_unsent_rest(self):
+        text = "가" * 1500 + "\n" + "나" * 1500 + "\n" + "다" * 1500
+        sends = fd.Webhook.send
+
+        async def second_is_forbidden(hook, **kw):
+            if self.client.webhook_sends:
+                raise fd.Forbidden(None, "send")
+            return await sends(hook, **kw)
+        fd.Webhook.send = second_is_forbidden
+        self.addCleanup(setattr, fd.Webhook, "send", sends)
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, text)
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["가" * 1500])
+        self.assertEqual([m.content for m in self.client.sent], ["**다온 (경영지원팀장)**\n" + "나" * 1500, "다" * 1500])
+
+    def test_post_as_fallback_does_not_break_a_hard_cut_line(self):
+        sends = fd.Webhook.send
+
+        async def second_is_forbidden(hook, **kw):
+            if self.client.webhook_sends:
+                raise fd.Forbidden(None, "send")
+            return await sends(hook, **kw)
+        fd.Webhook.send = second_is_forbidden
+        self.addCleanup(setattr, fd.Webhook, "send", sends)
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.DAON, "가" * 4500)
+        first, *rest = [m.content for m in self.client.sent]
+        self.assertEqual((first, "".join(rest)), ("**다온 (경영지원팀장)**", "가" * 2500))
+
+    def test_post_as_recreates_a_deleted_webhook(self):
+        self.messenger.post_as(self.CHANNEL, self.DAON, "하나")
+        self.client.webhook_not_found = 1
+        self.messenger.post_as(self.CHANNEL, self.DAON, "둘")
+        self.assertEqual(len(self.client.created_webhooks), 2)
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["하나", "둘"])
+
+    def test_open_thread(self):
+        thread = self.messenger.open_thread(self.CHANNEL, "300000000000000070", "x" * 120)
+        made = self.client.threads[0]
+        self.assertEqual((thread, len(made.name), made.message), (str(made.id), 100, 300000000000000070))
+
+    def test_routed_forwards_both_to_the_platform(self):
+        routed = Routed(self.messenger)
+        routed.post_as(self.CHANNEL, self.DAON, "안녕")
+        self.assertEqual(len(self.client.webhook_sends), 1)
+        self.assertTrue(routed.open_thread(self.CHANNEL, "300000000000000070", "요청"))
 
 
 class WiringTests(unittest.TestCase):

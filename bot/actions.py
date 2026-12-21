@@ -6,7 +6,9 @@ expense, the approver for an approval, the owner for a task (its requester for t
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
-[일정대로 채우기] and the person themselves for [캘린더 끊기] (calendars.py). Anyone else gets a
+[일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
+(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the author of
+a channel message or a person it mentions for its "기록할까요?" card (proactive.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -23,18 +25,20 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, triage
+from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, routines, team_memory, triage
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
-from .store import Change, RecordStore, State
+from .proactive import Proactive
+from .store import Change, LockBusy, RecordStore, State
 from .task_followups import TaskFollowups, requester_buttons
 from .thread_tasks import ThreadTasks
 
 log = logging.getLogger(__name__)
 
 FixHandler = Callable[[str, str, str, str, str], None]  # (doc_id, owner handle, user id, text, channel)
+DRAFT = ("needs_info",)     # an expense still waiting for its spender
 
 
 class Actions:
@@ -56,6 +60,11 @@ class Actions:
         # secret iCal addresses (state db only) and the [일정대로 채우기] / [캘린더 끊기] buttons (calendars.py)
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())
         self.calendar_buttons = calendars.Buttons(self)
+        # scheduled read-only requests (state db only) and their [등록] / [취소] card (routines.py)
+        self.routines = routines.RoutineDB(state.path)
+        self.routine_buttons = routines.RoutineButtons(self)
+        self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
+        self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -143,6 +152,42 @@ class Actions:
             return None
         return loaded
 
+    def _check(self, doc_id: str, doc_type: str, click: Click, field: str, role: str, allowed: tuple[str, ...]):
+        """(outcome, None) when the record is gone, `click.user` is not the person in its `field` (`role` says
+        who that is in the refusal) or its status is not one of `allowed`; else (None, (doc, body))."""
+        loaded = self._load(doc_id, doc_type, click)
+        if not loaded:
+            return "missing", None
+        doc = loaded[0]
+        if not self.people.is_person(click.user, doc.get(field)):
+            return self._deny(click, doc.get(field), role), None
+        if doc.get("status") not in allowed:
+            return self._stale(click, doc), None
+        return None, loaded
+
+    def _check_form(self, sub: Submission, doc_type: str, field: str, allowed: tuple[str, ...], *, verb: str,
+                    too_late: str):
+        """The same check again for a submitted form (a form can be forged or outlive the card), refused in the
+        form itself: "`field`만 `verb` 수 있어요.", and `too_late` (may name the `{status}`) once the record moved on."""
+        loaded = self.store.read(sub.meta.get("id", ""))
+        if not loaded or loaded[0].get("type") != doc_type:
+            sub.reject("기록을 찾을 수 없어요.")
+            return "missing", None
+        doc = loaded[0]
+        if not self.people.is_person(sub.user, doc.get(field)):
+            sub.reject(f"{doc.get(field)}만 {verb} 수 있어요.")
+            return "denied", None
+        if doc.get("status") not in allowed:
+            sub.reject(too_late.format(status=doc.get("status")))
+            return "stale", None
+        return None, loaded
+
+    @staticmethod
+    def _card_click(sub: Submission) -> Click:
+        """The card a form was opened from, to edit it and to answer the person privately."""
+        m = sub.meta
+        return Click("", m.get("id", ""), sub.user, m.get("channel", ""), m.get("ts", ""), sub.handle)
+
     def _close_card(self, channel: str, message: str, card: Card, note: str) -> None:
         if channel and message:
             self.messenger.update(channel, message, card.closed(note))
@@ -172,11 +217,16 @@ class Actions:
             **dict.fromkeys(cards.TRIAGE_IDS, self.triage_click),
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
-            or self.calendar_buttons.clicks().get(aid)
+            or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
+            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid)
         if handler is None:
             return "invalid"
-        with self.store.lock:  # read, check and write as one step, so a double click acts once
-            outcome = handler(doc_id, click)
+        try:
+            with self.store.doc_lock(doc_id):  # read, check and write as one step, so a double click acts once
+                outcome = handler(doc_id, click)
+        except LockBusy:
+            log.warning("button %s on %s: the record stayed busy", aid, doc_id)
+            return "busy"
         log.info("button %s on %s by %s: %s", aid, doc_id, click.user, outcome)
         return outcome
 
@@ -186,20 +236,20 @@ class Actions:
             sub.reject("내용을 적어 주세요.")
             return "invalid"
         if sub.form == cards.VIEW_TASK_BLOCKED:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.task_blocked_submit(sub, text)
         if sub.form == cards.VIEW_EXPENSE_FIX:
             return self.expense_fix_submit(sub, text)
         if sub.form == cards.VIEW_NO_RECEIPT:
             return self.expense_no_receipt_submit(sub, text)
         if sub.form == cards.VIEW_APPROVAL_REJECT:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.approval_reject_submit(sub, text)
         if followup := self.followups.forms().get(sub.form):
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return followup(sub, text)
         if sub.form == cards.VIEW_TRIAGE_DUE:
-            with self.store.lock:
+            with self.store.doc_lock(sub.meta.get("id", "")):
                 return self.triage_due_submit(sub, text)
         if thread_form := self.threads.forms().get(sub.form):
             return thread_form(sub, text)   # the agent's run goes to the background, off the lock
@@ -208,26 +258,27 @@ class Actions:
 
     # ------------------------------------------------------------------ expense
 
+    def _own_draft(self, doc_id: str, click: Click):
+        """The check of every button on an expense that waits for its spender."""
+        return self._check(doc_id, "expense", click, "owner", "쓴 사람", DRAFT)
+
     def expense_confirm(self, doc_id: str, click: Click) -> str:
-        loaded = self._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing"
+        outcome, loaded = self._own_draft(doc_id, click)
+        if outcome:
+            return outcome
         doc, body = loaded
         owner = doc.get("owner")
-        if not self.people.is_person(click.user, owner):
-            return self._deny(click, owner, "쓴 사람")
-        if doc.get("status") != "needs_info":
-            return self._stale(click, doc)
         changes = [Change(doc_id=doc_id, fields={"status": "recorded", "reviewed_by": owner})]
         apr_id = doc.get("approval")
-        apr = self.store.read(apr_id) if apr_id else None
-        if apr:
-            linked = [x for x in (apr[0].get("expenses") or []) if x]
-            fields = {"expenses": linked + ([doc_id] if doc_id not in linked else [])}
-            if apr[0].get("status") == "approved":
-                fields["status"] = "purchased"  # the first receipt of an approved purchase
-            changes.append(Change(doc_id=apr_id, fields=fields))
-        res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
+        with self.store.doc_lock(apr_id or ""):   # another receipt of the same approval waits: no lost link
+            apr = self.store.read(apr_id) if apr_id else None
+            if apr:
+                linked = [x for x in (apr[0].get("expenses") or []) if x]
+                fields = {"expenses": linked + ([doc_id] if doc_id not in linked else [])}
+                if apr[0].get("status") == "approved":
+                    fields["status"] = "purchased"  # the first receipt of an approved purchase
+                changes.append(Change(doc_id=apr_id, fields=fields))
+            res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
         if not res.ok:
             return self._invalid(click, res.errors)
         build = cards.chase_card if expense_chase.is_card_draft(doc) else cards.expense_card
@@ -241,15 +292,11 @@ class Actions:
 
     def expense_late_approval(self, doc_id: str, click: Click) -> str:
         """[사후 품의 올리기]: the spender turns an expense over the threshold into a requested approval."""
-        loaded = self._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing"
+        outcome, loaded = self._own_draft(doc_id, click)
+        if outcome:
+            return outcome
         doc, body = loaded
         owner = doc.get("owner")
-        if not self.people.is_person(click.user, owner):
-            return self._deny(click, owner, "쓴 사람")
-        if doc.get("status") != "needs_info":
-            return self._stale(click, doc)
         linked = approvals.linked_approval(self.store, doc)
         if linked:
             self.messenger.reply_private(click, f"`{doc_id}`에는 이미 품의 `{linked}`가 연결돼 있어요.")
@@ -280,31 +327,20 @@ class Actions:
         return "ok"
 
     def expense_fix(self, doc_id: str, click: Click) -> str:
-        loaded = self._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing"
-        doc, _ = loaded
-        if not self.people.is_person(click.user, doc.get("owner")):
-            return self._deny(click, doc.get("owner"), "쓴 사람")
-        if doc.get("status") != "needs_info":
-            return self._stale(click, doc)
+        outcome, _ = self._own_draft(doc_id, click)
+        if outcome:
+            return outcome
         self.messenger.open_form(click, cards.fix_form(doc_id, click.channel, click.message))
         return "modal"
 
     def expense_fix_submit(self, sub: Submission, text: str) -> str:
         meta = sub.meta
         doc_id = meta.get("id", "")
-        loaded = self.store.read(doc_id)
-        if not loaded or loaded[0].get("type") != "expense":
-            sub.reject("기록을 찾을 수 없어요.")
-            return "missing"
+        outcome, loaded = self._check_form(sub, "expense", "owner", DRAFT, verb="고칠",
+                                           too_late="이미 확정된 기록이에요.")
+        if outcome:
+            return outcome
         doc, body = loaded
-        if not self.people.is_person(sub.user, doc.get("owner")):
-            sub.reject(f"{doc.get('owner')}만 고칠 수 있어요.")
-            return "denied"
-        if doc.get("status") != "needs_info":
-            sub.reject("이미 확정된 기록이에요.")
-            return "stale"
         sub.accept()
         card = cards.expense_card(doc, body, buttons=False)
         self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}")
@@ -325,17 +361,6 @@ class Actions:
                 list(checks.missing))
 
     # ------------------------------------------------------------------ expense: card payment without a receipt
-
-    def _own_draft(self, doc_id: str, click: Click):
-        loaded = self._load(doc_id, "expense", click)
-        if not loaded:
-            return "missing", None
-        doc, body = loaded
-        if not self.people.is_person(click.user, doc.get("owner")):
-            return self._deny(click, doc.get("owner"), "쓴 사람"), None
-        if doc.get("status") != "needs_info":
-            return self._stale(click, doc), None
-        return None, (doc, body)
 
     def expense_photo(self, doc_id: str, click: Click) -> str:
         """[사진 보낼게요]: the owner's next photo in the DM becomes this draft's receipt (main.flow_receipt)."""
@@ -364,26 +389,20 @@ class Actions:
         from the same words (the [고칠게요] path); otherwise the card offers [이대로 확정]."""
         meta = sub.meta
         doc_id, channel, ts = meta.get("id", ""), meta.get("channel", ""), meta.get("ts", "")
-        with self.store.lock:
-            loaded = self.store.read(doc_id)
-            if not loaded or loaded[0].get("type") != "expense":
-                sub.reject("기록을 찾을 수 없어요.")
-                return "missing"
+        with self.store.doc_lock(doc_id):
+            outcome, loaded = self._check_form(sub, "expense", "owner", DRAFT, verb="적을",
+                                               too_late="이미 확정된 기록이에요.")
+            if outcome:
+                return outcome
             doc, body = loaded
             owner = doc.get("owner")
-            if not self.people.is_person(sub.user, owner):
-                sub.reject(f"{owner}만 적을 수 있어요.")
-                return "denied"
-            if doc.get("status") != "needs_info":
-                sub.reject("이미 확정된 기록이에요.")
-                return "stale"
             sub.accept()
             reason = " ".join(text.split())[:300]
             body = expense_chase.with_reason(body, reason)
             res = self.store.update(doc_id, {"evidence": "none"}, body=body,
                                     message=f"records: {doc_id} has no receipt, reason from {owner}")
             if not res.ok:
-                return self._invalid(Click("", doc_id, sub.user, channel, ts, sub.handle), res.errors)
+                return self._invalid(self._card_click(sub), res.errors)
         doc = {**doc, "evidence": "none"}
         card, left = self.expense_view(doc, body)
         if left and self.on_fix:
@@ -396,16 +415,16 @@ class Actions:
 
     # ------------------------------------------------------------------ approval
 
+    def _requested(self, doc_id: str, click: Click):
+        """The check of both buttons on an approval that waits for its approver."""
+        return self._check(doc_id, "approval", click, "approver", "승인자", ("requested",))
+
     def approval_approve(self, doc_id: str, click: Click) -> str:
-        loaded = self._load(doc_id, "approval", click)
-        if not loaded:
-            return "missing"
+        outcome, loaded = self._requested(doc_id, click)
+        if outcome:
+            return outcome
         doc, body = loaded
         approver = doc.get("approver")
-        if not self.people.is_person(click.user, approver):
-            return self._deny(click, approver, "승인자")
-        if doc.get("status") != "requested":
-            return self._stale(click, doc)
         amount = int(doc.get("amount") or 0)
         chain = self.config().approval.chain(amount)
         stamp = self._stamp()
@@ -442,33 +461,21 @@ class Actions:
 
     def approval_reject(self, doc_id: str, click: Click) -> str:
         """[반려] asks for the reason first; the form's submission does the write."""
-        loaded = self._load(doc_id, "approval", click)
-        if not loaded:
-            return "missing"
-        doc, _ = loaded
-        approver = doc.get("approver")
-        if not self.people.is_person(click.user, approver):
-            return self._deny(click, approver, "승인자")
-        if doc.get("status") != "requested":
-            return self._stale(click, doc)
+        outcome, _ = self._requested(doc_id, click)
+        if outcome:
+            return outcome
         self.messenger.open_form(click, cards.reject_form(doc_id, click.channel, click.message))
         return "modal"
 
     def approval_reject_submit(self, sub: Submission, text: str) -> str:
         meta = sub.meta
         doc_id = meta.get("id", "")
-        loaded = self.store.read(doc_id)
-        if not loaded or loaded[0].get("type") != "approval":
-            sub.reject("기록을 찾을 수 없어요.")
-            return "missing"
+        outcome, loaded = self._check_form(sub, "approval", "approver", ("requested",), verb="반려할",
+                                           too_late="이미 처리된 품의예요 (지금 상태: {status}).")
+        if outcome:
+            return outcome
         doc, body = loaded
         approver = doc.get("approver")
-        if not self.people.is_person(sub.user, approver):
-            sub.reject(f"{approver}만 반려할 수 있어요.")
-            return "denied"
-        if doc.get("status") != "requested":
-            sub.reject(f"이미 처리된 품의예요 (지금 상태: {doc.get('status')}).")
-            return "stale"
         sub.accept()
         reason = " ".join(text.split())[:300]
         stamp = self._stamp()
@@ -476,8 +483,7 @@ class Actions:
         new_body = body.rstrip("\n") + f"\n\n> 반려: {approver} ({stamp}) {reason}\n"
         res = self.store.update(doc_id, fields, body=new_body, message=f"records: {doc_id} rejected by {approver}")
         if not res.ok:
-            card_click = Click("", doc_id, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
-            return self._invalid(card_click, res.errors)
+            return self._invalid(self._card_click(sub), res.errors)
         card = cards.approval_card(doc, body, buttons=False)
         self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"반려됨 — {approver}, {stamp}: {reason}")
         self.notify(doc.get("owner"), f"`{doc_id}` 품의가 반려됐어요 ({approver}). 사유: {reason}\n"
@@ -487,15 +493,12 @@ class Actions:
     # ------------------------------------------------------------------ task
 
     def _task(self, doc_id: str, click: Click, allowed: tuple[str, ...]):
-        loaded = self._load(doc_id, "task", click)
-        if not loaded:
-            return "missing", None
-        doc, body = loaded
-        if not self.people.is_person(click.user, doc.get("owner")):
-            return self._deny(click, doc.get("owner"), "담당자"), None
-        if doc.get("status") not in allowed:
-            return self._stale(click, doc), None
-        return None, (doc, body)
+        return self._check(doc_id, "task", click, "owner", "담당자", allowed)
+
+    def _task_form(self, sub: Submission, field: str, allowed: tuple[str, ...]):
+        """The check of a task's forms: `field` is `owner`, or `requested_by` for the requester's card."""
+        return self._check_form(sub, "task", field, allowed, verb="바꿀",
+                                too_late="지금 상태({status})에서는 바꿀 수 없어요.")
 
     def _task_write(self, doc: dict, body: str, fields: dict, verb: str, click: Click, note: str) -> str:
         res = self.store.update(doc["id"], fields, message=f"records: {doc['id']} {verb} by {doc['owner']}")
@@ -536,26 +539,16 @@ class Actions:
         return "modal"
 
     def task_blocked_submit(self, sub: Submission, text: str) -> str:
-        meta = sub.meta
-        doc_id = meta.get("id", "")
-        loaded = self.store.read(doc_id)
-        if not loaded or loaded[0].get("type") != "task":
-            sub.reject("기록을 찾을 수 없어요.")
-            return "missing"
+        outcome, loaded = self._task_form(sub, "owner", ("proposed", "open", "doing"))
+        if outcome:
+            return outcome
         doc, body = loaded
-        if not self.people.is_person(sub.user, doc.get("owner")):
-            sub.reject(f"{doc.get('owner')}만 바꿀 수 있어요.")
-            return "denied"
-        if doc.get("status") not in ("proposed", "open", "doing"):
-            sub.reject(f"지금 상태({doc.get('status')})에서는 바꿀 수 없어요.")
-            return "stale"
         sub.accept()
         reason = " ".join(text.split())[:300]
         fields = {"status": "blocked", "blocked_reason": reason, "reviewed_by": doc["owner"]}
-        card_click = Click("", doc_id, sub.user, meta.get("channel", ""), meta.get("ts", ""), sub.handle)
-        r = self._task_write(doc, body, fields, "blocked", card_click, f"막힘 — {self._stamp()}")
+        r = self._task_write(doc, body, fields, "blocked", self._card_click(sub), f"막힘 — {self._stamp()}")
         if r == "ok" and doc.get("requested_by") != doc["owner"]:
-            self.followups.tell_requester(doc_id)   # the reason, with [3일 연장] [담당 변경] [취소]
+            self.followups.tell_requester(sub.meta.get("id", ""))   # the reason, with [3일 연장] [담당 변경] [취소]
         return r
 
     def task_resume(self, doc_id: str, click: Click) -> str:

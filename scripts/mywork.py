@@ -25,7 +25,7 @@ Weeks start on Monday: 이번 주 is today to Sunday, 지난주 the Monday to Su
 
 Tasks are those of scripts/report.py: TASK documents, and unchecked `- [ ] … (@who, ~date)` lines
 of documents that have no TASK documents.
-The slack and discord formats turn @handles into mentions, like report.py.
+The chat formats (slack, discord, telegram, naverworks) turn @handles into mentions, like report.py.
 Read-only. Standard library only.
 """
 from __future__ import annotations
@@ -260,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--owner", help="@handle (the view needs one; the weekly without one covers the team)")
     ap.add_argument("--weekly", action="store_true", help="the weekly summary instead of the view")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in aljal.toml's timezone)")
-    ap.add_argument("--format", choices=["markdown", "slack", "discord", "json"], default="markdown")
+    ap.add_argument("--format", choices=["markdown", "slack", "discord", "telegram", "kakaowork", "teams", "naverworks",
+                                         "json"],
+                    default="markdown")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.exists():

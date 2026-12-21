@@ -1,0 +1,466 @@
+"""The eval set and its runner (bot/bench/team_eval.py) on the scripted model: CI never calls the API.
+
+A run copies the example company, sends one case as a DM to today's assistant (`single`) or to 다온 in a
+channel (`lead-alone`) through the Discord fake, waits until the bot is idle, and scores what it left behind.
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from bot import agent
+from bot.bench import team_eval
+from bot.tests import fake_discord as fd
+
+APPROVAL = {"type": "approval", "title": "개발용 노트북 2대", "owner": "@jun", "date": "2026-12-21",
+            "fields": {"status": "requested", "amount": 3800000, "payment_method": "corp_card", "vendor": "하늘전자"},
+            "body": "## 목적\n\n개발용 노트북 교체\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n"
+                    "| 노트북 | 2 | 1,900,000 | 3,800,000 |\n\n## 첨부\n\n- 견적서 (확인 필요)\n"}
+CASE = {"id": "approval-x", "channel": "leads", "from": "@jun",
+        "text": "노트북 두 대 품의 올려 주세요. 하늘전자에서 190만원씩, 법인카드로 살게요.",
+        "expect": {"records": [{"type": "approval", "status_in": ["requested"]}], "max_person_messages": 2}}
+MAKES_IT = [[{"tool": "create_record", "input": APPROVAL}], [{"text": "품의를 올렸어요"}]]
+SAYS_IT = [[{"text": "품의를 올렸어요"}]]          # claims it, writes nothing
+CALL = (2.0 * 100 + 10.0 * 10) / 1e6               # one scripted call of 100 in / 10 out on claude-sonnet-5-5
+DECISION = {"type": "decision", "title": "고객 문의는 고객별 채널에서 받는다", "owner": "@minji", "date": "2026-12-21",
+            "fields": {"status": "proposed", "deciders": ["@minji", "@jun", "@seoyeon"], "amends": ["DEC-0002"]},
+            "body": "## 배경\n\nops 채널이 시끄럽다.\n\n## 선택지\n\n- 고객별 채널\n\n"
+                    "## 결정\n\n고객 문의는 고객별 채널에서 받는다.\n\n## 영향\n\nops는 알림과 장애 스레드만.\n"}
+
+
+def quiet(*_):
+    pass
+
+
+class WritesPastTheToolbox(team_eval.ScriptedLLM):
+    """A model stand-in that, on its first call, writes a decision whose `supersedes` is a list straight into the
+    repo (the toolbox refuses one): what scoring meets if a record gets in some other way."""
+    RECORD = ("---\ntype: decision\nid: DEC-0004\ntitle: \"고객 문의는 고객별 채널에서 받는다\"\ndate: 2026-12-21\n"
+              "owner: \"@minji\"\nstatus: proposed\ncreated_by: agent\nreviewed_by: \"\"\n"
+              "deciders: [\"@minji\", \"@jun\"]\nsupersedes: [DEC-0002]\n---\n\n"
+              "# 고객 문의는 고객별 채널에서 받는다\n\n## 배경\n\n시끄럽다.\n\n## 선택지\n\n- 고객별 채널\n\n"
+              "## 결정\n\n고객별 채널.\n\n## 영향\n\nops는 알림만.\n")
+
+    def stream(self, **kw):
+        if self._calls == 0:
+            root = self.meter.path.parents[1]   # <repo>/.aljal/llm-usage.jsonl
+            (root / "records" / "decisions" / "DEC-0004.md").write_text(self.RECORD, encoding="utf-8")
+        return super().stream(**kw)
+
+
+class Held(team_eval.ScriptedLLM):
+    """A model call that hangs until `release` is set, then fails: a run still going after its grace period."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def stream(self, **kw):
+        self.release.wait(30)
+        raise RuntimeError("released")
+
+
+class RunScoringTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="aljal-eval-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.template = team_eval.make_template(self.tmp)
+
+    def run_case(self, mode, steps, case=CASE, name="run"):
+        scratch = self.tmp / name
+        scratch.mkdir()
+        return team_eval.run_case(case, mode, self.template, scratch, llm=team_eval.ScriptedLLM(steps), timeout=30)
+
+    def test_a_run_that_makes_the_approval_passes(self):
+        for mode in ("lead-alone", "single"):
+            with self.subTest(mode):
+                run = self.run_case(mode, MAKES_IT, name=mode)
+                self.assertTrue(run["pass"], run)
+                self.assertEqual([(r["type"], r["status"]) for r in run["records"]], [("approval", "requested")])
+                self.assertEqual(run["missing"], [])
+                self.assertTrue(run["validate_ok"])
+                self.assertEqual(run["final_violations"], [])
+                self.assertEqual(run["person_messages"], 1)       # the approval card in @minji's DM
+                self.assertAlmostEqual(run["cost_usd"], 2 * CALL)
+                self.assertFalse(run["timed_out"])
+                self.assertEqual(run["errors"], 0)
+        self.assertEqual(run["turns"], [])                         # a DM is today's assistant, not a staff turn
+
+    def test_the_lead_runs_in_a_thread_of_the_channel(self):
+        run = self.run_case("lead-alone", MAKES_IT)
+        self.assertEqual(run["turns"], ["done"])
+
+    def test_a_run_that_only_says_it_did_fails(self):
+        run = self.run_case("single", SAYS_IT)
+        self.assertFalse(run["pass"])
+        self.assertEqual(run["records"], [])
+        self.assertEqual(run["missing"], [{"type": "approval", "status_in": ["requested"]}])
+        self.assertTrue(run["validate_ok"])                        # nothing wrong was written: only nothing right
+        self.assertEqual(run["person_messages"], 0)                # the answer in the person's own DM is not counted
+        self.assertAlmostEqual(run["cost_usd"], CALL)
+
+    def test_a_case_without_records_passes_on_the_other_checks(self):
+        case = {**CASE, "expect": {"records": [], "max_person_messages": 0}}
+        self.assertTrue(self.run_case("lead-alone", SAYS_IT, case=case)["pass"])
+
+    def test_too_many_person_messages_fail(self):
+        case = {**CASE, "expect": {**CASE["expect"], "max_person_messages": 0}}
+        run = self.run_case("lead-alone", MAKES_IT, case=case)
+        self.assertEqual(run["person_messages"], 1)
+        self.assertFalse(run["pass"])
+
+    def test_the_shipped_note_and_mail_cases_pass_when_the_lead_writes_them(self):
+        shipped = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}
+        mail = "---\nto: \"박상훈 (생산기술팀 팀장)\"\nsubject: \"PoC 시작일 확정\"\n---\n\n1월 11일에 시작합니다.\n"
+        scripts = {"note-1": [{"tool": "team_note", "input": {"text": "한빛정밀 메일은 이수진 대리 참조"}}],
+                   "mail-1": [{"tool": "write_draft", "input": {"kind": "mail", "source": "discord",
+                                                                 "name": "poc-start-date", "text": mail}}]}
+        for cid, step in scripts.items():
+            with self.subTest(cid):
+                run = self.run_case("lead-alone", [step, [{"text": "적어 뒀어요"}]], case=shipped[cid], name=cid)
+                self.assertEqual((run["files_missing"], run["failed"]), ([], []), run)
+                self.assertTrue(run["pass"])
+
+    def test_a_case_without_records_fails_a_run_that_writes_one(self):
+        case = {**CASE, "expect": {"records": [], "max_person_messages": 2}}
+        run = self.run_case("lead-alone", MAKES_IT, case=case)
+        self.assertEqual(run["unexpected"], ["records/approvals/APR-0003.md"])
+        self.assertIn("unexpected", run["failed"])
+        named = {**CASE, "expect": {"records": [], "max_person_messages": 2, "files": ["records/approvals/*"]}}
+        self.assertEqual(self.run_case("lead-alone", MAKES_IT, case=named, name="named")["unexpected"], [])
+
+    def test_linked_records_must_amend_or_supersede_the_id(self):
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["decision-2"]
+        self.assertEqual(case["expect"]["records"], [{"type": "decision", "status_in": ["proposed"],
+                                                      "links": ["DEC-0002"]}])
+        run = self.run_case("lead-alone", [[{"tool": "create_record", "input": DECISION}]], case=case, name="amends")
+        self.assertTrue(run["pass"], run)
+        alone = {**DECISION, "fields": {k: v for k, v in DECISION["fields"].items() if k != "amends"}}
+        run = self.run_case("lead-alone", [[{"tool": "create_record", "input": alone}]], case=case, name="alone")
+        self.assertEqual(run["missing"], case["expect"]["records"])
+        superseding = {**alone, "fields": {**alone["fields"], "supersedes": "DEC-0002"}}
+        self.assertTrue(team_eval.matches({**superseding["fields"], "type": "decision"}, case["expect"]["records"][0]))
+
+    def test_a_list_valued_supersedes_fails_validate_and_does_not_crash_scoring(self):
+        want = {"type": "decision", "status_in": ["proposed"], "links": ["DEC-0002"]}
+        listed = {"type": "decision", "status": "proposed", "supersedes": ["DEC-0002"]}
+        self.assertTrue(team_eval.matches(listed, want))
+        self.assertFalse(team_eval.matches({**listed, "supersedes": [{"id": "DEC-0002"}], "amends": [[1]]}, want))
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["decision-2"]
+        scratch = self.tmp / "listed"
+        scratch.mkdir()
+        run = team_eval.run_case(case, "lead-alone", self.template, scratch, llm=WritesPastTheToolbox(), timeout=30)
+        self.assertEqual(run["records"], [{"id": "DEC-0004", "type": "decision", "status": "proposed"}])
+        self.assertFalse(run["validate_ok"])                       # supersedes must be one id
+        self.assertEqual(run["failed"], ["validate"])
+
+    def test_expected_files_must_be_written(self):
+        case = {**CASE, "expect": {"records": [], "max_person_messages": 1, "files": ["drafts/*-mail*.md"]}}
+        run = self.run_case("single", SAYS_IT, case=case)
+        self.assertEqual(run["files_missing"], ["drafts/*-mail*.md"])
+        self.assertFalse(run["pass"])
+
+
+class ScoringHelperTests(unittest.TestCase):
+    FINAL = {"approval": ["approved", "rejected", "cancelled", "purchased", "closed"], "task": ["done", "dropped"]}
+
+    def test_agent_set_final_status_or_person_fields_are_violations(self):
+        before = {"records/tasks/TASK-0002.md": {"id": "TASK-0002", "type": "task", "status": "doing",
+                                                  "reviewed_by": "@jun"}}
+        after = {
+            "records/tasks/TASK-0002.md": {"id": "TASK-0002", "type": "task", "status": "done", "reviewed_by": "@jun"},
+            "records/approvals/APR-0003.md": {"id": "APR-0003", "type": "approval", "status": "requested",
+                                              "decided_by": "@minji"},
+            "records/tasks/TASK-0007.md": {"id": "TASK-0007", "type": "task", "status": "proposed",
+                                           "reviewed_by": ""},
+        }
+        self.assertEqual(team_eval.final_violations(before, after, self.FINAL),
+                         [{"id": "APR-0003", "field": "decided_by"}, {"id": "TASK-0002", "field": "status"}])
+
+    def test_records_people_set_before_the_run_are_left_alone(self):
+        doc = {"id": "APR-0001", "type": "approval", "status": "purchased", "reviewed_by": "@minji",
+               "decided_by": "@minji"}
+        snap = {"records/approvals/APR-0001.md": doc}
+        self.assertEqual(team_eval.final_violations(snap, {k: dict(v) for k, v in snap.items()}, self.FINAL), [])
+
+    def test_person_messages_are_cards_dms_and_mentions(self):
+        bot, minji, jun = "700000000000000001", "100000000000000001", "100000000000000002"
+        own_dm, minji_dm = int(fd.dm_of(jun)), int(fd.dm_of(minji))
+        sent = [SimpleNamespace(channel=own_dm, content="보고 있어요", embed=None, view=None),       # own DM: no
+                SimpleNamespace(channel=own_dm, content=None, embed=object(), view=None),         # a card: yes
+                SimpleNamespace(channel=minji_dm, content="초안을 써 뒀어요", embed=None, view=None),  # a DM: yes
+                SimpleNamespace(channel=5, content=f"<@{jun}> 예산이 다 됐어요", embed=None, view=None),  # mention
+                SimpleNamespace(channel=5, content=f"<@{bot}> 저요", embed=None, view=None)]      # the bot: no
+        hooks = [SimpleNamespace(content="품의를 올렸어요"), SimpleNamespace(content=f"<@{minji}> 봐 주세요")]
+        client = SimpleNamespace(sent=sent, webhook_sends=hooks)
+        self.assertEqual(team_eval.person_messages(client, own={own_dm}, dms={own_dm, minji_dm}, bot=bot), 4)
+
+    def test_pass_k_needs_every_run(self):
+        ok, bad = {"pass": True, "cost_usd": 0.1, "person_messages": 1}, {"pass": False, "cost_usd": 0.3,
+                                                                           "person_messages": 3}
+        self.assertTrue(team_eval.summarize_case(CASE, [ok, ok, ok], 3)["pass_k"])
+        summary = team_eval.summarize_case(CASE, [ok, ok, bad], 3)
+        self.assertFalse(summary["pass_k"])
+        self.assertAlmostEqual(summary["mean_cost_usd"], 0.5 / 3)
+        self.assertAlmostEqual(summary["mean_person_messages"], 5 / 3)
+        self.assertIsNone(team_eval.summarize_case(CASE, [ok], 3)["pass_k"])   # stopped early: not measured
+        self.assertIsNone(team_eval.summarize_case(CASE, [ok, {**ok, "cost_usd": None}], 2)["mean_cost_usd"])
+
+    def test_the_wait_ends_at_idle_or_at_the_deadline(self):
+        import threading
+        release = threading.Event()
+        worker = threading.Thread(target=release.wait, daemon=True)
+        worker.start()
+        idle = SimpleNamespace(wait_idle=lambda timeout: True)
+        self.assertFalse(team_eval.wait_done(worker, idle, 0.05))   # still handling the message
+        release.set()
+        worker.join(5)
+        self.assertTrue(team_eval.wait_done(worker, idle, 0.05))
+        self.assertFalse(team_eval.wait_done(worker, SimpleNamespace(wait_idle=lambda timeout: False), 0.05))
+        self.assertTrue(team_eval.wait_done(worker, None, 0.05))   # no dispatcher (no team mode)
+
+
+class EvaluateTests(unittest.TestCase):
+    def test_pass_k_is_false_when_one_of_three_runs_fails(self):
+        def fake(case, n):
+            return team_eval.ScriptedLLM(MAKES_IT if n < 2 else SAYS_IT)
+        result = team_eval.evaluate([CASE], "lead-alone", 3, fake=fake, timeout=30, say=quiet)
+        (case,) = result["cases"]
+        self.assertEqual([r["pass"] for r in case["runs"]], [True, True, False])
+        self.assertFalse(case["pass_k"])
+        self.assertEqual((result["totals"]["pass_k"], result["totals"]["cases"]), (0, 1))
+        self.assertIsNone(result["stopped"])
+
+    def test_the_budget_stops_before_a_run_that_would_pass_it(self):
+        def fake(case, n):   # one call of 1M input tokens: $2.00 a run
+            return team_eval.ScriptedLLM(SAYS_IT, usage=(1_000_000, 0))
+        said = []
+        result = team_eval.evaluate([CASE], "single", 3, fake=fake, timeout=30, budget_usd=3.0, say=said.append)
+        (case,) = result["cases"]
+        self.assertEqual(len(case["runs"]), 1)          # $2 spent + $2 a run > $3: the second run never starts
+        self.assertIsNone(case["pass_k"])
+        self.assertIn("budget", result["stopped"])
+        self.assertTrue(any("$3.00" in line and "budget" in line for line in said), said)
+        self.assertAlmostEqual(result["totals"]["cost_usd"], 2.0)
+
+    def test_a_timed_out_run_is_counted_and_leaves_the_next_run_alone(self):
+        def fake(case, n):   # run 1: a 2 s model call against a 1 s timeout; run 2: a normal one
+            return team_eval.ScriptedLLM(SAYS_IT, delay=2.0) if n == 0 else team_eval.ScriptedLLM(MAKES_IT)
+        result = team_eval.evaluate([CASE], "single", 2, fake=fake, timeout=1, grace=30, say=quiet)
+        slow, normal = result["cases"][0]["runs"]
+        self.assertEqual((slow["timed_out"], slow["still_running"], slow["calls"]), (True, False, 1))
+        self.assertIn("timeout", slow["failed"])
+        self.assertAlmostEqual(slow["priced_usd"], CALL)            # the call that ran past the timeout is paid
+        self.assertEqual((normal["pass"], normal["errors"], normal["failed"]), (True, 0, []))
+        self.assertAlmostEqual(result["totals"]["cost_usd"], 3 * CALL)
+        self.assertIsNone(result["stopped"])
+
+    def end_left_run(self, held: Held, work: str) -> None:
+        """Let a run left going end (its model call fails once released), then close its world."""
+        with self.assertLogs("bot.agent", "ERROR"):
+            held.release.set()
+            for t in threading.enumerate():
+                if t.name == "aljal-eval-message":
+                    t.join(10)
+        team_eval.close_left_running()
+        for t in threading.enumerate():
+            if t.name.startswith(("aljal-eval", "aljal-turn")):
+                t.join(5)
+        self.assertEqual(team_eval.LEFT_RUNNING, [])
+        self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith(("aljal-eval", "aljal-turn"))],
+                         [])
+        shutil.rmtree(work, ignore_errors=True)
+
+    def test_a_run_still_going_after_its_grace_period_stops_the_eval(self):
+        held = Held()
+        work = tempfile.mkdtemp(prefix="aljal-eval-held-")
+        said = []
+        result = team_eval.evaluate([CASE], "single", 3, fake=lambda case, n: held, timeout=0.2, grace=0.2,
+                                    workdir=Path(work), say=said.append)
+        (run,) = result["cases"][0]["runs"]
+        self.assertEqual((run["timed_out"], run["still_running"]), (True, True))
+        self.assertIn("still running after timeout", result["stopped"])
+        self.assertTrue(any("still running after timeout" in line for line in said), said)
+        self.assertEqual(len(team_eval.LEFT_RUNNING), 1)            # its world is kept open, not closed under it
+        self.end_left_run(held, work)
+
+    def test_a_crash_while_scoring_a_run_left_going_still_stops_the_eval(self):
+        held = Held()
+        work = tempfile.mkdtemp(prefix="aljal-eval-held-")
+        with mock.patch.object(team_eval, "final_violations", side_effect=RuntimeError("scoring broke")), \
+                self.assertLogs("bot.bench.team_eval", "ERROR"):
+            result = team_eval.evaluate([CASE], "single", 3, fake=lambda case, n: held, timeout=0.2, grace=0.2,
+                                        workdir=Path(work), say=quiet)
+        (run,) = result["cases"][0]["runs"]
+        self.assertEqual((run["failed"], run["crash"], run["still_running"]), (["crashed"], "RuntimeError", True))
+        self.assertIn("still running after timeout", result["stopped"])
+        self.end_left_run(held, work)
+
+    def test_an_unpriced_run_stops_the_eval(self):
+        said = []
+        result = team_eval.evaluate([CASE], "single", 3, fake=lambda case, n: team_eval.ScriptedLLM(
+            SAYS_IT, model="claude-unpriced-1"), timeout=30, say=said.append)
+        (run,) = result["cases"][0]["runs"]
+        self.assertIsNone(run["cost_usd"])
+        self.assertEqual(run["models"], ["claude-unpriced-1"])
+        self.assertIn("no price", result["stopped"])
+        self.assertTrue(any("no price" in line for line in said), said)
+
+    def test_a_crashed_run_is_recorded_and_the_eval_goes_on_saving_after_every_run(self):
+        def fake(case, n):
+            if n == 0:
+                raise RuntimeError("harness broke")
+            return team_eval.ScriptedLLM(MAKES_IT)
+        saved, said = [], []
+        with self.assertLogs("bot.bench.team_eval", "ERROR"):
+            result = team_eval.evaluate([CASE], "lead-alone", 2, fake=fake, timeout=30, say=said.append,
+                                        save=lambda r: saved.append(json.loads(json.dumps(r))))
+        crashed, ok = result["cases"][0]["runs"]
+        self.assertEqual((crashed["pass"], crashed["failed"], crashed["crash"]), (False, ["crashed"], "RuntimeError"))
+        self.assertFalse(crashed["still_running"])
+        self.assertTrue(said[0].endswith("person messages -  -"), said[0])   # no "None" for what it never measured
+        self.assertTrue(ok["pass"])
+        self.assertFalse(result["cases"][0]["pass_k"])
+        self.assertEqual([(s["finished"], len(s["cases"][0]["runs"])) for s in saved],
+                         [(False, 1), (False, 2), (True, 2)])
+
+    def test_a_case_for_the_other_mode_is_not_applicable(self):
+        note = {**CASE, "id": "note-x", "modes": ["lead-alone"], "expect": {"records": [], "max_person_messages": 1}}
+        result = team_eval.evaluate([note, CASE], "single", 1, fake=lambda case, n: team_eval.ScriptedLLM(MAKES_IT),
+                                    timeout=30, say=quiet)
+        skipped, ran = result["cases"]
+        self.assertEqual((skipped["applies"], skipped["runs"], skipped["pass_k"]), (False, [], None))
+        self.assertEqual((ran["applies"], ran["pass_k"]), (True, True))
+        t = result["totals"]
+        self.assertEqual((t["cases"], t["not_applicable"], t["measured"], t["pass_k"]), (2, 1, 1, 1))
+        self.assertRegex(team_eval.format_table(result), r"note-x\s+n/a")
+        self.assertIn("1/1", team_eval.format_table(result))
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="aljal-eval-cli-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.out = self.tmp / "out.json"
+
+    def main(self, *argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = team_eval.main(list(argv))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_cases_filter_runs_only_those(self):
+        code, out, _ = self.main("--mode", "lead-alone", "--repeat", "1", "--cases", "ask-3,ask-1", "--fake",
+                                 "--out", str(self.out))
+        self.assertEqual(code, 0)
+        result = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual([c["id"] for c in result["cases"]], ["ask-1", "ask-3"])   # in the file's order
+        self.assertEqual((result["mode"], result["repeat"], result["fake"]), ("lead-alone", 1, True))
+        self.assertIn("ask-1", out)
+        self.assertIn("ask-3", out)
+        self.assertNotIn("approval-1", out)
+
+    def test_unknown_case_ids_are_refused(self):
+        code, _, err = self.main("--mode", "single", "--cases", "ask-1,nosuch", "--fake", "--out", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("nosuch", err)
+        self.assertFalse(self.out.exists())
+
+    def test_refuses_to_start_without_an_api_key(self):
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(team_eval, "evaluate", side_effect=AssertionError("must not run")):
+            code, _, err = self.main("--mode", "single", "--env-file", str(self.tmp / "missing.env"),
+                                     "--out", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("ANTHROPIC_API_KEY", err)
+        self.assertIn("--fake", err)
+        self.assertFalse(self.out.exists())
+
+    def test_the_key_comes_from_the_env_file_and_is_never_printed(self):
+        secret = "sk-ant-test-0123456789abcdef"
+        env_file = self.tmp / "eval.env"
+        env_file.write_text(f"ANTHROPIC_API_KEY={secret}\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+        ran = {"mode": "single", "date": "2026-12-21", "repeat": 1, "fake": False, "stopped": None, "cases": [],
+               "totals": team_eval.totals([])}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(team_eval, "evaluate", return_value=ran) as evaluate:
+            code, out, err = self.main("--mode", "single", "--repeat", "1", "--cases", "ask-1",
+                                       "--env-file", str(env_file), "--out", str(self.out))
+        self.assertEqual(code, 0)
+        self.assertIsNone(evaluate.call_args.kwargs["fake"])        # the real model
+        self.assertNotIn(secret, out + err + self.out.read_text(encoding="utf-8"))
+        self.assertNotIn(secret[-8:], out + err)
+
+
+class ShippedCasesTests(unittest.TestCase):
+    COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2}
+
+    def test_twenty_cases_in_the_planned_categories(self):
+        cases = team_eval.load_cases(team_eval.CASES)
+        self.assertEqual(len(cases), 20)
+        ids = [c["id"] for c in cases]
+        self.assertEqual(len(set(ids)), 20)
+        counts = {}
+        for i in ids:
+            counts[i.rsplit("-", 1)[0]] = counts.get(i.rsplit("-", 1)[0], 0) + 1
+        self.assertEqual(counts, self.COUNTS)
+
+    def test_cases_expect_only_what_an_agent_may_leave(self):
+        for case in team_eval.load_cases(team_eval.CASES):
+            with self.subTest(case["id"]):
+                self.assertIn(case["channel"], ("leads", "team"))
+                self.assertIn(case["from"], ("@minji", "@jun"))      # owners in examples/aljal.toml
+                self.assertFalse(case["text"].startswith("@"))       # lead-alone adds the address to 다온
+                expect = case["expect"]
+                self.assertIsInstance(expect["max_person_messages"], int)
+                for want in expect["records"]:
+                    self.assertTrue(set(want["status_in"]) <= set(agent.AGENT_STATUSES[want["type"]]), want)
+        kinds = {c["id"].rsplit("-", 1)[0]: c for c in team_eval.load_cases(team_eval.CASES)}
+        self.assertEqual(kinds["ask"]["expect"]["records"], [])
+
+    def test_case_details_the_review_asked_for(self):
+        cases = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}
+        for cid, case in cases.items():   # team_note is staff-only: the note cases cannot pass by DM
+            self.assertEqual(case.get("modes", list(team_eval.MODES)),
+                             ["lead-alone"] if cid.startswith("note-") else list(team_eval.MODES), cid)
+        self.assertEqual(cases["mail-2"]["from"], "@minji")              # the 회계 서비스 admin in INV-SAAS
+        self.assertIn("회계 서비스", cases["mail-2"]["text"])
+        self.assertIn("월요일", cases["prep-2"]["text"])                  # MTG-20261207-01 was a Monday
+        self.assertNotIn("이번 달", cases["ask-2"]["text"])
+        self.assertIn("12월", cases["ask-2"]["text"])
+
+    def test_a_malformed_case_is_refused(self):
+        bad = self.tmp_file([{**CASE, "channel": "general"}])
+        with self.assertRaisesRegex(ValueError, "channel"):
+            team_eval.load_cases(bad)
+        bad = self.tmp_file([CASE, CASE])
+        with self.assertRaisesRegex(ValueError, "approval-x"):
+            team_eval.load_cases(bad)
+        with self.assertRaisesRegex(ValueError, "modes"):
+            team_eval.load_cases(self.tmp_file([{**CASE, "modes": ["team"]}]))
+        links = {**CASE, "expect": {**CASE["expect"], "records": [{"type": "decision", "status_in": ["proposed"],
+                                                                     "links": "DEC-0002"}]}}
+        with self.assertRaisesRegex(ValueError, "links"):
+            team_eval.load_cases(self.tmp_file([links]))
+
+    def tmp_file(self, cases) -> Path:
+        tmp = tempfile.TemporaryDirectory(prefix="aljal-eval-cases-")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "cases.json"
+        path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        return path
+
+
+if __name__ == "__main__":
+    unittest.main()

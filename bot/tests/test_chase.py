@@ -64,8 +64,11 @@ def fix_behaviour(tb):
         _, body = tb.store.read("EXP-20261205-01")
         tb.update_record({"id": "EXP-20261205-01", "fields": {"category": "회의비", "attendees": ["@jun"]},
                           "body": body.replace(expense_chase.PURPOSE_UNKNOWN, "거래처 미팅 커피")})
-    elif tb.ctx.flow == "receipt_attach":
-        tb.update_record({"id": "EXP-20261206-01", "fields": {"evidence": "card_slip"}})
+
+
+# the L1 answer for the photo of EXP-20261206-01 (카카오T택시 18,700원 on 12/06, card 1111)
+ATTACH = fakes.expense_answer(title="카카오T택시 · 택시", date="2026-12-06", amount=18700, merchant="카카오T택시",
+                              card_last4="1111", approval_no="30000003", category="여비교통비", purpose="택시")
 
 
 class SlackChaseTests(unittest.TestCase):
@@ -83,8 +86,10 @@ class SlackChaseTests(unittest.TestCase):
         self.state = State(self.root / ".aljal/state.db")
         self.actions = Actions(self.store, self.people, self.messenger, self.state, config,
                                clock=fakes.fixed_clock(hour=14, minute=30))
-        self.sec = Secretary(Settings("x", "y", self.root, receipt_model="claude-haiku-5-5"), self.store,
-                             self.people, self.messenger, self.agent, self.actions, self.questions, config)
+        settings = Settings("x", "y", self.root, receipt_model="claude-haiku-5-5")
+        self.l1 = fakes.FakeL1(settings, {"receipt_attach": ATTACH})
+        self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
+                             self.questions, config, l1_runner=self.l1)
         self.asked = []
         self.answer = "1111 @minji, 9999는 모름"
         self.sec.chase.ask = lambda route, q: self.asked.append(q) or self.answer
@@ -222,8 +227,11 @@ class SlackChaseTests(unittest.TestCase):
         self.assertEqual(self.sec.on_message(self.messenger.incoming(photo)), "receipt")
         doc = self.doc("EXP-20261206-01")
         self.assertTrue(doc["attachment"].startswith("attachments/receipts/2026/12/"))
-        self.assertEqual(doc["evidence"], "card_slip")
-        self.assertEqual([r[0] for r in self.agent.runs], ["receipt_attach"])   # no second expense
+        self.assertEqual((doc["evidence"], doc["approval_no"], doc["amount"]), ("card_slip", "30000003", 18700))
+        self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach"])   # no second expense
+        self.assertEqual(self.agent.runs, [])
+        self.assertEqual(self.l1.ctxs[0].attachment, doc["attachment"])   # the image goes with the request
+        self.assertIn("`EXP-20261206-01`에 영수증 내용을 반영했어요", self.slack.posts_to("DU0MINJI")[-1]["text"])
         self.assertEqual(len(self.store.all_of("expense")), 7)
         fresh = self.cards_to("DU0MINJI")[-1]          # now the ordinary receipt card
         self.assertEqual(self.buttons(fresh), [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX])
@@ -234,7 +242,22 @@ class SlackChaseTests(unittest.TestCase):
         other = dict(photo, ts="1796610999.000100", files=[dict(photo["files"][0], id="F10",
                                                                 url_private="https://files.example/other")])
         self.sec.on_message(self.messenger.incoming(other))
-        self.assertEqual(self.agent.runs[-1][0], "receipt")
+        self.assertEqual(self.l1.runs[-1][0], "receipt")
+
+    def test_a_photo_that_disagrees_with_the_statement_changes_nothing(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI))
+        self.l1.answers["receipt_attach"] = {**ATTACH, "amount": 17000}
+        photo = {"type": "message", "subtype": "file_share", "channel": "DU0MINJI", "channel_type": "im",
+                 "user": MINJI, "text": "", "ts": "1796609999.000100",
+                 "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                            "url_private": "https://files.example/photo"}]}
+        self.sec.on_message(self.messenger.incoming(photo))
+        doc = self.doc("EXP-20261206-01")
+        self.assertEqual(doc["evidence"], "none")                         # unchanged
+        self.assertTrue(doc["attachment"])                                # the photo itself is attached
+        self.assertIn("카드 내역과 달라서", self.slack.posts_to("DU0MINJI")[-1]["text"])
+        self.assertEqual(fakes.git_status(self.root), "")
 
     def test_refusals(self):
         full = STATEMENT.replace("****-****-****-4821", "1234-5678-9012-4821")
@@ -250,10 +273,8 @@ class SlackChaseTests(unittest.TestCase):
         self.sec.chase.ask = self.sec.chase._ask
         worker = threading.Thread(target=self.upload, args=(STATEMENT.encode("utf-8"),))
         worker.start()
-        for _ in range(1000):
-            if self.questions.waiting("D1", None, SEO):
-                break
-            time.sleep(0.01)
+        fakes.wait_until(lambda: self.questions.waiting("D1", None, SEO) and self.slack.posts_to("D1")
+                         and "카드 내역에서 누가 썼는지" in self.slack.posts_to("D1")[-1]["text"], 60)
         self.assertIn("<@U0SEO> 카드 내역에서 누가 썼는지", self.slack.posts_to("D1")[-1]["text"])
         reply = {"type": "message", "channel": "D1", "channel_type": "im", "user": SEO, "text": "1111 <@U0MINJI>",
                  "ts": "1796605300.000100"}
