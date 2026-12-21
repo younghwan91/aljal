@@ -1,0 +1,4 @@
+title = "Product Manager"
+model = "claude-sonnet-5-5"
+effort = "medium"
+tools = ["search", "read_file", "glob", "grep", "write_draft", "team_note"]

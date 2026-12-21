@@ -38,7 +38,7 @@ from bot.tests.test_staff_runner import LLM
 BOT = "700000000000000001"
 LEADS = "300000000000000100"        # examples/aljal.toml [company] leads_channel
 OPS_CHANNEL = "300000000000000101"  # Secretary
-MKT_CHANNEL = "300000000000000103"  # Marketing (the example's, turned on below)
+MKT_CHANNEL = "300000000000000105"  # Marketing (the example's, turned on below)
 D_HANA = "100000000000000004"       # @hana in the example INV-PEOPLE: 재직, not an owner
 OPS, MKT = "Secretary", "Marketing"
 EXAMPLE_ORG = (fakes.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8")

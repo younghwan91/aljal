@@ -25,10 +25,10 @@
 알잘(aljal)은 3~5명 스타트업이 AI 직원들과 함께 일하게 하는 키트입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 회사는 팀으로 나뉘고 팀마다 AI 직원이 있습니다. 직원은 각자 지침과 도구로 일하고 직원이 만든 것은 모두 회사 레포에 기록으로 남습니다.
 
 <p align="center">
-  <img src="docs/assets/org.svg" alt="조직도: 사람이 팀장 회의실을 거쳐 팀에 일을 준다. Secretary는 Robin(Lead) 한 명이고 켜져 있다. Dev는 Jordan(Lead), Alex(Engineer), Sam(Reviewer), Marketing은 Casey(Lead), Mika(Marketer), Quinn(Reviewer)이고 꺼져 있다. 사람은 DM으로 비서 aljal을 바로 부른다" width="760">
+  <img src="docs/assets/org.svg" alt="조직도: 사람이 팀장 회의실을 거쳐 일곱 팀(Secretary, Product, Dev, Infra, Marketing, Sales, Support)에 일을 준다. 팀마다 팀장과 직무별 팀원이 있고 Secretary만 켜져 있다. 사람은 DM으로 비서 aljal을 바로 부른다" width="760">
 </p>
 
-<p align="center"><sub>기본 조직은 팀 셋, 직원 일곱입니다. 처음에는 Secretary(비서)만 켜 두고 Dev(개발)와 Marketing(마케팅)은 꺼 둡니다.</sub></p>
+<p align="center"><sub>기본 조직은 팀 7개, 직원 17명입니다. 처음에는 Secretary(비서)만 켜 두고 나머지 팀은 꺼 둡니다.</sub></p>
 
 첫 직원은 비서입니다. 팀원은 각자 Slack, Discord, Telegram, Teams, 네이버웍스 DM으로 비서 aljal을 부릅니다. 사진이나 한마디를 보내면 aljal이 영수증은 지출로, 부탁은 품의서로, 녹취는 회의록으로 만들어 회사 기록에 올리고 담당자나 승인자에게 카드를 보냅니다. DM 대화는 본인만 봅니다.
 
@@ -75,17 +75,29 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 
 <p align="center"><sub>가상의 회사 예시랩의 팀 채널입니다. 사람과 금액은 지어냈습니다.</sub></p>
 
-기본 조직은 기술 개발 회사에 맞춘 팀 셋, 직원 일곱입니다. 팀마다 팀장이 일을 받고, 팀원은 자기 직무대로 일합니다. 직무 기술서는 `roles/`에, 팀 구성은 `aljal.toml`의 `[[team]]`과 `[[staff]]`에 있습니다.
+기본 조직은 기술 개발 회사에 맞춘 팀 7개, 직원 17명입니다. 팀마다 팀장(Lead)이 일을 받고 팀원은 자기 직무대로 일합니다. 처음에는 Secretary만 켜 둡니다. 팀 구성은 `aljal.toml`의 `[[team]]`과 `[[staff]]`에, 직무 기술서는 `roles/`에 있습니다.
 
-| 팀 | 직원 | 직무 | 하는 일 |
-|---|---|---|---|
-| **Secretary** (비서, 켜 둠) | Robin | Lead | 영수증, 품의, 회의록, 업무 지시. DM의 aljal과 같은 일을 팀 채널에서 합니다 |
-| **Dev** (개발, 꺼 둠) | Jordan | Lead | 요구를 작업으로 나누고 결과를 사람에게 보고합니다 |
-| | Alex | Engineer | 코드 변경안(패치와 테스트 결과)을 `drafts/`에 씁니다. 반영은 사람이 합니다 |
-| | Sam | Reviewer | 체크리스트로 변경안을 판정합니다. 고치지는 않습니다 |
-| **Marketing** (마케팅, 꺼 둠) | Casey | Lead | 무엇을 누구에게 알릴지 정하고 결과를 사람에게 보고합니다 |
-| | Mika | Marketer | 블로그, SNS, 뉴스레터, 릴리스 노트 초안을 씁니다. 게시는 사람이 합니다 |
-| | Quinn | Reviewer | 사실, 수치, 고객 이름이 기록과 맞는지 판정합니다 |
+| 팀 | 맡는 일 | 직원 · 직무 |
+|---|---|---|
+| **Secretary** 비서 (켜 둠) | 영수증, 품의, 회의록, 업무 지시, 입퇴사 | Robin · Lead |
+| **Product** 기획 | 무엇을 왜 만들지 정리해 개발팀에 넘깁니다 | Taylor · Lead, Nora · Product Manager, Iris · Designer |
+| **Dev** 개발 | 기획서를 코드 변경안으로 만들고 검토합니다 | Jordan · Lead, Alex · Engineer, Ben · Engineer, Sam · Reviewer |
+| **Infra** 인프라 | 배포와 운영 문서, 장애 보고서 | Owen · Lead, Kai · SRE |
+| **Marketing** 마케팅 | 블로그, SNS, 뉴스레터, 릴리스 노트 | Casey · Lead, Mika · Marketer, Quinn · Reviewer |
+| **Sales** 영업 | 미팅 준비, 제안서, 후속 메일 | Leo · Lead, Ella · Account Manager |
+| **Support** 고객지원 | 문의 답장, 버그 제보 정리 | Zoe · Lead, Finn · Support Agent |
+
+| 직무 | 하는 일 |
+|---|---|
+| Lead | 일을 받아 직접 하거나 팀원에게 나누고, 결과를 사람에게 보고합니다 |
+| Product Manager | 목표, 사용자 흐름, 받아들이는 기준을 담은 기획서를 씁니다 |
+| Designer | 화면 목록과 상태, 버튼과 문구를 글로 설계합니다 |
+| Engineer | 코드 변경안(패치와 테스트 결과)을 씁니다. 반영은 사람이 합니다 |
+| SRE | 런북, 배포 체크리스트, 장애 보고서 초안을 씁니다. 서버에는 접속하지 않습니다 |
+| Marketer | 콘텐츠 초안을 씁니다. 게시는 사람이 합니다 |
+| Account Manager | 미팅 준비 자료, 제안서, 후속 메일 초안을 씁니다. 가격과 조건은 기록에 있는 것만 씁니다 |
+| Support Agent | 기록에 있는 내용으로 답장 초안을 쓰고 버그 제보를 정리합니다 |
+| Reviewer | 체크리스트로 결과물을 판정합니다. 고치지는 않습니다 |
 
 꺼 둔 팀은 `active = true`로 바꾸고 채널 ID를 적으면 켜집니다. 지금은 1단계라 팀원에게 일을 나누는 기능이 없어서, 팀을 켜도 팀장 혼자 일합니다. 다음 단계에서는 팀장이 팀원에게 일을 나누고 팀장끼리 협의하며, Robin과 aljal도 한 직원으로 합칩니다. 켜는 법은 [Discord 설정의 AI 팀 절](docs/discord.md#5-ai-팀으로-쓰기)에 있습니다.
 
