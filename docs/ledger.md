@@ -126,6 +126,10 @@ bot tests, ruff and validate.
   metering), Telegram, Teams and NAVER WORKS as full messengers, KakaoWork for notifications and approvals,
   wave 3 features, and AI team mode phase 1 on Discord. New messengers and team mode are tested with fake
   clients and models only; the lead-alone baseline is not measured yet (no API key on the dev machine).
+- 2026-12-22: v0.3.0 released from develop: default tech-company org (Secretary on; Dev and Marketing
+  shipped with `active = false`), engineer and marketer roles, English default names, one persona label
+  format, case-insensitive lead names, and the README reframed around a company of AI staff. Members still
+  take no work until leads can assign it (phase 2).
 
 ## Open
 
