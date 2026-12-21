@@ -13,7 +13,7 @@ from bot.dispatcher import NOTICES, Dispatcher, Said, Turn, TurnQueue
 from bot.staff import Org, Team
 
 SEOUL = ZoneInfo("Asia/Seoul")
-OPS = "경영지원팀"
+OPS = "비서팀"
 MKT = "마케팅팀"
 WAIT = 2   # seconds a test waits for something that should happen at once
 
@@ -29,7 +29,7 @@ def org(*teams: Team) -> Org:
 
 def make(staff: str = "@daon", conversation: str = "th1", source: str = "person", text: str = "일 부탁해요",
          team_name: str = OPS) -> Turn:
-    speaker, kind, title = ("@minji", "person", "사람") if source == "person" else ("@daon", "staff", "경영지원팀장")
+    speaker, kind, title = ("@minji", "person", "사람") if source == "person" else ("@daon", "staff", "비서팀장")
     return Turn(id="", staff=staff, team=team_name, conversation=conversation, channel=f"ch-{team_name}",
                 thread=conversation, source=source, requester="@minji", requester_user="u-minji",
                 inputs=[Said(speaker, kind, title, text, "m1", 1766300000.0)])
@@ -309,7 +309,7 @@ class DispatcherTests(Base):
         self.assertEqual(self.ran, [])
         self.assertEqual([text for _, text in self.refused],
                          [NOTICES["budget_day"].format(team=OPS, budget=1.0, spent=0.90)])
-        self.assertTrue(self.refused[0][1].startswith("오늘 경영지원팀 예산 $1.00 중 $0.90을 써서"))
+        self.assertTrue(self.refused[0][1].startswith("오늘 비서팀 예산 $1.00 중 $0.90을 써서"))
         self.assertEqual(self.status(tid), "refused_budget")
 
     def test_budget_conversation(self):

@@ -166,10 +166,10 @@ class MeterTagsTest(unittest.TestCase):
         from bot import meter
         path = Path(tempfile.mkdtemp()) / "usage.jsonl"
         meter.Meter(path).record(Usage("claude-sonnet-5-5", 1, 2, 0, 0, 5), flow="ask",
-                                 tags={"staff": "@ops-lead", "team": "경영지원팀", "turn": "T1", "span": "chat",
+                                 tags={"staff": "@ops-lead", "team": "비서팀", "turn": "T1", "span": "chat",
                                        "bad": object(), "prj": None})
         row = json.loads(path.read_text(encoding="utf-8"))
-        for k, v in {"staff": "@ops-lead", "team": "경영지원팀", "turn": "T1", "span": "chat"}.items():
+        for k, v in {"staff": "@ops-lead", "team": "비서팀", "turn": "T1", "span": "chat"}.items():
             self.assertEqual(row[k], v)
         self.assertNotIn("bad", row)
         self.assertNotIn("prj", row)
