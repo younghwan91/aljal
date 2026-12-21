@@ -38,23 +38,12 @@ from bot.tests.test_staff_runner import LLM
 BOT = "700000000000000001"
 LEADS = "300000000000000100"        # examples/aljal.toml [company] leads_channel
 OPS_CHANNEL = "300000000000000101"  # Secretary
-MKT_CHANNEL = "300000000000000102"  # Marketing (this test's own)
+MKT_CHANNEL = "300000000000000103"  # Marketing (the example's, turned on below)
 D_HANA = "100000000000000004"       # @hana in the example INV-PEOPLE: 재직, not an owner
 OPS, MKT = "Secretary", "Marketing"
-MARKETING = f"""
-[[team]]
-name = "Marketing"
-channel = "{MKT_CHANNEL}"
-lead = "@mkt-lead"
-sponsor = "@minji"
-
-[[staff]]
-handle = "@mkt-lead"
-name = "Casey"
-role = "lead"
-team = "Marketing"
-"""
-TEAMS = (fakes.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8") + MARKETING
+EXAMPLE_ORG = (fakes.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8")
+TEAMS = EXAMPLE_ORG.replace('name = "Marketing"\nactive = false\n', 'name = "Marketing"\nactive = true\n')
+assert TEAMS != EXAMPLE_ORG and f'channel = "{MKT_CHANNEL}"' in TEAMS   # Marketing ships off, on this channel
 OPS_NOTE = "한빛정밀 견적은 @jun이 맡아요"
 APPROVAL = {"type": "approval", "title": "개발용 노트북 2대", "owner": "@minji", "date": "2026-12-07",
             "fields": {"status": "requested", "amount": 3800000, "payment_method": "corp_card", "vendor": "하늘전자"},

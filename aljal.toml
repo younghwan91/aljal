@@ -38,14 +38,18 @@ weekend = false             # true: 토·일 결제를 표시
 late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 표시 (결제 시각 time이 있을 때)
 per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }: 1인당 금액이 넘으면 표시 (함께한 사람 수로 나눔)
 
-# --- AI 팀 (팀 모드). 쓰려면 주석을 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
+# --- AI 팀 (팀 모드). 쓰려면 이 아래 주석을 모두 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
+# 기술 개발 회사의 기본 조직: 팀 셋, 직원 일곱, 직무 넷(roles/의 lead, engineer, marketer, reviewer).
+# 처음에는 Secretary만 켠다. 꺼 둔 팀(active = false)도 검사는 받으므로 true로 바꾸고 채널 ID를 적으면 켜진다.
+# 팀원에게 일을 나누는 기능은 다음 단계라서, 지금 Dev나 Marketing을 켜면 팀장 혼자 일한다.
 # [company]
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 
-# Secretary (비서): 팀 모드를 켜는 순간 켠다.
+# Secretary (비서): 영수증, 품의, 회의록, 업무 지시. 팀 모드를 켜는 순간 켠다.
 # [[team]]
 # name = "Secretary"
+# active = true
 # channel = "300000000000000101"
 # lead = "@sec-lead"
 # sponsor = "@minji"
@@ -55,54 +59,61 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # [[staff]]
 # handle = "@sec-lead"
 # name = "Robin"
-# role = "lead"
+# role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 # team = "Secretary"
 
-# Marketing (마케팅): 콘텐츠 요청이 반복되고 팀장 혼자서는 상한·컨텍스트 한계에 자주 닿을 때 켠다.
-# (marketer 직무 폴더는 roles/에 만든 뒤에 켭니다)
-# [[team]]
-# name = "Marketing"
-# channel = "300000000000000102"
-# lead = "@mkt-lead"
-# sponsor = "@minji"
-# skills = []
-# tools = ["write_draft"]
-#
-# [[staff]]
-# handle = "@mkt-lead"
-# name = "Casey"
-# role = "lead"
-# team = "Marketing"
-#
-# [[staff]]
-# handle = "@mkt1"
-# name = "Mika"
-# role = "marketer"
-# team = "Marketing"
-#
-# [[staff]]
-# handle = "@mkt-review"
-# name = "Quinn"
-# role = "reviewer"
-# team = "Marketing"
-
-# Dev (개발): 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다 (5단계 뒤).
+# Dev (개발): 팀장이 작업을 나누고, 개발자가 변경안을 쓰고, 검토자가 확인한다.
+# 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.
 # [[team]]
 # name = "Dev"
-# channel = "300000000000000103"
+# active = false
+# channel = "300000000000000102"
 # lead = "@dev-lead"
 # sponsor = "@jun"
-# skills = []
-# tools = []
-#
+# tools = ["write_draft"]
+
 # [[staff]]
 # handle = "@dev-lead"
 # name = "Jordan"
-# role = "lead"
+# role = "lead"            # 팀장: 요구를 작업으로 나누고 결과를 사람에게 보고한다
 # team = "Dev"
-#
+
 # [[staff]]
 # handle = "@dev1"
 # name = "Alex"
-# role = "programmer"
+# role = "engineer"        # 개발자: 코드 변경안(패치·테스트 결과)을 drafts/에 쓴다
 # team = "Dev"
+
+# [[staff]]
+# handle = "@dev-review"
+# name = "Sam"
+# role = "reviewer"        # 검토자: 체크리스트로 변경안을 판정한다. 고치지 않는다
+# team = "Dev"
+
+# Marketing (마케팅): 팀장이 기획하고, 마케터가 초안을 쓰고, 검토자가 사실을 확인한다.
+# 콘텐츠 요청이 반복되고 팀장 혼자서는 상한에 자주 닿을 때 켠다.
+# [[team]]
+# name = "Marketing"
+# active = false
+# channel = "300000000000000103"
+# lead = "@mkt-lead"
+# sponsor = "@minji"
+# tools = ["write_draft"]
+
+# [[staff]]
+# handle = "@mkt-lead"
+# name = "Casey"
+# role = "lead"            # 팀장: 무엇을 누구에게 알릴지 정하고 결과를 사람에게 보고한다
+# team = "Marketing"
+
+# [[staff]]
+# handle = "@mkt1"
+# name = "Mika"
+# role = "marketer"        # 마케터: 블로그·SNS·뉴스레터·릴리스 노트 초안을 쓴다
+# team = "Marketing"
+
+# [[staff]]
+# handle = "@mkt-review"
+# name = "Quinn"
+# role = "reviewer"        # 검토자: 사실·수치·고객 이름이 기록과 맞는지 판정한다
+# team = "Marketing"
