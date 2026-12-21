@@ -43,25 +43,25 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 
-# 비서팀: 팀 모드를 켜는 순간 켠다.
+# Secretary (비서): 팀 모드를 켜는 순간 켠다.
 # [[team]]
-# name = "비서팀"
+# name = "Secretary"
 # channel = "300000000000000101"
-# lead = "@ops-lead"
+# lead = "@sec-lead"
 # sponsor = "@minji"
 # skills = ["approval-request", "ask-records", "card-match", "company-registers", "decision-record", "invoice", "mail-draft", "meeting-notes", "meeting-prep", "ops-digest", "people-checklist", "receipt", "sms-draft", "task"]
 # tools = ["create_record", "update_record", "suggest", "prep_meeting", "write_draft"]
 
 # [[staff]]
-# handle = "@ops-lead"
-# name = "다온"
+# handle = "@sec-lead"
+# name = "Robin"
 # role = "lead"
-# team = "비서팀"
+# team = "Secretary"
 
-# 마케팅팀: 콘텐츠 요청이 반복되고 팀장 혼자서는 상한·컨텍스트 한계에 자주 닿을 때 켠다.
+# Marketing (마케팅): 콘텐츠 요청이 반복되고 팀장 혼자서는 상한·컨텍스트 한계에 자주 닿을 때 켠다.
 # (marketer 직무 폴더는 roles/에 만든 뒤에 켭니다)
 # [[team]]
-# name = "마케팅팀"
+# name = "Marketing"
 # channel = "300000000000000102"
 # lead = "@mkt-lead"
 # sponsor = "@minji"
@@ -70,25 +70,25 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 #
 # [[staff]]
 # handle = "@mkt-lead"
-# name = "가람"
+# name = "Casey"
 # role = "lead"
-# team = "마케팅팀"
+# team = "Marketing"
 #
 # [[staff]]
 # handle = "@mkt1"
-# name = "보라"
+# name = "Mika"
 # role = "marketer"
-# team = "마케팅팀"
+# team = "Marketing"
 #
 # [[staff]]
 # handle = "@mkt-review"
-# name = "온유"
+# name = "Quinn"
 # role = "reviewer"
-# team = "마케팅팀"
+# team = "Marketing"
 
-# 개발팀: 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다 (5단계 뒤).
+# Dev (개발): 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다 (5단계 뒤).
 # [[team]]
-# name = "개발팀"
+# name = "Dev"
 # channel = "300000000000000103"
 # lead = "@dev-lead"
 # sponsor = "@jun"
@@ -97,12 +97,12 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 #
 # [[staff]]
 # handle = "@dev-lead"
-# name = "한결"
+# name = "Jordan"
 # role = "lead"
-# team = "개발팀"
+# team = "Dev"
 #
 # [[staff]]
 # handle = "@dev1"
-# name = "도윤"
+# name = "Alex"
 # role = "programmer"
-# team = "개발팀"
+# team = "Dev"

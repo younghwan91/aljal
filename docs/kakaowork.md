@@ -6,7 +6,7 @@
 
 ## 1. 봇 만들기
 
-1. [카카오워크 관리자 페이지](https://docs.kakaoi.ai/kakao_work/botdevguide/process/)의 *Bot 관리*에서 봇을 새로 만들고 이름을 `알잘`로 정합니다.
+1. [카카오워크 관리자 페이지](https://docs.kakaoi.ai/kakao_work/botdevguide/process/)의 *Bot 관리*에서 봇을 새로 만들고 이름을 `aljal`로 정합니다.
 2. 만들면 **App Key**가 나옵니다. `deploy/.env`의 `KAKAOWORK_APP_KEY`에 넣습니다. 이 키로 메시지를 보내고 사용자를 찾습니다. 채팅이나 로그에 붙이지 않습니다.
 3. 봇 설정에서 두 주소를 적습니다. 둘 다 밖에서 들어올 수 있는 HTTPS 주소여야 하고, 봇의 웹훅 포트(`WEBHOOK_PORT`, 기본 8080)로 이어 줍니다(TLS 역방향 프록시 뒤, `deploy/compose.yaml`의 `ports` 주석).
 

@@ -5,7 +5,7 @@
 `flow_team` calls `TeamDesk.take`. Claimed are text messages only (no files, no calendar address, not the answer
 to a question the bot asked):
 
-- in `[company] leads_channel` or a thread under it: a lead is named (`@다온`), or the thread belongs to a staff
+- in `[company] leads_channel` or a thread under it: a lead is named (`@Robin`), or the thread belongs to a staff
   member;
 - in a `[[team]] channel` or a thread under one: a lead is named, the thread belongs to a staff member, or an
   owner wrote it without addressing the bot (so `@봇 기억해 ...`, settings, routines and catch-up stay today's).

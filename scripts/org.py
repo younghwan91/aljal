@@ -120,8 +120,9 @@ MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
 
 
 def label(name: str, team: str, role_name: str, title: str) -> str:
-    """The name people see: `다온 (비서팀장)` for a lead, `보라 (마케팅팀 · 마케터)` for the rest."""
-    return f"{name} ({team}장)" if role_name == "lead" else f"{name} ({team} · {title})"
+    """The name people see: `Robin (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
+    and language (`role_name` is kept for callers); the old `{team}장` form only read right for Korean team names."""
+    return f"{name} ({team} · {title})"
 
 
 def _skills_dir(root: Path) -> Path:

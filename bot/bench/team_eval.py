@@ -7,8 +7,8 @@ Run it (the real model: ANTHROPIC_API_KEY from the environment, else from .env; 
 
 Modes, on the same cases (`bot/bench/team_cases.json`):
     single      the case text is a DM from the case's `from` person to today's assistant (bot/main.py flows)
-    lead-alone  the case text, addressed to 다온 (`@다온 ...`), goes to the leads channel (`"channel": "leads"`) or
-                the 비서팀 channel (`"team"`): team mode claims it and 다온 runs a turn alone (bot/team_flow.py)
+    lead-alone  the case text, addressed to Robin (`@Robin ...`), goes to the leads channel (`"channel": "leads"`) or
+                the Secretary channel (`"team"`): team mode claims it and Robin runs a turn alone (bot/team_flow.py)
 A case with `"modes"` runs only in those (the team-note cases: `team_note` is staff-only); in the other mode it is
 reported n/a and the pass count is out of the cases measured.
 
@@ -73,7 +73,7 @@ CASES = Path(__file__).with_name("team_cases.json")
 KST = dt.timezone(dt.timedelta(hours=9))
 MODES = ("single", "lead-alone")
 CHANNELS = ("leads", "team")
-TEAM = "비서팀"                  # the team whose lead runs alone (examples/aljal.toml)
+TEAM = "Secretary"                  # the team whose lead runs alone (examples/aljal.toml)
 BOT_ID = "700000000000000001"       # the bot's own Discord user id in the fake
 ASK_TIMEOUT = 5                     # seconds today's assistant waits for an answer to ask_user: nobody answers here
 GRACE = 120.0                       # seconds a run cut off at --timeout gets to wind down before its world closes
