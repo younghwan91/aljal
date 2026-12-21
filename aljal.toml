@@ -39,14 +39,14 @@ late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 
 per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }: 1인당 금액이 넘으면 표시 (함께한 사람 수로 나눔)
 
 # --- AI 팀 (팀 모드). 쓰려면 이 아래 주석을 모두 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
-# 기술 개발 회사의 기본 조직: 팀 셋, 직원 일곱, 직무 넷(roles/의 lead, engineer, marketer, reviewer).
+# 기술 개발 회사의 기본 조직: 팀 7개, 직원 17명, 직무 9개(roles/ 폴더).
 # 처음에는 Secretary만 켠다. 꺼 둔 팀(active = false)도 검사는 받으므로 true로 바꾸고 채널 ID를 적으면 켜진다.
-# 팀원에게 일을 나누는 기능은 다음 단계라서, 지금 Dev나 Marketing을 켜면 팀장 혼자 일한다.
+# 팀원에게 일을 나누는 기능은 다음 단계라서, 지금 다른 팀을 켜면 팀장 혼자 일한다.
 # [company]
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 
-# Secretary (비서): 영수증, 품의, 회의록, 업무 지시. 팀 모드를 켜는 순간 켠다.
+# Secretary (비서): 영수증, 품의, 회의록, 업무 지시, 입퇴사. 팀 모드를 켜는 순간 켠다.
 # [[team]]
 # name = "Secretary"
 # active = true
@@ -62,12 +62,38 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 # team = "Secretary"
 
-# Dev (개발): 팀장이 작업을 나누고, 개발자가 변경안을 쓰고, 검토자가 확인한다.
-# 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.
+# Product (기획): 무엇을 왜 만들지 정리한다. 기획서와 화면 설계를 개발팀에 넘긴다.
+# [[team]]
+# name = "Product"
+# active = false
+# channel = "300000000000000102"
+# lead = "@product-lead"
+# sponsor = "@jun"
+# tools = ["write_draft"]
+
+# [[staff]]
+# handle = "@product-lead"
+# name = "Taylor"
+# role = "lead"            # 팀장: 요구를 모아 우선순위안을 만들고 사람에게 보고한다
+# team = "Product"
+
+# [[staff]]
+# handle = "@pm1"
+# name = "Nora"
+# role = "product-manager" # 기획자: 기획서(목표, 흐름, 받아들이는 기준)를 쓴다
+# team = "Product"
+
+# [[staff]]
+# handle = "@design1"
+# name = "Iris"
+# role = "designer"        # 디자이너: 화면 목록과 상태, 문구를 글로 설계한다
+# team = "Product"
+
+# Dev (개발): 기획서를 코드로 만든다. 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.
 # [[team]]
 # name = "Dev"
 # active = false
-# channel = "300000000000000102"
+# channel = "300000000000000103"
 # lead = "@dev-lead"
 # sponsor = "@jun"
 # tools = ["write_draft"]
@@ -75,13 +101,19 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # [[staff]]
 # handle = "@dev-lead"
 # name = "Jordan"
-# role = "lead"            # 팀장: 요구를 작업으로 나누고 결과를 사람에게 보고한다
+# role = "lead"            # 팀장: 기획서를 작업으로 나누고 결과를 사람에게 보고한다
 # team = "Dev"
 
 # [[staff]]
 # handle = "@dev1"
 # name = "Alex"
-# role = "engineer"        # 개발자: 코드 변경안(패치·테스트 결과)을 drafts/에 쓴다
+# role = "engineer"        # 개발자: 코드 변경안(패치, 테스트 결과)을 drafts/에 쓴다
+# team = "Dev"
+
+# [[staff]]
+# handle = "@dev2"
+# name = "Ben"
+# role = "engineer"        # 개발자: 코드 변경안(패치, 테스트 결과)을 drafts/에 쓴다
 # team = "Dev"
 
 # [[staff]]
@@ -90,12 +122,32 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "reviewer"        # 검토자: 체크리스트로 변경안을 판정한다. 고치지 않는다
 # team = "Dev"
 
-# Marketing (마케팅): 팀장이 기획하고, 마케터가 초안을 쓰고, 검토자가 사실을 확인한다.
-# 콘텐츠 요청이 반복되고 팀장 혼자서는 상한에 자주 닿을 때 켠다.
+# Infra (인프라): 배포와 운영. 런북, 배포 체크리스트, 장애 보고서를 쓴다.
+# [[team]]
+# name = "Infra"
+# active = false
+# channel = "300000000000000104"
+# lead = "@infra-lead"
+# sponsor = "@jun"
+# tools = ["write_draft"]
+
+# [[staff]]
+# handle = "@infra-lead"
+# name = "Owen"
+# role = "lead"            # 팀장: 배포 일정과 위험을 정리해 사람에게 보고한다
+# team = "Infra"
+
+# [[staff]]
+# handle = "@sre1"
+# name = "Kai"
+# role = "sre"             # SRE: 런북, 배포 체크리스트, 장애 보고서 초안을 쓴다
+# team = "Infra"
+
+# Marketing (마케팅): 제품을 알린다. 콘텐츠 요청이 반복될 때 켠다.
 # [[team]]
 # name = "Marketing"
 # active = false
-# channel = "300000000000000103"
+# channel = "300000000000000105"
 # lead = "@mkt-lead"
 # sponsor = "@minji"
 # tools = ["write_draft"]
@@ -109,11 +161,55 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # [[staff]]
 # handle = "@mkt1"
 # name = "Mika"
-# role = "marketer"        # 마케터: 블로그·SNS·뉴스레터·릴리스 노트 초안을 쓴다
+# role = "marketer"        # 마케터: 블로그, SNS, 뉴스레터, 릴리스 노트 초안을 쓴다
 # team = "Marketing"
 
 # [[staff]]
 # handle = "@mkt-review"
 # name = "Quinn"
-# role = "reviewer"        # 검토자: 사실·수치·고객 이름이 기록과 맞는지 판정한다
+# role = "reviewer"        # 검토자: 사실, 수치, 고객 이름이 기록과 맞는지 판정한다
 # team = "Marketing"
+
+# Sales (영업): 고객을 만나고 계약까지 따라간다.
+# [[team]]
+# name = "Sales"
+# active = false
+# channel = "300000000000000106"
+# lead = "@sales-lead"
+# sponsor = "@minji"
+# skills = ["ask-records", "meeting-prep", "mail-draft"]
+# tools = ["prep_meeting", "write_draft"]
+
+# [[staff]]
+# handle = "@sales-lead"
+# name = "Leo"
+# role = "lead"            # 팀장: 고객별 다음 할 일을 정리해 사람에게 보고한다
+# team = "Sales"
+
+# [[staff]]
+# handle = "@am1"
+# name = "Ella"
+# role = "account-manager" # 영업 담당: 미팅 준비, 제안서, 후속 메일 초안을 쓴다
+# team = "Sales"
+
+# Support (고객지원): 고객 문의에 답하고 버그 제보를 개발팀에 넘긴다.
+# [[team]]
+# name = "Support"
+# active = false
+# channel = "300000000000000107"
+# lead = "@support-lead"
+# sponsor = "@minji"
+# skills = ["ask-records", "mail-draft"]
+# tools = ["write_draft"]
+
+# [[staff]]
+# handle = "@support-lead"
+# name = "Zoe"
+# role = "lead"            # 팀장: 문의 흐름과 반복되는 문제를 사람에게 보고한다
+# team = "Support"
+
+# [[staff]]
+# handle = "@support1"
+# name = "Finn"
+# role = "support-agent"    # 고객지원 담당: 답장 초안을 쓰고 버그 제보를 정리한다
+# team = "Support"

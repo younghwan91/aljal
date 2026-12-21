@@ -37,14 +37,22 @@ class RoleTests(unittest.TestCase):
         self.assertIn("누가 무엇을 정하나", lead["text"])
 
     def test_every_shipped_role_loads_with_a_job_description(self):
-        # the tech-company org in examples/aljal.toml uses these four; each needs its title and its role.md
-        titles = {name: org.load_role(ROOT, name) for name in ("lead", "engineer", "marketer", "reviewer")}
-        self.assertEqual({n: r["title"] for n, r in titles.items()},
-                         {"lead": "Lead", "engineer": "Engineer", "marketer": "Marketer", "reviewer": "Reviewer"})
+        # the tech-company org in examples/aljal.toml uses every shipped role; each needs a title, a role.md and
+        # skills that exist (a missing skill is only logged at run time)
+        names = sorted(p.name for p in (ROOT / "roles").iterdir() if p.is_dir())
+        titles = {name: org.load_role(ROOT, name) for name in names}
+        self.assertEqual({n: r["title"] for n, r in titles.items()}, {
+            "account-manager": "Account Manager", "designer": "Designer", "engineer": "Engineer", "lead": "Lead",
+            "marketer": "Marketer", "product-manager": "Product Manager", "reviewer": "Reviewer", "sre": "SRE",
+            "support-agent": "Support Agent"})
+        skills = {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()}
         for name, role in titles.items():
             with self.subTest(role=name):
                 self.assertTrue(role["text"].startswith("# "), name)
                 self.assertFalse(set(role["tools"]) & set(org.LEAD_ONLY) and name != "lead", name)
+                self.assertLessEqual(set(role["skills"]), skills, name)
+        used = {m["role"] for m in org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)["staff"]}
+        self.assertEqual(used, set(names))   # no role folder ships unused
 
     def test_tools_required_and_known(self):
         base = 'title = "t"\nmodel = "m"\n'
@@ -107,12 +115,19 @@ class OrgTests(unittest.TestCase):
     def test_example_org_is_valid(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         self.assertEqual(org.check(o, org.people(EXAMPLES)), ([], []))
-        self.assertEqual([(t["name"], t["active"]) for t in o["teams"]],
-                         [("Secretary", True), ("Dev", False), ("Marketing", False)])
+        self.assertEqual([(t["name"], t["active"]) for t in o["teams"]], [
+            ("Secretary", True), ("Product", False), ("Dev", False), ("Infra", False), ("Marketing", False),
+            ("Sales", False), ("Support", False)])
         self.assertEqual([(m["name"], m["role"], m["team"]) for m in o["staff"]], [
             ("Robin", "lead", "Secretary"),
-            ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Sam", "reviewer", "Dev"),
-            ("Casey", "lead", "Marketing"), ("Mika", "marketer", "Marketing"), ("Quinn", "reviewer", "Marketing")])
+            ("Taylor", "lead", "Product"), ("Nora", "product-manager", "Product"), ("Iris", "designer", "Product"),
+            ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Ben", "engineer", "Dev"),
+            ("Sam", "reviewer", "Dev"),
+            ("Owen", "lead", "Infra"), ("Kai", "sre", "Infra"),
+            ("Casey", "lead", "Marketing"), ("Mika", "marketer", "Marketing"), ("Quinn", "reviewer", "Marketing"),
+            ("Leo", "lead", "Sales"), ("Ella", "account-manager", "Sales"),
+            ("Zoe", "lead", "Support"), ("Finn", "support-agent", "Support")])
+        self.assertEqual(len({t["channel"] for t in o["teams"]} | {o["leads_channel"]}), 8)   # no channel shared
         self.assertEqual(o["teams"][0]["lead"], "@sec-lead")
         self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
