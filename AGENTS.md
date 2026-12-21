@@ -83,6 +83,8 @@ but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
 status. `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool; never
 edit it by hand.
+Staff whose role lists `web_search` and `web_fetch` read the public web (policy `web-research`): a
+search query leaves the company, so it holds only public names and topics, never facts from the records.
 
 ## How to write a document
 

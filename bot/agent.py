@@ -48,7 +48,7 @@ from typing import Callable, Collection
 import anthropic
 
 from .config import AppConfig, Settings
-from .llm import LLM, Usage, system_blocks, with_rolling_breakpoint
+from .llm import LLM, Usage, answer_text, cited_sources, sources_text, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
 from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, thread_tasks
@@ -792,7 +792,7 @@ DRAFT_SCHEMA = {
         "kind": {"type": "string", "enum": list(drafts.KINDS)},
         "name": {"type": "string", "description": "only without a record: a short English name, e.g. year-end-thanks"},
         "text": {"type": "string", "description": "the whole draft file: the skill's frontmatter block "
-                 "(--- to: … subject: … ---), then the body"},
+                 "(--- to: … subject: … ---; a doc: --- title: … ---), then the body"},
     },
     "required": ["source", "kind", "text"],
 }
@@ -828,7 +828,8 @@ BOT_TOOL_SPECS = {
     "ask_user": ("Ask the person you are working for one question in chat and wait for the answer.", ASK_SCHEMA),
     "list_open_items": ("List a meeting's action items you left without owner or deadline; the bot asks the "
                         "person to complete them with buttons.", OPEN_ITEMS_SCHEMA),
-    "write_draft": ("Write a mail or SMS draft file under drafts/ (never sent).", DRAFT_SCHEMA),
+    "write_draft": ("Write a draft file under drafts/ (never sent): a mail, an SMS, or a doc (a research note, a "
+                    "spec, any other document for a person to read).", DRAFT_SCHEMA),
     "prep_meeting": ("Pre-meeting brief from the records for a company or person: recent meetings, decisions "
                      "still in force, open tasks and promises (JSON with record ids). Read-only.", PREP_SCHEMA),
     "propose_setting": ("Propose one of the person's own settings (brief time, quiet hours, mail tone); "
@@ -1073,6 +1074,8 @@ class AgentRunner:
         (optional) is filled as calls are made, so a caller sees them if the loop raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
+        start = len(messages)   # the answer is looked for in what this loop adds, never in older history
+        container = None        # the code container the web tools' filtering opened; every later call reuses it
         for _ in range(self.settings.max_turns):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1085,7 +1088,9 @@ class AgentRunner:
             message, usage = self.llm.stream(model=model, system=system, messages=with_rolling_breakpoint(messages),
                                              tools=tools, timeout=remaining, on_text=on_text,
                                              on_tool=lambda name: ctx.progress.step(tool_step(name)),
-                                             flow=ctx.flow, tier="L2", tags=tags, output_config=output_config)
+                                             flow=ctx.flow, tier="L2", tags=tags, output_config=output_config,
+                                             **({"container": container} if container else {}))
+            container = getattr(getattr(message, "container", None), "id", None) or container
             usages.append(usage)
             messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
@@ -1120,9 +1125,11 @@ class AgentRunner:
                 stop = verdict
                 break
         text = ""
-        for m in reversed(messages):  # the last text the model wrote, even beside a tool call before an empty end
+        for m in reversed(messages[start:]):  # the last text the model wrote, even beside a tool call before an empty end
             if m["role"] == "assistant":
-                text = "\n".join(b.text for b in m["content"] if b.type == "text").strip()
+                text = answer_text(m["content"])
                 if text:
+                    if sources := cited_sources(m["content"]):
+                        text += "\n\n" + sources_text(sources)
                     break
         return LoopResult(messages, usages, stop, text)

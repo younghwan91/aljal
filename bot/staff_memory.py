@@ -10,6 +10,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 
+from bot.llm import cited_sources, sources_text
 from bot.statedb import StateDB
 
 CLEARED = "[이전 도구 결과 생략]"
@@ -78,15 +79,25 @@ def _get(block, key, default=None):
 
 
 def serialize(content) -> list[dict]:
-    """Message content (a string, SDK blocks, test namespaces or dicts) as plain dicts; thinking is dropped."""
+    """Message content (a string, SDK blocks, test namespaces or dicts) as plain dicts. Thinking and the web tools'
+    blocks (server_tool_use and their results: large, and only valid in the turn that ran them) are dropped. Text
+    blocks next to each other (a sentence the API splits around its citations) become one, and the pages the text
+    cites go under it as the person was shown them, so a later turn still has their addresses."""
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
     out = []
+    joined = False   # the previous block was text: the next text block continues it
     for b in content:
         kind = _get(b, "type")
         if kind == "text":
-            out.append({"type": "text", "text": _get(b, "text")})
-        elif kind == "tool_use":
+            if joined:
+                out[-1]["text"] += _get(b, "text")
+            else:
+                out.append({"type": "text", "text": _get(b, "text")})
+            joined = True
+            continue
+        joined = False
+        if kind == "tool_use":
             out.append({"type": "tool_use", "id": _get(b, "id"), "name": _get(b, "name"),
                         "input": _get(b, "input")})
         elif kind == "tool_result":
@@ -94,6 +105,9 @@ def serialize(content) -> list[dict]:
             if _get(b, "is_error"):
                 block["is_error"] = True
             out.append(block)
+    if sources := cited_sources(content):
+        last = next(b for b in reversed(out) if b["type"] == "text")   # a citation sits on a text block
+        last["text"] = last["text"].rstrip() + "\n\n" + sources_text(sources)
     return out
 
 

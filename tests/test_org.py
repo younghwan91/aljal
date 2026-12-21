@@ -43,8 +43,8 @@ class RoleTests(unittest.TestCase):
         titles = {name: org.load_role(ROOT, name) for name in names}
         self.assertEqual({n: r["title"] for n, r in titles.items()}, {
             "account-manager": "Account Manager", "designer": "Designer", "engineer": "Engineer", "lead": "Lead",
-            "marketer": "Marketer", "product-manager": "Product Manager", "reviewer": "Reviewer", "sre": "SRE",
-            "support-agent": "Support Agent"})
+            "marketer": "Marketer", "product-manager": "Product Manager", "researcher": "Researcher",
+            "reviewer": "Reviewer", "sre": "SRE", "support-agent": "Support Agent"})
         skills = {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()}
         for name, role in titles.items():
             with self.subTest(role=name):
@@ -53,6 +53,13 @@ class RoleTests(unittest.TestCase):
                 self.assertLessEqual(set(role["skills"]), skills, name)
         used = {m["role"] for m in org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)["staff"]}
         self.assertEqual(used, set(names))   # no role folder ships unused
+        # the web tools (policy web-research) go only to the roles whose job is looking outside the company
+        web = {n for n, r in titles.items() if {"web_search", "web_fetch"} & set(r["tools"])}
+        self.assertEqual(web, {"researcher", "marketer", "account-manager"})
+        for name in web:
+            with self.subTest(role=name):
+                self.assertLessEqual({"web_search", "web_fetch"}, set(titles[name]["tools"]))
+                self.assertIn("검색어", titles[name]["text"])   # the job description says what a query may hold
 
     def test_tools_required_and_known(self):
         base = 'title = "t"\nmodel = "m"\n'
@@ -121,6 +128,7 @@ class OrgTests(unittest.TestCase):
         self.assertEqual([(m["name"], m["role"], m["team"]) for m in o["staff"]], [
             ("Robin", "lead", "Secretary"),
             ("Taylor", "lead", "Product"), ("Nora", "product-manager", "Product"), ("Iris", "designer", "Product"),
+            ("Vera", "researcher", "Product"),
             ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Ben", "engineer", "Dev"),
             ("Sam", "reviewer", "Dev"),
             ("Owen", "lead", "Infra"), ("Kai", "sre", "Infra"),

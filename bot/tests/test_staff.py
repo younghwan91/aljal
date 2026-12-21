@@ -219,6 +219,20 @@ class StaffTests(unittest.TestCase):
         for name in ("create_record", "update_record", "write_draft", "team_note"):
             self.assertNotIn(name, rev)
 
+    def test_web_tools_and_their_rules_only_for_a_member_whose_role_lists_them(self):
+        role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_search", "web_fetch"))
+        member = dataclasses.replace(self.review, role=role)
+        defs = staff.tool_defs_for(member)
+        self.assertEqual(defs[-2:], [
+            {"type": "web_search_20260318", "name": "web_search", "max_uses": staff.WEB_MAX_USES},
+            {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES}])
+        defs[-1]["max_uses"] = 99   # each member gets a copy
+        self.assertEqual(staff.WEB_TOOLS["web_fetch"]["max_uses"], staff.WEB_MAX_USES)
+        rules = staff.system_blocks_for(member, self.org, self.root)[0]["text"]
+        self.assertIn(staff.STAFF_RULES + "\n" + staff.WEB_RULES, rules)
+        self.assertNotIn("web_search", [d["name"] for d in staff.tool_defs_for(self.review)])
+        self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(self.review, self.org, self.root)[0]["text"])
+
     def test_todays_prompts_are_byte_identical(self):
         def sha(text):
             return hashlib.sha256(text.encode("utf-8")).hexdigest()

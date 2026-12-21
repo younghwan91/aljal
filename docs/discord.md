@@ -54,7 +54,7 @@ docker compose up -d
 `aljal.toml`에 팀을 적으면 팀 채널과 팀장 회의실에서 AI 직원이 사람이 준 일을 자기 이름으로 맡습니다. 지금(1단계)은 `Secretary` 팀의 팀장 한 명이 알잘이 하던 일을 합니다. 팀원에게 일을 나누는 기능과 팀장끼리의 협의는 다음 단계입니다.
 
 1. 채널을 두 개 만들고 채널 ID를 복사합니다. 팀장 회의실(`#leads`)과 팀 채널(`#secretary`)입니다. 비공개 채널이면 채널 권한에 봇을 넣습니다.
-2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다. 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 17명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다.
+2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다. 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다.
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
 4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다.
 

@@ -1,7 +1,8 @@
-"""Mail and SMS drafts under drafts/: the only files the agent writes besides records.
+"""Mail, SMS and document drafts under drafts/: the only files the agent writes besides records.
 
 The agent hands over the file text (frontmatter and body, as skills/mail-draft and skills/sms-draft
-describe); the code picks the path, `drafts/<source id>-mail.md` (`-sms.md`), or
+describe; a doc, such as a staff member's research note or spec, needs only `title`); the code picks
+the path, `drafts/<source id>-mail.md` (`-sms.md`, `-doc.md`), or
 `drafts/<platform>-YYYYMMDD-<name>-mail.md` for a request with no record behind it, adding -2, -3
 when the name is taken. `source`, `status: draft` and `owner` (the person it was written for) are
 set here. Nothing in the bot sends a draft (policy: external-send): a person reads it, fixes it and
@@ -26,11 +27,11 @@ from .store import RecordStore, ScriptError, parse, set_fields
 
 log = logging.getLogger(__name__)
 
-KINDS = ("mail", "sms")
+KINDS = ("mail", "sms", "doc")
 STATUSES = ("draft", "sent", "replied", "followed_up")   # a mail draft's; see the docstring
 STEM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")  # a drafts/ file name without .md (button values)
 MAIL = re.compile(r"-mail(?:-\d+)?\.md$")
-REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel")}
+REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel"), "doc": ("title",)}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 # policy `secrets`: never a full card number or a resident registration number in a draft
 SECRETS = (re.compile(r"(?<!\d)(?:\d{4}[- ]?){3}\d{4}(?!\d)"), re.compile(r"(?<!\d)\d{6}-[1-8]\d{6}(?!\d)"))

@@ -43,6 +43,8 @@ TOOL_STEPS = {
     "propose_tasks": "할 일 목록 만드는 중",
     "propose_setting": "설정 정리하는 중",
     "ask_user": "물어볼 것 정리하는 중",
+    "web_search": "웹에서 찾는 중",
+    "web_fetch": "웹 페이지 읽는 중",
 }
 
 

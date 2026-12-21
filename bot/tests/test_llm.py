@@ -2,7 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from bot.llm import LLM, Usage, count_breakpoints, system_blocks, with_rolling_breakpoint
+from bot import llm as llm_module
+from bot.llm import (LLM, Usage, answer_text, cited_sources, count_breakpoints, sources_text, system_blocks,
+                     with_rolling_breakpoint)
 
 
 def _message(inp=1000, out=200, read=800, write=0, model=None):
@@ -177,3 +179,49 @@ class MeterTagsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WebToolTests(unittest.TestCase):
+    def test_each_search_costs_a_cent_on_top_of_the_tokens(self):
+        base = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5)
+        searched = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5, web_searches=3)
+        self.assertAlmostEqual(searched.cost_usd() - base.cost_usd(), 0.03)
+        self.assertIsNone(Usage("unknown-model", 1, 1, 0, 0, 5, web_searches=1).cost_usd())
+
+    def test_usage_counts_the_searches_of_the_call(self):
+        message = _message()
+        message.usage.server_tool_use = SimpleNamespace(web_search_requests=2, web_fetch_requests=1)
+        _, usage = _call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")
+        self.assertEqual(usage.web_searches, 2)
+        for none in (None, SimpleNamespace(web_search_requests=None)):
+            message.usage.server_tool_use = none
+            self.assertEqual(_call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")[1].web_searches, 0)
+        self.assertEqual(_call(LLM(client=FakeClient()), "claude-sonnet-5-5")[1].web_searches, 0)
+
+    def test_the_container_is_sent_only_when_there_is_one(self):
+        client = FakeClient()
+        llm = LLM(client=client)
+        llm.stream(model="claude-sonnet-5-5", system=[{"type": "text", "text": "s"}],
+                   messages=[{"role": "user", "content": "hi"}], tools=[], container="cntr_1")
+        self.assertEqual(client.beta.messages.calls[-1]["container"], "cntr_1")
+        _call(llm, "claude-sonnet-5-5")
+        self.assertNotIn("container", client.beta.messages.calls[-1])
+
+    def test_answer_text_joins_a_passage_and_puts_passages_on_lines(self):
+        blocks = [{"type": "text", "text": "찾아볼게요. "}, {"type": "server_tool_use", "id": "s", "name": "web_search"},
+                  {"type": "web_search_tool_result", "tool_use_id": "s", "content": []},
+                  {"type": "text", "text": "시장은 "}, {"type": "text", "text": "1조 원", "citations": [
+                      {"type": "web_search_result_location", "url": "https://a.example", "title": " A "}]},
+                  {"type": "text", "text": "입니다."}]
+        self.assertEqual(answer_text(blocks), "찾아볼게요.\n시장은 1조 원입니다.")
+        self.assertEqual(answer_text([{"type": "text", "text": "  "}]), "")
+        self.assertEqual(cited_sources(blocks), [("https://a.example", "A")])
+        self.assertEqual(cited_sources([{"type": "text", "text": "x", "citations": None}]), [])
+
+    def test_sources_past_the_cap_are_counted(self):
+        pages = [(f"https://p{i}.example", f"P{i}") for i in range(llm_module.MAX_SOURCES + 2)]
+        lines = sources_text(pages).splitlines()
+        self.assertEqual(lines[0], "출처")
+        self.assertEqual(lines[1], "- P0 <https://p0.example>")
+        self.assertEqual(len(lines), 1 + llm_module.MAX_SOURCES + 1)
+        self.assertEqual(lines[-1], "- 외 2곳")

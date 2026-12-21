@@ -22,7 +22,7 @@ from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens, serializ
 from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
 from bot.tests import fakes
-from bot.tests.test_agent_loop import FakeLLM, reply, text, tool_use, usage
+from bot.tests.test_agent_loop import FakeLLM, cited, reply, server, text, tool_use, usage
 
 REPO = Path(__file__).resolve().parents[2]
 SONNET, HAIKU = "claude-sonnet-5-5", "claude-haiku-5-5"
@@ -374,6 +374,17 @@ class StaffRunnerTests(unittest.TestCase):
         self.runner(llm).run(t)
         self.assertEqual([m["role"] for m in self.rows()], ["user"])
         self.assertEqual(self.posts, [(LEAD, t.id, "끝났어요.")])
+
+    def test_a_paused_web_answer_is_stored_as_one_message_without_the_web_blocks(self):
+        paused = reply(text("찾아볼게요."), server("server_tool_use"), stop="pause_turn")
+        done = reply(server("web_search_tool_result"), cited("1조 원입니다.", ("https://a.example", "A")))
+        t = self.turn("시장 규모 찾아 줘")
+        self.runner(LLM((paused, usage()), (done, usage()))).run(t)
+        rows = self.rows()
+        self.assertEqual([m["role"] for m in rows], ["user", "assistant"])
+        self.assertEqual(texts(rows[1]), ["찾아볼게요.", "1조 원입니다.\n\n출처\n- A <https://a.example>"])
+        self.assertNotIn("encrypted_content", json.dumps(rows, ensure_ascii=False))
+        self.assertEqual(self.posts, [(LEAD, t.id, "1조 원입니다.\n\n출처\n- A <https://a.example>")])
 
     def test_unanswered_tool_calls_are_not_stored(self):
         cut = reply(text("정리하다가"), tool_use("x", "write_draft", {"kind": "mail"}), stop="max_tokens")

@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 # USD per 1M tokens: (input, output, cache read). Cache write is 1.25 x input.
+WEB_SEARCH_USD = 0.01   # per search of the web_search server tool ($10 per 1,000); web_fetch costs only its tokens
 PRICES: dict[str, tuple[float, float, float]] = {
     "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
@@ -35,6 +36,7 @@ class Usage:
     cache_write: int
     ms: int
     first_ms: int | None = None   # to the first text or tool call of the answer (streamed calls with callbacks)
+    web_searches: int = 0         # searches the web_search server tool ran in this call
 
     def cost_usd(self) -> float | None:
         price = PRICES.get(self.model)
@@ -44,8 +46,9 @@ class Usage:
         if price is None:
             return None
         inp, out, read = price
-        return (self.input_tokens * inp + self.output_tokens * out
-                + self.cache_read * read + self.cache_write * inp * 1.25) / 1e6
+        return ((self.input_tokens * inp + self.output_tokens * out
+                 + self.cache_read * read + self.cache_write * inp * 1.25) / 1e6
+                + self.web_searches * WEB_SEARCH_USD)
 
 
 T = TypeVar("T")
@@ -77,7 +80,53 @@ def usage_of(message, model: str, start: float, first: float | None = None) -> U
         cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
         ms=int((time.monotonic() - start) * 1000),
         first_ms=None if first is None else int((first - start) * 1000),
+        web_searches=getattr(getattr(u, "server_tool_use", None), "web_search_requests", 0) or 0,
     )
+
+
+MAX_SOURCES = 8   # cited pages listed under an answer; the rest are counted
+
+
+def _get(block, key, default=None):
+    return block.get(key, default) if isinstance(block, dict) else getattr(block, key, default)
+
+
+def answer_text(content) -> str:
+    """The text of an answer's blocks (SDK blocks or dicts). Text blocks next to each other are one passage (the API
+    splits a sentence around each citation) and are joined as they are; passages apart (a tool call between them)
+    go one per line."""
+    passages, run = [], []
+    for b in content:
+        if _get(b, "type") == "text":
+            run.append(_get(b, "text") or "")
+        elif run:
+            passages.append("".join(run))
+            run = []
+    if run:
+        passages.append("".join(run))
+    return "\n".join(p.strip() for p in passages if p.strip())
+
+
+def cited_sources(content) -> list[tuple[str, str]]:
+    """(url, title) of each web page the answer's text cites (web_search citations), in order, each url once."""
+    out: dict[str, str] = {}
+    for b in content:
+        if _get(b, "type") != "text":
+            continue
+        for c in _get(b, "citations") or ():
+            url = _get(c, "url")
+            if url and url not in out:
+                out[url] = (_get(c, "title") or "").strip()
+    return list(out.items())
+
+
+def sources_text(sources: list[tuple[str, str]]) -> str:
+    """The cited pages as lines under an answer, so the person sees where each fact came from. `<url>` keeps
+    Discord and Slack from unfolding a preview of every page."""
+    lines = [f"- {title} <{url}>" if title else f"- <{url}>" for url, title in sources[:MAX_SOURCES]]
+    if len(sources) > MAX_SOURCES:
+        lines.append(f"- 외 {len(sources) - MAX_SOURCES}곳")
+    return "출처\n" + "\n".join(lines)
 
 
 MAX_BREAKPOINTS = 4  # the API's limit of cache_control markers per request (tools, system and messages)
@@ -154,11 +203,12 @@ class LLM:
                tools: list[dict], max_tokens: int = 16000, timeout: float | None = None,
                on_text: Callable[[str], None] | None = None, on_tool: Callable[[str], None] | None = None,
                flow: str = "", tier: str = "", output_config: dict | None = None,
-               tags: dict | None = None):
+               tags: dict | None = None, container: str | None = None):
         """Like `call`, but `on_text(delta)` gets each piece of answer text and `on_tool(name)` each tool call
-        as it starts, while the answer is still being written. A failing callback is logged and ignored.
-        `flow` and `tier` ("L1", "L2") label the meter line. `output_config` asks for structured output (L1).
-        `tags` (staff, team, prj, turn, owner, span) go into the meter row."""
+        (a server tool's too: web_search) as it starts, while the answer is still being written. A failing callback
+        is logged and ignored. `flow` and `tier` ("L1", "L2") label the meter line. `output_config` asks for
+        structured output (L1). `tags` (staff, team, prj, turn, owner, span) go into the meter row. `container` is
+        the id of the code container an earlier call of the same turn opened (the web tools filter results in one)."""
         n = count_breakpoints(system, messages, tools)
         if n > MAX_BREAKPOINTS:  # the API would answer 400; a bug in how the request was built
             raise ValueError(f"{n} cache breakpoints in one request (at most {MAX_BREAKPOINTS})")
@@ -170,6 +220,8 @@ class LLM:
             kwargs["output_config"] = output_config
         if timeout is not None:
             kwargs["timeout"] = timeout
+        if container:
+            kwargs["container"] = container
         if model.startswith("claude-haiku"):
             api = client.messages
         else:
@@ -183,7 +235,8 @@ class LLM:
                     if event.type == "text":
                         first = first if first is not None else time.monotonic()
                         _safe(on_text, event.text)
-                    elif event.type == "content_block_start" and getattr(event.content_block, "type", "") == "tool_use":
+                    elif (event.type == "content_block_start"
+                          and getattr(event.content_block, "type", "") in ("tool_use", "server_tool_use")):
                         first = first if first is not None else time.monotonic()
                         _safe(on_tool, event.content_block.name)
             message = stream.get_final_message()
