@@ -81,7 +81,11 @@ With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners
 team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). A team with `active = false` is checked
 but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
-status. `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool and the
+status. Expense, onboarding, offboarding and approval records are written from a person's own message; a turn made
+by staff writes none of them, except an approval as `draft`. A team turn's new approval is in the requester's name,
+and only the requester's own message raises it to `requested`. A record written after reading the web,
+`attachments/` or `drafts/` gets the body line `바깥 자료를 읽고 만든 초안` (the card shows it; nothing is refused
+for it). `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool and the
 bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.

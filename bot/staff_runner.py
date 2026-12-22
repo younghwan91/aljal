@@ -164,7 +164,7 @@ class StaffRunner:
         # tags and usages: the L1 calls the cards make after the loop (a reply draft) are metered as this turn
         ctx = RunContext(flow="staff", requester=turn.requester, requester_user=turn.requester_user,
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
-                         staff=member.handle, team=member.team.name,
+                         staff=member.handle, team=member.team.name, source=turn.source,
                          allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org, root),
                          tags=tags, usages=state.usages,
                          web_read=self.web_reads.seen(member.handle, turn.conversation))

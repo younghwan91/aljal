@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 
 ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
                "aljal.toml", "policy.yaml", "AGENTS.md")
+OUTSIDE_TOP = ("attachments", "drafts")   # where material from outside the company lands: uploads, mail drafts
 MAX_READ_BYTES = 200 * 1024
 MAX_GREP_LINES = 200
 MAX_GLOB_PATHS = 500
@@ -315,6 +316,17 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         return _ok(text)
     except Exception as e:
         return _err(f"검색하지 못했어요: {type(e).__name__}")
+
+
+def reads_outside(root: Path, name: str, args: dict, result: dict) -> bool:
+    """Whether a read_file or grep call that worked returned text of a file under OUTSIDE_TOP."""
+    if result.get("is_error"):
+        return False
+    if name == "read_file":
+        real = resolve(root, args.get("path"))
+        return real is not None and real.relative_to(root.resolve()).parts[0] in OUTSIDE_TOP
+    hits = result["content"][0]["text"].splitlines() if name == "grep" else []
+    return any(hit.startswith(tuple(f"{top}/" for top in OUTSIDE_TOP)) for hit in hits)
 
 
 TOOL_DEFS = [

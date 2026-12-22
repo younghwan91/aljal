@@ -206,6 +206,18 @@ def replace_body(text: str, body: str) -> str:
     return "\n".join(lines[: end + 1]) + "\n\n" + body.strip("\n") + "\n"
 
 
+def add_body_line(text: str, line: str) -> str:
+    """`text` with `line` as a paragraph of its own above the body's first `## ` section (at the end when it has
+    none), unless a body line is that already."""
+    lines = text.split("\n")
+    body = lines[_fm_end(lines) + 1:]
+    if line in (x.strip() for x in body):
+        return text
+    at = next((i for i, x in enumerate(body) if x.startswith("## ")), len(body))
+    parts = ("\n".join(body[:at]).strip("\n"), line, "\n".join(body[at:]).strip("\n"))
+    return replace_body(text, "\n\n".join(p for p in parts if p))
+
+
 def drop_placeholder_lines(text: str, keep: set[str]) -> str:
     """Remove optional frontmatter lines still holding a template {{placeholder}}.
     Required keys stay, so the validator names them."""
@@ -257,6 +269,7 @@ class Change:
     fields: dict = field(default_factory=dict)
     body: str | None = None
     create: dict | None = None
+    line: str = ""   # a line the body must hold, whatever `body` says (add_body_line)
 
 
 class ScriptError(RuntimeError):
@@ -1134,6 +1147,8 @@ class RecordStore:
                         if ch.body is not None:
                             text = replace_body(text, ch.body)
                         text = set_fields(text, ch.fields)
+                    if ch.line:
+                        text = add_body_line(text, ch.line)
                     write_atomic(path, text)
                     touched.append(path)
                     ids.append(parse(text)[0].get("id") or path.stem)
@@ -1163,13 +1178,15 @@ class RecordStore:
 
     def create(self, doc_type: str, *, title: str, owner: str, date: str, fields: dict | None = None,
                body: str | None = None, by: str = "agent", message: str | None = None,
-               extra_paths: list[str] | None = None) -> WriteResult:
-        change = Change(fields=fields or {}, body=body,
+               extra_paths: list[str] | None = None, line: str = "") -> WriteResult:
+        change = Change(fields=fields or {}, body=body, line=line,
                         create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by})
         return self.write([change], message or f"records: add {doc_type} by {by}", extra_paths)
 
-    def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None) -> WriteResult:
-        return self.write([Change(doc_id=doc_id, fields=fields, body=body)], message or f"records: update {doc_id}")
+    def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None,
+               line: str = "") -> WriteResult:
+        return self.write([Change(doc_id=doc_id, fields=fields, body=body, line=line)],
+                          message or f"records: update {doc_id}")
 
     def edit_file(self, rel: str, edit: Callable[[str], str], message: str) -> WriteResult:
         """Rewrite one non-record file of the repo (records/memory.md) from its current text ("" when missing),

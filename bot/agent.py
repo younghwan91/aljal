@@ -51,7 +51,7 @@ from .config import AppConfig, Settings
 from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
+from . import cards, drafts, invoices, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -83,6 +83,9 @@ DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # what meeting notes are made of: a transcript is a file anyone can write into, so reading one never makes or
 # changes money (expense, approval) or people documents
 TRANSCRIPT_TYPES = ("meeting", "external-meeting", "decision", "task")
+# money and people records: a staff turn made by staff (not straight from a person's message) writes none of these,
+# and an approval only as a draft
+PERSON_ONLY_TYPES = ("expense", "onboarding", "offboarding")
 SECRET_REFUSAL = ("not saved: it holds what looks like a full card number, a resident registration number or a "
                   "key (policy.yaml: secrets). Leave it out; card numbers: last 4 digits only.")
 WEEKDAYS = "월화수목금토일"
@@ -301,6 +304,7 @@ class RunContext:
     proposed: list[dict] | None = None  # thread flows: the tasks for the preview card (propose_tasks)
     progress: NullProgress = field(default_factory=NullProgress)  # the status message in chat (progress.py)
     staff: str | None = None       # @handle of the AI staff member running (team mode), else None
+    source: str | None = None      # who made that staff turn (dispatcher.Turn.source): person | staff
     team: str | None = None        # that staff member's team name
     allowed: frozenset[str] | None = None   # tool names the role allows; None = every tool the flow has
     deny: tuple[str, ...] = ()     # repo-relative prefixes the read tools treat as missing (other teams' notes)
@@ -313,6 +317,7 @@ class RunContext:
     web_read: bool = False         # the staff member has used web_search or web_fetch in this conversation so far
                                    # (staff_runner.py, team_notes.WebReads)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
+    outside_read: bool = False     # the staff turn has read attachments/ or drafts/ (call_tool)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -424,11 +429,24 @@ class Toolbox:
                            "the person presses [모두 만들기]", True)
         return None
 
+    def _staff_made(self) -> bool:
+        """A team turn that no person's message made directly: it has less authority (money and people records)."""
+        return self.ctx.staff is not None and self.ctx.source != "person"
+
+    def _outside_line(self, body: str = "") -> str:
+        """The line a record gets when a team turn writes it after the web or attachments/ or drafts/ was read, and
+        keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
+        read = self.ctx.staff is not None and (self.ctx.web_read or self.ctx.outside_read)
+        return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
+
     def _outside_request(self, doc_type, doc_id: str | None = None) -> dict | None:
         """Refuses a write the request behind this run does not cover, whatever an attached file says."""
         if self.ctx.only_doc and doc_id != self.ctx.only_doc:
             return _result(f"this request is only about correcting {self.ctx.only_doc}: change that record with "
                            "update_record and no other", True)
+        if self._staff_made() and doc_type in PERSON_ONLY_TYPES:
+            return _result(f"a turn made by staff does not write {doc_type} records: they are made only from a "
+                           "person's own message. End your turn and tell the person what to ask for", True)
         if self.ctx.flow == "transcript" and doc_type not in TRANSCRIPT_TYPES:
             return _result(f"meeting notes make only {', '.join(TRANSCRIPT_TYPES)}; a purchase or an expense has to "
                            "be asked for by the person in their own message", True)
@@ -446,6 +464,9 @@ class Toolbox:
         title = str(args.get("title", "")).strip()
         owner = str(args.get("owner", "")).strip()
         date = str(args.get("date", "")).strip()
+        asked_owner = owner
+        if t == "approval" and self.ctx.staff:   # whoever it names: the money is asked for by who gave the work
+            owner = self.ctx.requester
         if not title or not DATE.match(date) or not re.match(r"^@[A-Za-z0-9_.-]+$", owner):
             return _result("title, owner (@handle) and date (YYYY-MM-DD) are required", True)
         try:
@@ -454,11 +475,16 @@ class Toolbox:
             return _result(f"amount, vat must be whole numbers of won, got {e}", True)
         for k in ("title", "owner", "date"):
             fields.pop(k, None)  # the top-level arguments are the ones new.py uses
-        status = fields.get("status") or AGENT_STATUSES[t][0]
-        if status not in AGENT_STATUSES[t]:
-            return _result(f"you may create {t} only with status {' or '.join(AGENT_STATUSES[t])}; "
-                           "people change the status with buttons", True)
+        draft_only = t == "approval" and self._staff_made()
+        statuses = ("draft",) if draft_only else AGENT_STATUSES[t]
+        status = fields.get("status") or statuses[0]
+        if status not in statuses:
+            why = ("a turn made by staff: create it as draft, and the person raises it in their own message"
+                   if draft_only else "people change the status with buttons")
+            return _result(f"you may create {t} only with status {' or '.join(statuses)}; {why}", True)
         fields["status"] = status
+        if self._staff_made() and (t == "task" or "requested_by" in fields):
+            fields["requested_by"] = self.ctx.requester
         if _holds_secret(title, args.get("body"), fields):
             return _result(SECRET_REFUSAL, True)
         unknown = self._unknown_handles(owner, fields.get("requested_by"))
@@ -496,7 +522,7 @@ class Toolbox:
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=args.get("body"),
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
-                                extra_paths=self._commit_paths())
+                                extra_paths=self._commit_paths(), line=self._outside_line())
         self._after_write(res)
         if not res.ok:
             return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
@@ -506,6 +532,8 @@ class Toolbox:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
         if t == "approval":
             notes.append(f"approver set to {fields['approver']} by the company rules")
+            if owner != asked_owner:
+                notes.append(f"owner set to {owner}: an approval is in the name of the person who asked")
         notes += [f"warning: {w}" for w in warnings]
         return _result("\n".join(notes))
 
@@ -541,6 +569,18 @@ class Toolbox:
             return _result(f"{t} status can only be {' or '.join(AGENT_STATUSES[t])} from you", True)
         if _holds_secret(args.get("body"), fields):
             return _result(SECRET_REFUSAL, True)
+        if self._staff_made() and "requested_by" in fields:
+            fields["requested_by"] = self.ctx.requester
+        if t == "approval" and self.ctx.staff:
+            if "owner" in fields:
+                del fields["owner"]
+                ignored.append("owner")
+            # raised, or changed once raised: only by the own message of the person it is in the name of
+            own = not self._staff_made() and doc.get("owner") == self.ctx.requester
+            if not own and (doc.get("status"), fields.get("status", "draft")) != ("draft", "draft"):
+                return _result(f"{doc_id}: only a message from {doc.get('owner')} raises it to requested or changes it "
+                               "once requested. In this turn you may only change a draft and keep status draft; tell "
+                               "the person what to ask for", True)
         unknown = self._unknown_handles(fields.get("owner"), fields.get("requested_by"))
         if unknown:
             return _result(f"{', '.join(unknown)} is not in INV-PEOPLE", True)
@@ -560,7 +600,7 @@ class Toolbox:
             return _result("nothing to change", True)
         res = self.store.update(doc_id, fields, body=args.get("body"),
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
-                                        f"for {self.ctx.requester}")
+                                        f"for {self.ctx.requester}", line=self._outside_line(body))
         if not res.ok:
             return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
         if doc_id not in self.ctx.updated:
@@ -937,6 +977,8 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
             return "unknown tool", True
         if name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
+            if repo_tools.reads_outside(root, name, args, result):
+                toolbox.ctx.outside_read = True   # only a team turn's records are labelled for it (_outside_line)
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
             if allowed is None:
                 return "unknown tool", True
