@@ -32,6 +32,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
@@ -50,6 +51,10 @@ REFUSED = ("refused_budget", "refused_cap")
 NOT_GIVEN = (*REFUSED, "interrupted")   # a result turn that ended so: the lead may not have told anyone
 NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널에 글을 쓸 수 있는지(채널 ID, 봇 권한) 확인하고 "
                    "다시 말씀해 주세요.")
+UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했어요. aljal.toml에 적은 그 팀의 채널 ID와 봇의 채널 "
+              "권한을 확인해 주세요.")
+POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without
+POST_RETRY_WAIT = 1.0   # seconds before the second try, doubled before the third
 QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
 NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
@@ -127,6 +132,20 @@ def _assignment(h: Handoff, member: Staff) -> str:
     elif WEB_TOOL_NAMES & set(member.tools):
         lines.append("이번 차례에는 웹 도구가 없어요.")
     return "\n".join(lines)
+
+
+def retried(post: Callable):
+    """`post()`, tried POST_ATTEMPTS times before its error is raised. discord.py has already retried rate limits and
+    server errors, so this only rides out a dropped connection or a timeout; a wrong channel id or a missing
+    permission fails each time."""
+    for attempt in range(POST_ATTEMPTS):
+        try:
+            return post()
+        except Exception:
+            if attempt == POST_ATTEMPTS - 1:
+                raise
+            log.warning("a post failed; trying again", exc_info=True)
+            time.sleep(POST_RETRY_WAIT * 2 ** attempt)
 
 
 def _quoted(text: str) -> list[str]:
@@ -450,7 +469,14 @@ class Collab(StateDB):
                 self._update(h.id, state="done", outcome="failed" if h.kind == "assign" else NOT_DONE)
                 return
             asked = h.kind == "request"
-            channel, thread = self.desk.work_thread(h.job, member.team, title=h.deliver if asked else h.task)
+            try:
+                channel, thread = retried(lambda: self.desk.work_thread(h.job, member.team,
+                                                                        title=h.deliver if asked else h.task))
+            except Exception:   # it ends here: the lead gets this as the result and tells the person
+                log.warning("hand-off %s: cannot post in team %s's channel", h.id, member.team.name, exc_info=True)
+                self._update(h.id, state="done", outcome=NOT_DONE if asked else "failed",
+                             answer=UNWRITABLE.format(team=member.team.name))
+                return
             conversation = thread or f"job:{h.job}:{member.team.name}"
             if asked:
                 inputs = self._original(turn)
