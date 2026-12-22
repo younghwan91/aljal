@@ -21,6 +21,9 @@ a member answered gets that answer added by code (unless the lead declined). A r
 dropped when the turn that collects them is queued. `결정 필요` is only a row (`kind="decision"`): it gets no turn, and
 keeps which lead a person writing in its thread reaches.
 
+A discussion (bot/discussion.py) has its own rows and turns; `settle` moves it on. One opened with `discuss` has a
+hand-off too (`kind="discuss"`, `running` until the discussion closes), so the chair gets the conclusion as a result.
+
 Text that leaves a team goes through `scrub`: its team-note lines are not passed on.
 
 A work thread is where a team works on one job: the job's own thread when that is in the team's channel, else a
@@ -32,6 +35,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
@@ -50,6 +54,10 @@ REFUSED = ("refused_budget", "refused_cap")
 NOT_GIVEN = (*REFUSED, "interrupted")   # a result turn that ended so: the lead may not have told anyone
 NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널에 글을 쓸 수 있는지(채널 ID, 봇 권한) 확인하고 "
                    "다시 말씀해 주세요.")
+UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했어요. aljal.toml에 적은 그 팀의 채널 ID와 봇의 채널 "
+              "권한을 확인해 주세요.")
+POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without, when the connection is lost
+POST_RETRY_WAIT = 1.0   # seconds before the second try, doubled before the third
 QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
 NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
@@ -72,7 +80,7 @@ LINE_HEAD = re.compile(r"^(?:\s*(?:>|[-*•]\s|\[[^\]\n]*·[^\]\n]*\]))*\s*")   
 class Handoff:
     id: int
     job: str
-    kind: str             # assign | request | decision
+    kind: str             # assign | request | decision | discuss
     from_turn: str
     from_staff: str
     to_staff: str
@@ -129,7 +137,30 @@ def _assignment(h: Handoff, member: Staff) -> str:
     return "\n".join(lines)
 
 
-def _quoted(text: str) -> list[str]:
+def _lost_connection(error: Exception) -> bool:
+    import aiohttp   # discord.py's own dependency
+
+    # a timeout is an OSError too, and aiohttp's is a connection error
+    return isinstance(error, (ConnectionError, aiohttp.ClientConnectionError)) and not isinstance(error, TimeoutError)
+
+
+def retried(post: Callable):
+    """`post()`, tried again (POST_ATTEMPTS in all) only when the connection was lost. Any other error is raised at
+    once: a wrong channel id or a missing permission fails each time, discord.py has already retried rate limits and
+    server errors, and a send that timed out has held the caller, often under the settle lock, long enough.
+
+    A post can appear twice: the connection can be lost after Discord has accepted the message."""
+    for attempt in range(POST_ATTEMPTS):
+        try:
+            return post()
+        except Exception as e:
+            if attempt == POST_ATTEMPTS - 1 or not _lost_connection(e):
+                raise
+            log.warning("a post failed; trying again", exc_info=True)
+            time.sleep(POST_RETRY_WAIT * 2 ** attempt)
+
+
+def quoted(text: str) -> list[str]:
     return [f"> {line}" for line in text.splitlines()]
 
 
@@ -138,7 +169,7 @@ def _request_input(h: Handoff, lead: Staff) -> str:
     return "\n".join([f"{lead.team.name}팀 팀장이 보낸 요청이에요. 당신 팀 몫만 하세요. 답은 요청한 팀장에게 가요.",
                       "못 하거나 정보가 모자라면 decline_request를 부르세요. 다른 팀에 다시 요청하지 마세요.",
                       f"원하는 결과: {' '.join(h.deliver.split())}", f"기한: {h.materials or '없음'}", "요청:",
-                      *_quoted(h.task)])
+                      *quoted(h.task)])
 
 
 def _plain(text: str) -> str:
@@ -184,21 +215,28 @@ class Collab(StateDB):
         self.desk = desk
         self.web_reads = team_notes.WebReads(path)
         self._lock = threading.Lock()   # one settle at a time
+        from .discussion import Discussions   # it imports this module
+        self.discussions = Discussions(path, self)
 
     # ------------------------------------------------------------------ hand-offs
 
     def hand_off(self, turn: Turn, to: Staff, *, kind: str = "assign", task: str, deliver: str, materials: str = "",
-                 bounds: str = "", browse: bool = False, web: bool = False) -> int:
+                 bounds: str = "", browse: bool = False, web: bool = False, discussion: int = 0) -> int:
         """A `new` hand-off from `turn`'s staff member to `to`; its turn is queued once `turn` has ended. A
-        `decision` gets no turn and no result."""
+        `decision` gets no turn and no result, and the hand-off of `discussion` none either: it is `done` when the
+        discussion closes."""
         under = self.request_of(turn)
-        state, outcome = {"request": ("new", ACCEPTED), "decision": ("delivered", "")}.get(kind, ("new", ""))
+        state, outcome = {"request": ("new", ACCEPTED), "decision": ("delivered", ""),
+                          "discuss": ("running", "")}.get(kind, ("new", ""))
         with self._db() as db:
-            return db.execute(
+            hid = db.execute(
                 "INSERT INTO handoffs (job, kind, from_turn, from_staff, to_staff, back, task, deliver, materials, "
                 "bounds, browse, web, state, outcome, request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (turn.job_id, kind, turn.id, turn.staff, to.handle, turn.conversation, task, deliver, materials,
                  bounds, int(browse), int(web), state, outcome, under.id if under else 0)).lastrowid
+            if discussion:   # in one transaction: the discussion never runs with a result nobody waits for
+                db.execute("UPDATE discussions SET handoff = ? WHERE id = ?", (hid, discussion))
+        return hid
 
     def answered(self, turn: Turn, text: str, outputs: list[str], web: bool) -> None:
         """A turn's final reply, with what it made: a member's for the lead who assigned it, or, in a turn working on
@@ -336,23 +374,26 @@ class Collab(StateDB):
     # ------------------------------------------------------------------ work threads
 
     def lead_of(self, conversation: str) -> str | None:
-        """The lead a person writing in this thread reaches: of the team that works in it on a job, or who made the
-        request or decision whose thread it is; None for any other conversation."""
+        """The lead a person writing in this thread reaches: of the team that works in it on a job, who made the
+        request or decision whose thread it is, or who chairs the discussion in it; None for any other
+        conversation."""
         with self._db() as db:
             row = db.execute("SELECT team FROM job_threads WHERE thread = ?", (conversation,)).fetchone()
         if row:
             team = self.org().teams.get(row[0])
             return team.lead if team else None
         asking = self._where("thread = ?", (conversation,))
-        member = self.org().staff.get(asking[0].from_staff) if asking else None
+        chair = asking[0].from_staff if asking else self.discussions.chair_in(conversation)
+        member = self.org().staff.get(chair) if chair else None
         return member.team.lead if member else None
 
     def job_of(self, conversation: str) -> str:
-        """The job whose work, request or decision thread this is; "" when it is none."""
+        """The job whose work, request, decision or discussion thread this is, or that asked for a discussion here;
+        "" when it is none."""
         with self._db() as db:
             row = db.execute("SELECT job FROM job_threads WHERE thread = ? UNION ALL "
                              "SELECT job FROM handoffs WHERE thread = ?", (conversation, conversation)).fetchone()
-        return row[0] if row else ""
+        return row[0] if row else self.discussions.job_of(conversation)
 
     def thread_of(self, job: str, team: str) -> tuple[str, str | None] | None:
         with self._db() as db:
@@ -377,6 +418,7 @@ class Collab(StateDB):
             self._collect()
             self._take_back_refused()
             self._close_requests(quiet)
+            self.discussions.advance()   # before `_deliver`: one that closes now is delivered in this pass
             self._deliver()
 
     def _requester(self, h: Handoff) -> str:
@@ -450,7 +492,14 @@ class Collab(StateDB):
                 self._update(h.id, state="done", outcome="failed" if h.kind == "assign" else NOT_DONE)
                 return
             asked = h.kind == "request"
-            channel, thread = self.desk.work_thread(h.job, member.team, title=h.deliver if asked else h.task)
+            try:
+                channel, thread = retried(lambda: self.desk.work_thread(h.job, member.team,
+                                                                        title=h.deliver if asked else h.task))
+            except Exception:   # it ends here: the lead gets this as the result and tells the person
+                log.warning("hand-off %s: cannot post in team %s's channel", h.id, member.team.name, exc_info=True)
+                self._update(h.id, state="done", outcome=NOT_DONE if asked else "failed",
+                             answer=UNWRITABLE.format(team=member.team.name))
+                return
             conversation = thread or f"job:{h.job}:{member.team.name}"
             if asked:
                 inputs = self._original(turn)
@@ -601,6 +650,10 @@ class Collab(StateDB):
         reply, quoted so nothing in it reads as one of the lines above it."""
         member = self.org().staff.get(h.to_staff)
         answer = h.answer or NO_ANSWER.get(h.outcome, "답이 없어요.")
+        if h.kind == "discuss":
+            return Said("@봇", "code", "협의", "\n".join([
+                "협의가 끝났어요. 결론은 봇이 이 스레드에 이미 그대로 올렸어요. 되풀이하지 말고, 이어서 할 일이 있으면 하고 "
+                "없으면 한 줄로 끝내세요.", *quoted(answer)]), web=h.web)
         outputs = h.outputs or tuple(self.queue.records_of(h.turn))
         made = f"산출물: {', '.join(outputs) or '없음'}"
         if h.kind == "request":
@@ -620,4 +673,4 @@ class Collab(StateDB):
             lines = [*to, f"상태: {STATES.get(h.outcome, h.outcome)}", made, f"맡긴 일: {' '.join(h.task.split())}",
                      "한 일:"]
         return Said(h.to_staff, "staff", member.label if member else h.to_staff,
-                    "\n".join([*lines, *_quoted(answer)]), web=h.web)
+                    "\n".join([*lines, *quoted(answer)]), web=h.web)

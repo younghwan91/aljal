@@ -160,6 +160,15 @@ class RunScoringTests(unittest.TestCase):
         self.assertTrue(run["pass"], run)
         self.assertEqual((run["turns"], run["staff_missing"]), (["done", "done", "done"], []))
 
+    def test_the_discussion_case_passes_when_both_leads_speak_and_the_opener_concludes(self):
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["collab-discuss"]
+        conclude = {"tool": "conclude", "input": {"outcome": "합의", "text": "화면을 먼저 보여 주고 안내 글은 그 다음에 냅니다."}}
+        steps = [[{"text": "안내 글을 먼저 내면 좋겠어요"}], [{"text": "화면이 먼저 있어야 글을 쓸 수 있어요"}],
+                 [conclude], [{"text": "결론을 냈어요"}]]
+        run = self.run_case("team", steps, case=case)
+        self.assertTrue(run["pass"], run)
+        self.assertEqual((run["turns"], run["staff_missing"]), (["done", "done", "done"], []))
+
     def test_a_case_without_records_fails_a_run_that_writes_one(self):
         case = {**CASE, "expect": {"records": [], "max_person_messages": 2}}
         run = self.run_case("lead-alone", MAKES_IT, case=case)
@@ -436,7 +445,7 @@ class CliTests(unittest.TestCase):
 
 class ShippedCasesTests(unittest.TestCase):
     COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2,
-              "collab": 2}
+              "collab": 3}
 
     def test_the_cases_are_in_the_planned_categories(self):
         cases = team_eval.load_cases(team_eval.CASES)

@@ -1,17 +1,20 @@
 """The lead's tools. For its team: `assign` hands one piece of work to a member, `forward` posts a member's answer.
 Between teams: `ask_team` asks another team's lead (or tells them, or asks the sponsor to decide), `decline_request`
-turns such a request down.
+turns such a request down. Among leads (bot/discussion.py): `discuss` opens a discussion, `bring` adds a member of
+the speaking lead's team to it, `conclude` ends it for the lead who opened it.
 
-They only write hand-off rows and post (bot/collab.py queues the turns). Members never have them, and a lead working
-on a request cannot ask another team, so work is handed over one level deep. The model here is small: descriptions and
+They only write rows and post (bot/collab.py queues the turns). Members never have them, and a lead working on a
+request cannot ask another team, so work is handed over one level deep. The model here is small: descriptions and
 refusals are short, and every refusal says what to do instead.
 """
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Callable
 
 from . import textguard
 from .collab import ASK, DECIDE, DECLINE, FYI, NEED_INPUT, NOT_DONE, WEB_TOOL_NAMES, announcement
+from .discussion import CLOSED, KIND, MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, OUTCOMES, Back
 
 if TYPE_CHECKING:
     from .agent import RunContext
@@ -19,7 +22,9 @@ if TYPE_CHECKING:
     from .dispatcher import Turn
     from .staff import Org, Staff, Team
 
-NAMES = ("assign", "forward", "ask_team", "decline_request")
+log = logging.getLogger(__name__)
+
+NAMES = ("assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude")
 YES, NO = "예", "아니오"
 
 
@@ -38,9 +43,49 @@ def other_teams(member: Staff, org: Org) -> list[Team]:
 
 
 def tool_defs(member: Staff, org: Org) -> list[dict]:
-    """`assign` and `forward` for a lead whose team has members, `ask_team` and `decline_request` for a lead when
-    another team runs; the lists name only those."""
-    return [*_team_defs(member, org), *_between_defs(member, org)]
+    """`assign` and `forward` for a lead whose team has members; `ask_team`, `decline_request`, `discuss` and
+    `conclude` for a lead when another team runs, and then `bring` if it has members. The lists name only those."""
+    return [*_team_defs(member, org), *_between_defs(member, org), *_discuss_defs(member, org)]
+
+
+def _discuss_defs(member: Staff, org: Org) -> list[dict]:
+    leads = [org.staff[t.lead] for t in other_teams(member, org) if t.lead in org.staff]
+    if not leads:
+        return []
+    own = team_of(member, org)
+    who = ", ".join(f"{s.handle} = {s.name} ({s.team.name})" for s in leads)
+    mine = {"type": "string", "enum": [m.handle for m in own],
+            "description": ", ".join(f"{m.handle} = {m.name} ({m.role.title})" for m in own)}
+
+    def text(description: str) -> dict:
+        return {"type": "string", "description": description}
+    properties = {
+        "leads": {"type": "array", "items": {"type": "string", "enum": [s.handle for s in leads]}, "description": who},
+        "question": text("what to talk over, with what the others need to know, in Korean"),
+        "needed": text("the conclusion you need, one Korean sentence")}
+    if own:
+        properties["members"] = {"type": "array", "items": mine, "description": "your own members to include (optional)"}
+    defs = [{"name": "discuss",
+             "description": "Open a discussion with other teams' leads, only when one request is not enough and you "
+                            "need each other's views (schedules clash, who does what). It starts after your turn ends: "
+                            "everyone speaks in turns, then you conclude. You do not have the conclusion now.",
+             "input_schema": {"type": "object", "properties": properties,
+                              "required": ["leads", "question", "needed"]}}]
+    if own:
+        defs.append({"name": "bring",
+                     "description": "Only on your speaking turn in a discussion: bring one of your members in. They "
+                                    "speak right after you.",
+                     "input_schema": {"type": "object", "properties": {"member": mine}, "required": ["member"]}})
+    defs.append({"name": "conclude",
+                 "description": "Only on your speaking turn in a discussion you opened, after everyone has spoken: end "
+                                "it. The bot posts your text word for word to the person.",
+                 "input_schema": {"type": "object", "properties": {
+                     "outcome": {"type": "string", "enum": list(OUTCOMES),
+                                 "description": "사람 결정 필요: only a person can decide (money, outside parties, hard "
+                                                "to undo)"},
+                     "text": text("the conclusion in Korean: what was decided, who does what")},
+                     "required": ["outcome", "text"]}})
+    return defs
 
 
 def _between_defs(member: Staff, org: Org) -> list[dict]:
@@ -113,8 +158,17 @@ def _refuse(text: str) -> dict:
     return _result(text, True)
 
 
+def _listed(value) -> list[str]:
+    """A list argument as given, also when the model sent one string of names with commas."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        return []
+    return [name for v in value if (name := str(v).strip())]
+
+
 class CollabTools:
-    """One lead turn's `assign`, `forward`, `ask_team` and `decline_request`."""
+    """One lead turn's collaboration tools (NAMES)."""
 
     NAMES = NAMES
 
@@ -306,3 +360,149 @@ class CollabTools:
         self.collab.declined(request, kind, self.collab.scrub(self.member.team.name, reason))
         return _result(f"recorded: {kind}. The asking lead gets it with your reply. Now end your turn with one short "
                        "answer to them.")
+
+    # ------------------------------------------------------------------ discussions
+
+    def discuss(self, args: dict) -> dict:
+        org, discussions = self.collab.org(), self.collab.discussions
+        if self.collab.request_of(self.turn):
+            return _refuse("you are working on another team's request, so you cannot open a discussion. Answer with "
+                           "what you have, or call decline_request.")
+        leads, refused = self._leads(org, args.get("leads"))
+        if refused:
+            return refused
+        members, refused = self._guests(args.get("members"))
+        if refused:
+            return refused
+        question, needed = (textguard.visible(str(args.get(k) or "")).strip() for k in ("question", "needed"))
+        if not question or not needed:
+            return _refuse("call discuss again with leads, question and needed")
+        mine = self.member.team.name
+        question, needed = self.collab.scrub(mine, question), self.collab.scrub(mine, needed)
+        if self.collab.nothing_left(question) or self.collab.nothing_left(needed):
+            return _refuse("the question or needed is only team-note lines, which cannot leave your team. Call discuss "
+                           "again in your own words, without the team note.")
+        if refused := self._discussed(discussions.in_job(self.turn.job_id)):
+            return refused
+        try:
+            did = discussions.open_discussion(
+                self.turn.job_id, self.member, leads, members, question, needed,
+                Back(self.turn.conversation, self.turn.channel, self.turn.thread), None, self.turn.id,
+                self.turn.requester, self.turn.requester_user, web=self.ctx.web_read)
+        except Exception:
+            log.exception("turn %s: could not open a discussion", self.turn.id)
+            return _refuse("the leads channel cannot be written to, so no discussion opened. Do not call discuss "
+                           "again: tell the person to check the leads_channel id in aljal.toml and the bot's channel "
+                           "permission.")
+        self.collab.hand_off(self.turn, self.member, kind=KIND, task=question, deliver=needed, web=self.ctx.web_read,
+                             discussion=did)
+        names = ", ".join(s.name for s in (*leads, *members))
+        return _result(f"queued: the discussion with {names} starts after your turn ends; you speak first. You do NOT "
+                       "have the conclusion yet; it comes to you as a message. Do not guess it: end your turn now with "
+                       "one short line to the person.")
+
+    def _discussed(self, found: list) -> dict | None:
+        """Why no other discussion may be opened in this work now, or None."""
+        if any(d.state != CLOSED for d in found):
+            return _refuse("a discussion is already open in this work. Do not open another: end your turn, its "
+                           "conclusion comes to the person's thread.")
+        mine = [d for d in found if self.member.handle in d.speakers]
+        if mine and not self.collab.queue.person_since(self.turn.job_id, mine[-1].from_turn or f"{mine[-1].ref}-1"):
+            return _refuse("you already had a discussion in this work. Do not open another: tell the person the "
+                           "conclusion. You can open one again after the person writes.")
+        return None
+
+    def _leads(self, org: Org, value) -> tuple[list[Staff], dict | None]:
+        """The other leads meant by `value` (handles, names or team names), or the refusal."""
+        others = [org.staff[t.lead] for t in other_teams(self.member, org) if t.lead in org.staff]
+        choose = f"Call discuss again with leads from: {', '.join(s.handle for s in others)}"
+        found: list[Staff] = []
+        for name in _listed(value):
+            key = name.lstrip("@").casefold()
+
+            def meant(s, key=key) -> bool:
+                return key in (s.handle.lstrip("@").casefold(), s.name.casefold())
+            lead = next((s for s in others if meant(s) or key.removesuffix("팀") == s.team.name.casefold()), None)
+            if lead is None:
+                if meant(self.member):
+                    continue   # the chair takes part anyway
+                if other := next((s for s in org.staff.values() if meant(s)), None):
+                    if other.team == self.member.team:
+                        return [], _refuse(f"{other.name} is your own member: put them in members, not leads.")
+                    boss = org.staff[other.team.lead]
+                    return [], _refuse(f"{other.name} is not a lead: put {boss.handle} in leads, and that lead brings "
+                                       "them.")
+                if off := next((s for s in org.off_staff if meant(s) or key == s.team.casefold()), None):
+                    return [], _refuse(f"team {off.team} is turned off, so nobody there works. Tell the person, or "
+                                       f"{choose[0].lower()}{choose[1:]}")
+                return [], _refuse(f"no such lead. {choose}")
+            if lead not in found:
+                found.append(lead)
+        if not found:
+            return [], _refuse(choose)
+        if len(found) > MAX_DISCUSS_LEADS - 1:
+            return [], _refuse(f"a discussion holds {MAX_DISCUSS_LEADS} leads, you included. Call discuss again with "
+                               f"at most {MAX_DISCUSS_LEADS - 1} leads.")
+        return found, None
+
+    def _guests(self, value) -> tuple[list[Staff], dict | None]:
+        """The members of the lead's own team meant by `value`, or the refusal."""
+        found: list[Staff] = []
+        for name in _listed(value):
+            member, refused = self._own(name)
+            if refused:
+                return [], refused
+            if member not in found:
+                found.append(member)
+        if len(found) > MAX_DISCUSS_GUESTS:
+            return [], _refuse(f"at most {MAX_DISCUSS_GUESTS} members take part. Call discuss again with "
+                               f"{MAX_DISCUSS_GUESTS} or fewer.")
+        return found, None
+
+    def _own(self, value) -> tuple[Staff | None, dict | None]:
+        """The member of the lead's own team meant by `value`, or the refusal."""
+        org = self.collab.org()
+        own = team_of(self.member, org)
+        key = str(value or "").strip().lstrip("@").casefold()
+        for member in org.staff.values():
+            if key in (member.handle.lstrip("@").casefold(), member.name.casefold()):
+                if member in own:
+                    return member, None
+                return None, _refuse(f"{member.name} is not one of your own members: only their own lead brings them. "
+                                     f"Your members: {', '.join(m.handle for m in own) or 'none'}")
+        return None, _refuse(f"no such member. Your own members: {', '.join(m.handle for m in own) or 'none'}")
+
+    def bring(self, args: dict) -> dict:
+        d = self.collab.discussions.of_turn(self.turn)
+        if d is None:
+            return _refuse("bring works only on your speaking turn in a discussion. To give your member work, call "
+                           "assign.")
+        member, refused = self._own(args.get("member"))
+        if refused:
+            return refused
+        if why := self.collab.discussions.bring(d.id, member):
+            return _refuse(why)
+        return _result(f"added: {member.name} speaks right after your turn. You do not have their words yet. End your "
+                       "turn now with your own short point.")
+
+    def conclude(self, args: dict) -> dict:
+        d = self.collab.discussions.of_turn(self.turn)
+        if d is None:
+            return _refuse("you are not in a discussion, so there is nothing to conclude. Answer the person in your "
+                           "reply.")
+        if self.member.handle != d.chair:
+            chair = self.collab.org().staff.get(d.chair)
+            return _refuse(f"only {chair.name if chair else d.chair} concludes, who opened this discussion. Say your "
+                           "position in your reply and end your turn.")
+        outcome = str(args.get("outcome") or "").strip()
+        text = textguard.visible(str(args.get("text") or "")).strip()
+        if outcome not in OUTCOMES or not text:
+            return _refuse(f"call conclude again with outcome ({', '.join(OUTCOMES)}) and text")
+        text = self.collab.scrub(self.member.team.name, text)
+        if self.collab.nothing_left(text):
+            return _refuse("the text is only team-note lines, which cannot leave your team. Call conclude again in your "
+                           "own words, without the team note.")
+        if why := self.collab.discussions.conclude(d.id, outcome, text):
+            return _refuse(why)
+        return _result("recorded: the bot posts your text word for word to the person after your turn ends, with each "
+                       "participant's last words. End your turn now with one short line of your own position.")

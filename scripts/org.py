@@ -34,7 +34,8 @@ ROLE_DEFAULTS: dict = {
     },
 }
 
-LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "decline_request", "report", "discuss", "conclude")
+LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "decline_request", "report", "discuss", "bring",
+                             "conclude")
 
 
 class OrgError(ValueError):
@@ -305,6 +306,10 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
                 and "ask_team" not in _tool_names(org, leads[0]):
             warns.append(f"team {n}: the lead role lists no ask_team, so it cannot ask another team "
                          "(update roles/lead/role.toml)")
+        if leads and t.get("active", True) and len([x for x in teams if x.get("active", True)]) > 1 \
+                and not {"discuss", "conclude"} <= set(_tool_names(org, leads[0])):
+            warns.append(f"team {n}: the lead role lists no discuss or conclude, so it cannot hold a discussion with "
+                         "other leads (update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
     for who, count in sponsored.items():

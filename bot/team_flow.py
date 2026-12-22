@@ -22,7 +22,9 @@ the lead of a member named, else the lead a person reaches in this thread (a wor
 bot/collab.py), else the thread's staff member, else the channel's team lead; a top-level message gets a thread of
 its own, which is the conversation from then on. A member named has the message kept word for word for them; one
 whose team is off gets a notice. Leads and members of other teams named beside the lead who takes it are noted in
-its input, and each other lead named leaves one line saying who owns the work. The staff member answers in the thread
+its input, and each other lead named leaves one line saying who owns the work. A message naming two or more leads
+that asks them to talk it over (의논, 논의, 협의, 상의, 토론, discuss) opens a discussion instead (bot/discussion.py),
+with the first named as chair and the members named whose lead takes part. The staff member answers in the thread
 under its own name (`post`, a webhook persona post), every record id in it followed by the record's status now;
 notices about the turn (budget, caps, a restart) are bot posts that start with the requester's mention (`refuse`).
 """
@@ -35,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from . import team_notes, textguard
 from .calendars import address_in
+from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
 from .messenger import Incoming, Sent
@@ -53,6 +56,9 @@ OFF_TEAM = "{name} 님의 {team} 팀은 지금 꺼져 있어서 일을 맡길 �
 OWNER_LINE = "주관: {name}({team}). {other} 몫은 요청이 오면 맡습니다"
 OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이에요. 다른 팀 몫은 ask_team으로 맡기고, 사람에게는 당신이 "
                 "알려 주세요.")
+LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
+            "들어가요.")
+NOT_OPENED = "협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요."
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -142,6 +148,9 @@ class TeamDesk:
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles(route.text)
+        if self._asks_discussion(route, member, leads, job):   # code opens it: none of what follows applies
+            self._discuss(route, person.handle, leads, named, job, line, Back(conversation, channel, thread))
+            return
         for named_member in named:   # before the turn is queued: its end hands the words over if the lead did not
             if self.collab:
                 self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
@@ -162,6 +171,31 @@ class TeamDesk:
                     name=member.name, team=member.team.name, other=other.team.name))
             except Exception:   # the work is queued all the same
                 log.warning("could not post %s's line in %s", other.handle, channel, exc_info=True)
+
+    def _asks_discussion(self, route: Route, chair: Staff, leads: list, job: str) -> bool:
+        """Whether the message asks two or more leads to talk something over. Not while a discussion of the job is
+        open (the message then goes to a lead as usual), nor when the first named cannot conclude one."""
+        return (self.collab is not None and len(leads) > 1 and asks_discussion(route.text)
+                and "conclude" in chair.tools and not self.collab.discussions.unfinished(job))
+
+    def _discuss(self, route: Route, person: str, leads: list, named: list, job: str, line: str, back: Back) -> None:
+        chair, *rest = leads
+        others = rest[:MAX_DISCUSS_LEADS - 1]
+        teams = {s.team.name for s in (chair, *others)}
+        guests = [m for m in named if m.team.name in teams][:MAX_DISCUSS_GUESTS]
+        if out := [s.name for s in (*rest[MAX_DISCUSS_LEADS - 1:], *named) if s not in guests]:
+            self.sec.say(route, LEFT_OUT.format(who=", ".join(out), leads=MAX_DISCUSS_LEADS,
+                                                guests=MAX_DISCUSS_GUESTS))
+        self.queue.person_said(job)   # as for any message of a person: the turn count restarts and a pause ends
+        try:
+            self.collab.discussions.open_discussion(job, chair, others, guests, line, "", back, None, "", person,
+                                                    route.user)
+        except Exception:
+            log.exception("message %s: could not open a discussion", route.id)
+            self.sec.say(route, NOT_OPENED)
+            return
+        self.sec._react(route)   # after it is kept, as for a turn
+        self.collab.settle()     # queues the chair's turn
 
     def _first_notice(self, route: Route) -> bool:
         """True the first time this person is turned away in this conversation (a thread, or a channel's top
@@ -186,10 +220,13 @@ class TeamDesk:
         return self.org.staff.get(team.lead) if team else None
 
     def _thread_staff(self, conversation: str) -> str | None:
-        """Who a person writing in this thread reaches: the lead at work on a job there or whose request or decision
-        it is, else the staff member of its first turn."""
-        lead = self.collab.lead_of(conversation) if self.collab else None
-        return lead or self.queue.owner_of(conversation)
+        """Who a person writing in this thread reaches: the lead at work on a job there, whose request or decision it
+        is, or who chairs the discussion in it; else the staff member of its first turn; else the chair of the
+        discussion asked for here."""
+        if self.collab is None:
+            return self.queue.owner_of(conversation)
+        return (self.collab.lead_of(conversation) or self.queue.owner_of(conversation)
+                or self.collab.discussions.chair_for_back(conversation))
 
     def _open_thread(self, route: Route) -> str | None:
         return self._thread_on(route.channel, route.id, route.text.strip()[:THREAD_NAME])
@@ -229,6 +266,13 @@ class TeamDesk:
         user = self.sec.people.user_for(handle)
         return self.sec.messenger.mention(user) if user else handle
 
+    def dm(self, handle: str, text: str) -> None:
+        """A direct message to a person, with each record id's status as in a staff post."""
+        if user := self.sec.people.user_for(handle):
+            self.sec.messenger.send_dm(user, self._with_statuses(text))
+        else:
+            log.warning("no messenger account for %s: no DM sent", handle)
+
     # ------------------------------------------------------------------ what the dispatcher and runner call
 
     def post(self, member: Staff, turn: Turn, text: str) -> None:
@@ -267,6 +311,9 @@ class TeamDesk:
     def refuse(self, turn: Turn, text: str) -> None:
         """A notice about the turn, as the bot, in its thread (or as a reply to the message), mentioning the
         requester."""
-        reply_to = turn.conversation[len(REPLY):] if turn.conversation.startswith(REPLY) else None
-        self.sec.messenger.post(turn.thread or turn.channel,
-                                f"{self.sec.messenger.mention(turn.requester_user)} {text}", reply_to)
+        self.notice(turn.channel, turn.thread, turn.conversation, turn.requester_user, text)
+
+    def notice(self, channel: str, thread: str | None, conversation: str, user: str, text: str) -> None:
+        """A line as the bot where a person asked, mentioning them."""
+        reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
+        self.sec.messenger.post(thread or channel, f"{self.sec.messenger.mention(user)} {text}", reply_to)

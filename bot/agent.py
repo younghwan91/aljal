@@ -321,6 +321,7 @@ class RunContext:
     outside_read: bool = False     # the staff turn has read attachments/ or drafts/ (call_tool)
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
+    discuss_turn: bool = False     # a speaking turn of a discussion: it writes nothing (call_tool)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -958,6 +959,10 @@ REPO_TOOLS = {"read_file": repo_tools.read_file, "glob": repo_tools.glob, "grep"
 WEB_TURN_TOOLS = frozenset({"write_draft", "team_note"})   # the client tools of a staff web turn
 WEB_TURN_REFUSAL = ("not available in this web research turn: company records and files are not. Use web_search and "
                     "web_fetch, then answer with what you found and say what is missing")
+DISCUSS_TURN_TOOLS = frozenset({"bring", "conclude"})   # what a speaking turn may call besides the read tools
+DISCUSS_TURN_REFUSAL = ("not available in a discussion turn: nothing is written, nobody is given work and no other "
+                        "team is asked. Say your point in your reply (quote record ids) and end your turn; the chair "
+                        "calls conclude")
 
 
 def tool_defs(flow: str) -> list[dict]:
@@ -983,6 +988,8 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
             return "unknown tool", True
         if toolbox.ctx.web_turn and name not in WEB_TURN_TOOLS:   # by turn kind, so a tool added later is refused
             return WEB_TURN_REFUSAL, True
+        if toolbox.ctx.discuss_turn and name not in SIDE_EFFECT_FREE and name not in DISCUSS_TURN_TOOLS:
+            return DISCUSS_TURN_REFUSAL, True
         collab = toolbox.ctx.collab
         if collab is not None and name in collab.NAMES:
             result = getattr(collab, name)(args)

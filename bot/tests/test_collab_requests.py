@@ -9,7 +9,9 @@ import time
 import unittest
 from unittest import mock
 
-from bot import team_notes
+import aiohttp
+
+from bot import collab, team_notes
 from bot.dispatcher import Said, Turn
 from bot.tests import fake_discord as fd
 from bot.tests.fakes import D_JUN, D_MINJI
@@ -699,6 +701,93 @@ class RequestRestartTests(RequestBase):
         given = "\n".join(said_in(self.llm.of(CASEY)[0]))
         self.assertIn("상태: 실패", given)
         self.assertIn("끊겨서", given)
+
+
+@mock.patch("bot.collab.POST_RETRY_WAIT", 0)
+class UnwritableChannelTests(RequestBase):
+    """A team channel the bot cannot post to (a wrong id, a missing permission): the hand-off ends and says so."""
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def refusing(self, channel: str, times: int = 1000, error=None) -> list:
+        """Posts to `channel` raise `error` (NotFound) for the first `times` tries; the list gets one entry per try."""
+        post, tries = self.messenger.post_as, []
+
+        def post_as(where, *args, **kwargs):
+            if str(where) == channel:
+                tries.append(where)
+                if len(tries) <= times:
+                    raise error or fd.NotFound(None, "Unknown Channel")
+            return post(where, *args, **kwargs)
+        patcher = mock.patch.object(self.messenger, "post_as", post_as)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return tries
+
+    def handoffs(self) -> list[tuple]:
+        return [(h.state, h.outcome) for h in self.collab._where("1 = 1")]
+
+    def test_a_request_to_a_team_whose_channel_cannot_be_written_comes_back_as_failed(self):
+        tries = self.refusing(PRODUCT_CHANNEL)
+        self.llm.add(CASEY, asks(), says("Product팀에 물었어요."), says("Product팀 채널에 글을 쓸 수 없대요."))
+        with self.assertLogs("bot.collab", "WARNING"):
+            self.ask("@Casey 출시 일정 확인해 줘")
+            self.settle()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (CASEY, "result", "done")])
+        self.assertEqual(self.handoffs(), [("delivered", "실패")])
+        given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
+        for part in ("상태: 실패", "채널 ID", "권한"):
+            self.assertIn(part, given)
+        self.collab.settle()
+        self.collab.settle()
+        self.assertEqual((len(tries), len(self.rows())), (1, 2))     # a wrong id is not asked twice
+
+    def test_a_post_that_loses_the_connection_once_is_tried_again(self):
+        self.refusing(PRODUCT_CHANNEL, times=1, error=ConnectionResetError())
+        self.llm.add(CASEY, asks(), says("물었어요."), says("답이 왔어요."))
+        self.llm.add(TAYLOR, says("1월 11일이에요."))
+        with self.assertLogs("bot.collab", "WARNING"):
+            self.ask("@Casey 확인해 줘")
+            self.settle()
+        self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask"), (TAYLOR, "request"), (CASEY, "result")])
+        self.assertEqual(self.handoffs(), [("delivered", "완료")])
+
+    def test_only_a_lost_connection_is_tried_again(self):
+        """`retried` runs under the settle lock: a send that timed out has waited SEND_TIMEOUT already."""
+        def tries(error) -> int:
+            made = []
+
+            def post():
+                made.append(1)
+                raise error
+            with self.assertRaises(type(error)):
+                collab.retried(post)
+            return len(made)
+
+        for error in (fd.NotFound(None, "Unknown Channel"), fd.Forbidden(None, "Missing Permissions"),
+                      fd.HTTPException(None, "server error"), TimeoutError(), aiohttp.ServerTimeoutError(),
+                      RuntimeError("the Discord client is not connected yet")):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(tries(error), 1)
+        for error in (ConnectionResetError(), aiohttp.ClientConnectionError(), aiohttp.ServerDisconnectedError()):
+            with self.subTest(error=type(error).__name__), self.assertLogs("bot.collab", "WARNING"):
+                self.assertEqual(tries(error), 3)
+
+    def test_an_assignment_that_cannot_be_started_is_failed_too(self):
+        self.refusing(MKT_CHANNEL)
+        self.llm.add(CASEY, says("."), says("못 넘겼어요."))
+        with mock.patch.object(self.collab, "settle"):      # the lead's turn ends, nothing follows yet
+            self.ask("@Casey 소개 글 부탁해요")
+            self.assertTrue(self.bot.dispatcher.wait_idle(10))
+        turn = self.queue.get(self.rows("id")[0][0])
+        self.collab.hand_off(turn, self.org.staff[MIKA], task="초안", deliver="글")
+        with self.assertLogs("bot.collab", "WARNING"):
+            self.collab.settle()
+            self.settle()
+        self.assertEqual(self.handoffs(), [("delivered", "failed")])
+        self.assertIn("채널 ID", "\n".join(said_in(self.llm.of(CASEY)[-1])))
 
 
 if __name__ == "__main__":

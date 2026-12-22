@@ -2,7 +2,7 @@
 
 A turn is one staff member answering one or more messages in one conversation (a thread). Every turn belongs to a
 job, the conversation the person asked in: the turns handed on from it run in other threads and count for it
-(bot/collab.py). `Dispatcher.submit`
+(bot/collab.py, bot/discussion.py). `Dispatcher.submit`
 writes it to `turns` as `queued`; a pool of worker threads claims and runs them. The caps of the spec (§6) are
 code here, not prompt text:
 
@@ -67,6 +67,7 @@ NOTICES: dict[str, str] = {
                     "이어서 하려면 다시 말씀해 주세요."),
     "interrupted_saved": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록({ids})은 그대로예요. "
                           "이어서 하려면 다시 말씀해 주세요."),
+    "interrupted_discuss": "봇이 다시 시작되면서 협의의 한 차례가 끊겼어요. 협의는 다음 차례로 이어져요.",
     "error": "처리하다가 문제가 생겨서 이 일을 시작하지 못했어요. 잠시 뒤에 다시 말씀해 주세요.",
 }
 
@@ -121,12 +122,19 @@ class Turn:
 
     @property
     def history(self) -> str:
-        return self.memory or self.conversation
+        """The history the turn writes. A discussion turn that reads a web history (`recall`) writes the discussion
+        thread's: it has company context, which never goes into a web history."""
+        return self.conversation if self.recall else self.memory or self.conversation
+
+    @property
+    def recall(self) -> str:
+        """A web history a discussion turn reads beside its own; "" for any other turn."""
+        return self.memory if self.kind == "discuss" and self.memory.startswith(WEB) else ""
 
     @property
     def web_turn(self) -> bool:
         """A turn with web tools and no company records, on a history of its own."""
-        return self.memory.startswith(WEB)
+        return self.memory.startswith(WEB) and self.kind != "discuss"
 
 
 COLUMNS = ("id, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status, "
@@ -335,6 +343,16 @@ class TurnQueue(StateDB):
                               (job, job, staff)).fetchall()
         return [_turn(r) for r in rows]
 
+    def last_history(self, job: str, staff: str) -> str:
+        """The history (`Turn.memory`, else its conversation) of the staff member's latest turn in the job outside
+        discussions; "" when it has had none."""
+        with self._db() as db:
+            row = db.execute("SELECT memory, conversation FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
+                             "AND staff = ? AND kind <> 'discuss' AND status NOT IN "
+                             "('refused_budget', 'refused_cap', 'merged') ORDER BY rowid DESC LIMIT 1",
+                             (job, job, staff)).fetchone()
+        return (row[0] or row[1]) if row else ""
+
     def turns_under(self, ref: str, staff: str) -> list[tuple[str, str]]:
         """(id, status) of the staff member's turns with `ref`, oldest first."""
         with self._db() as db:
@@ -497,6 +515,9 @@ class Dispatcher:
     def _tell_interrupted(self, turn: Turn) -> None:
         try:
             ids = self.queue.records_of(turn.id)
+            if turn.kind == "discuss":   # it writes nothing and goes on by itself: nobody has to ask again
+                self._tell(turn, NOTICES["interrupted_discuss"])
+                return
             self._tell(turn, NOTICES["interrupted_saved"].format(ids=", ".join(ids)) if ids else NOTICES["interrupted"])
             if ids:
                 self.recovered(turn, ids)
