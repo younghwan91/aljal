@@ -9,7 +9,7 @@ second_over = 3000000       # 이 금액 이상이면 second_approver도
 
 [brief]
 time = "08:30"              # 평일. 각자 챙길 일이 있으면 DM으로 받습니다 (사람마다 봇에게 말해 자기 시각을 정할 수 있음)
-channel = ""                # 팀 전체 브리핑도 채널에 올리려면 "#ops"처럼 적습니다
+channel = ""                # 팀 전체 브리핑도 채널에 올리려면 "#ops"처럼 적습니다 (Discord는 채널 ID)
 
 [mail_followup]
 days = 3                    # 메일 초안에 [보냄]을 누른 뒤 이 영업일(월~금)이 지나면 "답장 왔나요?" DM
@@ -38,15 +38,15 @@ weekend = false             # true: 토·일 결제를 표시
 late_night = []             # [22, 6]: 22시부터 다음날 6시 전 결제를 표시 (결제 시각 time이 있을 때)
 per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }: 1인당 금액이 넘으면 표시 (함께한 사람 수로 나눔)
 
-# --- AI 팀 (팀 모드). 쓰려면 이 아래 주석을 모두 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
-# 기술 개발 회사의 기본 조직: 팀 7개, 직원 18명, 직무 10개(roles/ 폴더).
-# 처음에는 Secretary만 켠다. 꺼 둔 팀(active = false)도 검사는 받으므로 true로 바꾸고 채널 ID를 적으면 켜진다.
-# 팀원에게 일을 나누는 기능은 다음 단계라서, 지금 다른 팀을 켜면 팀장 혼자 일한다.
+## --- AI 팀 (팀 모드). 쓰려면 이 아래 주석을 모두 풀고 값을 바꿉니다. 예시: examples/aljal.toml ---
+## 기술 개발 회사의 기본 조직: 팀 7개, 직원 18명, 직무 10개(roles/ 폴더).
+## 처음에는 Secretary만 켠다. 꺼 둔 팀(active = false)도 검사는 받으므로 true로 바꾸고 채널 ID를 적으면 켜진다.
+## 팀원에게 일을 나누는 기능은 다음 단계라서, 지금 다른 팀을 켜면 팀장 혼자 일한다.
 # [company]
 # owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 # leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
 
-# Secretary (비서): 영수증, 품의, 회의록, 업무 지시, 입퇴사. 팀 모드를 켜는 순간 켠다.
+## Secretary (비서): 영수증, 품의, 회의록, 업무 지시, 입퇴사. 팀 모드를 켜는 순간 켠다.
 # [[team]]
 # name = "Secretary"
 # active = true
@@ -62,7 +62,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 # team = "Secretary"
 
-# Product (기획): 시장과 고객을 조사해 무엇을 왜 만들지 정리한다. 기획서와 화면 설계를 개발팀에 넘긴다.
+## Product (기획): 시장과 고객을 조사해 무엇을 왜 만들지 정리한다. 기획서와 화면 설계를 개발팀에 넘긴다.
 # [[team]]
 # name = "Product"
 # active = false
@@ -95,7 +95,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "researcher"      # 리서처: 시장·경쟁사·가격을 웹에서 조사해 출처를 붙인 노트를 쓴다
 # team = "Product"
 
-# Dev (개발): 기획서를 코드로 만든다. 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.
+## Dev (개발): 기획서를 코드로 만든다. 다룰 코드 레포와 push 자격 증명이 정해진 뒤 켠다.
 # [[team]]
 # name = "Dev"
 # active = false
@@ -128,7 +128,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "reviewer"        # 검토자: 체크리스트로 변경안을 판정한다. 고치지 않는다
 # team = "Dev"
 
-# Infra (인프라): 배포와 운영. 런북, 배포 체크리스트, 장애 보고서를 쓴다.
+## Infra (인프라): 배포와 운영. 런북, 배포 체크리스트, 장애 보고서를 쓴다.
 # [[team]]
 # name = "Infra"
 # active = false
@@ -149,7 +149,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "sre"             # SRE: 런북, 배포 체크리스트, 장애 보고서 초안을 쓴다
 # team = "Infra"
 
-# Marketing (마케팅): 제품을 알린다. 콘텐츠 요청이 반복될 때 켠다.
+## Marketing (마케팅): 제품을 알린다. 콘텐츠 요청이 반복될 때 켠다.
 # [[team]]
 # name = "Marketing"
 # active = false
@@ -176,7 +176,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "reviewer"        # 검토자: 사실, 수치, 고객 이름이 기록과 맞는지 판정한다
 # team = "Marketing"
 
-# Sales (영업): 고객을 만나고 계약까지 따라간다.
+## Sales (영업): 고객을 만나고 계약까지 따라간다.
 # [[team]]
 # name = "Sales"
 # active = false
@@ -198,7 +198,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 # role = "account-manager" # 영업 담당: 미팅 준비, 제안서, 후속 메일 초안을 쓴다
 # team = "Sales"
 
-# Support (고객지원): 고객 문의에 답하고 버그 제보를 개발팀에 넘긴다.
+## Support (고객지원): 고객 문의에 답하고 버그 제보를 개발팀에 넘긴다.
 # [[team]]
 # name = "Support"
 # active = false

@@ -128,7 +128,12 @@ def tag(handle: str, title: str, text: str) -> str:
 
 
 def estimate_tokens(messages: list[dict]) -> int:
-    return len(json.dumps([m["content"] for m in messages], ensure_ascii=False)) // 2 + 1
+    """A cheap guess of the input tokens. Korean runs well over a token a character, English words about 3.5
+    characters a token, digits and punctuation about two; one rate for all was half the real count for Korean."""
+    text = json.dumps([m["content"] for m in messages], ensure_ascii=False)
+    wide = sum(1 for c in text if ord(c) > 127)
+    words = sum(1 for c in text if ord(c) <= 127 and (c.isalpha() or c == " "))
+    return int(wide * 1.35 + words / 3.5 + (len(text) - wide - words) / 1.8) + 1
 
 
 @dataclass
