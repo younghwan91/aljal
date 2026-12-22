@@ -29,8 +29,11 @@ COPY roles/ roles/
 COPY skills/ skills/
 COPY schemas/ schemas/
 
-# The mounted records repo must be writable by this uid (1000 by default; see compose.yaml).
-RUN useradd --create-home --uid 1000 bot
+# The bot writes and commits in the mounted records repo, so it runs as that repo's owner: BOT_UID and BOT_GID in
+# deploy/.env (`id -u`, `id -g` on the host). -o: the number may already belong to a system account.
+ARG BOT_UID=1000
+ARG BOT_GID=1000
+RUN groupadd -o --gid "$BOT_GID" bot && useradd -o --create-home --uid "$BOT_UID" --gid "$BOT_GID" bot
 USER bot
 ENV PYTHONUNBUFFERED=1 RECORDS_DIR=/records TZ=Asia/Seoul
 CMD ["python", "-m", "bot.main"]

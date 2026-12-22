@@ -116,6 +116,7 @@ def load_role(root: Path, name: str) -> dict:
 # ---- org settings from aljal.toml: [company], [[team]], [[staff]] ----
 
 HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
+CHANNEL = re.compile(r"[0-9]+")   # a Discord channel id (team mode is Discord only)
 MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
 
 
@@ -237,6 +238,13 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
     for o in org["owners"]:
         if people.get(o) != "재직":
             errs.append(f"company.owners: {o} is not 재직 in INV-PEOPLE")
+    if org["leads_channel"] and not CHANNEL.fullmatch(org["leads_channel"]):
+        errs.append(f"company.leads_channel: must be a Discord channel id (digits), got {org['leads_channel']!r}")
+    for t in teams:
+        if t["channel"] and not CHANNEL.fullmatch(t["channel"]):
+            errs.append(f"[[team]] {t['name']} channel: must be a Discord channel id (digits), got {t['channel']!r}")
+        elif not t["channel"] and t.get("active", True):
+            errs.append(f"[[team]] {t['name']} channel: required (the Discord channel id), or set active = false")
     team_names = [t["name"] for t in teams]
     for n in team_names:
         if not n or "/" in n or "\\" in n or ".." in n or n.startswith("."):
