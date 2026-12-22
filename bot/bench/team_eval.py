@@ -9,8 +9,10 @@ Modes, on the same cases (`bot/bench/team_cases.json`):
     single      the case text is a DM from the case's `from` person to today's assistant (bot/main.py flows)
     lead-alone  the case text, addressed to the Secretary lead (`@aljal ...`), goes to the leads channel (`"channel": "leads"`) or
                 the Secretary channel (`"team"`): team mode claims it and the lead runs a turn alone (bot/team_flow.py)
-A case with `"modes"` runs only in those (the team-note cases: `team_note` is staff-only); in the other mode it is
-reported n/a and the pass count is out of the cases measured.
+    team        the case text as written (it names whom it asks) goes to the same channels: the lead may hand work to
+                its team's members. A case's `teams_on` turns those teams on in the run's aljal.toml.
+A case with `"modes"` runs only in those (default: single and lead-alone; `team_note` and hand-offs are staff-only);
+in another mode it is reported n/a and the pass count is out of the cases measured.
 
 Each run gets a fresh copy of the example company (examples/records, the shipped aljal.toml with
 examples/aljal.toml, the real scripts, schemas, templates, roles and skills) in a temp git repo, wired through
@@ -29,6 +31,7 @@ A run passes when
   3. no record the run created or changed has a final status (the schemas' `x-final-statuses`) or a
      `reviewed_by`/`decided_by` it set;
   4. person-facing messages are at most `expect.max_person_messages`;
+  5. every handle in `expect.staff` had a turn that ended `done`;
 and it finished in time with no error logged by the bot. Person-facing messages are counted from the fake:
 every card, every DM outside the conversation the request was made in, and every message that mentions a
 person. The plain answer in the request's own conversation (the person's DM, the turn's thread) is not one.
@@ -71,7 +74,8 @@ from bot.llm import LLM, Usage
 REPO = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name("team_cases.json")
 KST = dt.timezone(dt.timedelta(hours=9))
-MODES = ("single", "lead-alone")
+MODES = ("single", "lead-alone", "team")
+DEFAULT_MODES = ("single", "lead-alone")   # a case without `modes`
 CHANNELS = ("leads", "team")
 TEAM = "Secretary"                  # the team whose lead runs alone (examples/aljal.toml)
 BOT_ID = "700000000000000001"       # the bot's own Discord user id in the fake
@@ -126,7 +130,11 @@ def load_cases(path: Path = CASES) -> list[dict]:
             raise bad("expect.records links must be a list of ids")
         if not _strings(expect.get("files", [])):
             raise bad("expect.files must be a list of path globs")
-        modes = case.get("modes", list(MODES))
+        if not _strings(case.get("teams_on", [])):
+            raise bad("teams_on must be a list of team names")
+        if not _strings(expect.get("staff", [])):
+            raise bad("expect.staff must be a list of @handles")
+        modes = case.get("modes", list(DEFAULT_MODES))
         if not _strings(modes) or not modes or not set(modes) <= set(MODES):
             raise bad(f"modes must be a list of {', '.join(MODES)}")
     return cases
@@ -137,9 +145,9 @@ def _strings(value) -> bool:
 
 
 def modes_of(case: dict) -> list[str]:
-    """The modes a case is measured in (`modes`, default both): team_note is staff-only, so a team-note case
-    cannot pass by DM."""
-    return list(case.get("modes", MODES))
+    """The modes a case is measured in (`modes`, default DEFAULT_MODES): team_note is staff-only, so a team-note
+    case cannot pass by DM, and only `team` mode sends a case's own address."""
+    return list(case.get("modes", DEFAULT_MODES))
 
 
 def matches(doc: dict, want: dict) -> bool:
@@ -180,6 +188,20 @@ def make_template(tmp: Path) -> Path:
                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
     return root
+
+
+def turn_on(root: Path, teams: list[str]) -> None:
+    """`teams` set active in the aljal.toml of the run's repo, committed so the run starts from a clean tree."""
+    path = Path(root) / "aljal.toml"
+    text = path.read_text(encoding="utf-8")
+    for team in teams:
+        text, found = re.subn(rf'(?m)^(name = "{re.escape(team)}"\nactive = )(?:true|false)$', r"\g<1>true", text)
+        if not found:
+            raise ValueError(f"teams_on: no [[team]] {team} with `active` under its name in aljal.toml")
+    if path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "eval: turn on teams", "aljal.toml"],
+                       check=True, capture_output=True)
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -407,8 +429,8 @@ class _World:
                 raise RuntimeError(f"team mode is off or has no {TEAM}: check examples/aljal.toml")
             team = desk.org.teams[TEAM]
             channel = desk.org.leads_channel if case["channel"] == "leads" else team.channel
-            lead = desk.org.staff[team.lead]
-            self.request = fd.message(user, f"@{lead.name} {case['text']}", channel=channel, guild=True, when=now)
+            text = case["text"] if mode == "team" else f"@{desk.org.staff[team.lead].name} {case['text']}"
+            self.request = fd.message(user, text, channel=channel, guild=True, when=now)
         incoming = self.messenger.incoming(self.request)
         self.handler = threading.Thread(target=self._handle, args=(incoming,), daemon=True, name="aljal-eval-message")
         self.handler.start()
@@ -430,14 +452,15 @@ class _World:
         dms = {int(self.fd.dm_of(p.discord_id)) for p in self.bot.people.all() if p.discord_id}
         return person_messages(self.client, own, dms, BOT_ID)
 
-    def turn_statuses(self) -> list[str]:
+    def turns(self) -> list[tuple[str, str]]:
+        """(staff, status) of every staff turn of the run, oldest first."""
         from bot.dispatcher import TurnQueue
 
         class Turns(TurnQueue):
-            def statuses(self) -> list[str]:
+            def rows(self) -> list[tuple[str, str]]:
                 with self._db() as db:
-                    return [s for (s,) in db.execute("SELECT status FROM turns ORDER BY rowid")]
-        return Turns(self.settings.state_db).statuses()
+                    return [tuple(r) for r in db.execute("SELECT staff, status FROM turns ORDER BY rowid")]
+        return Turns(self.settings.state_db).rows()
 
 
 def agent_timeout_for(timeout: float) -> int:
@@ -489,6 +512,7 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     from bot import meter
     root = Path(scratch) / "repo"
     shutil.copytree(template, root, symlinks=True)
+    turn_on(root, case.get("teams_on", []))
     files_before, docs_before = snapshot(root), record_docs(root)
     with _ErrorCount() as errors, contextlib.ExitStack() as stack:
         world = _World(root, llm, timeout, stack)
@@ -499,7 +523,7 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
         if not settled:   # closing its loop would only turn its next post into errors: leave it, the eval stops
             LEFT_RUNNING.append(stack.pop_all())
         messages = world.person_messages()
-        turns, route = world.turn_statuses(), world.route
+        turns, route = world.turns(), world.route
     costs = _costs(list(meter.read(meter.log_path(root))))
     files_after, docs_after = snapshot(root), record_docs(root)
     changed = [p for p in files_after if files_before.get(p) != files_after[p]]
@@ -518,9 +542,12 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     except (ValueError, KeyError, AttributeError):
         validate_errors = None
     violations = final_violations(docs_before, docs_after, final_statuses(root))
+    done_staff = sorted({staff for staff, status in turns if status == "done"})
+    staff_missing = [h for h in expect.get("staff", []) if h not in done_staff]
     failed = [why for why, bad in (("timeout", not done), ("records", missing), ("files", files_missing),
                                    ("unexpected", unexpected), ("validate", check.returncode != 0),
                                    ("final", violations), ("messages", messages > expect["max_person_messages"]),
+                                   ("staff", staff_missing),
                                    ("errors", errors.n))
               if bad]
     if settled:   # one still running may still write: its copy stays for a look
@@ -531,7 +558,8 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
         "records": [{"id": d["id"], "type": d["type"], "status": d.get("status")} for d in created],
         "updated": updated, "unexpected": unexpected, "missing": missing, "files_missing": files_missing,
         "validate_ok": check.returncode == 0, "validate_errors": validate_errors, "final_violations": violations,
-        "person_messages": messages, **costs, "errors": errors.n, "turns": turns,
+        "person_messages": messages, **costs, "errors": errors.n, "turns": [status for _, status in turns],
+        "staff": done_staff, "staff_missing": staff_missing,
     }
 
 
@@ -547,6 +575,7 @@ def crashed_run(case: dict, scratch: Path, error: BaseException) -> dict:
         "missing": case["expect"]["records"], "files_missing": case["expect"].get("files", []),
         "validate_ok": None, "validate_errors": None, "final_violations": [], "person_messages": None,
         **_costs(list(meter.read(meter.log_path(Path(scratch) / "repo")))), "errors": None, "turns": [],
+        "staff": [], "staff_missing": case["expect"].get("staff", []),
     }
 
 
