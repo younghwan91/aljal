@@ -530,6 +530,29 @@ class TeamNotesCommandTests(TeamBase):
         self.assertIn("노트 지워:", said.content)
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
 
+    def test_commands_to_the_bot_in_a_staff_thread_stay_with_the_code(self):
+        """A staff member cannot save team memory or list routines: handed such a command it could only say it did."""
+        self.llm.responses = [(reply(text("일정 볼게요")), usage())]
+        self.send(fd.message(D_MINJI, "이번 주 일정 알려 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        for line, kind in (("기억해: 견적서 유효기간은 30일", "memory"), ("기억 목록", "memory"), ("놓친 거", "catchup"),
+                           ("반복 목록", "routine"), ("매주 월요일 9시에 지난주 지출 알려줘", "routine"),
+                           ("내 설정", "settings"), ("내 할 일", "mywork"), ("캘린더", "calendar")):
+            with self.subTest(line):
+                self.assertEqual(self.send(self.to_bot(line, channel=str(thread.id), thread_of=OPS_CHANNEL)), kind)
+        self.assertEqual(len(self.turns()), 1)                   # none of them became a staff turn
+
+    def test_work_said_to_the_bot_in_a_staff_thread_is_still_the_staffs(self):
+        self.llm.responses = [(reply(text("일정 볼게요")), usage()), (reply(text("표로 정리했어요")), usage())]
+        self.send(fd.message(D_MINJI, "이번 주 일정 알려 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        msg = self.to_bot("그 내용 표로 정리해 줘", channel=str(thread.id), thread_of=OPS_CHANNEL)
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        self.assertEqual(len(self.turns()), 2)
+
     def test_the_asker_removes_a_line_in_a_staff_thread(self):
         """In the thread of a staff turn (where a full-notes answer sends people), the command still goes to the bot."""
         self.llm.responses = [(reply(text("노트가 꽉 찼어요")), usage())]
