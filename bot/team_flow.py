@@ -164,6 +164,15 @@ class TeamDesk:
         """The staff member's message in the turn's thread, under its own name and picture."""
         self.sec.messenger.post_as(turn.channel, member.persona, text, turn.thread)
 
+    def recovered(self, turn: Turn, ids: list[str]) -> None:
+        """The cards of the records a turn had saved when a restart cut it off: their buttons would else never
+        arrive."""
+        for doc_id in ids:
+            try:
+                self.sec.actions.send_card(doc_id)
+            except Exception:
+                log.exception("turn %s: could not send the card of %s", turn.id, doc_id)
+
     def refuse(self, turn: Turn, text: str) -> None:
         """A notice about the turn, as the bot, in its thread (or as a reply to the message), mentioning the
         requester."""

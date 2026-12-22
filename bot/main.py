@@ -939,6 +939,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     dispatcher = Dispatcher(queue, lambda turn: runner.run(turn), lambda: org,
                             lambda turn, text: desk.refuse(turn, text), lambda: config().tz)
     desk = TeamDesk(secretary, org, dispatcher, queue)
+    dispatcher.recovered = desk.recovered
     runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse)
     secretary.team = desk
     log.info("team mode: %s", ", ".join(f"{t.name} ({t.lead})" for t in org.teams.values()))
