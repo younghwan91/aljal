@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import team_memory
+from . import team_memory, textguard
 from .messenger import Card
 from .statedb import StateDB
 from .team_memory import Entry
@@ -92,7 +92,7 @@ def check(text: str) -> tuple[str, str]:
     text, why = team_memory.clean(text)
     if why:
         return "", why
-    if DIRECTIVE.search(text):
+    if DIRECTIVE.search(textguard.folded(text)):
         return "", DIRECTIVE_REFUSAL
     return text, ""
 

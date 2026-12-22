@@ -33,6 +33,7 @@ import queue
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -640,6 +641,9 @@ class GitSync:
 # --------------------------------------------------------------------------- the store
 
 class RecordStore:
+    SQL_SECONDS = 5.0               # one SELECT from the model: a recursive one would otherwise never end
+    SQL_MAX_BYTES = 1_000_000       # one value
+    SQL_MAX_COLUMNS = 64
     INDEX_LOCK_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5)   # waits for another git process to let index.lock go
     UNFINISHED = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 
@@ -895,6 +899,11 @@ class RecordStore:
             con = search_mod.connect(self.index_db)
         except search_mod.SearchError as e:
             raise QueryError(str(e)) from None
+        # here too, not only in search.py: an older records repo's copy sets no limit
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, self.SQL_MAX_BYTES)
+        con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, self.SQL_MAX_COLUMNS)
+        deadline = time.monotonic() + self.SQL_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
         try:
             return search_mod.run_sql(con, sql, limit)
         except search_mod.SearchError as e:

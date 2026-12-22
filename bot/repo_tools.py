@@ -7,6 +7,7 @@ Every function returns the Toolbox result shape and never raises.
 from __future__ import annotations
 
 import os
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
@@ -132,9 +133,13 @@ def _glob_matcher(pattern: str):
 
 
 def _denied(rel: PurePosixPath | Path, deny: tuple[str, ...]) -> bool:
-    """True when a repo-relative path is a denied prefix or inside one (compared by path components)."""
-    parts = tuple(rel.parts)
-    return any(parts[:len(d)] == d for d in (PurePosixPath(x).parts for x in deny))
+    """True when a repo-relative path is a denied prefix or inside one (compared by path components, ignoring case
+    and Unicode composition: a filesystem that does (macOS) opens the same file by either spelling)."""
+    def fold(parts) -> tuple[str, ...]:
+        return tuple(unicodedata.normalize("NFC", p).casefold() for p in parts)
+
+    parts = fold(rel.parts)
+    return any(parts[:len(d)] == d for d in (fold(PurePosixPath(x).parts) for x in deny))
 
 
 def resolve(root: Path, path: str, deny: tuple[str, ...] = ()) -> Path | None:
@@ -275,6 +280,7 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         if name_glob is not None and (not isinstance(name_glob, str) or len(name_glob) > MAX_PATTERN_CHARS):
             return _err(f"glob은 {MAX_PATTERN_CHARS}자까지의 문자열이어야 해요.")
         out: list[str] = []
+        size = 0
         capped = False
         for start in starts:
             for f in _walk_files(base, start, deny):
@@ -291,17 +297,19 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
                     continue
                 for n, line in enumerate(text.splitlines(), 1):
                     if len(line) <= MAX_GREP_LINE_CHARS and needle in line.lower():
-                        if len(out) >= MAX_GREP_LINES:
+                        hit = f"{rel}:{n}:{line}"
+                        size += len(hit.encode()) + 1
+                        if len(out) >= MAX_GREP_LINES or size > MAX_READ_BYTES:   # long lines: bytes end it first
                             capped = True
                             break
-                        out.append(f"{rel}:{n}:{line}")
+                        out.append(hit)
                 if capped:
                     break
             if capped:
                 break
         text = "\n".join(out) or "(일치하는 줄 없음)"
         if capped:
-            text += f"\n[... {MAX_GREP_LINES}줄까지만 보여요. 패턴이나 path를 좁히세요.]"
+            text += f"\n[... {len(out)}줄까지만 보여요 ({MAX_GREP_LINES}줄, 200 KB까지). 패턴이나 path를 좁히세요.]"
         return _ok(text)
     except Exception as e:
         return _err(f"검색하지 못했어요: {type(e).__name__}")
