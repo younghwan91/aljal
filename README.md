@@ -25,7 +25,7 @@
 알잘(aljal)은 3~5명 스타트업이 AI 직원들과 함께 일하게 하는 키트입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 회사는 팀으로 나뉘고 팀마다 AI 직원이 있습니다. 직원은 각자 지침과 도구로 일하고 직원이 만든 것은 모두 회사 레포에 기록으로 남습니다.
 
 <p align="center">
-  <img src="docs/assets/org.svg" alt="조직도: 사람이 팀장 회의실을 거쳐 일곱 팀(Secretary, Product, Dev, Infra, Marketing, Sales, Support)에 일을 준다. 팀마다 팀장과 직무별 팀원이 있고 Secretary만 켜져 있다. 사람은 DM으로 비서 aljal을 바로 부른다" width="760">
+  <img src="docs/assets/org.svg" alt="직원 구성도: 사람 아래에 DM 비서 aljal과 일곱 팀이 있다. Secretary(팀장 Robin, 켜짐), Product(Taylor; Nora Product Manager, Iris Designer, Vera Researcher), Dev(Jordan; Alex·Ben Engineer, Sam Reviewer), Infra(Owen; Kai SRE), Marketing(Casey; Mika Marketer, Quinn Reviewer), Sales(Leo; Ella Account Manager), Support(Zoe; Finn Support Agent). Secretary 말고는 꺼져 있다" width="675">
 </p>
 
 <p align="center"><sub>기본 조직은 팀 7개, 직원 18명입니다. 처음에는 Secretary(비서)만 켜 두고 나머지 팀은 꺼 둡니다.</sub></p>
