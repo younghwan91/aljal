@@ -100,9 +100,10 @@ person. A person who writes a member's name reaches that team's lead, and the me
 hands them over if the lead does not; a turned-off team's member gets a notice). Under a lead's reply the bot writes
 who the work went to and which team was asked, or that it went to nobody.
 Work for another team goes from lead to lead with `ask_team` (policy `leads-coordination`): `요청` runs that team's
-lead, whose last reply comes back to the asking lead; `알림` is only posted; `결정 필요` asks the asking team's sponsor,
-a person. Every one is a line in the leads channel. While on a request a lead cannot ask another team; it answers, or
-calls `decline_request` (`거절`, `입력 필요`), and a team that did is not asked again in that job. A person who names
+lead, whose last reply comes back to the asking lead (the bot adds its members' answers when the reply does not hold
+them); `알림` is only posted; `결정 필요` asks the asking team's sponsor, a person. Every one is a line in the leads
+channel. While on a request a lead cannot ask another team; it answers, or calls `decline_request` (`거절`, `입력 필요`).
+A team that declined is not asked again in that job; one that needs input, only after a person has written in it. A person who names
 several leads gives the work to the first one; the others are asked by it. Team-note lines are removed from what
 leaves a team.
 Staff whose role lists `web_search` and `web_fetch` read the public web only in a hand-off with `web=예`

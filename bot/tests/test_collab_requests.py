@@ -4,6 +4,8 @@ and the answer comes back. Also what a person's message that names two teams doe
 The same company and fakes as test_collab_assign: Secretary, Marketing (Casey, Mika, Quinn) and Product (Taylor,
 Nora, ...) run, Dev and Infra are off.
 """
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -14,7 +16,7 @@ from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_agent_loop import usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, MKT_CHANNEL, NORA, PRODUCT_CHANNEL, TAYLOR,
                                           CollabBase, assigns, calls, everything, result_of, said_in, says, tools_of)
-from bot.tests.test_team_mode import LEADS
+from bot.tests.test_team_mode import LEADS, TEAMS
 
 TAYLOR_AS, NORA_AS = "Taylor (Product · Lead)", "Nora (Product · Product manager)"
 MKT_NOTE = "한빛정밀 견적 하한은 7천만 원이에요"
@@ -40,6 +42,12 @@ class RequestBase(CollabBase):
     def leads_posts(self, part: str) -> list:
         return [p.id for p in self.client.webhook_sends if p.thread is None and p.webhook.channel == int(LEADS)
                 and part in p.content]
+
+    def say_in_the_job(self, text_: str) -> None:
+        """A person writes in the thread of the first request's job."""
+        thread = self.rows("conversation")[0][0]
+        self.assertEqual(self.send(fd.message(D_MINJI, text_, channel=thread, guild=True, thread_of=LEADS)), "team")
+        self.settle()
 
     def request_thread(self) -> int:
         return self.thread_named("Marketing → Product")
@@ -122,7 +130,7 @@ class AskTeamTests(RequestBase):
         self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (TAYLOR, "request", "done"), (NORA, "assign", "done"),
                                        (TAYLOR, "result", "done"), (CASEY, "result", "done")])
         (answer,) = self.in_thread(self.request_thread())
-        self.assertEqual(answer, (TAYLOR_AS, "Nora 확인: 1월 11일이에요."))
+        self.assertEqual(answer, (TAYLOR_AS, "Nora 확인: 1월 11일이에요.\n\nNora 답:\n1월 11일 시작이에요."))
         last = everything(self.llm.of(TAYLOR)[-1])
         self.assertIn("출시 일정을 알려 주세요", last)     # the result turn still has the request
         given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
@@ -162,7 +170,14 @@ class AskTeamTests(RequestBase):
         self.assertIn("거절", answer[1])
         self.assertIn("이번 주는 여력이 없어요", answer[1])
 
-    def test_a_request_that_needs_input_is_not_asked_again(self):
+        self.llm.add(CASEY, asks(id_="q4"), says("못 물어요."))
+        self.say_in_the_job("그래도 다시 물어봐 줘")
+        out, is_error = result_of(self.llm.of(CASEY)[-1])      # 거절 stays final, also after a person writes
+        self.assertTrue(is_error)
+        self.assertIn("declined", out)
+        self.assertEqual([r[:2] for r in self.rows()].count((TAYLOR, "request")), 1)
+
+    def test_a_request_that_needs_input_is_asked_again_only_after_a_person_writes(self):
         self.llm.add(CASEY, asks(), says("물었어요."), asks(id_="q2"), says("기간을 알려 주세요."))
         self.llm.add(TAYLOR, declines("입력 필요", "어느 제품인지 필요해요"), says("어느 제품인가요?"))
         self.ask("@Casey 확인해 줘")
@@ -170,7 +185,37 @@ class AskTeamTests(RequestBase):
         self.assertIn("상태: 입력 필요", "\n".join(said_in(self.llm.of(CASEY)[2])))
         out, is_error = result_of(self.llm.of(CASEY)[3])
         self.assertTrue(is_error)
-        self.assertIn("do not ask", out)
+        self.assertIn("after the person writes", out)
+        self.assertEqual([r[:2] for r in self.rows()].count((TAYLOR, "request")), 1)
+
+        self.llm.add(CASEY, asks(id_="q3", request="태블릿 앱이에요"), says("다시 물었어요."), says("답이 왔어요."))
+        self.llm.add(TAYLOR, says("1월 11일이에요."))
+        self.say_in_the_job("태블릿 앱이에요")
+        self.assertEqual([r[:2] for r in self.rows()].count((TAYLOR, "request")), 2)
+        self.assertIn("1월 11일이에요.", "\n".join(said_in(self.llm.of(CASEY)[-1])))
+
+    def test_an_answer_given_while_another_team_still_works_counts(self):
+        """The asking lead hears of `입력 필요` only when every team it asked has answered; the person sees it at once."""
+        held = threading.Event()
+        self.llm.add(CASEY, asks(), asks(team="Secretary", id_="q2"), says("물었어요."), asks(id_="q3"),
+                     says("다시 물었어요."))
+        self.llm.add(TAYLOR, declines("입력 필요", "어느 제품인지 필요해요"), says("어느 제품인가요?"), says("1월 11일이에요."))
+        self.llm.add("@sec-lead", held, says("확인했어요."))
+        self.ask("@Casey 확인해 줘")
+        self.wait_for(lambda: any("입력 필요:" in c for _, _, c in self.posts()))
+        thread = self.rows("conversation")[0][0]
+        self.send(fd.message(D_MINJI, "태블릿 앱이에요", channel=thread, guild=True, thread_of=LEADS))
+        self.wait_for(lambda: len(self.llm.of(CASEY)) >= 5)
+        held.set()
+        self.settle()
+        out, is_error = result_of(self.llm.of(CASEY)[4])
+        self.assertFalse(is_error, out)
+
+    def wait_for(self, done) -> None:
+        end = time.monotonic() + 8
+        while not done():
+            self.assertLess(time.monotonic(), end, "it did not happen")
+            time.sleep(0.02)
 
     def test_decline_outside_a_request_is_refused(self):
         self.llm.add(CASEY, declines(), says("네."))
@@ -262,7 +307,7 @@ class AskTeamTests(RequestBase):
     def test_the_other_team_never_sees_notes_through_a_request_or_answer(self):
         self.note("Marketing", MKT_NOTE)
         self.note("Product", PRODUCT_NOTE)
-        self.llm.add(CASEY, asks(request=f"블로그에 쓸 일정\n참고: {MKT_NOTE}", outcome=f"일정 ({MKT_NOTE})"),
+        self.llm.add(CASEY, asks(request=f"블로그에 쓸 일정\n참고: {MKT_NOTE}", outcome=f"일정 3줄\n({MKT_NOTE})"),
                      says("물었어요."), says("답이 왔어요."))
         self.llm.add(TAYLOR, calls("search", {"query": "견적"}, "s1"), declines("입력 필요", PRODUCT_NOTE),
                      says(f"1월 11일이에요.\n- {PRODUCT_NOTE} (@mkt-lead, 2026-12-20)"))
@@ -337,6 +382,90 @@ class AskTeamTests(RequestBase):
         self.settle()
         conversations = self.rows("staff, conversation")
         self.assertNotEqual(conversations[0][1], conversations[1][1])
+
+
+    # ------------------------------------------------------------------ review, round 1
+
+    def test_the_asked_leads_three_failures_go_to_the_asker_without_pausing_the_job(self):
+        self.llm.add(CASEY, asks(), says("물었어요."), says("Product팀이 못 끝냈어요."))
+        self.llm.add(TAYLOR, *[calls("read_file", {"path": f"records/none{n}.md"}, f"r{n}") for n in range(3)])
+        msg = self.ask("@Casey 확인해 줘")
+        self.settle()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (TAYLOR, "request", "failed"),
+                                       (CASEY, "result", "done")])
+        self.assertEqual(self.queue.paused(self.thread_of(msg)), "")
+        self.assertNotIn("연속 3번 실패", "".join(self.notices()))
+        given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
+        for part in ("상태: 실패", "도구가 연속 세 번 실패해서"):
+            self.assertIn(part, given)
+        self.assertEqual(self.queue.failures(TAYLOR), 0)    # the next turn is not cut at its first failed call
+
+    def test_three_failures_while_collecting_for_a_request_do_not_pause_the_job(self):
+        self.llm.add(CASEY, asks(), says("물었어요."), says("Product팀이 못 끝냈어요."))
+        self.llm.add(TAYLOR, assigns(NORA), says("맡겼어요."),
+                     *[calls("read_file", {"path": f"records/none{n}.md"}, f"r{n}") for n in range(3)])
+        msg = self.ask("@Casey 확인해 줘")
+        self.settle()
+        self.assertEqual(self.rows()[-2:], [(TAYLOR, "result", "failed"), (CASEY, "result", "done")])
+        self.assertEqual(self.queue.paused(self.thread_of(msg)), "")
+        self.assertNotIn("연속 3번 실패", "".join(self.notices()))
+
+    def test_the_asker_gets_what_the_members_answered_when_the_lead_only_points_at_it(self):
+        self.note("Product", PRODUCT_NOTE)
+        self.llm.add(CASEY, asks(), says("물었어요."), says("답이 왔어요."))
+        self.llm.add(TAYLOR, assigns(NORA), says("맡겼어요."), calls("forward", {"member": NORA}, "f1"),
+                     says("위에 있어요."))
+        self.llm.add(NORA, says(f"화면은 3개예요.\n{PRODUCT_NOTE}"))
+        self.ask("@Casey 화면 확인해 줘")
+        self.settle()
+        collecting = "\n".join(said_in(self.llm.of(TAYLOR)[2]))
+        for part in ("이 답이 그 팀이 받는 답 전부", "내용"):
+            self.assertIn(part, collecting)
+        self.assertNotIn("맡긴 사람에게 알려 주세요", collecting)
+        out, is_error = result_of(self.llm.of(TAYLOR)[3])
+        self.assertTrue(is_error)
+        self.assertIn("cannot see this thread", out)
+        self.assertNotIn("a line or two", out)
+        (answer,) = self.in_thread(self.request_thread())
+        given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
+        for text_ in (answer[1], given):
+            self.assertIn("화면은 3개예요.", text_)
+            self.assertNotIn(PRODUCT_NOTE, text_)
+
+    def test_a_member_answer_the_lead_copied_is_not_attached_again(self):
+        self.llm.add(CASEY, asks(), says("물었어요."), says("답이 왔어요."))
+        self.llm.add(TAYLOR, assigns(NORA), says("맡겼어요."), says("확인했어요.\n- 화면은 3개예요.\n- 1월에 나와요."))
+        self.llm.add(NORA, says("화면은 3개예요.\n1월에 나와요."))
+        self.ask("@Casey 화면 확인해 줘")
+        self.settle()
+        (answer,) = self.in_thread(self.request_thread())
+        self.assertEqual(answer[1], "확인했어요.\n- 화면은 3개예요.\n- 1월에 나와요.")
+
+    def test_a_declined_request_hands_no_words_to_the_named_member(self):
+        self.llm.add(CASEY, asks(), says("물었어요."), says("거절됐어요."))
+        self.llm.add(TAYLOR, declines(), says("이번 주는 어려워요."))
+        self.ask("@Casey @Nora 에게 기획서 시켜 줘")
+        self.settle()
+        self.assertEqual(self.llm.of(NORA), [])
+        self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask"), (TAYLOR, "request"), (CASEY, "result")])
+        (notice,) = [n for n in self.notices() if "전하지 않았어요" in n]
+        for part in ("Nora", f"<@{D_MINJI}>"):
+            self.assertIn(part, notice)
+        self.assertNotIn("넘긴 팀원", "".join(c for who, _, c in self.posts() if who == TAYLOR_AS))
+        self.collab.settle()
+        self.assertEqual(len([n for n in self.notices() if "전하지 않았어요" in n]), 1)
+
+    def test_a_request_that_is_only_team_note_text_is_refused(self):
+        self.note("Marketing", MKT_NOTE)
+        self.llm.add(CASEY, asks(request=MKT_NOTE), asks(outcome=f"- {MKT_NOTE}", id_="q2"), says("못 물었어요."))
+        self.ask("@Casey 확인해 줘")
+        self.settle()
+        for call in (1, 2):
+            out, is_error = result_of(self.llm.of(CASEY)[call])
+            self.assertTrue(is_error)
+            self.assertIn("without the team note", out)
+        self.assertEqual(self.leads_posts("→"), [])
+        self.assertEqual([r[0] for r in self.rows()], [CASEY])
 
 
 class NamedTogetherTests(RequestBase):
@@ -440,6 +569,47 @@ class RequestRestartTests(RequestBase):
         self.queue.finish(turn.id, "done", 0.01)
         self.collab.settle()
         return msg
+
+    def collecting(self):
+        """The asked lead's result turn, running, after a request turn that answered for now."""
+        msg = self.asked()
+        turn = self.queue.claim(set(), {})
+        self.collab.hand_off(turn, self.org.staff[NORA], task="확인", deliver="1줄")
+        self.collab.answered(turn, "Nora 님에게 맡겼어요.", [], False)
+        self.queue.finish(turn.id, "done", 0.01)
+        self.collab.settle()
+        member = self.queue.claim(set(), {})
+        self.collab.answered(member, "Nora 확인 끝", [], False)
+        self.queue.finish(member.id, "done", 0.01)
+        self.collab.settle()
+        result = self.queue.claim(set(), {})
+        self.assertEqual((result.staff, result.kind), (TAYLOR, "result"))
+        return msg, result
+
+    def test_a_result_turn_that_dies_without_a_reply_does_not_send_the_interim_answer(self):
+        _, result = self.collecting()
+        self.queue.finish(result.id, "failed", 0.01)
+        self.build()
+        self.settle()
+        given = "\n".join(said_in(self.llm.of(CASEY)[0]))
+        self.assertNotIn("맡겼어요", given)
+        for part in ("상태: 실패", "일하다 실패해서 답이 없어요.", "Nora 확인 끝"):
+            self.assertIn(part, given)
+
+    def test_the_answer_of_a_team_turned_off_before_it_closes_is_still_scrubbed(self):
+        self.note("Product", PRODUCT_NOTE)
+        self.asked()
+        turn = self.queue.claim(set(), {})
+        self.collab.answered(turn, f"1월 11일이에요.\n{PRODUCT_NOTE}", [], False)
+        self.queue.finish(turn.id, "done", 0.01)
+        (self.root / "aljal.toml").write_text(TEAMS, encoding="utf-8")      # Product off
+        self.build()
+        self.settle()
+        self.assertNotIn("Product", self.org.teams)
+        given = "\n".join(said_in(self.llm.of(CASEY)[0]))
+        self.assertIn("1월 11일이에요.", given)
+        self.assertIn("요청한 팀: Product", given)
+        self.assertNotIn(PRODUCT_NOTE, given)
 
     def test_restart_with_an_open_request_closes_it_once(self):
         self.asked()

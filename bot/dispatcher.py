@@ -341,6 +341,13 @@ class TurnQueue(StateDB):
             return db.execute("SELECT id, status FROM turns WHERE ref = ? AND staff = ? ORDER BY rowid",
                               (ref, staff)).fetchall()
 
+    def person_since(self, job: str, turn: str) -> bool:
+        """Whether a person has written in the job since `turn` was queued; False when there is no such turn."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
+                              "AND source = 'person' AND rowid > (SELECT rowid FROM turns WHERE id = ?)",
+                              (job, job, turn)).fetchone() is not None
+
     def first_said(self, job: str, requester: str) -> Said | None:
         """The first thing `requester` said in the job."""
         with self._db() as db:

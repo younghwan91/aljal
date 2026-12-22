@@ -189,14 +189,21 @@ class CollabTools:
         if found is None or not found.answer:
             return _refuse(f"{member.name} has not answered in this work yet. If you have not asked them, call "
                            "assign; if you have, end your turn and wait for the result.")
+        under = self.collab.request_of(self.turn)   # then this thread is not where the answer goes
         if self._above(found):
+            if under:
+                return _refuse(f"{member.name}'s answer is already above in this thread, but the team that asked you "
+                               "cannot see this thread. Do not call forward: write the content itself in your reply, "
+                               "that is the answer they get.")
             return _refuse(f"{member.name}'s answer is already above in this thread, so the person sees it. Do not "
                            "repeat it: say in a line or two what matters, and end your turn.")
         answer = self.collab.scrub(member.team.name, found.answer)
         self.collab.desk.post(member, self.turn, answer)
         self.collab.shown(found.id, self.turn)
         self.forwarded(member, answer, found.web)
-        return _result(f"posted {member.name}'s answer in this thread. Do not repeat it.")
+        then = ("The team that asked you cannot see this thread: still write the content in your reply." if under
+                else "Do not repeat it.")
+        return _result(f"posted {member.name}'s answer in this thread. {then}")
 
     def _above(self, found: Handoff) -> bool:
         """Whether that answer is in the thread this turn answers in: the member answered there, or it was
@@ -222,6 +229,9 @@ class CollabTools:
             return _refuse("call ask_team again with team, kind (요청, 알림 or 결정 필요), outcome and request")
         mine = self.member.team.name
         outcome, request, due = (self.collab.scrub(mine, t) for t in (outcome, request, due))
+        if self.collab.nothing_left(outcome) or self.collab.nothing_left(request):
+            return _refuse("the outcome or request is only team-note lines, which cannot leave your team. Call "
+                           "ask_team again in your own words, without the team note.")
         lead = org.staff[team.lead]
         earlier = [h for h in self.collab.current(self.turn.job_id, lead.handle) if h.from_staff == self.member.handle]
         lines = [f"{mine} → {team.name} · {kind}", f"원하는 결과: {outcome}", f"내용: {request}"]
@@ -267,13 +277,16 @@ class CollabTools:
 
     def _asked_before(self, team: Team, earlier: list[Handoff]) -> dict | None:
         """Why this team may not be asked again in this work, or None."""
-        if any(h.outcome in (DECLINE, NEED_INPUT) for h in earlier):
-            return _refuse(f"team {team.name} declined or needs input in this work: do not ask them again. Tell the "
-                           "person what they said (or ask the sponsor with kind=결정 필요).")
+        if any(h.outcome == DECLINE for h in earlier):
+            return _refuse(f"team {team.name} declined in this work: do not ask them again. Tell the person what they "
+                           "said (or ask the sponsor with kind=결정 필요).")
+        if any(h.outcome == NEED_INPUT and not self.collab.written_since(h) for h in earlier):
+            return _refuse(f"team {team.name} needs input first: tell the person what they need and end your turn. "
+                           "You can ask them again after the person writes.")
         if any(h.state in ("new", "running") for h in earlier):
             return _refuse(f"you already asked team {team.name} in this work. Do not ask again: end your turn, the "
                            "answer comes to you as a message.")
-        if any(h.state == "done" for h in earlier):
+        if any(h.state == "done" and h.outcome != NEED_INPUT for h in earlier):   # that one a person has answered
             return _refuse(f"team {team.name} already answered and you have not had it yet. Do not ask again: end "
                            "your turn, it comes to you after this turn.")
         if sum(h.outcome == NOT_DONE for h in earlier) >= 2:
