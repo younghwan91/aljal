@@ -213,7 +213,7 @@ class DiscordFollowupTests(DiscordBase):
         self.assertEqual(self.scheduler(at(8, 11)).remind_approvals(), [])
         posts = self.client.posts_to(fd.dm_of(D_MINJI))
         self.assertEqual(len(posts), 2)
-        self.assertEqual([b.custom_id for b in posts[1].view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in posts[1].view.children],
                          ["aljal-ask:approval_approve:APR-0001", "aljal:approval_reject:APR-0001"])
         self.assertIn("다시 보내요", posts[1].embed.footer)
         old = self.client.edits[-1]
@@ -250,7 +250,7 @@ class DiscordFollowupTests(DiscordBase):
         self.assertIn("APR-0002", card.embed.title)
         mine = self.client.edits[-1]
         self.assertEqual((str(mine.channel), str(mine.id)), (channel, message))
-        self.assertEqual([b.custom_id for b in mine.view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in mine.view.children],
                          ["aljal:expense_confirm:EXP-20261207-02", "aljal:expense_fix:EXP-20261207-02"])
         self.assertIn("사후 품의 `APR-0002` 올림", mine.embed.footer)
 

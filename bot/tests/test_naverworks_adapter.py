@@ -148,7 +148,7 @@ class FileTests(WorksBase):
         card = self.api.sent_to(N_JUN)[-2]
         self.assertEqual(card["type"], "button_template")
         self.assertIn("EXP-20261207-01", card["contentText"])
-        self.assertEqual([p.split(":", 2)[2] for p in self.api.postbacks(card)],
+        self.assertEqual([fakes.unstamped(p.split(":", 2)[2]) for p in self.api.postbacks(card)],
                          ["expense_confirm:EXP-20261207-01", "expense_fix:EXP-20261207-01"])
 
     def test_file_type_is_known_only_after_download(self):
@@ -183,8 +183,8 @@ class ButtonTests(WorksBase):
     def approve(self, user):
         """Press [승인] on the card, then [승인] on the "승인할까요?" template, as `user`."""
         ask, reject = self.api.postbacks(self.card())
-        self.assertTrue(ask.startswith("aljal-ask:") and ask.endswith(":approval_approve:APR-0001"))
-        self.assertTrue(reject.startswith("aljal:") and reject.endswith(":approval_reject:APR-0001"))
+        self.assertTrue(ask.startswith("aljal-ask:") and fakes.unstamped(ask).endswith(":approval_approve:APR-0001"))
+        self.assertTrue(reject.startswith("aljal:") and fakes.unstamped(reject).endswith(":approval_reject:APR-0001"))
         self.assertEqual(self.send(fw.press(user, ask, label="승인")), "asked")
         prompt = self.api.sent_to(N_MINJI)[-1]
         self.assertEqual(prompt["type"], "button_template")

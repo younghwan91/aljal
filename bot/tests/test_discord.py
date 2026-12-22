@@ -109,7 +109,7 @@ class MessageFlowTests(DiscordBase):
         card = self.client.posts_to(fd.dm_of(D_JUN))
         self.assertEqual(len(card), 1)
         self.assertIn("EXP-20261207-01", card[0].embed.title)
-        self.assertEqual([b.custom_id for b in card[0].view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in card[0].view.children],
                          ["aljal:expense_confirm:EXP-20261207-01", "aljal:expense_fix:EXP-20261207-01"])
         self.assertEqual(self.client.reactions, [(int(DM), photo.id, "\N{EYES}")])
         reply = self.client.posts_to(DM)[-1]
@@ -203,11 +203,11 @@ class CardTests(DiscordBase):
         r = self.adapter.render(cards.approval_card(APPROVAL, APPROVAL_BODY))
         self.assertEqual(r["title"], "품의 승인 요청 APR-0001 노트북 구매")
         self.assertIn("금액: **1,500,000원**", r["description"])     # Discord bold, not Slack's *x*
-        self.assertEqual([(b["label"], b["style"], b["custom_id"]) for b in r["buttons"]],
+        self.assertEqual([(b["label"], b["style"], fakes.unstamped(b["custom_id"])) for b in r["buttons"]],
                          [("승인", "success", "aljal-ask:approval_approve:APR-0001"),
                           ("반려", "danger", "aljal:approval_reject:APR-0001")])   # opens the reason form
         task = self.adapter.render(cards.task_card(TASK).noted("수락함"))
-        self.assertEqual([b["custom_id"] for b in task["buttons"]],
+        self.assertEqual([fakes.unstamped(b["custom_id"]) for b in task["buttons"]],
                          ["aljal:task_accept:TASK-0001", "aljal:task_done:TASK-0001", "aljal:task_blocked:TASK-0001",
                           "aljal:task_postpone:TASK-0001", "aljal:task_due:TASK-0001", "aljal:task_handoff:TASK-0001"])
         self.assertEqual(task["footer"], "수락함")
@@ -310,7 +310,7 @@ class ButtonTests(DiscordBase):
         self.assertEqual((str(self.client.edits[-1].id), self.client.edits[-1].embed.footer[:2]), (msg, "막힘"))
         told = self.client.posts_to(fd.dm_of(D_MINJI))[-1]   # the requester's card, with what to do about it
         self.assertIn("막힌 이유: 고객 답장 대기", told.embed.description)
-        self.assertEqual([c.custom_id for c in told.view.children],
+        self.assertEqual([fakes.unstamped(c.custom_id) for c in told.view.children],
                          ["aljal:task_extend:TASK-0001", "aljal:task_reassign:TASK-0001", "aljal-ask:task_drop:TASK-0001"])
 
     def test_busy_lock_still_answers_in_time(self):

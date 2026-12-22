@@ -779,7 +779,7 @@ class Buttons:
         if not res.ok:
             return self.a._invalid(click, res.errors)
         if click.channel and click.message:
-            card = self.a.expense_view({**doc, **fields}, new_body)[0]
+            card = self.a.expense_view(*self.a.store.read(doc_id))[0]
             self.a.messenger.update(click.channel, click.message,
                                     card.noted(f"일정대로 채웠어요. 확인하고 확정해 주세요 — {self.a._stamp()}"))
         log.info("calendar fill on %s by %s", doc_id, owner)

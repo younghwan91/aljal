@@ -392,7 +392,7 @@ class DiscordFollowupTests(DiscordBase):
                           clock=fakes.fixed_clock(hour=9))
         self.assertEqual(sched.remind_overdue(), ["overdue:TASK-0001:2026-12-08"])
         card = self.client.posts_to(fd.dm_of(D_MINJI))[-1]
-        self.assertEqual([c.custom_id for c in card.view.children],
+        self.assertEqual([fakes.unstamped(c.custom_id) for c in card.view.children],
                          ["aljal:task_extend:TASK-0001", "aljal:task_reassign:TASK-0001",
                           "aljal-ask:task_drop:TASK-0001"])
 
