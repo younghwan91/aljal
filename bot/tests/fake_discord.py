@@ -149,7 +149,9 @@ class Channel:
         return msg
 
     def get_partial_message(self, message_id):
-        return PartialMessage(self.client, self.id, int(message_id))
+        message = PartialMessage(self.client, self.id, int(message_id))
+        message.partial = getattr(self, "partial", False)
+        return message
 
     async def webhooks(self):
         self.client.webhook_calls += 1
@@ -199,6 +201,8 @@ class PartialMessage:
                                                  content=content))
 
     async def create_thread(self, *, name):
+        if getattr(self, "partial", False):
+            raise ValueError("This message does not have guild info attached.")
         limit(1 <= len(name.strip()) <= 100, "thread name must be 1-100")
         thread = SimpleNamespace(id=next(_ids), name=name, parent=self.channel, message=self.id)
         self.client.threads.append(thread)
@@ -312,7 +316,9 @@ class FakeClient:
         return self._users.setdefault(int(user_id), User(self, user_id))
 
     def get_partial_messageable(self, channel_id):
-        return Channel(self, channel_id)
+        channel = Channel(self, channel_id)
+        channel.partial = True   # no guild, as in discord.py
+        return channel
 
     def get_channel(self, channel_id):
         return Channel(self, channel_id)

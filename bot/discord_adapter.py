@@ -411,7 +411,9 @@ class DiscordMessenger(Messenger):
         return await self._send_now(self.client.get_partial_messageable(int(where)), f"**{persona.name}**\n{rest}")
 
     async def _open_thread(self, channel: str, message: str, name: str) -> str:
-        msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
+        # the real channel, not get_partial_messageable: discord.py opens a thread only on a message with a guild
+        where = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
+        msg = where.get_partial_message(int(message))
         return str((await msg.create_thread(name=" ".join(name.split())[:100] or "요청")).id)
 
     async def _dm_channel(self, user: str):

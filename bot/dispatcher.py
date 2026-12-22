@@ -11,10 +11,11 @@ code here, not prompt text:
   of this turn and of the other turns running against that budget: the team's for the day, the conversation's for
   the conversation (the budget is only known between requests, so it can be overshot by one turn each);
 - a paused conversation runs no staff turn until a person writes (`pause`, set by the runner after
-  `MAX_CONSECUTIVE_FAILURES`).
+  `MAX_CONSECUTIVE_FAILURES`); a turn with a person's message in it always runs.
 
 The state db outlives restarts (§12): `recover` puts a turn that was running back in the queue when no tool with a
-side effect had run yet, and marks it `interrupted` (the person is told) when one had.
+side effect had run and its answer had not started going out (`mark_answering`), and marks it `interrupted` (the
+person is told) otherwise, or when it has already started MAX_ATTEMPTS times.
 Turn events use OpenTelemetry GenAI span names and never carry prompt or answer text.
 """
 from __future__ import annotations
@@ -42,6 +43,8 @@ MAX_CONSECUTIVE_FAILURES = 3    # failed tool calls in a row of one staff member
 REPEAT_LIMIT = 3                # the same tool with the same arguments this often in one turn ends the turn
 TURN_COST_DEFAULT = 0.12        # USD; the estimate of a turn with no price (a Sonnet turn, spec §6)
 EST_WINDOW = 20                 # finished turns of a staff member behind its cost estimate
+MAX_ATTEMPTS = 3                # a turn the bot died in this often is not run again
+CLAIM_RETRY = 5.0               # seconds before a worker tries again after a claim failed
 
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
@@ -52,6 +55,7 @@ NOTICES: dict[str, str] = {
     "failures": "도구가 연속 {n}번 실패해서 멈췄어요. 막힌 내용은 위에 적었어요. 확인하고 다시 말씀해 주세요.",
     "interrupted": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록은 그대로예요. "
                     "이어서 하려면 다시 말씀해 주세요."),
+    "error": "처리하다가 문제가 생겨서 이 일을 시작하지 못했어요. 잠시 뒤에 다시 말씀해 주세요.",
 }
 
 TERMINAL = frozenset({"done", "failed", "loop", "refused_budget", "refused_cap", "interrupted", "merged"})
@@ -128,6 +132,7 @@ class TurnQueue(StateDB):
         "CREATE TABLE IF NOT EXISTS staff_state (staff TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS conversation_state (conversation TEXT PRIMARY KEY, "
         "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS turns_answering (turn TEXT PRIMARY KEY)",
     )
 
     # ------------------------------------------------------------------ turns
@@ -167,6 +172,8 @@ class TurnQueue(StateDB):
             turn = rows[free[0]]
             later = [t for t in rows[free[0] + 1:] if (t.staff, t.conversation) == (turn.staff, turn.conversation)]
             inputs = [s for t in (turn, *later) for s in t.inputs]
+            if all(s.at is not None for s in inputs):   # two messages' handlers can finish out of order
+                inputs.sort(key=lambda s: s.at)
             now = self._now()
             db.execute("UPDATE turns SET status = 'running', started_at = ?, inputs = ? WHERE id = ?",
                        (now, _inputs(inputs), turn.id))
@@ -190,6 +197,12 @@ class TurnQueue(StateDB):
         with self._db() as db:
             db.execute("UPDATE turns SET side_effects = side_effects + 1 WHERE id = ?", (turn,))
 
+    def mark_answering(self, turn: str) -> None:
+        """Called before the turn's answer is stored and posted: after a restart it is not run again, so the person
+        does not get the answer twice."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO turns_answering (turn) VALUES (?)", (turn,))
+
     def finish(self, turn: str, status: str, cost_usd: float | None) -> None:
         if status not in TERMINAL:
             raise ValueError(f"a turn finishes as one of {sorted(TERMINAL)}, not {status!r}")
@@ -199,13 +212,18 @@ class TurnQueue(StateDB):
 
     def recover(self) -> tuple[list[Turn], list[Turn]]:
         """After a restart: (running turns put back in the queue, running turns now `interrupted`). A turn goes back
-        only when no tool with a side effect had run, so nothing is done twice."""
+        only when no tool with a side effect had run and its answer had not started going out, so nothing is done
+        twice, and only below MAX_ATTEMPTS starts, so a turn that takes the bot down does not loop (and spend)."""
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'running' "
                                                  "ORDER BY rowid")]
-            requeued = [replace(t, status="queued") for t in rows if not t.side_effects]
-            interrupted = [replace(t, status="interrupted") for t in rows if t.side_effects]
+            done_for = {t.id for t in rows if t.side_effects or db.execute(
+                "SELECT EXISTS (SELECT 1 FROM turns_answering WHERE turn = ?) OR (SELECT COUNT(*) FROM turn_events "
+                "WHERE turn = ? AND span = 'invoke_agent' AND phase = 'start') >= ?",
+                (t.id, t.id, MAX_ATTEMPTS)).fetchone()[0]}
+            requeued = [replace(t, status="queued") for t in rows if t.id not in done_for]
+            interrupted = [replace(t, status="interrupted") for t in rows if t.id in done_for]
             db.executemany("UPDATE turns SET status = 'queued', started_at = NULL WHERE id = ?",
                            [(t.id,) for t in requeued])
             db.executemany("UPDATE turns SET status = 'interrupted', finished_at = ? WHERE id = ?",
@@ -246,10 +264,11 @@ class TurnQueue(StateDB):
 
     def est_turn_cost(self, staff: str) -> float:
         """The mean cost of the staff member's last EST_WINDOW finished turns (unpriced ones at TURN_COST_DEFAULT);
-        TURN_COST_DEFAULT before its first."""
+        TURN_COST_DEFAULT before its first. Turns that cost nothing (they failed before the first answer) are left
+        out: an outage would bring the estimate to 0 and the budget check would let anything start."""
         with self._db() as db:
             costs = [TURN_COST_DEFAULT if c is None else c for (c,) in db.execute(
-                f"SELECT cost_usd FROM turns WHERE staff = ? AND {_RAN_SQL} "
+                f"SELECT cost_usd FROM turns WHERE staff = ? AND {_RAN_SQL} AND (cost_usd IS NULL OR cost_usd > 0) "
                 "ORDER BY finished_at DESC, rowid DESC LIMIT ?", (staff, EST_WINDOW))]
         return sum(costs) / len(costs) if costs else TURN_COST_DEFAULT
 
@@ -322,7 +341,7 @@ class Dispatcher:
             if turn.source == "person":
                 self.queue.person_said(turn.conversation)
                 self.queue.set_failures(turn.staff, 0)   # a person answered: the staff member starts fresh
-            if self.queue.paused(turn.conversation):
+            if turn.source == "staff" and self.queue.paused(turn.conversation):
                 turn.status = "refused_cap"   # the pause already told the person
             elif (turn.source == "staff"
                   and self.queue.count_staff_turn(turn.conversation) > MAX_TURNS_WITHOUT_PERSON):
@@ -388,12 +407,14 @@ class Dispatcher:
             with self._cond:
                 claimed = None
                 while not self._stopping and claimed is None:
+                    retry = None
                     try:
                         claimed = self._claim()
-                    except Exception:  # a db error must not end the worker; the next submit or end wakes it
+                    except Exception:  # a db error must not end the worker, nor strand a queued turn
                         log.exception("claiming a turn failed")
+                        retry = CLAIM_RETRY
                     if claimed is None:
-                        self._cond.wait()
+                        self._cond.wait(retry)
                 if claimed is None:
                     return
             turn, busy = claimed
@@ -415,17 +436,22 @@ class Dispatcher:
         return turn, (busy_teams[turn.team], in_conversation)
 
     def _handle(self, turn: Turn, busy: tuple[int, int]) -> None:
+        started = False   # the runner tells the person about its own errors; before it, nobody else would
         try:
-            if turn.source == "staff" and self.queue.paused(turn.conversation):
+            if (turn.source == "staff" and all(s.kind != "person" for s in turn.inputs)
+                    and self.queue.paused(turn.conversation)):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
             if notice := self._over_budget(turn, *busy):
                 self.queue.finish(turn.id, "refused_budget", None)
                 self._tell(turn, notice)
                 return
+            started = True
             self.run(turn)
         except Exception:  # a failed turn must not end the worker
             log.exception("turn %s of %s failed", turn.id, turn.staff)
+            if not started:
+                self._tell(turn, NOTICES["error"])
         finally:
             self._close(turn)
 

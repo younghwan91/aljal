@@ -5,7 +5,9 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 from bot import dispatcher
@@ -45,6 +47,7 @@ class Base(unittest.TestCase):
         self.ran: list[Turn] = []
         self.lock = threading.Lock()
         self.was_refused = threading.Event()
+        self.was_run = threading.Event()
         self.releases: list[threading.Event] = []   # blocked runs, let go before a dispatcher stops
 
     def refuse(self, turn: Turn, text: str) -> None:
@@ -56,6 +59,7 @@ class Base(unittest.TestCase):
         with self.lock:
             self.ran.append(turn)
         self.queue.finish(turn.id, "done", 0.01)
+        self.was_run.set()
 
     def dispatcher(self, run=None, the_org: Org | None = None, workers: int = 4, queue: TurnQueue | None = None):
         the_org = the_org or org()
@@ -458,6 +462,89 @@ class DispatcherTests(Base):
         later = d.submit(make(conversation="c9"))
         self.assertFalse(d.wait_idle(0.01))   # stopped: it waits for the next start
         self.assertEqual(self.status(later), "queued")
+
+
+class HardeningTests(Base):
+    """Races, crash loops and budget holes found in the 2026-12-23 review."""
+
+    def test_a_pause_set_while_a_person_message_is_submitted_does_not_drop_it(self):
+        real = self.queue.person_said
+
+        def person_said_then_a_running_turn_pauses(conversation: str) -> None:
+            real(conversation)
+            self.queue.pause(conversation, "failures")
+
+        self.queue.person_said = person_said_then_a_running_turn_pauses
+        d = self.dispatcher()
+        self.assertIsNotNone(d.submit(make(source="person")))
+
+    def test_a_person_message_merged_into_a_staff_turn_runs_despite_a_pause(self):
+        d = self.dispatcher()
+        head = d.submit(make(source="staff"))
+        d.submit(make(source="person", text="사람이 덧붙임"))
+        self.queue.pause("th1", "failures")   # a turn elsewhere in the thread failed after the person wrote
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(([t.id for t in self.ran], self.status(head)), ([head], "done"))
+
+    def test_merged_inputs_keep_the_order_the_messages_were_said_in(self):
+        later, earlier = make(text="둘"), make(text="하나")
+        later.inputs = [replace(later.inputs[0], at=200.0)]
+        earlier.inputs = [replace(earlier.inputs[0], at=100.0)]
+        self.queue.enqueue(later)     # the second message's handler was quicker
+        self.queue.enqueue(earlier)
+        self.assertEqual([s.text for s in self.queue.claim(set(), {}).inputs], ["하나", "둘"])
+
+    def test_turns_that_never_called_the_model_do_not_lower_the_estimate(self):
+        for _ in range(dispatcher.EST_WINDOW):   # an outage: every turn failed before its first answer
+            self.spend("@daon", 0.0, status="failed")
+        self.assertEqual(self.queue.est_turn_cost("@daon"), dispatcher.TURN_COST_DEFAULT)
+        d = self.dispatcher(the_org=org(team(day=0.0)))   # a team switched off by its budget stays off
+        tid = d.submit(make("@daon", "c1"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, self.status(tid)), ([], "refused_budget"))
+
+    def test_a_turn_that_keeps_dying_with_the_bot_is_not_run_forever(self):
+        tid = self.queue.enqueue(make())
+        for attempt in range(1, dispatcher.MAX_ATTEMPTS + 1):
+            self.assertEqual(self.queue.claim(set(), {}).id, tid)
+            self.queue.event(tid, "invoke_agent", "start")   # the runner started, then the process died
+            requeued, interrupted = self.queue.recover()
+            if attempt < dispatcher.MAX_ATTEMPTS:
+                self.assertEqual(([t.id for t in requeued], interrupted), ([tid], []))
+        self.assertEqual((requeued, [t.id for t in interrupted]), ([], [tid]))
+
+    def test_a_claim_that_fails_is_tried_again_without_another_message(self):
+        real, calls = self.queue.claim, []
+
+        def claim(*args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args)
+
+        self.queue.claim = claim
+        d = self.dispatcher(workers=1)
+        tid = d.submit(make())
+        with mock.patch.object(dispatcher, "CLAIM_RETRY", 0.01), self.assertLogs("bot.dispatcher", "ERROR"):
+            d.start()
+            self.assertTrue(self.was_run.wait(WAIT))
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(self.status(tid), "done")
+
+    def test_a_turn_that_dies_before_its_runner_is_not_silent(self):
+        def broken_tz():
+            raise ValueError("aljal.toml: bad timezone")
+
+        d = Dispatcher(self.queue, self.record, lambda: org(), self.refuse, broken_tz)
+        self.addCleanup(self.stop, d)
+        tid = d.submit(make())
+        with self.assertLogs("bot.dispatcher", "ERROR"):
+            d.start()
+            self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual([(t.id, text) for t, text in self.refused], [(tid, NOTICES["error"])])
+        self.assertEqual(self.status(tid), "failed")
 
 
 if __name__ == "__main__":

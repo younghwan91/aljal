@@ -11,7 +11,8 @@ when it is no longer in the window, the time, then what was said, one tagged lin
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
 MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
 success or a person's message) end the turn and pause the conversation until a person writes. A tool that can
-change something is marked in the queue before it runs, so a restart never runs that turn again; a repeat of the
+change something is marked in the queue before it runs, and so is the turn before its answer is stored and posted,
+so a restart never runs that turn again; a repeat of the
 last write that succeeded, with no other write in between, gets the earlier result back without running
 (`agent.writes_once`).
 """
@@ -29,7 +30,7 @@ import anthropic
 
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
-from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, Turn, TurnQueue
+from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
 from .llm import Usage, serialize
 from .staff import system_blocks_for, tool_defs_for
 from .staff_memory import StaffTurns, summarize, tag, window
@@ -63,8 +64,13 @@ def _has_line(messages: list[dict], line: str) -> bool:
 
 
 def _cost(usages: list[Usage]) -> float | None:
-    """The turn's cost: every call, summaries included; None when one has no price; 0.0 when none was made."""
-    return agent._total_cost(usages) if usages else 0.0
+    """The turn's cost: every call, summaries included; 0.0 when none was made. When a call has no price: None
+    (budgets count it at TURN_COST_DEFAULT), or what the priced calls cost when that is already more."""
+    if not usages:
+        return 0.0
+    costs = [u.cost_usd() for u in usages]
+    known = sum(c for c in costs if c is not None)
+    return None if None in costs and known <= TURN_COST_DEFAULT else known
 
 
 def read_web(messages: list[dict]) -> bool:
@@ -170,6 +176,7 @@ class StaffRunner:
                               check=self._check(member),
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages)
+        self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
         self._save(turn, state)
         self._remember_web(turn, state)
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
@@ -246,10 +253,10 @@ class StaffRunner:
 
     def _check(self, member: Staff) -> Callable[[str, object, str, bool], str | None]:
         seen: collections.Counter = collections.Counter()
-        failures = self.queue.failures(member.handle)
 
         def check(name: str, raw, out: str, is_error: bool) -> str | None:
-            nonlocal failures
+            # read each time: a person's message during the turn starts the count again (Dispatcher.submit)
+            failures = self.queue.failures(member.handle)
             count = failures + 1 if is_error else 0
             if count != failures:
                 self.queue.set_failures(member.handle, count)
@@ -302,6 +309,10 @@ class StaffRunner:
     def _failed(self, turn: Turn, state: _Run, text: str) -> None:
         """The error path: keep what happened (records it made are in the history and get their cards), tell the
         person. Each step on its own: one failing does not skip the others."""
+        try:
+            self.queue.mark_answering(turn.id)
+        except Exception:
+            log.exception("turn %s: could not mark it as answering", turn.id)
         try:
             self._save(turn, state)
         except Exception:
