@@ -48,7 +48,7 @@ from typing import Callable, Collection
 import anthropic
 
 from .config import AppConfig, Settings
-from .llm import LLM, Usage, answer_text, system_blocks, with_rolling_breakpoint
+from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
 from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
@@ -1003,6 +1003,8 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
                     "a smaller PDF.")
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
+BUSY = "지금 AI 요청이 많아서 처리하지 못했어요. 잠시 뒤에 다시 해 주세요."
+REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요. 다시 해도 같을 수 있으니 관리자에게 알려 주세요."
 NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a tool call after `check` ended the turn
 # web searches and page reads (server tools: `check` never sees them) one loop may run; the loop ends after the call
 # that reaches it, which may run up to its tools' max_uses more (staff.WEB_TOOLS)
@@ -1013,6 +1015,7 @@ TOOL_OUTPUT_LIMIT = 800_000
 STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
                 "refusal": "처리할 수 없는 요청이라서",
                 "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서",
+                "model_context_window_exceeded": "대화가 너무 길어서",
                 "web_limit": f"이번 답에서 웹 검색과 페이지 읽기가 상한({WEB_TURN_LIMIT}번)에 닿아서",
                 "output_limit": "이번 답에서 읽은 자료가 너무 많아서"}
 
@@ -1125,6 +1128,21 @@ def reply_text(res: LoopResult) -> str:
     return (res.text + "\n" if res.text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(res.stop, res.stop)})"
 
 
+def failure_text(error: BaseException) -> str:
+    """What the person is told when a run raised."""
+    if isinstance(error, _TimedOut):
+        return TIMED_OUT
+    return {"timeout": TIMED_OUT, "busy": BUSY, "rejected": REJECTED, "failed": FAILED}[failure_kind(error)]
+
+
+def saved_note(ctx: RunContext | None) -> str:
+    """Under a failure: what the run had saved by then, so that asking again does not make it twice unawares."""
+    ids = list(dict.fromkeys([*ctx.created, *ctx.updated])) if ctx else []
+    if not ids:
+        return ""
+    return (f"\n이미 저장한 것: {', '.join(f'`{i}`' for i in ids)}. 같은 일을 다시 맡기면 두 번 만들어질 수 있어요.")
+
+
 def _total_cost(usages: list[Usage]) -> float | None:
     costs = [u.cost_usd() for u in usages]
     return None if not costs or None in costs else sum(costs)
@@ -1152,15 +1170,13 @@ class AgentRunner:
         usages: list[Usage] = []
         try:
             return self._run(prompt, ctx, model, usages)
-        except (_TimedOut, anthropic.APITimeoutError):
-            log.error("agent run timed out (%s)", ctx.flow)
-            return AgentOutcome(False, TIMED_OUT, ctx.created, ctx.updated, _total_cost(usages))
-        except anthropic.APIError:
-            log.exception("agent run failed: API error (%s)", ctx.flow)
-            return AgentOutcome(False, FAILED, ctx.created, ctx.updated, _total_cost(usages))
-        except Exception:  # a bug must not leave the person without an answer
-            log.exception("agent run failed (%s)", ctx.flow)
-            return AgentOutcome(False, FAILED, ctx.created, ctx.updated, _total_cost(usages))
+        except Exception as e:  # an API failure or a bug: either way the person gets an answer
+            if isinstance(e, (_TimedOut, anthropic.APITimeoutError)):
+                log.error("agent run timed out (%s)", ctx.flow)
+            else:
+                log.exception("agent run failed (%s)", ctx.flow)
+            return AgentOutcome(False, failure_text(e) + saved_note(ctx), ctx.created, ctx.updated,
+                                _total_cost(usages))
 
     def _run(self, prompt: str, ctx: RunContext, model: str, usages: list[Usage]) -> AgentOutcome:
         root = self.settings.records_dir
@@ -1204,11 +1220,15 @@ class AgentRunner:
             def on_text(delta: str, written=written) -> None:
                 written.append(delta)
                 ctx.progress.partial("".join(written))
-            message, usage = self.llm.stream(model=model, system=system, messages=with_rolling_breakpoint(messages),
-                                             tools=tools, timeout=remaining, on_text=on_text,
-                                             on_tool=lambda name: ctx.progress.step(tool_step(name)),
-                                             flow=ctx.flow, tier="L2", tags=tags, output_config=output_config,
-                                             container=container)
+            try:
+                message, usage = self.llm.stream(
+                    model=model, system=system, messages=with_rolling_breakpoint(messages), tools=tools,
+                    timeout=remaining, on_text=on_text, on_tool=lambda name: ctx.progress.step(tool_step(name)),
+                    flow=ctx.flow, tier="L2", tags=tags, output_config=output_config, container=container)
+            except Exception as e:
+                if spent(e) is not None:   # a call that broke off was still paid for
+                    usages.append(spent(e))
+                raise
             container = getattr(getattr(message, "container", None), "id", None) or container
             usages.append(usage)
             web += usage.web_searches + usage.web_fetches

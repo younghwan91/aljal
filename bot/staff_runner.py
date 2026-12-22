@@ -26,12 +26,10 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
-import anthropic
-
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
-from .llm import Usage, serialize
+from .llm import Usage, serialize, spent
 from .repo_tools import fold
 from .staff import system_blocks_for, tool_defs_for
 from .staff_memory import StaffTurns, summarize, tag, window
@@ -137,8 +135,7 @@ class StaffRunner:
             status, phase = self._run(turn, state), "end"
         except Exception as e:
             log.exception("staff turn %s of %s failed", turn.id, turn.staff)
-            timed_out = isinstance(e, (agent._TimedOut, anthropic.APITimeoutError))
-            self._failed(turn, state, agent.TIMED_OUT if timed_out else agent.FAILED)
+            self._failed(turn, state, agent.failure_text(e) + agent.saved_note(state.ctx))
         cost = _cost(state.usages)
         try:
             self.queue.event(turn.id, "invoke_agent", phase)
@@ -243,13 +240,15 @@ class StaffRunner:
                 text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
                                         older=[m for _, m in w.older], previous=summary[1] if summary else "",
                                         tags=tags)
-            except Exception:   # the turn goes on without the rows that no longer fit
+            except Exception as e:   # the turn goes on without the rows that no longer fit
+                if spent(e) is not None:
+                    state.usages.append(spent(e))
                 log.warning("turn %s: summarizing %s's older messages failed; sending the window without a summary "
                             "of them", turn.id, member.handle, exc_info=True)
                 return w.messages
             state.usages.append(usage)
             if not text:
-                log.warning("turn %s: the summary of %s's older messages came back empty; sending the window "
+                log.warning("turn %s: the summary of %s's older messages is empty or unfinished; sending the window "
                             "without a summary of them", turn.id, member.handle)
                 return w.messages
             summary = (max(i for i, _ in w.older), text)

@@ -90,6 +90,12 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 | **Sales** 영업 | 미팅 준비, 제안서, 후속 메일 | Leo · Lead, Ella · Account Manager |
 | **Support** 고객지원 | 문의 답장, 버그 제보 정리 | Zoe · Lead, Finn · Support Agent |
 
+<p align="center">
+  <img src="docs/assets/avatars/sheet.png" alt="직원 18명의 사진: 색 바탕의 얼굴 그림과 이름. 팀마다 바탕색이 같고, 노란 테두리를 두른 일곱 명(aljal, Taylor, Jordan, Owen, Casey, Leo, Zoe)이 팀장이다" width="675">
+</p>
+
+<p align="center"><sub>직원마다 사진이 있습니다. 바탕색이 팀이고 노란 테두리가 팀장입니다. <code>[[staff]]</code>에 <code>avatar</code> 주소를 넣으면 Discord 답글에 붙습니다(<a href="docs/discord.md#5-ai-팀으로-쓰기">넣는 법</a>).</sub></p>
+
 | 직무 | 하는 일 |
 |---|---|
 | Lead | 일을 받아 직접 하거나 팀원에게 나누고, 결과를 사람에게 보고합니다 |
