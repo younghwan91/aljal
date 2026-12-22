@@ -11,7 +11,7 @@ An answer that is not the schema's shape (a refusal, a cut-off answer, a value i
 the person one clear message and writes nothing.
 
 A file is untrusted, and so is what the model read in it. The code bounds it here: free text is one short line
-with no card or resident number (`redact`), an impossible, foreign-currency or non-positive payment is not
+with no secret in it (textguard.py), an impossible, foreign-currency or non-positive payment is not
 recorded, odd dates and VAT are said, people are INV-PEOPLE handles, and "the message says so" counts only when
 the message does (`as_said`). A file that cannot be attached is never read from its name and message alone.
 
@@ -31,7 +31,7 @@ from typing import Callable, Literal, TypeVar
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cards, flows, invoices
+from . import cards, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
 from .config import Settings
 from .limits import WAIT_NOTICE, Gate
@@ -158,29 +158,10 @@ dates; no pressure, no blame, no new facts, prices or promises. Nothing is sent.
 
 # --------------------------------------------------------------------------- what may be written
 
-CARD_GROUPED = re.compile(r"(?<![\d-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{5})(?![\d-])")
-CARD_PLAIN = re.compile(r"(?<![0-9A-Za-z_-])\d{15,16}(?![0-9A-Za-z_-])")
-RESIDENT_NO = re.compile(r"(?<!\d)(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))\s?-\s?[1-8]\d{6}(?!\d)")
-CARD_NUMBER = re.compile(r"\d(?:[ -]?\d){14,15}")   # a whole number field that may be a card
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b\u2028\u2029\u202a-\u202e\u2066-\u2069]")
-
-
-def _luhn(digits: str) -> bool:
-    total = sum(sum(divmod(int(d) * (1 + i % 2), 10)) for i, d in enumerate(reversed(digits)))
-    return total % 10 == 0
-
-
-def redact(text: str) -> str:
-    """Full card numbers cut to their last 4, resident registration numbers hidden (policy.yaml: secrets)."""
-    text = CARD_GROUPED.sub(lambda m: "****-" + re.sub(r"\D", "", m.group(0))[-4:], text)
-    text = CARD_PLAIN.sub(lambda m: "****-" + m.group(0)[-4:] if _luhn(m.group(0)) else m.group(0), text)
-    return RESIDENT_NO.sub(r"\1-*******", text)
-
-
 def one_line(value, limit: int) -> str:
     """Text from a file or the model as one bounded line: no line breaks (a purpose cannot open a section of the
-    record), no control or direction characters, no card or resident number."""
-    text = redact(" ".join(CONTROL.sub(" ", str(value or "")).split()))
+    record), nothing invisible and no secret (textguard.py)."""
+    text = textguard.redact(" ".join(textguard.visible(str(value or "")).split()))
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
@@ -244,8 +225,7 @@ class Expense(_Shape):
     @field_validator("approval_no", "invoice_no")
     @classmethod
     def _not_a_card(cls, v):
-        card = v is not None and CARD_NUMBER.fullmatch(v) and _luhn(re.sub(r"\D", "", v))
-        return None if card else v
+        return None if v is not None and textguard.holds_secret(v) else v
 
 
 class Summary(_Shape):

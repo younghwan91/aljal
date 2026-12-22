@@ -75,7 +75,7 @@ class AnswerBoundsTests(unittest.TestCase):
         self.assertNotIn("\n", x.title + x.purpose + x.merchant + x.reason)
         self.assertLessEqual(len(x.title), 100)
         self.assertEqual(x.purpose, "회의 ## 결재")
-        self.assertEqual(x.merchant, "카 페")
+        self.assertEqual(x.merchant, "카페")
         self.assertEqual(len(x.notes), 3)
         self.assertLessEqual(len(x.notes[0]), 200)
 
@@ -87,8 +87,13 @@ class AnswerBoundsTests(unittest.TestCase):
         for secret in ("4111 1111", "4111111111111111", "1234567", "822463"):
             self.assertNotIn(secret, text)
         self.assertIn("****-1111", x.title)
-        self.assertIn("900101-*******", x.purpose)
+        self.assertIn("(가림)", x.purpose)
         self.assertIsNone(x.approval_no)
+        self.assertIsNone(x.invoice_no)
+
+    def test_hidden_characters_do_not_hide_a_card_number(self):
+        x = self.shape(title="카페 ４１１１\u200b１１１１ 1111 1111", invoice_no="4111111111111111")
+        self.assertEqual(x.title, "카페 ****-1111")
         self.assertIsNone(x.invoice_no)
 
     def test_ordinary_numbers_stay(self):

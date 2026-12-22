@@ -37,6 +37,27 @@ class Base(unittest.TestCase):
         return [h["id"] for h in search.search(self.con, query, doc_type)]
 
 
+class SqlLimitTests(Base):
+    """One statement is bounded in time, value size and result size (the bot hands it model-written SQL)."""
+
+    def refused(self, sql):
+        with self.assertRaises(search.SearchError):
+            search.run_sql(self.con, sql, 200)
+
+    def test_an_endless_query_is_stopped(self):
+        before, search.SQL_SECONDS = search.SQL_SECONDS, 0.5
+        self.addCleanup(setattr, search, "SQL_SECONDS", before)
+        self.refused("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT count(*) FROM r")
+
+    def test_huge_values_and_results_are_refused(self):
+        self.refused("SELECT length(zeroblob(500000000))")
+        self.refused("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT zeroblob(900000) FROM r")
+
+    def test_the_connection_works_after_a_stopped_query(self):
+        self.refused("SELECT length(zeroblob(500000000))")
+        self.assertEqual(search.run_sql(self.con, "SELECT 1", 1)[1], [(1,)])
+
+
 class IndexTests(Base):
     def test_every_record_is_indexed(self):
         n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name not in validate.SKIP_NAMES)

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
-               team_memory, team_notes, thread_tasks, transcripts)
+               team_memory, team_notes, textguard, thread_tasks, transcripts)
 from .actions import Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -651,7 +651,7 @@ class Secretary:
             self.say(route, f"`{shown}`이(가) 너무 길어요 ({len(text):,}자). {l1.MAX_SOURCE_CHARS:,}자까지 읽을 수 있어서, "
                             "회의별로 나눠 보내 주세요.")
             return
-        text = l1.redact(text)   # the file is committed: no card or resident numbers in it
+        text = textguard.redact(text)   # the file is committed: nothing hidden and no secret in it
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else "txt"
         ext = ext if ext in ("txt", "vtt", "srt") else "txt"
         cfg = self.config()
