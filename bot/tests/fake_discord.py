@@ -371,9 +371,10 @@ class _Response:
     async def defer(self, **kw):
         self._answer("defer", **kw)
 
-    async def send_message(self, content=None, *, ephemeral=False, view=None):
+    async def send_message(self, content=None, *, ephemeral=False, view=None, suppress_embeds=False):
         check_message(content, None, view)
-        self._answer("send_message", content=content, ephemeral=ephemeral, view=view)
+        self._answer("send_message", content=content, ephemeral=ephemeral, view=view,
+                     suppress_embeds=suppress_embeds)
 
     async def send_modal(self, modal):
         self._answer("send_modal", modal=modal)
@@ -386,10 +387,11 @@ class _Followup:
     def __init__(self, interaction):
         self.i = interaction
 
-    async def send(self, content=None, *, ephemeral=False):
+    async def send(self, content=None, *, ephemeral=False, suppress_embeds=False):
         assert self.i.answered, "a follow-up needs an answered interaction"
         check_message(content)
-        self.i.calls.append(("followup", {"content": content, "ephemeral": ephemeral}))
+        self.i.calls.append(("followup", {"content": content, "ephemeral": ephemeral,
+                                          "suppress_embeds": suppress_embeds}))
 
 
 class FakeInteraction:

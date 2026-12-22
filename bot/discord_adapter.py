@@ -220,9 +220,9 @@ class _Reply:
         with self._lock:
             if not self.answered:
                 self.answered = True
-                self.m._call(self.i.response.send_message, text, ephemeral=True)
+                self.m._call(self.i.response.send_message, text, ephemeral=True, suppress_embeds=True)
                 return
-        self.m._call(self.i.followup.send, text, ephemeral=True)
+        self.m._call(self.i.followup.send, text, ephemeral=True, suppress_embeds=True)
 
     def modal(self, form: Form) -> None:
         with self._lock:
@@ -581,7 +581,7 @@ class DiscordMessenger(Messenger):
             confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
             if confirm:
                 await interaction.response.send_message(
-                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True,
+                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True, suppress_embeds=True,
                     view=self._confirm_view(action_id, value, channel, message, confirm))
                 return
             # the record moved on and its card has no such button: the handler says so

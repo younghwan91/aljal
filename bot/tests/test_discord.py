@@ -292,6 +292,19 @@ class ButtonTests(DiscordBase):
         self.assertEqual(no.named("edit_message")[0]["content"], "취소했어요.")
         self.assertEqual(self.doc("APR-0001")["status"], "requested")
 
+    def test_private_notes_carry_no_link_previews(self):
+        """Ephemeral notes too: a confirm prompt and a refusal can quote what the model wrote in a record."""
+        ask = self.interact(fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_SEO, self.card_channel,
+                                               self.card_message))
+        yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO,
+                                               self.card_channel, 1))            # a refusal as a follow-up
+        channel, msg = self.state.card("TASK-0001") or ("1", "2")
+        forged = self.interact(fd.modal_submit(f"aljal-form:task_blocked_reason:TASK-0001:{channel}:{msg}",
+                                               D_MINJI, channel, "대기", msg))   # a refusal as the first answer
+        notes = [*ask.named("send_message"), *yes.named("followup"), *forged.named("send_message")]
+        self.assertEqual(len(notes), 3)
+        self.assertEqual([n.get("suppress_embeds") for n in notes], [True] * 3)
+
     def test_blocked_form_round_trip(self):
         self.assertEqual(self.actions.send_card("TASK-0001"), "sent")
         channel, msg = self.state.card("TASK-0001")

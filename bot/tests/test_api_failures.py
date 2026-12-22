@@ -265,6 +265,19 @@ class RejectedKeyTests(Runs):
                     bot.agent.run("p", self.ctx("routine"))
                 self.assertEqual(len(slack.posts_to(admin)), 2)
 
+    def test_a_notice_that_was_not_delivered_is_tried_again(self):
+        slack = fakes.FakeSlack()
+        bot = build(Settings("xoxb-test", "xapp-test", self.root, model=SONNET), SlackMessenger(slack, "UBOT"))
+        with FakeAPI(status(401, "authentication_error")) as server:
+            client = server.client()
+            with mock.patch("anthropic.Anthropic", return_value=client), self.assertLogs("bot.agent", "ERROR"):
+                with mock.patch.object(slack, "chat_postMessage", side_effect=OSError("slack down")), \
+                        self.assertLogs("aljal", "ERROR"):
+                    bot.agent.run("p", self.ctx())
+                for _ in range(2):
+                    bot.agent.run("p", self.ctx())
+        self.assertEqual(len(slack.posts_to("DU0MINJI")), 1)
+
     def test_which_rejections_are_about_the_key_or_the_account(self):
         cases = [
             (True, status(401, "authentication_error")),
