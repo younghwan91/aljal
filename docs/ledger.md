@@ -1,5 +1,16 @@
 # Ledger
 
+## Goal (hardening, user 2026-12-23)
+
+Stress and structure tests with a senior full-stack review, 10 iterations of find and fix, with live model
+calls on the cheapest model only (`ALJALTTAK_ONLY_MODEL=claude-haiku-5-5`). Iterations: (1) dispatcher,
+restart recovery and budgets, (2) records store and concurrent git writes, (3) Discord adapter, (4) every
+team run live with another team's lead reviewing its output, (5) L1 receipt and transcript reading, (6)
+button and approval permissions, (7) live agent attacks and memory/notes poisoning, (8) load and performance,
+(9) setup and first-run errors, (10) review of all changes and a full live run.
+Done criteria: each iteration lands as a PR into develop with validate, bot and perf green, every fix has a
+test that failed before it, and what each iteration found and left open is logged here.
+
 ## Goal (v3 AI company, user 2026-12-21, design approved)
 
 AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
