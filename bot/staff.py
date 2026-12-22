@@ -1,8 +1,9 @@
 """The AI team as the bot sees it: teams, staff members, and what each member is told and allowed.
 
 `load_org(root)` reads `[company]`, `[[team]]` and `[[staff]]` from `root/aljal.toml` (checked by scripts/org.py);
-`system_blocks_for` builds one member's cached system prompt (company rules, team memory, role.md with the skill
-list, team info, team notes, in that order) and `tool_defs_for` its tool list. Nothing here calls the LLM or writes.
+`system_blocks_for` builds one member's cached system prompt (company rules, role.md with the skill list, team info,
+then team memory and team notes, in that order) and `tool_defs_for` its tool list. Nothing here calls the LLM or
+writes.
 """
 from __future__ import annotations
 
@@ -251,24 +252,29 @@ def _rules(member: Staff) -> str:
 
 
 def system_blocks_for(member: Staff, org: Org, root: Path) -> list[dict]:
-    """One member's system prompt, one cache breakpoint on the last block: company rules (STAFF_RULES with today's
-    tool rules, the repo's AGENTS.md), the team memory (records/memory.md, as today's runs read it), role.md with the
-    skill list, team info, team notes. No date or turn info."""
+    """One member's system prompt, the part that stays the same first: company rules (STAFF_RULES with today's tool
+    rules, the repo's AGENTS.md), role.md with the skill list, team info; then what people and staff add to as they
+    work: the team memory (records/memory.md, as today's runs read it; a `기억해` save changes it) and team notes (a
+    `team_note` changes them). A cache breakpoint ends each part, so a change to the second leaves the cached tools
+    and first part to be read, not written again; with no second part, one breakpoint. Two of the request's
+    MAX_BREAKPOINTS; the loop's rolling one is the third. No date or turn info."""
     root = Path(root)
-    blocks = [_rules(member)]
+    stable = [_rules(member)]
     agents_md = root / "AGENTS.md"
     if agents_md.is_file():
-        blocks.append(f'<document path="AGENTS.md">{agents_md.read_text(encoding="utf-8")}</document>')
-    if memory := team_memory.prompt_block(root).strip():
-        blocks.append(memory)
+        stable.append(f'<document path="AGENTS.md">{agents_md.read_text(encoding="utf-8")}</document>')
     role = member.role.text.rstrip()
     if lines := _skill_lines(root, member.skills):
         role += "\n\n<skills>\n" + "\n".join(lines) + "\n</skills>"
-    blocks.append(role)
-    blocks.append(_team_info(member, org))
+    stable.append(role)
+    stable.append(_team_info(member, org))
+    changing = []
+    if memory := team_memory.prompt_block(root).strip():
+        changing.append(memory)
     if member.role.team_notes != "none" and (notes := team_notes.prompt_block(root, member.team.name)):
-        blocks.append(notes)
-    out = [{"type": "text", "text": b} for b in blocks]
+        changing.append(notes)
+    out = [{"type": "text", "text": b} for b in stable + changing]
+    out[len(stable) - 1]["cache_control"] = dict(EPHEMERAL)
     out[-1]["cache_control"] = dict(EPHEMERAL)
     return out
 
