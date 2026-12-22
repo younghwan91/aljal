@@ -1,6 +1,6 @@
 """The eval set and its runner (bot/bench/team_eval.py) on the scripted model: CI never calls the API.
 
-A run copies the example company, sends one case as a DM to today's assistant (`single`) or to Robin in a
+A run copies the example company, sends one case as a DM to today's assistant (`single`) or to the Secretary lead in a
 channel (`lead-alone`) through the Discord fake, waits until the bot is idle, and scores what it left behind.
 """
 import contextlib
@@ -421,7 +421,7 @@ class ShippedCasesTests(unittest.TestCase):
             with self.subTest(case["id"]):
                 self.assertIn(case["channel"], ("leads", "team"))
                 self.assertIn(case["from"], ("@minji", "@jun"))      # owners in examples/aljal.toml
-                self.assertFalse(case["text"].startswith("@"))       # lead-alone adds the address to Robin
+                self.assertFalse(case["text"].startswith("@"))       # lead-alone adds the address to the lead
                 expect = case["expect"]
                 self.assertIsInstance(expect["max_person_messages"], int)
                 for want in expect["records"]:

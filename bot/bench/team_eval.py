@@ -7,8 +7,8 @@ Run it (the real model: ANTHROPIC_API_KEY from the environment, else from .env; 
 
 Modes, on the same cases (`bot/bench/team_cases.json`):
     single      the case text is a DM from the case's `from` person to today's assistant (bot/main.py flows)
-    lead-alone  the case text, addressed to Robin (`@Robin ...`), goes to the leads channel (`"channel": "leads"`) or
-                the Secretary channel (`"team"`): team mode claims it and Robin runs a turn alone (bot/team_flow.py)
+    lead-alone  the case text, addressed to the Secretary lead (`@aljal ...`), goes to the leads channel (`"channel": "leads"`) or
+                the Secretary channel (`"team"`): team mode claims it and the lead runs a turn alone (bot/team_flow.py)
 A case with `"modes"` runs only in those (the team-note cases: `team_note` is staff-only); in the other mode it is
 reported n/a and the pass count is out of the cases measured.
 
