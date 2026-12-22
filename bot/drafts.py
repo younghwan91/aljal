@@ -23,7 +23,7 @@ import logging
 import re
 from pathlib import Path
 
-from .store import RecordStore, ScriptError, parse, set_fields
+from .store import RecordStore, ScriptError, parse, set_fields, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ def write(store: RecordStore, stem: str, kind: str, text: str, message: str) -> 
     with store.doc_lock("file:drafts"), store.writing():   # one free name each; the rebase waits
         path = free_path(store.root, stem, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        write_atomic(path, text)
         rel = store.rel(path)
         try:
             committed = store.commit([rel], message)
@@ -124,7 +124,7 @@ def update(store: RecordStore, changes: dict[str, dict], message: str) -> bool:
     with store.doc_lock(*(f"file:{rel}" for rel in changes)), store.writing():
         for rel, fields in changes.items():
             path = store.root / rel
-            path.write_text(set_fields(path.read_text(encoding="utf-8"), fields), encoding="utf-8")
+            write_atomic(path, set_fields(path.read_text(encoding="utf-8"), fields))
         try:
             return store.commit(list(changes), message)
         except ScriptError as e:   # the files are changed; the next commit or a person picks them up

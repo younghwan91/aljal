@@ -43,9 +43,7 @@ def next_id(schema: dict, folder: Path, date: dt.date, handle: str) -> str:
     if "{seq" not in fmt:
         return fmt.format(**fields)
     # find the highest existing sequence number for the same prefix
-    probe = fmt.format(**fields, seq=0)
-    width = len(re.search(r"\{seq:0(\d+)d\}", fmt).group(1)) if "{seq:0" in fmt else 1
-    prefix = probe[: len(probe) - width]
+    prefix = fmt.split("{seq")[0].format(**fields)
     used = []
     if folder.exists():
         for f in folder.glob(f"{prefix}*.md"):
@@ -77,7 +75,7 @@ def create(doc_type: str, *, title: str, owner: str, date: str | None = None, by
            handle: str | None = None, root: Path | str = ROOT / "records") -> tuple[str, Path]:
     """Write a new record from its template with the next free id. Returns (id, path).
     The import path for long-running callers (the bot); raises NewError where the CLI exits."""
-    if not re.match(r"^@[A-Za-z0-9_.-]+$", owner or ""):
+    if not re.fullmatch(r"@[A-Za-z0-9_.-]+", owner or ""):
         raise NewError("--owner must look like @handle")
     if by not in ("human", "agent"):
         raise NewError("--by is human or agent")
@@ -92,13 +90,26 @@ def create(doc_type: str, *, title: str, owner: str, date: str | None = None, by
     except ValueError:
         raise NewError(f"--date {date!r} is not YYYY-MM-DD") from None
     handle = (handle or owner).lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", handle):   # it goes into the file name
+        raise NewError(f"--handle {handle!r} must look like a handle")
     folder = Path(root) / schema["x-dir"]
-    doc_id = next_id(schema, folder, day, handle)
-    target = folder / f"{doc_id}.md"
-    if target.exists():
-        raise NewError(f"{target} already exists; not overwriting")
+    # one line: a line break would add frontmatter keys (reviewed_by) or close the block
+    title = " ".join(title.splitlines()).strip().replace('"', "'")
+    template = (TEMPLATE_DIR / f"{doc_type}.md").read_text(encoding="utf-8")
+    folder.mkdir(parents=True, exist_ok=True)
+    for _ in range(100):   # another process may take the same number first: look again
+        doc_id = next_id(schema, folder, day, handle)
+        target = folder / f"{doc_id}.md"
+        try:
+            f = open(target, "x", encoding="utf-8")   # "x": never overwrite, even when two callers race
+        except FileExistsError:
+            if "{seq" in schema["x-id-format"]:
+                continue
+            raise NewError(f"{target} already exists; not overwriting") from None
+        break
+    else:
+        raise NewError(f"no free id for {doc_type} in {folder}; try again")
 
-    title = title.replace('"', "'")
     values = {"id": doc_id, "title": f'"{title}"', "date": date, "owner": f'"{owner}"',
               "created_by": by, "reviewed_by": '""'}
     if doc_type in ("onboarding", "offboarding") and handle:
@@ -107,10 +118,12 @@ def create(doc_type: str, *, title: str, owner: str, date: str | None = None, by
         values["start_date"] = date
     if doc_type == "offboarding":
         values["last_day"] = date
-    text = fill((TEMPLATE_DIR / f"{doc_type}.md").read_text(encoding="utf-8"), values)
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(target, "x", encoding="utf-8") as f:   # "x": never overwrite, even when two callers race
-        f.write(text)
+    try:
+        with f:
+            f.write(fill(template, values))
+    except BaseException:   # a full disk: no empty or half record keeps the number
+        target.unlink(missing_ok=True)
+        raise
     return doc_id, target
 
 

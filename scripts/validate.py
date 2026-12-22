@@ -346,9 +346,16 @@ def is_template(path: Path) -> bool:
     return path.parent.name == "templates"
 
 
+def _unreadable(e: Exception) -> str:
+    return "file is not UTF-8" if isinstance(e, UnicodeDecodeError) else f"file cannot be read: {e}"
+
+
 def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list[str]]:
     template = is_template(path)
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:   # one bad file must not stop every other check
+        return None, [_unreadable(e)]
     try:
         data, body, _ = parse_frontmatter(text)
     except FrontmatterError as e:
@@ -540,8 +547,11 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
 def check_memory(path: Path) -> list[str]:
     """Errors of a team memory file (records/memory.md): one `- text (@handle, YYYY-MM-DD)` line per entry."""
     errs, entries = [], 0
-    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), path.read_text(encoding="utf-8"),
-                  flags=re.S)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return [_unreadable(e)]
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     for n, line in enumerate(text.split("\n"), start=1):
         line = line.rstrip()
         if not line.strip() or line.startswith("#"):
