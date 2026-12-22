@@ -951,6 +951,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     """The AI team (team_flow.py) on the Discord core: its turn queue, or None when aljal.toml has no
     [[team]] or the team settings have errors (team mode off, the admin is told, everything else works)."""
     from . import staff                       # loads scripts/org.py and config.py next to bot/: team mode only
+    from .collab import Collab
     from .staff_runner import StaffRunner
     org, errors, warnings = staff.load_org(settings.records_dir)
     for warning in warnings:
@@ -969,7 +970,11 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
                             lambda turn, text: desk.refuse(turn, text), lambda: config().tz)
     desk = TeamDesk(secretary, org, dispatcher, queue)
     dispatcher.recovered = desk.recovered
-    runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse)
+    collab = Collab(settings.state_db, queue=queue, dispatcher=dispatcher, org=lambda: org, desk=desk)
+    desk.collab = collab
+    dispatcher.settle = collab.settle
+    runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse,
+                         collab=collab)
     secretary.team = desk
     log.info("team mode: %s", ", ".join(f"{t.name} ({t.lead})" for t in org.teams.values()))
     return dispatcher

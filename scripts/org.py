@@ -298,6 +298,9 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
             errs.append(f"[[team]] {n} sponsor: {t['sponsor']!r} is not one of company.owners")
         sponsored[t["sponsor"]] = sponsored.get(t["sponsor"], 0) + 1
         others = [m for m in members if m["handle"] != t["lead"]]
+        if others and leads and t.get("active", True) and "assign" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no assign, so it cannot hand work to its members "
+                         "(update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
     for who, count in sponsored.items():

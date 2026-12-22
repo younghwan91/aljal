@@ -218,8 +218,8 @@ class StaffRunnerTests(unittest.TestCase):
         self.runner(llm).run(t)
         (call,) = llm.calls
         self.assertEqual(call["system"], staff.system_blocks_for(self.ops, self.org, self.root))
-        self.assertEqual([d["name"] for d in call["tools"]], [d["name"] for d in staff.tool_defs_for(self.ops)])
-        self.assertEqual(call["tools"], staff.tool_defs_for(self.ops))
+        self.assertEqual([d["name"] for d in call["tools"]], [d["name"] for d in staff.tool_defs_for(self.ops, self.org)])
+        self.assertEqual(call["tools"], staff.tool_defs_for(self.ops, self.org))
         self.assertEqual(call["output_config"], {"effort": "medium"})
         self.assertEqual(call["model"], SONNET)
         self.assertEqual(call["flow"], "staff")
@@ -260,7 +260,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual((ctx.flow, ctx.requester, ctx.requester_user, ctx.channel, ctx.thread, ctx.platform),
                          ("staff", "@minji", fakes.D_MINJI, "300000000000000101", "th1", "discord"))
         self.assertEqual((ctx.staff, ctx.team, ctx.today), (LEAD, OPS, dt.date(2026, 12, 21)))
-        self.assertEqual(ctx.allowed, frozenset(d["name"] for d in staff.tool_defs_for(self.ops)))
+        self.assertEqual(ctx.allowed, frozenset(d["name"] for d in staff.tool_defs_for(self.ops, self.org)))
         self.assertEqual(ctx.deny, (f"records/teams/{MKT}",))   # other teams' notes
 
         no_notes = dataclasses.replace(self.ops, role=dataclasses.replace(self.ops.role, team_notes="none"))

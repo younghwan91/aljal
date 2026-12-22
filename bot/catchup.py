@@ -64,9 +64,14 @@ def staff_work(sec: "Secretary", channel: str, since: dt.datetime) -> list[str]:
     tz, lines = sec.config().tz, ["**AI 직원이 한 일**"]
     for turn, at in turns[-MAX_TURNS:]:
         member = team.org.staff.get(turn.staff)
-        asked = l1.one_line(calendars.redact(turn.inputs[0].text), 60) if turn.inputs else ""
+        if turn.kind == "result":   # its inputs are the members' answers, not a request
+            names = dict.fromkeys(staff.name if (staff := team.org.staff.get(s.speaker)) else s.speaker
+                                  for s in turn.inputs)
+            asked = f"팀원 결과 정리 ({', '.join(names)})"
+        else:
+            asked = f"«{l1.one_line(calendars.redact(turn.inputs[0].text), 60) if turn.inputs else ''}»"
         parts = [f"• {dt.datetime.fromisoformat(at).astimezone(tz):%m/%d %H:%M} "
-                 f"{member.label if member else turn.staff} «{asked}» → {TURN_STATES.get(turn.status, turn.status)}"]
+                 f"{member.label if member else turn.staff} {asked} → {TURN_STATES.get(turn.status, turn.status)}"]
         if made := team.queue.records_of(turn.id):
             parts.append(", ".join(made))
         if turn.thread:

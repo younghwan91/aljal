@@ -17,10 +17,12 @@ Everything else (files, DMs, other channels) goes to today's flows, so receipts 
 pipeline and cards.
 
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
-`[company] owners` give work (others are told once per conversation); the turn goes to the lead named first,
-else the thread's staff member, else the channel's team lead; a top-level message gets a thread of its own,
-which is the conversation from then on. The staff member answers in that thread under its own name (`post`, a
-webhook persona post), every record id in it followed by the record's status now; notices about the turn (budget, caps, a restart) are bot posts that start with the
+`[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
+the lead of a member named, else the lead at work in this work thread (bot/collab.py), else the thread's staff
+member, else the channel's team lead; a top-level message gets a thread of its own, which is the conversation from
+then on. A member named has the message kept word for word for them; one whose team is off gets a notice. The staff
+member answers in the thread under its own name (`post`, a webhook persona post), every record id in it followed by
+the record's status now; notices about the turn (budget, caps, a restart) are bot posts that start with the
 requester's mention (`refuse`).
 """
 from __future__ import annotations
@@ -34,10 +36,11 @@ from . import team_notes, textguard
 from .calendars import address_in
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
-from .messenger import Incoming
+from .messenger import Incoming, Sent
 from .router import Route, code_command
 
 if TYPE_CHECKING:
+    from .collab import Collab
     from .dispatcher import Dispatcher, TurnQueue
     from .main import Secretary
     from .staff import Org, Staff, Team
@@ -45,7 +48,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 OWNERS_ONLY = "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요."
-LEADS_ONLY = "지금은 팀장에게만 일을 맡길 수 있어요. {name} 님은 {team} 팀원이에요. `@{lead} 하실 말씀`처럼 팀장을 불러 주세요."
+OFF_TEAM = "{name} 님의 {team} 팀은 지금 꺼져 있어서 일을 맡길 수 없어요. aljal.toml에서 켜 주세요."
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -63,6 +66,7 @@ class TeamDesk:
         self.org = org
         self.dispatcher = dispatcher
         self.queue = queue
+        self.collab: Collab | None = None   # hand-offs and work threads; main.py wires it
         self._told: BoundedCache = BoundedCache(TOLD)
         self._told_lock = threading.Lock()
         from .staff import KIT, org_script   # loads scripts/: team mode only
@@ -88,12 +92,12 @@ class TeamDesk:
         in_leads = bool(self.org.leads_channel) and self.org.leads_channel in (msg.channel, parent)
         if not in_leads and self.org.team_of(msg.channel, parent) is None:
             return False
-        if self.org.leads_in(msg.text) or (parent is not None and self.queue.owner_of(msg.channel) is not None):
+        if self.org.leads_in(msg.text) or (parent is not None and self._thread_staff(msg.channel) is not None):
             return True
         if msg.addressed or not self._is_owner(msg.user):
             return False
-        # in the leads channel a member's name is claimed too, to say who to ask instead of saying nothing
-        return not in_leads or bool(self.org.members_in(msg.text))
+        # in the leads channel a member's name is claimed too: their lead takes it, or they are told it is off
+        return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text))
 
     def team_here(self, route: Route) -> Team | None:
         """The team whose channel `route` is in, or the channel of the thread it is in."""
@@ -116,12 +120,11 @@ class TeamDesk:
                     self.sec.say(route, OWNERS_ONLY)
             return
         parent = parent_of(route.conversation)
-        member = self._target(route, parent)
-        if member is None and (named := self.org.members_in(route.text)):
-            team = named[0].team
-            self.sec.say(route, LEADS_ONLY.format(name=named[0].name, team=team.name,
-                                                  lead=self.org.staff[team.lead].name))
+        named = self.org.members_in(route.text)
+        if not named and not self.org.leads_in(route.text) and (off := self.org.off_in(route.text)):
+            self.sec.say(route, OFF_TEAM.format(name=off[0].name, team=off[0].team))
             return
+        member = self._target(route, parent)
         if member is None:
             log.warning("no staff member for message %s in %s", route.id, route.channel)
             return
@@ -130,10 +133,17 @@ class TeamDesk:
         else:
             channel, thread = route.channel, self._open_thread(route)
             conversation = thread or f"{REPLY}{route.id}"
+        work = self.collab.job_of(conversation) if self.collab else ""
+        job = self.queue.job_of(conversation) or work or conversation
+        line = self.sec._handles(route.text)
+        for named_member in named:   # before the turn is queued: its end hands the words over if the lead did not
+            if self.collab and named_member.team == member.team:
+                self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
-            inputs=[Said(person.handle, "person", "사람", self.sec._handles(route.text), route.id, route.time)]))
+            inputs=[Said(person.handle, "person", "사람", line, route.id, route.time)], job=job,
+            memory="" if job == conversation else job))   # in another thread of the job: the job's history
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
 
     def _first_notice(self, route: Route) -> bool:
@@ -147,28 +157,58 @@ class TeamDesk:
         return True
 
     def _target(self, route: Route, parent: str | None) -> Staff | None:
-        """The first lead named, else the staff member the thread belongs to, else the channel's team lead."""
+        """The first lead named, else the lead of the first member named, else the staff member the thread belongs
+        to, else the channel's team lead."""
         if leads := self.org.leads_in(route.text):
             return leads[0]
-        if parent and (owner := self.queue.owner_of(route.channel)) and owner in self.org.staff:
+        if named := self.org.members_in(route.text):
+            return self.org.staff[named[0].team.lead]
+        if parent and (owner := self._thread_staff(route.channel)) and owner in self.org.staff:
             return self.org.staff[owner]
         team = self.org.team_of(route.channel, parent)
         return self.org.staff.get(team.lead) if team else None
 
+    def _thread_staff(self, conversation: str) -> str | None:
+        """Who a person writing in this thread reaches: the lead at work on a job there, else the staff member of
+        its first turn."""
+        lead = self.collab.lead_of(conversation) if self.collab else None
+        return lead or self.queue.owner_of(conversation)
+
     def _open_thread(self, route: Route) -> str | None:
+        return self._thread_on(route.channel, route.id, route.text.strip()[:THREAD_NAME])
+
+    def _thread_on(self, channel: str, message: str, name: str) -> str | None:
         try:
-            return self.sec.messenger.open_thread(route.channel, route.id, route.text.strip()[:THREAD_NAME])
+            return self.sec.messenger.open_thread(channel, message, name)
         except Exception:  # Create Public Threads missing: the work goes on in replies to the message
-            log.warning("could not open a thread on message %s in %s; replying instead", route.id, route.channel,
+            log.warning("could not open a thread on message %s in %s; replying instead", message, channel,
                         exc_info=True)
             return None
+
+    def work_thread(self, job: str, team: Team, *, title: str = "") -> tuple[str, str | None]:
+        """(channel, thread) where `team` works on `job`: the job's own thread when it is in the team's channel, else
+        a line in the team channel with a thread on it (the channel itself without Create Public Threads)."""
+        if got := self.collab.thread_of(job, team.name):
+            return got
+        root = self.queue.first_in(job)
+        if root and root.thread and root.channel == team.channel:
+            thread = root.thread
+        else:
+            name = " ".join(title.split())[:THREAD_NAME] or team.name
+            sent = self.post_to(self.org.staff[team.lead], team.channel, None, f"팀 작업: {name}")
+            thread = self._thread_on(team.channel, sent.message, name)
+        self.collab.set_thread(job, team.name, team.channel, thread)
+        return team.channel, thread
 
     # ------------------------------------------------------------------ what the dispatcher and runner call
 
     def post(self, member: Staff, turn: Turn, text: str) -> None:
-        """The staff member's message in the turn's thread, under its own name and picture. The one place staff text
-        is posted."""
-        self.sec.messenger.post_as(turn.channel, member.persona, self._with_statuses(text), turn.thread)
+        """The staff member's message in the turn's thread, under its own name and picture."""
+        self.post_to(member, turn.channel, turn.thread, text)
+
+    def post_to(self, member: Staff, channel: str, thread: str | None, text: str) -> Sent:
+        """The one place staff text is posted."""
+        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(text), thread)
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
@@ -188,6 +228,8 @@ class TeamDesk:
         """The cards of the records a turn had saved when a restart cut it off: their buttons would else never
         arrive."""
         for doc_id in ids:
+            if doc_id.startswith("drafts/"):   # saved work, not a record: it has no card of this kind
+                continue
             try:
                 self.sec.actions.send_card(doc_id)
             except Exception:

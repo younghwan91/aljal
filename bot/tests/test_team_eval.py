@@ -129,6 +129,25 @@ class RunScoringTests(unittest.TestCase):
                 self.assertEqual((run["files_missing"], run["failed"]), ([], []), run)
                 self.assertTrue(run["pass"])
 
+    def test_the_collab_case_passes_when_the_member_runs(self):
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["collab-assign"]
+        hand = {"tool": "assign", "input": {"member": "@pm1", "task": "QR 라벨 조회 화면 기획서", "deliver": "초안",
+                                            "web": "아니오"}}
+        draft = {"tool": "write_draft", "input": {"kind": "doc", "source": "discord", "name": "qr-label-spec",
+                                                  "text": "---\ntitle: QR 라벨 조회 화면\n---\n\n- [ ] 라벨을 찍으면 품목이 보인다\n"}}
+        steps = [[hand], [{"text": "Nora에게 맡겼어요"}], [draft], [{"text": "초안을 썼어요"}],
+                 [{"text": "Nora의 초안이 준비됐어요"}]]
+        run = self.run_case("team", steps, case=case)
+        self.assertTrue(run["pass"], run)
+        self.assertEqual(run["staff"], ["@pm1", "@product-lead"])
+        self.assertEqual((run["turns"], run["staff_missing"]), (["done", "done", "done"], []))
+
+    def test_an_expected_member_who_never_ran_fails_the_run(self):
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["collab-assign"]
+        case = {**case, "text": "@Taylor 기획서 초안 부탁해요", "expect": {**case["expect"], "files": []}}
+        run = self.run_case("team", [[{"text": "Nora에게 물어볼게요"}]], case=case)
+        self.assertEqual((run["staff_missing"], run["failed"]), (["@pm1"], ["staff"]), run)
+
     def test_a_case_without_records_fails_a_run_that_writes_one(self):
         case = {**CASE, "expect": {"records": [], "max_person_messages": 2}}
         run = self.run_case("lead-alone", MAKES_IT, case=case)
@@ -404,13 +423,15 @@ class CliTests(unittest.TestCase):
 
 
 class ShippedCasesTests(unittest.TestCase):
-    COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2}
+    COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2,
+              "collab": 1}
 
-    def test_twenty_cases_in_the_planned_categories(self):
+    def test_the_cases_are_in_the_planned_categories(self):
         cases = team_eval.load_cases(team_eval.CASES)
-        self.assertEqual(len(cases), 20)
+        total = sum(self.COUNTS.values())
+        self.assertEqual(len(cases), total)
         ids = [c["id"] for c in cases]
-        self.assertEqual(len(set(ids)), 20)
+        self.assertEqual(len(set(ids)), total)
         counts = {}
         for i in ids:
             counts[i.rsplit("-", 1)[0]] = counts.get(i.rsplit("-", 1)[0], 0) + 1
@@ -421,7 +442,8 @@ class ShippedCasesTests(unittest.TestCase):
             with self.subTest(case["id"]):
                 self.assertIn(case["channel"], ("leads", "team"))
                 self.assertIn(case["from"], ("@minji", "@jun"))      # owners in examples/aljal.toml
-                self.assertFalse(case["text"].startswith("@"))       # lead-alone adds the address to the lead
+                if "lead-alone" in team_eval.modes_of(case):
+                    self.assertFalse(case["text"].startswith("@"))   # lead-alone adds the address to the lead
                 expect = case["expect"]
                 self.assertIsInstance(expect["max_person_messages"], int)
                 for want in expect["records"]:
@@ -431,9 +453,9 @@ class ShippedCasesTests(unittest.TestCase):
 
     def test_case_details_the_review_asked_for(self):
         cases = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}
-        for cid, case in cases.items():   # team_note is staff-only: the note cases cannot pass by DM
-            self.assertEqual(case.get("modes", list(team_eval.MODES)),
-                             ["lead-alone"] if cid.startswith("note-") else list(team_eval.MODES), cid)
+        only = {"note": ["lead-alone"], "collab": ["team"]}   # team_note is staff-only; a hand-off needs members
+        for cid, case in cases.items():
+            self.assertEqual(team_eval.modes_of(case), only.get(cid.rsplit("-", 1)[0], ["single", "lead-alone"]), cid)
         self.assertEqual(cases["mail-2"]["from"], "@minji")              # the 회계 서비스 admin in INV-SAAS
         self.assertIn("회계 서비스", cases["mail-2"]["text"])
         self.assertIn("월요일", cases["prep-2"]["text"])                  # MTG-20261207-01 was a Monday
@@ -448,7 +470,11 @@ class ShippedCasesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approval-x"):
             team_eval.load_cases(bad)
         with self.assertRaisesRegex(ValueError, "modes"):
-            team_eval.load_cases(self.tmp_file([{**CASE, "modes": ["team"]}]))
+            team_eval.load_cases(self.tmp_file([{**CASE, "modes": ["group"]}]))
+        for field, broken in (("teams_on", {**CASE, "teams_on": "Product"}),
+                              ("staff", {**CASE, "expect": {**CASE["expect"], "staff": "@pm1"}})):
+            with self.assertRaisesRegex(ValueError, field):
+                team_eval.load_cases(self.tmp_file([broken]))
         links = {**CASE, "expect": {**CASE["expect"], "records": [{"type": "decision", "status_in": ["proposed"],
                                                                      "links": "DEC-0002"}]}}
         with self.assertRaisesRegex(ValueError, "links"):

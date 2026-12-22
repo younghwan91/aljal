@@ -8,6 +8,13 @@ as the member, sends the cards of the records it made, and finishes the turn in 
 The new user message holds what system blocks must not (they stay cached): the conversation's original request
 when it is no longer in the window, the time, then what was said, one tagged line each.
 
+The history is the member's own, under `turn.history`: the conversation, the job's for a lead's turn in another
+thread of the job (a work thread), or `web:<job>` for a web turn, which is
+given only its assignment and the person's words for the member (no thread lines, pin, memory or notes) and may
+fetch a URL from them only when every URL it holds came from a person. A hand-off turn (`assign`) gives its reply to
+bot/collab.py instead of pausing the job on failures; a lead's reply ends with a line, written here, of what it
+really handed over.
+
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
 a call that takes the turn past agent.TURN_COST_LIMIT ends it;
 MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
@@ -22,6 +29,7 @@ from __future__ import annotations
 import collections
 import datetime as dt
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -29,6 +37,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
+from .collab_tools import CollabTools
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
 from .llm import Usage, serialize, spent
 from .repo_tools import fold
@@ -36,6 +45,7 @@ from .staff import system_blocks_for, tool_defs_for
 from .staff_memory import StaffTurns, summarize, tag, window
 
 if TYPE_CHECKING:
+    from .collab import Collab
     from .staff import Org, Staff
 
 log = logging.getLogger(__name__)
@@ -43,6 +53,23 @@ log = logging.getLogger(__name__)
 PIN_HEAD = "[원래 요청] "
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
+HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
+NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
+# what may be read as an address: anything after a scheme, or a dotted host (letters of any script as its last
+# label, or an IPv4) with whatever port and path follow. Reading too much only turns fetching off. The lookbehinds
+# keep a match from starting inside a run an earlier start has read, so a long run costs one pass.
+URL = re.compile(r"""
+    (?<![a-z0-9+.-]) [a-z0-9+.-]+://[^\s<>]+
+    | (?<![\w-]) (?<![\w-]\.)
+      (?: (?:[\w-]+\.)+ (?:xn--[a-z0-9-]+|[^\W\d_]{2,}) (?![\w-]) | (?:\d{1,3}\.){3}\d{1,3} )
+      (?::\d+)? (?:[/?\#\\][^\s<>]*)?
+    """, re.I | re.X)
+TRAILING = ".,;:!?)]}\"'`"   # punctuation after an address, not part of it
+# Korean particles written straight after an address; only after a latin letter, digit, slash or bracket, so the end
+# of a Korean path is never taken for one
+PARTICLES = re.compile(r"""(?<=[A-Za-z0-9_/)\]"'`])
+    (?:으로|에서|에게|부터|까지|이랑|랑|하고|처럼|보다|이에요|예요|입니다|인데|이야|을|를|은|는|이|가|에|의|로|와|과|도|만|요|야)+$""",
+                       re.X)
 
 
 def said_line(kind: str, speaker: str, title: str, text: str) -> str:
@@ -82,6 +109,27 @@ def read_web(messages: list[dict]) -> bool:
         for m in messages)
 
 
+def urls(texts) -> set[str]:
+    return {m[0].lstrip(".+-").rstrip(TRAILING) for t in texts for m in URL.finditer(t)}
+
+
+def may_fetch(written: list[str], person: list[str]) -> bool:
+    """Whether every address in `written` is one a person wrote, as written or without the particle after it."""
+    theirs = urls(person)
+    return urls(written) <= theirs | {PARTICLES.sub("", u).rstrip(TRAILING) for u in theirs}
+
+
+def queries_line(messages: list[dict]) -> str:
+    """The web searches the answers in `messages` ran, as a line under the reply, so a person sees what left."""
+    def get(block, key):
+        return block.get(key) if isinstance(block, dict) else getattr(block, key, None)
+    found = [str((get(b, "input") or {}).get("query") or "").replace("`", "'")
+             for m in messages if m["role"] == "assistant" for b in m["content"]
+             if get(b, "type") == "server_tool_use" and get(b, "name") == "web_search"]
+    found = [" ".join(q.split()) for q in dict.fromkeys(found) if q.strip()]
+    return "\n\n검색어: " + " · ".join(f"`{q}`" for q in found) if found else ""
+
+
 def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:
     """The notes folders the member's read tools treat as missing: every other folder under records/teams/, and its
     own when the role reads no team notes. The org holds only the teams that run; a team turned off, renamed or
@@ -109,13 +157,15 @@ class _Run:
     first_added: int = 0               # index in `sent` of the first message the loop added
     saved: bool = False
     carded: bool = False
+    answered: bool = False             # the reply of a hand-off turn was given to the collab
     heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
 
 
 class StaffRunner:
     def __init__(self, agent: AgentRunner, org: Callable[[], Org], queue: TurnQueue, memory: StaffTurns,
                  post: Callable[[Staff, Turn, str], None], cards: Callable[[RunContext], list[str]],
-                 refuse: Callable[[Turn, str], None], *, now: Callable[[], dt.datetime] | None = None):
+                 refuse: Callable[[Turn, str], None], *, now: Callable[[], dt.datetime] | None = None,
+                 collab: Collab | None = None):
         self.agent = agent
         self.org = org
         self.queue = queue
@@ -125,6 +175,7 @@ class StaffRunner:
         self.refuse = refuse
         self.now = now or (lambda: self.agent.config().now())
         self.web_reads = team_notes.WebReads(queue.path)   # conversations a member used the web in
+        self.collab = collab                                # hand-offs; None: nobody hands work over
 
     def run(self, turn: Turn) -> None:
         """Run `turn` to the end and finish it in the queue. Never raises: an error fails the turn and the person
@@ -159,7 +210,7 @@ class StaffRunner:
         role = member.role
         root = self.agent.settings.records_dir
         now = self.now()
-        tools = tool_defs_for(member)
+        tools = tool_defs_for(member, org, web=turn.web_turn)
         tags = {"staff": member.handle, "team": member.team.name, "turn": turn.id, "owner": turn.requester,
                 "span": "chat"}
         # tags and usages: the L1 calls the cards make after the loop (a reply draft) are metered as this turn
@@ -167,20 +218,28 @@ class StaffRunner:
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
                          staff=member.handle, team=member.team.name, source=turn.source,
                          allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org, root),
-                         tags=tags, usages=state.usages,
-                         web_read=self.web_reads.seen(member.handle, turn.conversation))
+                         tags=tags, usages=state.usages, web_turn=turn.web_turn,
+                         web_read=self.web_reads.seen(member.handle, turn.history))
         state.ctx = ctx
+        if self.collab is not None and member.is_lead:
+            ctx.collab = CollabTools(self.collab, member, turn, ctx, self._forwarded(member, turn, ctx))
+        if any(s.web for s in turn.inputs):   # a colleague's web text comes with its words
+            self._read_web(turn, ctx)
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
         first_person = next((line for s, line in zip(turn.inputs, said) if s.kind == "person"), None)
-        if first_person:
-            self.memory.pin(member.handle, turn.conversation, first_person)   # the first one ever is kept
-        said = [*self._heard(member, turn, state), *said]
+        if first_person and not turn.web_turn:
+            self.memory.pin(member.handle, turn.history, first_person)   # the first one ever is kept
+        if not turn.web_turn:
+            said = [*self._heard(member, turn, state), *said]
         messages = self._window(member, turn, said, now, tags, state)
         state.sent, state.first_added = messages, len(messages)
+        if turn.web_turn:
+            self._url_sources(turn, tools, messages)
 
         toolbox = self.agent.toolbox(ctx)
-        res = self.agent.loop(system=system_blocks_for(member, org, root), tools=tools, messages=messages, ctx=ctx,
+        res = self.agent.loop(system=system_blocks_for(member, org, root, web=turn.web_turn), tools=tools,
+                              messages=messages, ctx=ctx,
                               model=role.model, call=agent.writes_once(self._call(turn, ctx, toolbox, state)),
                               check=self._check(member),
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
@@ -190,18 +249,66 @@ class StaffRunner:
         self._remember_web(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
-            self.queue.pause(turn.conversation, "failures")
+            if turn.kind != "assign":   # a hand-off goes back to the lead as failed; the job goes on
+                self.queue.pause(turn.job_id, "failures")
         reply = agent.reply_text(res)
+        if turn.web_turn:
+            reply += queries_line(state.sent[state.first_added:])
+        if member.is_lead and self.collab is not None and (note := self._handed(member, org, turn, reply, res.stop)):
+            reply += "\n\n" + note
+        self._answer(turn, state, reply)
         self.post(member, turn, reply)
         self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),
-                         web=ctx.web_read)
+                         web=ctx.web_read, heard=member.team.lead if turn.kind == "assign" else "")
         self._cards(member, turn, state)
-        if res.stop == "failures":
+        if res.stop == "failures" and turn.kind != "assign":
             try:
                 self.refuse(turn, NOTICES["failures"].format(n=MAX_CONSECUTIVE_FAILURES))
             except Exception:   # the reply went out and the pause is set; only the notice is lost
                 log.exception("turn %s: could not post the failures notice", turn.id)
         return STATUS_OF_STOP.get(res.stop, "failed")
+
+    def _handed(self, member: Staff, org: Org, turn: Turn, reply: str, stop: str) -> str:
+        """The line under a lead's reply: who this turn really handed work to (code hands over what a person said
+        for a member once the turn ends `done`), or, when the reply names a colleague, that nothing was."""
+        handed = [h.to_staff for h in self.collab.made_by(turn.id)]
+        if stop == "end_turn" and turn.kind == "ask":
+            handed += self.collab.named_in(turn, member)
+        if names := [org.staff[h].name for h in dict.fromkeys(handed) if h in org.staff]:
+            return HANDED.format(names=", ".join(names))
+        return NOT_HANDED if org.mentioned(reply, member.handle) else ""
+
+    def _answer(self, turn: Turn, state: _Run, reply: str) -> None:
+        """A hand-off turn's reply and what it made, for the lead."""
+        if self.collab is None or turn.kind != "assign" or state.answered:
+            return
+        made = [*self.queue.records_of(turn.id), *(state.ctx.drafts if state.ctx else [])]
+        self.collab.answered(turn, reply, list(dict.fromkeys(made)), bool(state.ctx and state.ctx.web_read))
+        state.answered = True
+
+    def _forwarded(self, lead: Staff, turn: Turn, ctx: RunContext) -> Callable[[Staff, str, bool], None]:
+        """What `forward` posted, for colleagues called into this thread later; the lead has it already."""
+        def keep(member: Staff, answer: str, web: bool) -> None:
+            if web:
+                self._read_web(turn, ctx)
+            self.memory.said(turn.conversation, member.handle,
+                             said_line("staff", member.handle, member.label, answer), web=web, heard=lead.handle)
+        return keep
+
+    def _read_web(self, turn: Turn, ctx: RunContext) -> None:
+        if not ctx.web_read:
+            ctx.web_read = True
+            self.web_reads.mark(turn.staff, turn.history)
+
+    def _url_sources(self, turn: Turn, tools: list[dict], messages: list[dict]) -> None:
+        """A web turn's web_fetch takes URLs from the user messages only when every one of them is in a person's
+        message of the job: a staff member could else write an address carrying records into its assignment."""
+        written = [b.get("text", "") for m in messages if m["role"] == "user" for b in m["content"]
+                   if b.get("type") == "text"]
+        mode = "all" if may_fetch(written, self.queue.person_lines(turn.job_id)) else "none"
+        for tool in tools:
+            if tool["name"] == "web_fetch":
+                tool["url_sources"] = {**tool["url_sources"], "user_input": {"type": mode}}
 
     def _heard(self, member: Staff, turn: Turn, state: _Run) -> list[str]:
         """What others said in this thread since the member's last turn here, under its heading. Web text a colleague
@@ -209,9 +316,8 @@ class StaffRunner:
         lines, state.heard = self.memory.unheard(member.handle, turn.conversation)
         if not lines:
             return []
-        if any(web for _, _, web in lines) and not state.ctx.web_read:
-            state.ctx.web_read = True
-            self.web_reads.mark(member.handle, turn.conversation)
+        if any(web for _, _, web in lines):
+            self._read_web(turn, state.ctx)
         return [HEARD_HEAD, *(line for _, line, _ in lines)]
 
     def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
@@ -220,7 +326,7 @@ class StaffRunner:
         new user message as the last row. The original request goes first in it when the window lacks it. When the
         summary call fails or comes back empty, the window goes as it is: the rows that do not fit are left out
         (oldest first) and the stored summary stays as it was."""
-        role, conversation = member.role, turn.conversation
+        role, conversation = member.role, turn.history
         rows = self.memory.messages(member.handle, conversation)
         summary = self.memory.summary(member.handle, conversation)
         # above the summary too: the rows it covers are dropped, and none may be left when the last turn stored none
@@ -269,12 +375,11 @@ class StaffRunner:
             label = name if known else "unknown"       # never model-made text in an event
             self.queue.event(turn.id, "execute_tool", "start", label)
             # the loop extends `state.sent` in place: what this turn has answered so far, the current answer included
-            if not ctx.web_read and read_web(state.sent[state.first_added:]):
-                ctx.web_read = True
-                self.web_reads.mark(turn.staff, turn.conversation)
+            if read_web(state.sent[state.first_added:]):
+                self._read_web(turn, ctx)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
-            if ctx.created or ctx.updated:
-                self.queue.made(turn.id, ctx.created + ctx.updated)
+            if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
+                self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call
@@ -313,9 +418,10 @@ class StaffRunner:
         if added and added[-1]["role"] == "assistant":
             added[-1]["content"] = [b for b in added[-1]["content"] if b["type"] != "tool_use"]
         out = [state.new, *(m for m in added if m["content"])]
-        self.memory.append(state.member.handle, turn.conversation, turn.id, out)
+        self.memory.append(state.member.handle, turn.history, turn.id, out)
         for s in turn.inputs:
-            if s.kind == "person":   # for the colleagues this thread may call in later
+            # for the colleagues this thread may call in later; a hand-off's words were said in the job's thread
+            if s.kind == "person" and turn.kind != "assign":
                 self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
                                  heard=state.member.handle)
         if state.heard is not None:
@@ -323,10 +429,8 @@ class StaffRunner:
 
     def _remember_web(self, turn: Turn, state: _Run) -> None:
         """Mark the conversation when this turn used the web, also when no tool ran after the page (team_notes.py)."""
-        ctx = state.ctx
-        if ctx is not None and not ctx.web_read and state.sent and read_web(state.sent[state.first_added:]):
-            ctx.web_read = True
-            self.web_reads.mark(turn.staff, turn.conversation)
+        if state.ctx is not None and state.sent and read_web(state.sent[state.first_added:]):
+            self._read_web(turn, state.ctx)
 
     def _cards(self, member: Staff, turn: Turn, state: _Run) -> None:
         """Cards for what the turn made (buttons a person presses); notes about cards that could not go out are posted
@@ -356,6 +460,12 @@ class StaffRunner:
             self._save(turn, state)
         except Exception:
             log.exception("turn %s: could not store its messages", turn.id)
+        if turn.web_turn and state.sent:
+            text += queries_line(state.sent[state.first_added:])
+        try:
+            self._answer(turn, state, text)
+        except Exception:
+            log.exception("turn %s: could not keep its answer for the lead", turn.id)
         try:
             if state.member is not None:
                 self.post(state.member, turn, text)

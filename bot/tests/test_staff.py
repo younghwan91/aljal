@@ -202,7 +202,7 @@ class StaffTests(unittest.TestCase):
             return blocks[:first + 1], blocks[first + 1:]
 
         before = {m.handle: stable(m) for m in self.org.staff.values()}
-        tools = {m.handle: staff.tool_defs_for(m) for m in self.org.staff.values()}
+        tools = {m.handle: staff.tool_defs_for(m, self.org) for m in self.org.staff.values()}
         memory = self.root / team_memory.PATH
         memory.write_text(team_memory.add_line("", team_memory.Entry(MEMORY_NOTE, "@minji", "2026-12-22")),
                           encoding="utf-8")
@@ -219,7 +219,7 @@ class StaffTests(unittest.TestCase):
                 self.assertNotEqual(after_memory[handle][1], before[handle][1])   # what changed is after it
                 self.assertIn(MEMORY_NOTE, after_memory[handle][1][0]["text"])
                 self.assertIn("cache_control", after_memory[handle][1][-1])
-                self.assertEqual(staff.tool_defs_for(self.org.staff[handle]), tools[handle])
+                self.assertEqual(staff.tool_defs_for(self.org.staff[handle], self.org), tools[handle])
         self.assertIn("견적서는 PDF로 보관", after_note["@sec-lead"][1][-1]["text"])
         self.assertEqual(after_note["@mkt-lead"], after_memory["@mkt-lead"])   # another team's note: no change
 
@@ -236,7 +236,7 @@ class StaffTests(unittest.TestCase):
         for member in (*self.org.staff.values(), dataclasses.replace(self.review, role=web)):
             with self.subTest(handle=member.handle, tools=len(member.tools)):
                 system = staff.system_blocks_for(member, self.org, self.root)
-                n = count_breakpoints(system, with_rolling_breakpoint(messages), staff.tool_defs_for(member))
+                n = count_breakpoints(system, with_rolling_breakpoint(messages), staff.tool_defs_for(member, self.org))
                 self.assertEqual(n, len(breakpoints(system)) + 1)
                 self.assertLessEqual(n, MAX_BREAKPOINTS)
 
@@ -281,11 +281,11 @@ class StaffTests(unittest.TestCase):
         self.assertNotIn(MKT_NOTE, self.text(member))
 
     def test_tools_are_the_allowlist(self):
-        names = [d["name"] for d in staff.tool_defs_for(self.ops)]
+        names = [d["name"] for d in staff.tool_defs_for(self.ops, self.org)]
         self.assertEqual(names, ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting",
                                  "team_note"])
         self.assertEqual(self.ops.tools[-1], "prep_meeting")
-        rev = [d["name"] for d in staff.tool_defs_for(self.review)]
+        rev = [d["name"] for d in staff.tool_defs_for(self.review, self.org)]
         self.assertEqual(rev, ["read_file", "glob", "grep", "search"])
         for name in ("create_record", "update_record", "write_draft", "team_note"):
             self.assertNotIn(name, rev)
@@ -293,7 +293,7 @@ class StaffTests(unittest.TestCase):
     def test_web_tools_and_their_rules_only_for_a_member_whose_role_lists_them(self):
         role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_search", "web_fetch"))
         member = dataclasses.replace(self.review, role=role)
-        defs = staff.tool_defs_for(member)
+        defs = staff.tool_defs_for(member, self.org, web=True)
         self.assertEqual(defs[-2:], [
             {"type": "web_search_20260318", "name": "web_search", "max_uses": staff.WEB_MAX_USES},
             {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES,
@@ -301,16 +301,19 @@ class StaffTests(unittest.TestCase):
              "url_sources": {"client_tool_results": {"type": "none"}}}])
         defs[-1]["max_uses"] = 99   # each member gets a copy
         self.assertEqual(staff.WEB_TOOLS["web_fetch"]["max_uses"], staff.WEB_MAX_USES)
-        rules = staff.system_blocks_for(member, self.org, self.root)[0]["text"]
-        self.assertIn(staff.STAFF_RULES + "\n" + staff.WEB_RULES, rules)
-        self.assertNotIn("web_search", [d["name"] for d in staff.tool_defs_for(self.review)])
+        rules = staff.system_blocks_for(member, self.org, self.root, web=True)[0]["text"]
+        self.assertIn(staff.STAFF_RULES + "\n" + staff.WEB_RULES + "\n" + staff.WEB_TURN_RULES, rules)
+        # any other turn of the same member has neither the tools nor their rules
+        self.assertEqual([n for n in (d["name"] for d in staff.tool_defs_for(member, self.org)) if "web_" in n], [])
+        self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(member, self.org, self.root)[0]["text"])
+        self.assertNotIn("web_search", [d["name"] for d in staff.tool_defs_for(self.review, self.org)])
         self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(self.review, self.org, self.root)[0]["text"])
 
     def test_web_fetch_takes_no_url_from_tool_results(self):
         """By default a URL in a client tool's result may be fetched, and such a result can quote what the model
         wrote (a record it made, a refusal naming the input)."""
         role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_fetch",))
-        defs = staff.tool_defs_for(dataclasses.replace(self.review, role=role))
+        defs = staff.tool_defs_for(dataclasses.replace(self.review, role=role), self.org, web=True)
         (fetch,) = [d for d in defs if d["name"] == "web_fetch"]
         self.assertEqual(fetch["url_sources"], {"client_tool_results": {"type": "none"}})
 

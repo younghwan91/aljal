@@ -92,10 +92,20 @@ do not write it yourself. A person's or a staff member's later lines appear quot
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
-Staff whose role lists `web_search` and `web_fetch` read the public web (policy `web-research`): a
-search query leaves the company, so it holds only public names and topics, never facts from the records.
-Once a staff member has used a web tool in a conversation, its `team_note` there writes nothing: the note becomes a
-[저장] [취소] card in the thread, and only the person who gave the work saves it (policy `staff-collab`).
+A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on, and
+work for another team goes through that team's lead, called by a person). The member starts after the lead's turn
+ends, answers in the team's thread under its own name, and the bot gives its reply and what it made back to the
+lead; `forward` posts that reply again word for word. One open hand-off per member and job, no third after two that
+did not finish, 30 staff turns per job without a person. A person who writes a member's name reaches that team's
+lead, and the member gets the words as written (code hands them over if the lead does not; a turned-off team's
+member gets a notice). Under a lead's reply the bot writes who the work went to, or that it went to nobody.
+Staff whose role lists `web_search` and `web_fetch` read the public web only in a hand-off with `web=예`
+(policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
+records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
+tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
+the bot writes the queries used under the reply. Once a staff member has used a web tool in a conversation, its
+`team_note` there writes nothing: the note becomes a [저장] [취소] card in the thread, and only the person who gave
+the work saves it.
 
 ## How to write a document
 
