@@ -15,7 +15,7 @@ tools = ["create_record", "update_record", "suggest", "prep_meeting", "write_dra
 
 [[staff]]
 handle = "@sec-lead"
-name = "Robin"
+name = "aljal"
 role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 team = "Secretary"
 

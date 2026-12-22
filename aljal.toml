@@ -58,7 +58,7 @@ per_person = {}             # { "회의비" = 30000, "복리후생비" = 15000 }
 
 # [[staff]]
 # handle = "@sec-lead"
-# name = "Robin"
+# name = "aljal"
 # role = "lead"            # 팀장: 일을 받아 직접 하고 사람에게 보고한다
 # team = "Secretary"
 

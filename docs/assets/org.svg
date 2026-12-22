@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 675 1313" role="img" lang="ko" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-tree-ui="" data-tree-direction="right" data-reader-fit="intrinsic-height" data-reader-min-text="10" style="--flow-cycle: 8.580s; width: 675px; height: 1313px; min-width: 0px;" width="675" height="1313" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
+<svg viewBox="0 0 675 1218" role="img" lang="ko" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-tree-ui="" data-tree-direction="right" data-reader-fit="intrinsic-height" data-reader-min-text="10" style="--flow-cycle: 8.576s; width: 675px; height: 1218px; min-width: 0px;" width="675" height="1218" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
 /*
 JetBrains Mono variable WOFF2 subsets from Google Fonts service revision v24.
 These fixed bytes are shared by the viewer and its SVG/raster exports.
@@ -561,336 +561,336 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-ripple { 
   0% { r: 2px; opacity: var(--flow-peak, 0.6); }
-  15.893%, 100% { r: 20px; opacity: 0; }
+  15.901%, 100% { r: 20px; opacity: 0; }
 }
 @keyframes archify-relay-comet-0 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-0 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-1 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.033% { opacity: var(--flow-peak, 0.9); }
-  10.166% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.556%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-1 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.166% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  29.237%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-2 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  17.355% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  20.746%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.034% { opacity: var(--flow-peak, 0.9); }
+  10.171% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.563%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-2 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  17.355% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  36.427%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  10.171% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  29.252%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-3 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-3 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-4 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.033% { opacity: var(--flow-peak, 0.9); }
-  10.166% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.556%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.034% { opacity: var(--flow-peak, 0.9); }
+  10.171% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.563%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-4 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.166% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  29.237%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  10.171% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  29.252%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-5 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  17.355% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  20.746%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  17.364% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.757%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-5 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  17.355% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  36.427%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  17.364% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  36.446%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-6 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  31.786% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  35.177%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  31.751% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  35.144%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-6 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  31.786% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.858%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  31.751% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  50.833%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-7 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-7 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-8 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.033% { opacity: var(--flow-peak, 0.9); }
-  10.166% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.556%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.034% { opacity: var(--flow-peak, 0.9); }
+  10.171% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.563%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-8 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.166% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  29.237%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  10.171% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  29.252%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-9 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  17.355% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  20.746%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  17.364% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.757%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-9 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  17.355% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  36.427%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  17.364% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  36.446%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-10 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  31.786% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  35.177%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  31.803% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  35.195%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-10 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  31.786% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.858%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  31.803% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  50.884%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-11 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-11 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-12 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  31.786% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  35.177%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  31.803% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  35.195%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-12 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  31.786% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.858%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  31.803% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  50.884%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-13 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-13 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-14 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.033% { opacity: var(--flow-peak, 0.9); }
-  10.166% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.556%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.034% { opacity: var(--flow-peak, 0.9); }
+  10.171% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.563%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-14 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.166% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  29.237%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  10.171% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  29.252%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-15 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  31.786% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  35.177%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  31.803% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  35.195%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-15 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  31.786% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.858%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  31.803% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  50.884%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-16 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-16 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-17 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.543% { opacity: var(--flow-peak, 0.9); }
-  31.786% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  35.177%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.544% { opacity: var(--flow-peak, 0.9); }
+  31.803% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  35.195%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-17 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  31.786% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.858%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  31.803% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  50.884%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-18 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.78% { opacity: var(--flow-peak, 0.9); }
-  8.9% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.291%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.781% { opacity: var(--flow-peak, 0.9); }
+  8.905% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.297%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-18 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  8.9% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.972%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  8.905% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  27.986%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-node-0 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   0% { filter: var(--ambient-node-base-filter, none); }
-  2.543%, 8.9% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  25.429% { filter: var(--ambient-node-base-filter, none); }
+  2.544%, 8.905% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  25.442% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-1 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  8.9% { filter: var(--ambient-node-base-filter, none); }
-  11.443%, 17.8% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  34.329% { filter: var(--ambient-node-base-filter, none); }
+  8.905% { filter: var(--ambient-node-base-filter, none); }
+  11.449%, 17.81% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  34.347% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-2 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  10.166% { filter: var(--ambient-node-base-filter, none); }
-  12.708%, 19.066% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  35.595% { filter: var(--ambient-node-base-filter, none); }
+  10.171% { filter: var(--ambient-node-base-filter, none); }
+  12.715%, 19.076% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  35.613% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-3 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  17.355% { filter: var(--ambient-node-base-filter, none); }
-  19.898%, 26.256% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  42.784% { filter: var(--ambient-node-base-filter, none); }
+  31.751% { filter: var(--ambient-node-base-filter, none); }
+  34.295%, 40.656% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  57.193% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-4 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  31.786% { filter: var(--ambient-node-base-filter, none); }
-  34.329%, 40.687% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  57.216% { filter: var(--ambient-node-base-filter, none); }
+  31.803% { filter: var(--ambient-node-base-filter, none); }
+  34.347%, 40.708% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  57.245% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-5 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  31.786% { filter: var(--ambient-node-base-filter, none); }
-  34.329%, 40.687% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  57.216% { filter: var(--ambient-node-base-filter, none); }
+  31.803% { filter: var(--ambient-node-base-filter, none); }
+  34.347%, 40.708% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  57.245% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-6 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  31.786% { filter: var(--ambient-node-base-filter, none); }
-  34.329%, 40.687% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  57.216% { filter: var(--ambient-node-base-filter, none); }
+  31.803% { filter: var(--ambient-node-base-filter, none); }
+  34.347%, 40.708% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  57.245% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-7 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  31.786% { filter: var(--ambient-node-base-filter, none); }
-  34.329%, 40.687% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  57.216% { filter: var(--ambient-node-base-filter, none); }
+  31.803% { filter: var(--ambient-node-base-filter, none); }
+  34.347%, 40.708% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  57.245% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-8 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  31.786% { filter: var(--ambient-node-base-filter, none); }
-  34.329%, 40.687% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  57.216% { filter: var(--ambient-node-base-filter, none); }
+  19.93% { filter: var(--ambient-node-base-filter, none); }
+  22.474%, 28.835% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  45.372% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-9 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  28.375% { filter: var(--ambient-node-base-filter, none); }
-  30.918%, 37.275% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  53.804% { filter: var(--ambient-node-base-filter, none); }
+  21.196% { filter: var(--ambient-node-base-filter, none); }
+  23.74%, 30.101% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  46.638% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-10 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  29.64% { filter: var(--ambient-node-base-filter, none); }
-  32.183%, 38.54% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  55.069% { filter: var(--ambient-node-base-filter, none); }
+  22.462% { filter: var(--ambient-node-base-filter, none); }
+  25.006%, 31.367% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  47.904% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-11 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  36.83% { filter: var(--ambient-node-base-filter, none); }
-  39.373%, 45.73% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  62.259% { filter: var(--ambient-node-base-filter, none); }
+  29.655% { filter: var(--ambient-node-base-filter, none); }
+  32.199%, 38.56% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  55.097% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-12 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  42.806% { filter: var(--ambient-node-base-filter, none); }
-  45.349%, 51.706% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  68.235% { filter: var(--ambient-node-base-filter, none); }
+  42.776% { filter: var(--ambient-node-base-filter, none); }
+  45.32%, 51.681% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  68.218% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-13 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  44.071% { filter: var(--ambient-node-base-filter, none); }
-  46.614%, 52.971% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  69.5% { filter: var(--ambient-node-base-filter, none); }
+  44.042% { filter: var(--ambient-node-base-filter, none); }
+  46.586%, 52.947% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  69.484% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-14 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  51.261% { filter: var(--ambient-node-base-filter, none); }
-  53.804%, 60.161% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  76.69% { filter: var(--ambient-node-base-filter, none); }
+  51.236% { filter: var(--ambient-node-base-filter, none); }
+  53.78%, 60.14% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  76.678% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-15 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  42.806% { filter: var(--ambient-node-base-filter, none); }
-  45.349%, 51.706% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  68.235% { filter: var(--ambient-node-base-filter, none); }
+  42.828% { filter: var(--ambient-node-base-filter, none); }
+  45.372%, 51.733% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  68.27% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-16 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  42.806% { filter: var(--ambient-node-base-filter, none); }
-  45.349%, 51.706% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  68.235% { filter: var(--ambient-node-base-filter, none); }
+  42.828% { filter: var(--ambient-node-base-filter, none); }
+  45.372%, 51.733% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  68.27% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-17 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  44.071% { filter: var(--ambient-node-base-filter, none); }
-  46.614%, 52.971% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  69.5% { filter: var(--ambient-node-base-filter, none); }
+  44.094% { filter: var(--ambient-node-base-filter, none); }
+  46.638%, 52.999% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  69.536% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-18 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  42.806% { filter: var(--ambient-node-base-filter, none); }
-  45.349%, 51.706% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  68.235% { filter: var(--ambient-node-base-filter, none); }
+  42.828% { filter: var(--ambient-node-base-filter, none); }
+  45.372%, 51.733% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  68.27% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-19 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  42.806% { filter: var(--ambient-node-base-filter, none); }
-  45.349%, 51.706% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  68.235% { filter: var(--ambient-node-base-filter, none); }
+  42.828% { filter: var(--ambient-node-base-filter, none); }
+  45.372%, 51.733% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  68.27% { filter: var(--ambient-node-base-filter, none); }
 }
 svg[data-tree-ui] .tree-hue-root { --tree-hue: var(--text-muted); --tree-wash: transparent; }
 svg[data-tree-ui] .tree-hue-backend { --tree-hue: var(--backend-stroke); --tree-wash: var(--backend-fill); }
@@ -933,7 +933,7 @@ svg[data-tree-ui] [data-tree-expand-all]:is(:hover, :focus-visible) rect { strok
 svg[data-tree-ui]:not([data-tree-any-collapsed]) [data-tree-expand-all] { display: none; }
 svg[data-tree-ui] [data-node-id][data-emphasis] &gt; :is(.tree-root, .tree-branch, .tree-leaf) { stroke-width: 2.4; }
 :root, svg { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --text-heading: color-mix(in srgb, #5b6474 70%, #111827); --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --arrow-security: #b43b57; --arrow-dashed: #6d4fc2; --edge-label: #5b6474; --mask: #ffffff; --sigil-fill-mix: 11%; --sigil-stroke-mix: 88%; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --frontend-card-fill: color-mix(in srgb, #0891b2 6%, #ffffff); --backend-card-fill: color-mix(in srgb, #059669 6%, #ffffff); --database-card-fill: color-mix(in srgb, #7c3aed 5%, #ffffff); --cloud-card-fill: color-mix(in srgb, #d97706 5%, #ffffff); --security-card-fill: color-mix(in srgb, #e11d48 5%, #ffffff); --messagebus-card-fill: color-mix(in srgb, #ea580c 6%, #ffffff); --external-card-fill: color-mix(in srgb, #64748b 6%, #ffffff); --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; --sketch-region-fill: ; --sketch-region-stroke: ; --sketch-sg-fill: ; --sketch-sg-stroke: ; --sketch-hachure-opacity: ; --sketch-hachure-fill-opacity: ; --sketch-hachure-extra-display: ; --sketch-hachure-extra-fill-opacity: ; --sketch-edge-width: ; --sketch-soft-shadow-color: ; --sketch-soft-shadow-opacity: ; --sketch-shadow: ; --sketch-ink: ; --archify-active-label-clip: ; --archify-read-pill: ; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; --tree-hue: ; --tree-wash: ; }
-</style><rect x="0" y="0" width="675" height="1313" fill="#f4f5f7"/><metadata id="archify-software-notices">NOTICE
+</style><rect x="0" y="0" width="675" height="1218" fill="#f4f5f7"/><metadata id="archify-software-notices">NOTICE
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
 Copyright (c) 2025 Cocoon AI
@@ -1380,38 +1380,37 @@ opened. The complete license is preserved in
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Containment links -->
-        <path data-edge-from="people" data-edge-to="dm" data-edge-key="0" data-tree-ancestors="people" data-composition-points="192,102.5;240,102.5" d="M 192 102.5 L 240 102.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="people" data-edge-to="t_sec" data-edge-key="1" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,197.5;240,197.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 185.98 Q 216 197.5 227.52 197.5 L 240 197.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="people" data-edge-to="t_prod" data-edge-key="2" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,292.5;240,292.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 280.98 Q 216 292.5 227.52 292.5 L 240 292.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_prod" data-edge-to="nora" data-edge-key="3" data-tree-ancestors="t_prod people" data-composition-points="388,292.5;436,292.5" d="M 388 292.5 L 436 292.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="t_prod" data-edge-to="iris" data-edge-key="4" data-tree-ancestors="t_prod people" data-composition-points="388,292.5;412,292.5;412,387.5;436,387.5" d="M 388 292.5 L 400.48 292.5 Q 412 292.5 412 304.02 L 412 375.98 Q 412 387.5 423.52 387.5 L 436 387.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="t_prod" data-edge-to="vera" data-edge-key="5" data-tree-ancestors="t_prod people" data-composition-points="388,292.5;412,292.5;412,482.5;436,482.5" d="M 388 292.5 L 400.48 292.5 Q 412 292.5 412 304.02 L 412 470.98 Q 412 482.5 423.52 482.5 L 436 482.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="people" data-edge-to="t_dev" data-edge-key="6" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,577.5;240,577.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 565.98 Q 216 577.5 227.52 577.5 L 240 577.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_dev" data-edge-to="alex" data-edge-key="7" data-tree-ancestors="t_dev people" data-composition-points="388,577.5;436,577.5" d="M 388 577.5 L 436 577.5" class="a-default tree-edge tree-edge-hued tree-hue-frontend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="t_dev" data-edge-to="ben" data-edge-key="8" data-tree-ancestors="t_dev people" data-composition-points="388,577.5;412,577.5;412,672.5;436,672.5" d="M 388 577.5 L 400.48 577.5 Q 412 577.5 412 589.02 L 412 660.98 Q 412 672.5 423.52 672.5 L 436 672.5" class="a-default tree-edge tree-edge-hued tree-hue-frontend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="t_dev" data-edge-to="sam" data-edge-key="9" data-tree-ancestors="t_dev people" data-composition-points="388,577.5;412,577.5;412,767.5;436,767.5" d="M 388 577.5 L 400.48 577.5 Q 412 577.5 412 589.02 L 412 755.98 Q 412 767.5 423.52 767.5 L 436 767.5" class="a-default tree-edge tree-edge-hued tree-hue-frontend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="people" data-edge-to="t_infra" data-edge-key="10" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,862.5;240,862.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 850.98 Q 216 862.5 227.52 862.5 L 240 862.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_infra" data-edge-to="kai" data-edge-key="11" data-tree-ancestors="t_infra people" data-composition-points="388,862.5;436,862.5" d="M 388 862.5 L 436 862.5" class="a-default tree-edge tree-edge-hued tree-hue-messagebus" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="people" data-edge-to="t_mkt" data-edge-key="12" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,957.5;240,957.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 945.98 Q 216 957.5 227.52 957.5 L 240 957.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_mkt" data-edge-to="mika" data-edge-key="13" data-tree-ancestors="t_mkt people" data-composition-points="388,957.5;436,957.5" d="M 388 957.5 L 436 957.5" class="a-default tree-edge tree-edge-hued tree-hue-external" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="t_mkt" data-edge-to="quinn" data-edge-key="14" data-tree-ancestors="t_mkt people" data-composition-points="388,957.5;412,957.5;412,1052.5;436,1052.5" d="M 388 957.5 L 400.48 957.5 Q 412 957.5 412 969.02 L 412 1040.98 Q 412 1052.5 423.52 1052.5 L 436 1052.5" class="a-default tree-edge tree-edge-hued tree-hue-external" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="people" data-edge-to="t_sales" data-edge-key="15" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,1147.5;240,1147.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 1135.98 Q 216 1147.5 227.52 1147.5 L 240 1147.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_sales" data-edge-to="ella" data-edge-key="16" data-tree-ancestors="t_sales people" data-composition-points="388,1147.5;436,1147.5" d="M 388 1147.5 L 436 1147.5" class="a-default tree-edge tree-edge-hued tree-hue-backend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
-        <path data-edge-from="people" data-edge-to="t_sup" data-edge-key="17" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,1242.5;240,1242.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 1230.98 Q 216 1242.5 227.52 1242.5 L 240 1242.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
-        <path data-edge-from="t_sup" data-edge-to="finn" data-edge-key="18" data-tree-ancestors="t_sup people" data-composition-points="388,1242.5;436,1242.5" d="M 388 1242.5 L 436 1242.5" class="a-default tree-edge tree-edge-hued tree-hue-database" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_sec" data-edge-key="0" data-tree-ancestors="people" data-composition-points="192,102.5;240,102.5" d="M 192 102.5 L 240 102.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_sec" data-edge-to="dm" data-edge-key="1" data-tree-ancestors="t_sec people" data-composition-points="388,102.5;436,102.5" d="M 388 102.5 L 436 102.5" class="a-default tree-edge tree-edge-hued tree-hue-backend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_prod" data-edge-key="2" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,197.5;240,197.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 185.98 Q 216 197.5 227.52 197.5 L 240 197.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_prod" data-edge-to="nora" data-edge-key="3" data-tree-ancestors="t_prod people" data-composition-points="388,197.5;436,197.5" d="M 388 197.5 L 436 197.5" class="a-default tree-edge tree-edge-hued tree-hue-database" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="t_prod" data-edge-to="iris" data-edge-key="4" data-tree-ancestors="t_prod people" data-composition-points="388,197.5;412,197.5;412,292.5;436,292.5" d="M 388 197.5 L 400.48 197.5 Q 412 197.5 412 209.02 L 412 280.98 Q 412 292.5 423.52 292.5 L 436 292.5" class="a-default tree-edge tree-edge-hued tree-hue-database" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="t_prod" data-edge-to="vera" data-edge-key="5" data-tree-ancestors="t_prod people" data-composition-points="388,197.5;412,197.5;412,387.5;436,387.5" d="M 388 197.5 L 400.48 197.5 Q 412 197.5 412 209.02 L 412 375.98 Q 412 387.5 423.52 387.5 L 436 387.5" class="a-default tree-edge tree-edge-hued tree-hue-database" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_dev" data-edge-key="6" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,482.5;240,482.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 470.98 Q 216 482.5 227.52 482.5 L 240 482.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_dev" data-edge-to="alex" data-edge-key="7" data-tree-ancestors="t_dev people" data-composition-points="388,482.5;436,482.5" d="M 388 482.5 L 436 482.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="t_dev" data-edge-to="ben" data-edge-key="8" data-tree-ancestors="t_dev people" data-composition-points="388,482.5;412,482.5;412,577.5;436,577.5" d="M 388 482.5 L 400.48 482.5 Q 412 482.5 412 494.02 L 412 565.98 Q 412 577.5 423.52 577.5 L 436 577.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="t_dev" data-edge-to="sam" data-edge-key="9" data-tree-ancestors="t_dev people" data-composition-points="388,482.5;412,482.5;412,672.5;436,672.5" d="M 388 482.5 L 400.48 482.5 Q 412 482.5 412 494.02 L 412 660.98 Q 412 672.5 423.52 672.5 L 436 672.5" class="a-default tree-edge tree-edge-hued tree-hue-cloud" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_infra" data-edge-key="10" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,767.5;240,767.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 755.98 Q 216 767.5 227.52 767.5 L 240 767.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_infra" data-edge-to="kai" data-edge-key="11" data-tree-ancestors="t_infra people" data-composition-points="388,767.5;436,767.5" d="M 388 767.5 L 436 767.5" class="a-default tree-edge tree-edge-hued tree-hue-frontend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_mkt" data-edge-key="12" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,862.5;240,862.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 850.98 Q 216 862.5 227.52 862.5 L 240 862.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_mkt" data-edge-to="mika" data-edge-key="13" data-tree-ancestors="t_mkt people" data-composition-points="388,862.5;436,862.5" d="M 388 862.5 L 436 862.5" class="a-default tree-edge tree-edge-hued tree-hue-messagebus" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="t_mkt" data-edge-to="quinn" data-edge-key="14" data-tree-ancestors="t_mkt people" data-composition-points="388,862.5;412,862.5;412,957.5;436,957.5" d="M 388 862.5 L 400.48 862.5 Q 412 862.5 412 874.02 L 412 945.98 Q 412 957.5 423.52 957.5 L 436 957.5" class="a-default tree-edge tree-edge-hued tree-hue-messagebus" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_sales" data-edge-key="15" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,1052.5;240,1052.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 1040.98 Q 216 1052.5 227.52 1052.5 L 240 1052.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_sales" data-edge-to="ella" data-edge-key="16" data-tree-ancestors="t_sales people" data-composition-points="388,1052.5;436,1052.5" d="M 388 1052.5 L 436 1052.5" class="a-default tree-edge tree-edge-hued tree-hue-external" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
+        <path data-edge-from="people" data-edge-to="t_sup" data-edge-key="17" data-tree-ancestors="people" data-composition-points="192,102.5;216,102.5;216,1147.5;240,1147.5" d="M 192 102.5 L 204.48 102.5 Q 216 102.5 216 114.02 L 216 1135.98 Q 216 1147.5 227.52 1147.5 L 240 1147.5" class="a-default tree-edge tree-edge-trunk" data-animate="edge" style="--step: 1;" stroke-width="1.8"/>
+        <path data-edge-from="t_sup" data-edge-to="finn" data-edge-key="18" data-tree-ancestors="t_sup people" data-composition-points="388,1147.5;436,1147.5" d="M 388 1147.5 L 436 1147.5" class="a-default tree-edge tree-edge-hued tree-hue-backend" data-animate="edge" style="--step: 2;" stroke-width="1.5"/>
         <g data-graph-role="connector-junctions" aria-hidden="true" pointer-events="none">
-          <circle data-connector-junction="branch" data-junction-keys="0 1 2 6 10 12 15 17" data-junction-vertex="216 102.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="people" cx="204.48" cy="102.5" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="1 2 6 10 12 15 17" data-junction-vertex="216 197.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="185.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="2 6 10 12 15 17" data-junction-vertex="216 292.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="280.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="6 10 12 15 17" data-junction-vertex="216 577.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="565.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="10 12 15 17" data-junction-vertex="216 862.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="850.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="12 15 17" data-junction-vertex="216 957.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="945.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="15 17" data-junction-vertex="216 1147.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="1135.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="3 4 5" data-junction-vertex="412 292.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_prod people" cx="400.48" cy="292.5" r="3.2" class="tree-junction-hued tree-hue-cloud" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="4 5" data-junction-vertex="412 387.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="t_prod people" cx="412" cy="375.98" r="3.2" class="tree-junction-hued tree-hue-cloud" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="7 8 9" data-junction-vertex="412 577.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_dev people" cx="400.48" cy="577.5" r="3.2" class="tree-junction-hued tree-hue-frontend" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="8 9" data-junction-vertex="412 672.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="t_dev people" cx="412" cy="660.98" r="3.2" class="tree-junction-hued tree-hue-frontend" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
-          <circle data-connector-junction="branch" data-junction-keys="13 14" data-junction-vertex="412 957.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_mkt people" cx="400.48" cy="957.5" r="3.2" class="tree-junction-hued tree-hue-external" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="0 2 6 10 12 15 17" data-junction-vertex="216 102.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="people" cx="204.48" cy="102.5" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="2 6 10 12 15 17" data-junction-vertex="216 197.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="185.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="6 10 12 15 17" data-junction-vertex="216 482.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="470.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="10 12 15 17" data-junction-vertex="216 767.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="755.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="12 15 17" data-junction-vertex="216 862.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="850.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="15 17" data-junction-vertex="216 1052.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="people" cx="216" cy="1040.98" r="3.2" class="tree-junction-trunk" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="3 4 5" data-junction-vertex="412 197.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_prod people" cx="400.48" cy="197.5" r="3.2" class="tree-junction-hued tree-hue-database" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="4 5" data-junction-vertex="412 292.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="t_prod people" cx="412" cy="280.98" r="3.2" class="tree-junction-hued tree-hue-database" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="7 8 9" data-junction-vertex="412 482.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_dev people" cx="400.48" cy="482.5" r="3.2" class="tree-junction-hued tree-hue-cloud" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="8 9" data-junction-vertex="412 577.5" data-junction-back="0 1" data-junction-limit="24" data-tree-ancestors="t_dev people" cx="412" cy="565.98" r="3.2" class="tree-junction-hued tree-hue-cloud" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
+          <circle data-connector-junction="branch" data-junction-keys="13 14" data-junction-vertex="412 862.5" data-junction-back="1 0" data-junction-limit="24" data-tree-ancestors="t_mkt people" cx="400.48" cy="862.5" r="3.2" class="tree-junction-hued tree-hue-messagebus" stroke="var(--mask)" stroke-width="3.6" paint-order="stroke"/>
         </g>
 
         <!-- Nodes -->
@@ -1425,195 +1424,195 @@ opened. The complete license is preserved in
           <text data-node-label="" x="112" class="t-primary tree-label" font-size="14.5" font-weight="750" text-anchor="middle"><tspan x="112" y="106.5">사람</tspan></text>
           <text x="112" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="112" y="125.5">일을 주고 승인합니다</tspan></text>
         </g>
-        <g id="node-dm" data-node-id="dm" data-node-label="aljal" tabindex="0" role="button" aria-label="aljal 포커스, DM 비서 · 팀 밖, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="DM 비서 · 팀 밖" data-node-context="리프" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-backend">
-          <title>aljal · DM 비서 · 팀 밖 · 리프</title>
-
+        <g id="node-t_sec" data-node-id="t_sec" data-node-label="Secretary 팀" tabindex="0" role="button" aria-label="Secretary 팀 포커스, 팀장 aljal · 켜짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 aljal · 켜짐" data-node-context="분기" data-emphasis="" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-backend">
+          <title>Secretary 팀 · 팀장 aljal · 켜짐 · 분기</title>
+          <rect data-tree-stack="" x="245" y="69" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
           <rect x="240" y="64" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="64" width="148" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1"/>
+          <rect x="240" y="64" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1.2"/>
 
           <circle cx="240" cy="102.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="314" y="106.5">aljal</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="125.5">DM 비서 · 팀 밖</tspan></text>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="106.5">Secretary 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="125.5">팀장 aljal · 켜짐</tspan></text>
         </g>
-        <g id="node-t_sec" data-node-id="t_sec" data-node-label="Secretary 팀" tabindex="0" role="button" aria-label="Secretary 팀 포커스, 팀장 Robin · 켜짐, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="팀장 Robin · 켜짐" data-node-context="리프" data-emphasis="" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-database">
-          <title>Secretary 팀 · 팀장 Robin · 켜짐 · 리프</title>
+        <g id="node-dm" data-node-id="dm" data-node-label="DM 창구" tabindex="0" role="button" aria-label="DM 창구 포커스, aljal을 DM으로 부릅니다, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="aljal을 DM으로 부릅니다" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_sec people" class="tree-hue-backend">
+          <title>DM 창구 · aljal을 DM으로 부릅니다 · 리프</title>
 
+          <rect x="436" y="64" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="64" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-8;" stroke-width="1"/>
+
+          <circle cx="436" cy="102.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="106.5">DM 창구</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="125.5">aljal을 DM으로 부릅니다</tspan></text>
+        </g>
+        <g id="node-t_prod" data-node-id="t_prod" data-node-label="Product 팀" tabindex="0" role="button" aria-label="Product 팀 포커스, 팀장 Taylor · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Taylor · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-database">
+          <title>Product 팀 · 팀장 Taylor · 꺼짐 · 분기</title>
+          <rect data-tree-stack="" x="245" y="164" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
           <rect x="240" y="159" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="159" width="148" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1"/>
+          <rect x="240" y="159" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.2"/>
 
           <circle cx="240" cy="197.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="314" y="201.5">Secretary 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="220.5">팀장 Robin · 켜짐</tspan></text>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="201.5">Product 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="220.5">팀장 Taylor · 꺼짐</tspan></text>
         </g>
-        <g id="node-t_prod" data-node-id="t_prod" data-node-label="Product 팀" tabindex="0" role="button" aria-label="Product 팀 포커스, 팀장 Taylor · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Taylor · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-cloud">
-          <title>Product 팀 · 팀장 Taylor · 꺼짐 · 분기</title>
-          <rect data-tree-stack="" x="245" y="259" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
-          <rect x="240" y="254" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="254" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-3;" stroke-width="1.2"/>
-
-          <circle cx="240" cy="292.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="296.5">Product 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="315.5">팀장 Taylor · 꺼짐</tspan></text>
-        </g>
-        <g id="node-nora" data-node-id="nora" data-node-label="Nora" tabindex="0" role="button" aria-label="Nora 포커스, Product Manager, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Product Manager" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-cloud">
+        <g id="node-nora" data-node-id="nora" data-node-label="Nora" tabindex="0" role="button" aria-label="Nora 포커스, Product Manager, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Product Manager" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-database">
           <title>Nora · Product Manager · 리프</title>
 
-          <rect x="436" y="254" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="254" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-9;" stroke-width="1"/>
+          <rect x="436" y="159" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="159" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-9;" stroke-width="1"/>
 
-          <circle cx="436" cy="292.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="296.5">Nora</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="315.5">Product Manager</tspan></text>
+          <circle cx="436" cy="197.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="201.5">Nora</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="220.5">Product Manager</tspan></text>
         </g>
-        <g id="node-iris" data-node-id="iris" data-node-label="Iris" tabindex="0" role="button" aria-label="Iris 포커스, Designer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Designer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-cloud">
+        <g id="node-iris" data-node-id="iris" data-node-label="Iris" tabindex="0" role="button" aria-label="Iris 포커스, Designer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Designer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-database">
           <title>Iris · Designer · 리프</title>
 
-          <rect x="436" y="349" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="349" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-10;" stroke-width="1"/>
+          <rect x="436" y="254" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="254" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-10;" stroke-width="1"/>
 
-          <circle cx="436" cy="387.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="391.5">Iris</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="410.5">Designer</tspan></text>
+          <circle cx="436" cy="292.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="296.5">Iris</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="315.5">Designer</tspan></text>
         </g>
-        <g id="node-vera" data-node-id="vera" data-node-label="Vera" tabindex="0" role="button" aria-label="Vera 포커스, Researcher · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Researcher · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-cloud">
+        <g id="node-vera" data-node-id="vera" data-node-label="Vera" tabindex="0" role="button" aria-label="Vera 포커스, Researcher · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Researcher · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_prod people" class="tree-hue-database">
           <title>Vera · Researcher · 웹 검색 · 리프</title>
 
-          <rect x="436" y="444" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="444" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-11;" stroke-width="1"/>
+          <rect x="436" y="349" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="349" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-11;" stroke-width="1"/>
 
-          <circle cx="436" cy="482.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="486.5">Vera</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="505.5">Researcher · 웹 검색</tspan></text>
+          <circle cx="436" cy="387.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="391.5">Vera</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="410.5">Researcher · 웹 검색</tspan></text>
         </g>
-        <g id="node-t_dev" data-node-id="t_dev" data-node-label="Dev 팀" tabindex="0" role="button" aria-label="Dev 팀 포커스, 팀장 Jordan · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Jordan · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-frontend">
+        <g id="node-t_dev" data-node-id="t_dev" data-node-label="Dev 팀" tabindex="0" role="button" aria-label="Dev 팀 포커스, 팀장 Jordan · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Jordan · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-cloud">
           <title>Dev 팀 · 팀장 Jordan · 꺼짐 · 분기</title>
-          <rect data-tree-stack="" x="245" y="544" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
-          <rect x="240" y="539" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="539" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-4;" stroke-width="1.2"/>
+          <rect data-tree-stack="" x="245" y="449" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
+          <rect x="240" y="444" width="148" height="77" rx="10" class="c-mask"/>
+          <rect x="240" y="444" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-3;" stroke-width="1.2"/>
 
-          <circle cx="240" cy="577.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="581.5">Dev 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="600.5">팀장 Jordan · 꺼짐</tspan></text>
+          <circle cx="240" cy="482.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="486.5">Dev 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="505.5">팀장 Jordan · 꺼짐</tspan></text>
         </g>
-        <g id="node-alex" data-node-id="alex" data-node-label="Alex" tabindex="0" role="button" aria-label="Alex 포커스, Engineer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Engineer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-frontend">
+        <g id="node-alex" data-node-id="alex" data-node-label="Alex" tabindex="0" role="button" aria-label="Alex 포커스, Engineer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Engineer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-cloud">
           <title>Alex · Engineer · 리프</title>
 
-          <rect x="436" y="539" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="539" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-12;" stroke-width="1"/>
+          <rect x="436" y="444" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="444" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-12;" stroke-width="1"/>
 
-          <circle cx="436" cy="577.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="581.5">Alex</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="600.5">Engineer</tspan></text>
+          <circle cx="436" cy="482.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="486.5">Alex</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="505.5">Engineer</tspan></text>
         </g>
-        <g id="node-ben" data-node-id="ben" data-node-label="Ben" tabindex="0" role="button" aria-label="Ben 포커스, Engineer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Engineer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-frontend">
+        <g id="node-ben" data-node-id="ben" data-node-label="Ben" tabindex="0" role="button" aria-label="Ben 포커스, Engineer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Engineer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-cloud">
           <title>Ben · Engineer · 리프</title>
 
-          <rect x="436" y="634" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="634" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-13;" stroke-width="1"/>
+          <rect x="436" y="539" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="539" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-13;" stroke-width="1"/>
 
-          <circle cx="436" cy="672.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="676.5">Ben</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="695.5">Engineer</tspan></text>
+          <circle cx="436" cy="577.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="581.5">Ben</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="600.5">Engineer</tspan></text>
         </g>
-        <g id="node-sam" data-node-id="sam" data-node-label="Sam" tabindex="0" role="button" aria-label="Sam 포커스, Reviewer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reviewer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-frontend">
+        <g id="node-sam" data-node-id="sam" data-node-label="Sam" tabindex="0" role="button" aria-label="Sam 포커스, Reviewer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reviewer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_dev people" class="tree-hue-cloud">
           <title>Sam · Reviewer · 리프</title>
 
+          <rect x="436" y="634" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="634" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-14;" stroke-width="1"/>
+
+          <circle cx="436" cy="672.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="676.5">Sam</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="695.5">Reviewer</tspan></text>
+        </g>
+        <g id="node-t_infra" data-node-id="t_infra" data-node-label="Infra 팀" tabindex="0" role="button" aria-label="Infra 팀 포커스, 팀장 Owen · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Owen · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-frontend">
+          <title>Infra 팀 · 팀장 Owen · 꺼짐 · 분기</title>
+          <rect data-tree-stack="" x="245" y="734" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
+          <rect x="240" y="729" width="148" height="77" rx="10" class="c-mask"/>
+          <rect x="240" y="729" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-4;" stroke-width="1.2"/>
+
+          <circle cx="240" cy="767.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="771.5">Infra 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="790.5">팀장 Owen · 꺼짐</tspan></text>
+        </g>
+        <g id="node-kai" data-node-id="kai" data-node-label="Kai" tabindex="0" role="button" aria-label="Kai 포커스, SRE, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="SRE" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_infra people" class="tree-hue-frontend">
+          <title>Kai · SRE · 리프</title>
+
           <rect x="436" y="729" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="729" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-14;" stroke-width="1"/>
+          <rect x="436" y="729" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-15;" stroke-width="1"/>
 
           <circle cx="436" cy="767.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="771.5">Sam</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="790.5">Reviewer</tspan></text>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="771.5">Kai</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="790.5">SRE</tspan></text>
         </g>
-        <g id="node-t_infra" data-node-id="t_infra" data-node-label="Infra 팀" tabindex="0" role="button" aria-label="Infra 팀 포커스, 팀장 Owen · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Owen · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-messagebus">
-          <title>Infra 팀 · 팀장 Owen · 꺼짐 · 분기</title>
+        <g id="node-t_mkt" data-node-id="t_mkt" data-node-label="Marketing 팀" tabindex="0" role="button" aria-label="Marketing 팀 포커스, 팀장 Casey · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Casey · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-messagebus">
+          <title>Marketing 팀 · 팀장 Casey · 꺼짐 · 분기</title>
           <rect data-tree-stack="" x="245" y="829" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
           <rect x="240" y="824" width="148" height="77" rx="10" class="c-mask"/>
           <rect x="240" y="824" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-5;" stroke-width="1.2"/>
 
           <circle cx="240" cy="862.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="866.5">Infra 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="885.5">팀장 Owen · 꺼짐</tspan></text>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="866.5">Marketing 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="885.5">팀장 Casey · 꺼짐</tspan></text>
         </g>
-        <g id="node-kai" data-node-id="kai" data-node-label="Kai" tabindex="0" role="button" aria-label="Kai 포커스, SRE, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="SRE" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_infra people" class="tree-hue-messagebus">
-          <title>Kai · SRE · 리프</title>
-
-          <rect x="436" y="824" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="824" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-15;" stroke-width="1"/>
-
-          <circle cx="436" cy="862.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="866.5">Kai</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="885.5">SRE</tspan></text>
-        </g>
-        <g id="node-t_mkt" data-node-id="t_mkt" data-node-label="Marketing 팀" tabindex="0" role="button" aria-label="Marketing 팀 포커스, 팀장 Casey · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Casey · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-external">
-          <title>Marketing 팀 · 팀장 Casey · 꺼짐 · 분기</title>
-          <rect data-tree-stack="" x="245" y="924" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
-          <rect x="240" y="919" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="919" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-6;" stroke-width="1.2"/>
-
-          <circle cx="240" cy="957.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="961.5">Marketing 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="980.5">팀장 Casey · 꺼짐</tspan></text>
-        </g>
-        <g id="node-mika" data-node-id="mika" data-node-label="Mika" tabindex="0" role="button" aria-label="Mika 포커스, Marketer · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Marketer · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_mkt people" class="tree-hue-external">
+        <g id="node-mika" data-node-id="mika" data-node-label="Mika" tabindex="0" role="button" aria-label="Mika 포커스, Marketer · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Marketer · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_mkt people" class="tree-hue-messagebus">
           <title>Mika · Marketer · 웹 검색 · 리프</title>
 
-          <rect x="436" y="919" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="919" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-16;" stroke-width="1"/>
+          <rect x="436" y="824" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="824" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-16;" stroke-width="1"/>
 
-          <circle cx="436" cy="957.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="961.5">Mika</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="980.5">Marketer · 웹 검색</tspan></text>
+          <circle cx="436" cy="862.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="866.5">Mika</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="885.5">Marketer · 웹 검색</tspan></text>
         </g>
-        <g id="node-quinn" data-node-id="quinn" data-node-label="Quinn" tabindex="0" role="button" aria-label="Quinn 포커스, Reviewer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reviewer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_mkt people" class="tree-hue-external">
+        <g id="node-quinn" data-node-id="quinn" data-node-label="Quinn" tabindex="0" role="button" aria-label="Quinn 포커스, Reviewer, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reviewer" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_mkt people" class="tree-hue-messagebus">
           <title>Quinn · Reviewer · 리프</title>
 
+          <rect x="436" y="919" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="919" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-17;" stroke-width="1"/>
+
+          <circle cx="436" cy="957.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="961.5">Quinn</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="980.5">Reviewer</tspan></text>
+        </g>
+        <g id="node-t_sales" data-node-id="t_sales" data-node-label="Sales 팀" tabindex="0" role="button" aria-label="Sales 팀 포커스, 팀장 Leo · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Leo · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-external">
+          <title>Sales 팀 · 팀장 Leo · 꺼짐 · 분기</title>
+          <rect data-tree-stack="" x="245" y="1019" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
+          <rect x="240" y="1014" width="148" height="77" rx="10" class="c-mask"/>
+          <rect x="240" y="1014" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-6;" stroke-width="1.2"/>
+
+          <circle cx="240" cy="1052.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="1056.5">Sales 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="1075.5">팀장 Leo · 꺼짐</tspan></text>
+        </g>
+        <g id="node-ella" data-node-id="ella" data-node-label="Ella" tabindex="0" role="button" aria-label="Ella 포커스, Account Manager · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Account Manager · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_sales people" class="tree-hue-external">
+          <title>Ella · Account Manager · 웹 검색 · 리프</title>
+
           <rect x="436" y="1014" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="1014" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-17;" stroke-width="1"/>
+          <rect x="436" y="1014" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-18;" stroke-width="1"/>
 
           <circle cx="436" cy="1052.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="1056.5">Quinn</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="1075.5">Reviewer</tspan></text>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="1056.5">Ella</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="1075.5">Account Manager · 웹 검색</tspan></text>
         </g>
-        <g id="node-t_sales" data-node-id="t_sales" data-node-label="Sales 팀" tabindex="0" role="button" aria-label="Sales 팀 포커스, 팀장 Leo · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Leo · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-backend">
-          <title>Sales 팀 · 팀장 Leo · 꺼짐 · 분기</title>
+        <g id="node-t_sup" data-node-id="t_sup" data-node-label="Support 팀" tabindex="0" role="button" aria-label="Support 팀 포커스, 팀장 Zoe · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Zoe · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-backend">
+          <title>Support 팀 · 팀장 Zoe · 꺼짐 · 분기</title>
           <rect data-tree-stack="" x="245" y="1114" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
           <rect x="240" y="1109" width="148" height="77" rx="10" class="c-mask"/>
           <rect x="240" y="1109" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-7;" stroke-width="1.2"/>
 
           <circle cx="240" cy="1147.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="1151.5">Sales 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="1170.5">팀장 Leo · 꺼짐</tspan></text>
+          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="1151.5">Support 팀</tspan></text>
+          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="1170.5">팀장 Zoe · 꺼짐</tspan></text>
         </g>
-        <g id="node-ella" data-node-id="ella" data-node-label="Ella" tabindex="0" role="button" aria-label="Ella 포커스, Account Manager · 웹 검색, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Account Manager · 웹 검색" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_sales people" class="tree-hue-backend">
-          <title>Ella · Account Manager · 웹 검색 · 리프</title>
-
-          <rect x="436" y="1109" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="1109" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-18;" stroke-width="1"/>
-
-          <circle cx="436" cy="1147.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="1151.5">Ella</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="1170.5">Account Manager · 웹 검색</tspan></text>
-        </g>
-        <g id="node-t_sup" data-node-id="t_sup" data-node-label="Support 팀" tabindex="0" role="button" aria-label="Support 팀 포커스, 팀장 Zoe · 꺼짐, 분기" aria-pressed="false" data-node-kind="backend" data-node-sublabel="팀장 Zoe · 꺼짐" data-node-context="분기" data-tree-depth="1" data-tree-ancestors="people" class="tree-hue-database">
-          <title>Support 팀 · 팀장 Zoe · 꺼짐 · 분기</title>
-          <rect data-tree-stack="" x="245" y="1209" width="148" height="77" rx="10" class="tree-stack-backend" stroke-width="1.2"/>
-          <rect x="240" y="1204" width="148" height="77" rx="10" class="c-mask"/>
-          <rect x="240" y="1204" width="148" height="77" rx="10" class="c-backend tree-branch" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-8;" stroke-width="1.2"/>
-
-          <circle cx="240" cy="1242.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="314" class="t-primary tree-label" font-size="13" font-weight="700" text-anchor="middle"><tspan x="314" y="1246.5">Support 팀</tspan></text>
-          <text x="314" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="314" y="1265.5">팀장 Zoe · 꺼짐</tspan></text>
-        </g>
-        <g id="node-finn" data-node-id="finn" data-node-label="Finn" tabindex="0" role="button" aria-label="Finn 포커스, Support Agent, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Support Agent" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_sup people" class="tree-hue-database">
+        <g id="node-finn" data-node-id="finn" data-node-label="Finn" tabindex="0" role="button" aria-label="Finn 포커스, Support Agent, 리프" aria-pressed="false" data-node-kind="external" data-node-sublabel="Support Agent" data-node-context="리프" data-tree-depth="2" data-tree-ancestors="t_sup people" class="tree-hue-backend">
           <title>Finn · Support Agent · 리프</title>
 
-          <rect x="436" y="1204" width="195" height="77" rx="10" class="c-mask"/>
-          <rect x="436" y="1204" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-19;" stroke-width="1"/>
+          <rect x="436" y="1109" width="195" height="77" rx="10" class="c-mask"/>
+          <rect x="436" y="1109" width="195" height="77" rx="10" class="c-external tree-leaf" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-19;" stroke-width="1"/>
 
-          <circle cx="436" cy="1242.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
-          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="1246.5">Finn</tspan></text>
-          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="1265.5">Support Agent</tspan></text>
+          <circle cx="436" cy="1147.5" r="2.6" class="tree-socket" stroke-width="1.4"/>
+          <text data-node-label="" x="533.5" class="t-primary tree-label" font-size="13" font-weight="560" text-anchor="middle"><tspan x="533.5" y="1151.5">Finn</tspan></text>
+          <text x="533.5" class="t-muted tree-sublabel" font-size="11" text-anchor="middle"><tspan x="533.5" y="1170.5">Support Agent</tspan></text>
         </g>
 
         <!-- Branch toggles -->
@@ -1627,47 +1626,67 @@ opened. The complete license is preserved in
             <text x="214.2" y="106.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">19</text>
           </g>
         </g>
-        <g data-tree-toggle="t_prod" data-tree-count="3" data-tree-ancestors="people" data-tree-label-collapse="Product 팀 접기 (하위 3개)" data-tree-label-expand="Product 팀 펼치기 (3개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Product 팀 접기 (하위 3개)" class="tree-hue-cloud">
-          <circle cx="388" cy="292.5" r="14.5" class="tree-toggle-hit"/>
-          <circle cx="388" cy="292.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
-          <path class="tree-toggle-glyph" d="M 384.85 292.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
-          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 289.35 V 295.65" stroke-width="1.5" stroke-linecap="round"/>
+        <g data-tree-toggle="t_sec" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Secretary 팀 접기 (하위 1개)" data-tree-label-expand="Secretary 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Secretary 팀 접기 (하위 1개)" class="tree-hue-backend">
+          <circle cx="388" cy="102.5" r="14.5" class="tree-toggle-hit"/>
+          <circle cx="388" cy="102.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
+          <path class="tree-toggle-glyph" d="M 384.85 102.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 99.35 V 105.65" stroke-width="1.5" stroke-linecap="round"/>
           <g class="tree-toggle-count">
-            <rect x="398.5" y="285" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
-            <text x="407.1" y="296.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">3</text>
+            <rect x="398.5" y="95" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
+            <text x="407.1" y="106.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
           </g>
         </g>
-        <g data-tree-toggle="t_dev" data-tree-count="3" data-tree-ancestors="people" data-tree-label-collapse="Dev 팀 접기 (하위 3개)" data-tree-label-expand="Dev 팀 펼치기 (3개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Dev 팀 접기 (하위 3개)" class="tree-hue-frontend">
-          <circle cx="388" cy="577.5" r="14.5" class="tree-toggle-hit"/>
-          <circle cx="388" cy="577.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
-          <path class="tree-toggle-glyph" d="M 384.85 577.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
-          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 574.35 V 580.65" stroke-width="1.5" stroke-linecap="round"/>
+        <g data-tree-toggle="t_prod" data-tree-count="3" data-tree-ancestors="people" data-tree-label-collapse="Product 팀 접기 (하위 3개)" data-tree-label-expand="Product 팀 펼치기 (3개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Product 팀 접기 (하위 3개)" class="tree-hue-database">
+          <circle cx="388" cy="197.5" r="14.5" class="tree-toggle-hit"/>
+          <circle cx="388" cy="197.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
+          <path class="tree-toggle-glyph" d="M 384.85 197.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 194.35 V 200.65" stroke-width="1.5" stroke-linecap="round"/>
           <g class="tree-toggle-count">
-            <rect x="398.5" y="570" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
-            <text x="407.1" y="581.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">3</text>
+            <rect x="398.5" y="190" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
+            <text x="407.1" y="201.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">3</text>
           </g>
         </g>
-        <g data-tree-toggle="t_infra" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Infra 팀 접기 (하위 1개)" data-tree-label-expand="Infra 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Infra 팀 접기 (하위 1개)" class="tree-hue-messagebus">
+        <g data-tree-toggle="t_dev" data-tree-count="3" data-tree-ancestors="people" data-tree-label-collapse="Dev 팀 접기 (하위 3개)" data-tree-label-expand="Dev 팀 펼치기 (3개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Dev 팀 접기 (하위 3개)" class="tree-hue-cloud">
+          <circle cx="388" cy="482.5" r="14.5" class="tree-toggle-hit"/>
+          <circle cx="388" cy="482.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
+          <path class="tree-toggle-glyph" d="M 384.85 482.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 479.35 V 485.65" stroke-width="1.5" stroke-linecap="round"/>
+          <g class="tree-toggle-count">
+            <rect x="398.5" y="475" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
+            <text x="407.1" y="486.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">3</text>
+          </g>
+        </g>
+        <g data-tree-toggle="t_infra" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Infra 팀 접기 (하위 1개)" data-tree-label-expand="Infra 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Infra 팀 접기 (하위 1개)" class="tree-hue-frontend">
+          <circle cx="388" cy="767.5" r="14.5" class="tree-toggle-hit"/>
+          <circle cx="388" cy="767.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
+          <path class="tree-toggle-glyph" d="M 384.85 767.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 764.35 V 770.65" stroke-width="1.5" stroke-linecap="round"/>
+          <g class="tree-toggle-count">
+            <rect x="398.5" y="760" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
+            <text x="407.1" y="771.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
+          </g>
+        </g>
+        <g data-tree-toggle="t_mkt" data-tree-count="2" data-tree-ancestors="people" data-tree-label-collapse="Marketing 팀 접기 (하위 2개)" data-tree-label-expand="Marketing 팀 펼치기 (2개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Marketing 팀 접기 (하위 2개)" class="tree-hue-messagebus">
           <circle cx="388" cy="862.5" r="14.5" class="tree-toggle-hit"/>
           <circle cx="388" cy="862.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
           <path class="tree-toggle-glyph" d="M 384.85 862.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
           <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 859.35 V 865.65" stroke-width="1.5" stroke-linecap="round"/>
           <g class="tree-toggle-count">
             <rect x="398.5" y="855" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
-            <text x="407.1" y="866.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
+            <text x="407.1" y="866.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">2</text>
           </g>
         </g>
-        <g data-tree-toggle="t_mkt" data-tree-count="2" data-tree-ancestors="people" data-tree-label-collapse="Marketing 팀 접기 (하위 2개)" data-tree-label-expand="Marketing 팀 펼치기 (2개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Marketing 팀 접기 (하위 2개)" class="tree-hue-external">
-          <circle cx="388" cy="957.5" r="14.5" class="tree-toggle-hit"/>
-          <circle cx="388" cy="957.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
-          <path class="tree-toggle-glyph" d="M 384.85 957.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
-          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 954.35 V 960.65" stroke-width="1.5" stroke-linecap="round"/>
+        <g data-tree-toggle="t_sales" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Sales 팀 접기 (하위 1개)" data-tree-label-expand="Sales 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Sales 팀 접기 (하위 1개)" class="tree-hue-external">
+          <circle cx="388" cy="1052.5" r="14.5" class="tree-toggle-hit"/>
+          <circle cx="388" cy="1052.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
+          <path class="tree-toggle-glyph" d="M 384.85 1052.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 1049.35 V 1055.65" stroke-width="1.5" stroke-linecap="round"/>
           <g class="tree-toggle-count">
-            <rect x="398.5" y="950" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
-            <text x="407.1" y="961.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">2</text>
+            <rect x="398.5" y="1045" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
+            <text x="407.1" y="1056.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
           </g>
         </g>
-        <g data-tree-toggle="t_sales" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Sales 팀 접기 (하위 1개)" data-tree-label-expand="Sales 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Sales 팀 접기 (하위 1개)" class="tree-hue-backend">
+        <g data-tree-toggle="t_sup" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Support 팀 접기 (하위 1개)" data-tree-label-expand="Support 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Support 팀 접기 (하위 1개)" class="tree-hue-backend">
           <circle cx="388" cy="1147.5" r="14.5" class="tree-toggle-hit"/>
           <circle cx="388" cy="1147.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
           <path class="tree-toggle-glyph" d="M 384.85 1147.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
@@ -1675,16 +1694,6 @@ opened. The complete license is preserved in
           <g class="tree-toggle-count">
             <rect x="398.5" y="1140" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
             <text x="407.1" y="1151.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
-          </g>
-        </g>
-        <g data-tree-toggle="t_sup" data-tree-count="1" data-tree-ancestors="people" data-tree-label-collapse="Support 팀 접기 (하위 1개)" data-tree-label-expand="Support 팀 펼치기 (1개 숨김)" role="button" tabindex="0" aria-expanded="true" aria-label="Support 팀 접기 (하위 1개)" class="tree-hue-database">
-          <circle cx="388" cy="1242.5" r="14.5" class="tree-toggle-hit"/>
-          <circle cx="388" cy="1242.5" r="7.5" class="tree-toggle-disc" stroke-width="1.2"/>
-          <path class="tree-toggle-glyph" d="M 384.85 1242.5 H 391.15" stroke-width="1.5" stroke-linecap="round"/>
-          <path class="tree-toggle-glyph tree-toggle-plus" d="M 388 1239.35 V 1245.65" stroke-width="1.5" stroke-linecap="round"/>
-          <g class="tree-toggle-count">
-            <rect x="398.5" y="1235" width="17.2" height="15" rx="7.5" class="tree-count-pill"/>
-            <text x="407.1" y="1246.1" class="t-primary" font-size="10" font-weight="700" text-anchor="middle">1</text>
           </g>
         </g>
 

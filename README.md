@@ -25,7 +25,7 @@
 알잘(aljal)은 3~5명 스타트업이 AI 직원들과 함께 일하게 하는 키트입니다. 이름은 "알아서, 잘, 딱, 깔끔하고, 센스 있게"를 줄인 말입니다. 회사는 팀으로 나뉘고 팀마다 AI 직원이 있습니다. 직원은 각자 지침과 도구로 일하고 직원이 만든 것은 모두 회사 레포에 기록으로 남습니다.
 
 <p align="center">
-  <img src="docs/assets/org.svg" alt="직원 구성도: 사람 아래에 DM 비서 aljal과 일곱 팀이 있다. Secretary(팀장 Robin, 켜짐), Product(Taylor; Nora Product Manager, Iris Designer, Vera Researcher), Dev(Jordan; Alex·Ben Engineer, Sam Reviewer), Infra(Owen; Kai SRE), Marketing(Casey; Mika Marketer, Quinn Reviewer), Sales(Leo; Ella Account Manager), Support(Zoe; Finn Support Agent). Secretary 말고는 꺼져 있다" width="675">
+  <img src="docs/assets/org.svg" alt="직원 구성도: 사람 아래에 일곱 팀이 있다. Secretary(팀장 aljal, 켜짐, DM으로도 부른다), Product(Taylor; Nora Product Manager, Iris Designer, Vera Researcher), Dev(Jordan; Alex·Ben Engineer, Sam Reviewer), Infra(Owen; Kai SRE), Marketing(Casey; Mika Marketer, Quinn Reviewer), Sales(Leo; Ella Account Manager), Support(Zoe; Finn Support Agent). Secretary 말고는 꺼져 있다" width="675">
 </p>
 
 <p align="center"><sub>기본 조직은 팀 7개, 직원 18명입니다. 처음에는 Secretary(비서)만 켜 두고 나머지 팀은 꺼 둡니다.</sub></p>
@@ -69,7 +69,7 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 #secretary
 준    모니터 3대 품의 올려줘. 대당 35만 원이고 다음 주 월요일까지 필요해
   └ 스레드
-    Robin (Secretary · Lead)
+    aljal (Secretary · Lead)
     APR-0005 · 모니터 3대 1,050,000원 초안을 만들었어요. 승인자 민지 님께 카드를 보냈어요.
 ```
 
@@ -79,7 +79,7 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 
 | 팀 | 맡는 일 | 직원 · 직무 |
 |---|---|---|
-| **Secretary** 비서 (켜 둠) | 영수증, 품의, 회의록, 업무 지시, 입퇴사 | Robin · Lead |
+| **Secretary** 비서 (켜 둠) | 영수증, 품의, 회의록, 업무 지시, 입퇴사 | aljal · Lead |
 | **Product** 기획 | 시장과 고객을 조사해 무엇을 왜 만들지 정리하고 개발팀에 넘깁니다 | Taylor · Lead, Nora · Product Manager, Iris · Designer, Vera · Researcher |
 | **Dev** 개발 | 기획서를 코드 변경안으로 만들고 검토합니다 | Jordan · Lead, Alex · Engineer, Ben · Engineer, Sam · Reviewer |
 | **Infra** 인프라 | 배포와 운영 문서, 장애 보고서 | Owen · Lead, Kai · SRE |
@@ -102,7 +102,7 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 
 웹 검색은 Researcher, Marketer, Account Manager만 씁니다. 검색어에는 공개된 이름과 주제만 넣고, 답과 초안에는 출처 주소를 붙입니다. 검색 비용(1,000건에 $10)도 팀의 하루 예산에 들어갑니다.
 
-꺼 둔 팀은 `active = true`로 바꾸고 채널 ID를 적으면 켜집니다. 지금은 1단계라 팀원에게 일을 나누는 기능이 없어서, 팀을 켜도 팀장 혼자 일합니다. 다음 단계에서는 팀장이 팀원에게 일을 나누고 팀장끼리 협의하며, Robin과 aljal도 한 직원으로 합칩니다. 켜는 법은 [Discord 설정의 AI 팀 절](docs/discord.md#5-ai-팀으로-쓰기)에 있습니다.
+꺼 둔 팀은 `active = true`로 바꾸고 채널 ID를 적으면 켜집니다. 지금은 1단계라 팀원에게 일을 나누는 기능이 없어서, 팀을 켜도 팀장 혼자 일합니다. 다음 단계에서는 팀장이 팀원에게 일을 나누고 팀장끼리 협의합니다. Secretary 팀장은 DM 비서와 같은 aljal이라는 이름을 씁니다. 지금은 팀 채널의 aljal과 DM의 aljal이 대화 기억을 따로 두고, 다음 단계에서 한 직원으로 합칩니다. 켜는 법은 [Discord 설정의 AI 팀 절](docs/discord.md#5-ai-팀으로-쓰기)에 있습니다.
 
 ### 직원과 직무 바꾸기
 
