@@ -11,8 +11,8 @@ when it is no longer in the window, the time, then what was said, one tagged lin
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
 MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
 success or a person's message) end the turn and pause the conversation until a person writes. A tool that can
-change something is marked in the queue before it runs, so a restart never runs that turn again, and it runs once
-per input in a turn: a repeat of a call that succeeded gets the earlier result back without running
+change something is marked in the queue before it runs, so a restart never runs that turn again; a repeat of the
+last write that succeeded, with no other write in between, gets the earlier result back without running
 (`agent.writes_once`).
 """
 from __future__ import annotations

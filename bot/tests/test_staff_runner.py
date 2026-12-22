@@ -373,6 +373,22 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual((result["content"], result["is_error"]), ("created TASK-0002", False))
         self.assertEqual(self.queue.get(t.id).status, "done")
 
+    def test_a_write_runs_again_after_another_write(self):
+        ran = []
+
+        def update_record(toolbox, args):
+            ran.append(args["fields"]["status"])
+            return {"content": [{"type": "text", "text": f"updated to {ran[-1]}"}]}
+        x = {"id": "TASK-0001", "fields": {"status": "x"}}
+        y = {"id": "TASK-0001", "fields": {"status": "y"}}
+        llm = LLM(*[(reply(tool_use(f"u{i}", "update_record", a), stop="tool_use"), usage())
+                    for i, a in enumerate((x, y, x))], (reply(text("바꿨어요")), usage()))
+        t = self.turn()
+        with mock.patch.object(agent.Toolbox, "update_record", update_record):
+            self.runner(llm).run(t)
+        self.assertEqual(ran, ["x", "y", "x"])                  # X -> Y -> X ends at X
+        self.assertEqual(self.queue.get(t.id).status, "done")
+
     def test_the_same_write_three_times_still_ends_the_turn(self):
         call = reply(tool_use("a", "create_record", self.TASK), stop="tool_use")
         llm = LLM((call, usage()), (call, usage()), (call, usage()), (reply(text("never")), usage()))

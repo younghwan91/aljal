@@ -569,6 +569,36 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(agent.SIDE_EFFECT_FREE,
                          frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS) | {"list_open_items"})
 
+    def test_writes_once_forgets_after_another_write_and_never_skips_a_question(self):
+        ran = []
+
+        def call(name, raw):
+            ran.append((name, raw))
+            return f"ok {len(ran)}", False
+        once = agent.writes_once(call)
+        x, y = {"id": "TASK-0001", "fields": {"status": "x"}}, {"id": "TASK-0001", "fields": {"status": "y"}}
+        for args in (x, y, x):                     # X -> Y -> X: state moved in between, so each one runs
+            self.assertEqual(once("update_record", args), (f"ok {len(ran)}", False))
+        self.assertEqual(once("search", {"query": "a"})[0], "ok 4")    # a read changes nothing: X is still the last
+        self.assertEqual(once("update_record", x), (agent.ALREADY_RAN + "ok 3", False))
+        question = {"question": "카드 끝 네 자리가 뭐예요?"}
+        self.assertEqual(once("ask_user", question)[0], "ok 5")
+        self.assertEqual(once("ask_user", question)[0], "ok 6")       # asking again is deliberate: it reaches the person
+        self.assertEqual(once("update_record", x)[0], "ok 7")          # an answer in between: X runs again
+        self.assertEqual([n for n, _ in ran], ["update_record"] * 3 + ["search"] + ["ask_user"] * 2 + ["update_record"])
+
+    def test_the_dm_run_asks_the_same_question_again(self):
+        asked = []
+
+        def fake_call_tool(toolbox, root, name, args):
+            asked.append(name)
+            return "@jun answered: 4821", False
+        ask = reply(tool_use("q", "ask_user", {"question": "카드 끝 네 자리가 뭐예요?"}), stop="tool_use")
+        llm = FakeLLM((ask, usage()), (ask, usage()), (reply(text("ok")), usage()))
+        with mock.patch.object(agent, "call_tool", fake_call_tool):
+            self.assertTrue(self.runner(llm).run("p", self.ctx()).ok)
+        self.assertEqual(asked, ["ask_user", "ask_user"])
+
     def test_the_dm_run_does_not_make_the_same_record_twice(self):
         ran = []
 

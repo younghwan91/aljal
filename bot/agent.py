@@ -897,20 +897,23 @@ def call_key(name: str, raw) -> tuple[str, str]:
 
 
 def writes_once(call: Callable[[str, object], tuple[str, bool]]) -> Callable[[str, object], tuple[str, bool]]:
-    """`call` for one loop, where a write that succeeded is not run again with the same input: the repeat gets the
-    earlier output back (ALREADY_RAN first) as a success, so a model that calls create_record twice leaves one
-    record. A call that failed may run again; read tools always run."""
-    done: dict[tuple[str, str], str] = {}
+    """`call` for one loop, where a write that succeeded is not run again right after itself: a repeat with the same
+    input and no other successful write in between gets the earlier output back (ALREADY_RAN first) as a success,
+    so a model that calls create_record twice leaves one record. Any other write that succeeds (state may have
+    moved: X, Y, X must end at X) or a person's answer starts afresh. A call that failed may run again; read tools
+    always run, and ask_user always reaches the person (asking again is deliberate)."""
+    last: tuple[tuple[str, str], str] | None = None   # the last write that succeeded, and its output
 
     def run(name: str, raw) -> tuple[str, bool]:
+        nonlocal last
         if name in SIDE_EFFECT_FREE:
             return call(name, raw)
         key = call_key(name, raw)
-        if key in done:
-            return ALREADY_RAN + (done[key] or "(no output)"), False
+        if name != "ask_user" and last is not None and last[0] == key:
+            return ALREADY_RAN + (last[1] or "(no output)"), False
         out, is_error = call(name, raw)
         if not is_error:
-            done[key] = out
+            last = None if name == "ask_user" else (key, out)
         return out, is_error
     return run
 
