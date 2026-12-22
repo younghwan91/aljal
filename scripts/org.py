@@ -120,7 +120,7 @@ MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
 
 
 def label(name: str, team: str, role_name: str, title: str) -> str:
-    """The name people see: `Robin (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
+    """The name people see: `aljal (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
     and language (`role_name` is kept for callers); the old `{team}장` form only read right for Korean team names."""
     return f"{name} ({team} · {title})"
 

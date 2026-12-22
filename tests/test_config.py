@@ -128,7 +128,7 @@ class ConfigTests(unittest.TestCase):
         with redirect_stdout(buf):
             rc = config.main(["--config", str(ROOT / "examples" / "aljal.toml"), "org"])
         self.assertEqual(rc, 0)
-        self.assertIn("Robin (Secretary · Lead)", buf.getvalue())
+        self.assertIn("aljal (Secretary · Lead)", buf.getvalue())
         self.assertIn("ok", buf.getvalue())
         shutil.copytree(ROOT / "examples" / "records", self.dir / "records")
         self.write('[company]\nowners = ["@minji"]\nleads_channel = ""\n'
