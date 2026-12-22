@@ -433,20 +433,37 @@ def remind_overdue(store: RecordStore, people: People, state: State, send: Calla
     for task in store.all_of("task"):
         if task.get("status") not in LATE or due_of(task, today) >= today:
             continue
-        key = f"overdue:{task.get('id')}:{today.isoformat()}"
-        if state.was_sent(key):
+        try:
+            key = _remind_one_overdue(store, people, state, send, task["id"], today, held)
+        except Exception:  # one failed DM must not keep the others from theirs; a later run tries again
+            log.exception("overdue reminder for %s failed", task.get("id"))
             continue
-        loaded = store.read(task["id"])
-        body = loaded[1] if loaded else ""
-        requester, owner = task.get("requested_by"), task.get("owner")
-        if requester and requester != owner:
-            to, card = requester, requester_card(task, body, "overdue", today)
-        else:
-            to, card = owner, cards.task_card(task, body, header="기한 지남")
-        user = people.user_for(to)
-        if not user or held(to):
-            continue
-        send(user, card)
-        state.mark_sent(key)
-        sent.append(key)
+        if key:
+            sent.append(key)
     return sent
+
+
+def _remind_one_overdue(store: RecordStore, people: People, state: State, send: Callable[[str, Card], None],
+                        task_id: str, today: dt.date, held: Callable[[str], bool]) -> str:
+    """The key of the DM sent about `task_id`, "" when none was."""
+    key = f"overdue:{task_id}:{today.isoformat()}"
+    if state.was_sent(key):
+        return ""
+    # read again: the task may have been finished or moved while the others were going out
+    loaded = store.read(task_id)
+    if not loaded:
+        return ""
+    task, body = loaded
+    if task.get("status") not in LATE or due_of(task, today) >= today:
+        return ""
+    requester, owner = task.get("requested_by"), task.get("owner")
+    if requester and requester != owner:
+        to, card = requester, requester_card(task, body, "overdue", today)
+    else:
+        to, card = owner, cards.task_card(task, body, header="기한 지남")
+    user = people.user_for(to)
+    if not user or held(to):
+        return ""
+    send(user, card)
+    state.mark_sent(key)
+    return key
