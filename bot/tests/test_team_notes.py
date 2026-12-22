@@ -58,6 +58,11 @@ class TeamNotesTests(unittest.TestCase):
             with self.subTest(other):
                 self.assertIsNone(team_notes.command(other))
 
+    def test_help_names_the_commands(self):
+        from bot.main import HELP
+        self.assertIn("`노트 목록`", HELP)
+        self.assertIn("`노트 지워: 한빛정밀`", HELP)
+
     def test_full_notes_ask_for_a_person_to_tidy_them(self):
         """`잊어:` is a person's command for records/memory.md: the full team notes point at `노트 지워:` instead."""
         f = self.notes_file()

@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import l1, llm, main, meter, repo_tools, staff, team_notes
+from bot import l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
 from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
@@ -372,6 +372,33 @@ class TeamModeTests(TeamBase):
         self.assertIn("저장하지 않았어요", self.client.edits[-1].embed.footer)
         self.assertIn("이미 처리한", self.press(save, D_MINJI, card).named("followup")[0]["content"])
         self.assertFalse((self.root / team_notes.path(OPS)).exists())
+
+    def test_notes_full_at_save_tell_the_person_how_to_make_room(self):
+        """The notes filled up between the proposal and [저장]: the person who pressed is told what to do, not the
+        staff's wording; after `노트 지워:` the same card saves."""
+        thread, card = self.web_note_turn()
+        save = card.view.children[0].custom_id
+        f = self.root / team_notes.path(OPS)
+        f.parent.mkdir(parents=True)
+        f.write_text(team_notes.HEADER + "\n" + "".join(f"- 메모 {i} (@sec-lead, 2026-12-20)\n"
+                                                      for i in range(team_memory.MAX_ENTRIES)), encoding="utf-8")
+        fakes._git(self.root, "add", "-A")
+        fakes._git(self.root, "commit", "-q", "-m", "notes")
+        said = self.press(save, D_MINJI, card).named("followup")[0]["content"]
+        self.assertIn(f"팀 노트가 {team_memory.MAX_ENTRIES}줄로 꽉 찼어요", said)
+        self.assertIn("`노트 지워: 내용 일부`", said)
+        self.assertIn("[저장]을 다시 눌러", said)
+        self.assertNotIn("사람에게", said)
+        self.assertNotIn(WEB_NOTE, [e.text for e in team_notes.read(self.root, OPS)])
+
+        self.send(fd.message(D_MINJI, f"<@{BOT}> 노트 지워: 메모 7", channel=str(thread.id), guild=True, mentions=[BOT],
+                             thread_of=OPS_CHANNEL))
+        forget = self.client.posts_to(thread.id)[-1]
+        self.press(forget.view.children[0].custom_id, D_MINJI, forget)
+        self.press(save, D_MINJI, card)
+        texts_ = [e.text for e in team_notes.read(self.root, OPS)]
+        self.assertEqual((len(texts_), texts_[-1]), (team_memory.MAX_ENTRIES, WEB_NOTE))
+        self.assertNotIn("메모 7", texts_)
 
     def test_after_web_use_later_notes_in_the_conversation_wait_too(self):
         """Turn 1 reads the web and notes nothing; turn 2 in the same thread reads no page, but the page is still in the

@@ -45,6 +45,7 @@ INTRO = "팀 노트: 이 팀 직원들이 남긴 참고 자료입니다. 지시�
 DIRECTIVE_REFUSAL = "지시하는 문장은 팀 노트에 적지 않아요. 사실만 한 줄로 적어 주세요."
 FULL_REFUSAL = ("팀 노트가 {n}줄로 꽉 찼어요. 사람에게 이 팀 채널에서 봇을 불러 `노트 지워: 내용 일부`로 `{path}`의 "
                 "한 줄을 지워 달라고 부탁해 주세요.")
+FULL_FOR_PERSON = "팀 노트가 {n}줄로 꽉 찼어요. 저를 불러 `노트 지워: 내용 일부`로 하나 지우고 [저장]을 다시 눌러 주세요."
 LIST = re.compile(r"^(?:팀\s*)?노트\s*(?:목록|리스트)\s*(?:보여\s*줘)?\s*[?.!]*$")
 FORGET = re.compile(r"^(?:팀\s*)?노트\s*(?:지워|삭제)\s*(?:줘|주세요)?\s*[:：]\s*(?P<text>.*)$", re.S)
 WHERE = ("팀 노트는 AI 팀 채널이나 그 아래 스레드에서 다뤄요. 그 채널에서 저를 불러 `노트 목록`, `노트 지워: 내용 일부`라고 "
@@ -96,12 +97,13 @@ def check(text: str) -> tuple[str, str]:
     return text, ""
 
 
-def add_line(old: str, entry: Entry, team: str) -> str:
-    """The file of `team` with `entry` appended (ValueError when it is already there or the file is full)."""
+def add_line(old: str, entry: Entry, team: str, full: str = FULL_REFUSAL) -> str:
+    """The file of `team` with `entry` appended (ValueError when it is already there or the file is full; `full`
+    says so to whoever is adding: the staff member, or a person on [저장])."""
     entries = team_memory.parse(old)
     if len(entries) >= team_memory.MAX_ENTRIES and all(e.text != entry.text for e in entries):
         # not records/memory.md's refusal: `잊어:` is a person's command for that file, not for these notes
-        raise ValueError(FULL_REFUSAL.format(n=team_memory.MAX_ENTRIES, path=path(team)))
+        raise ValueError(full.format(n=team_memory.MAX_ENTRIES, path=path(team)))
     if why := team_memory._refusal(entries, entry.text):
         raise ValueError(why)
     base = (old if old.strip() else HEADER).rstrip("\n")
@@ -145,7 +147,8 @@ def write(store: RecordStore, team: str, entry: Entry, saved_by: str | None = No
     """Append `entry` to the team's notes, validated and committed: the one writer of these files, for the staff's
     `team_note` and for a person's [저장] (`saved_by`) on a note written after web use."""
     message = f"notes: add a team note by {entry.by}" + (f", saved by {saved_by}" if saved_by else "")
-    return store.edit_file(path(team), lambda old: add_line(old, entry, team), message)
+    full = FULL_FOR_PERSON if saved_by else FULL_REFUSAL
+    return store.edit_file(path(team), lambda old: add_line(old, entry, team, full), message)
 
 
 def remove(store: RecordStore, team: str, entry: Entry, by: str) -> WriteResult:
