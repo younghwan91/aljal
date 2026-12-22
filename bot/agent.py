@@ -1180,6 +1180,8 @@ class AgentRunner:
 
     def _run(self, prompt: str, ctx: RunContext, model: str, usages: list[Usage]) -> AgentOutcome:
         root = self.settings.records_dir
+        # anyone may ask the assistant, and `노트 목록` is for owners: every team's notes are missing to these runs
+        ctx.deny = (*ctx.deny, team_notes.TEAMS_DIR)
         deadline = time.monotonic() + self.settings.agent_timeout
         system = self.system(prompt)
         tools = tool_defs(ctx.flow)

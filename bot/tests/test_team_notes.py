@@ -2,11 +2,12 @@ import datetime as dt
 import unittest
 
 from bot import team_memory, team_notes
-from bot.agent import PendingQuestions, RunContext, Toolbox, call_tool
-from bot.config import load_app_config
+from bot.agent import AgentRunner, PendingQuestions, RunContext, Toolbox, call_tool
+from bot.config import Settings, load_app_config
 from bot.people import People
 from bot.store import RecordStore
 from bot.tests import fakes
+from bot.tests.test_agent_loop import SONNET, FakeLLM, reply, text, tool_use, usage
 
 NOTE = "한빛정밀 견적은 부가세 별도로 받는다"
 
@@ -157,6 +158,33 @@ class TeamNotesTests(unittest.TestCase):
         self.assertIn("records/teams/Secretary/notes.md", text)
         self.assertIn("records/teams/Marketing2/notes.md", text)
         self.assertNotIn("records/teams/Marketing/", text)
+
+    def test_ordinary_runs_cannot_read_team_notes(self):
+        """`노트 목록` is for owners; `@aljal` answers anyone, so its runs (and routine requests) see no notes."""
+        f = self.notes_file()
+        f.parent.mkdir(parents=True)
+        f.write_text(f"{team_notes.HEADER}\n- {NOTE} (@sec-lead, 2026-12-20)\n", encoding="utf-8")
+        calls = [("read_file", {"path": "records/teams/Secretary/notes.md"}),
+                 ("read_file", {"path": "Records/TEAMS/Secretary/notes.md"}),
+                 ("grep", {"pattern": "한빛정밀", "path": "records"}),
+                 ("grep", {"pattern": "한빛정밀", "path": "records/teams"}),
+                 ("glob", {"pattern": "**/notes.md"}),
+                 ("search", {"query": "부가세"})]
+        for flow in ("ask", "routine"):
+            with self.subTest(flow):
+                first = reply(*(tool_use(f"tu_{n}", name, args) for n, (name, args) in enumerate(calls)),
+                              stop="tool_use")
+                llm = FakeLLM((first, usage()), (reply(text("끝")), usage()))
+                runner = AgentRunner(Settings("x", "y", self.root, model=SONNET), self.store, self.people,
+                                     lambda: self.config, PendingQuestions(), llm=llm)
+                ctx = RunContext(flow=flow, requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
+                                 today=dt.date(2026, 12, 21))
+                self.assertTrue(runner.run("노트 보여줘", ctx).ok)
+                results = llm.calls[1]["messages"][-1]["content"]
+                self.assertEqual(len(results), len(calls))
+                for (name, args), got in zip(calls, results):
+                    self.assertNotIn("견적은 부가세", got["content"], (name, args))
+                    self.assertNotIn("teams/Secretary", got["content"], (name, args))
 
     def test_allowlist(self):
         tb = self.box(allowed=frozenset({"search"}))
