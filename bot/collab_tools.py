@@ -6,7 +6,7 @@ instead.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from . import textguard
 from .collab import WEB_TOOL_NAMES, announcement
@@ -74,7 +74,9 @@ class CollabTools:
 
     NAMES = NAMES
 
-    def __init__(self, collab: Collab, member: Staff, turn: Turn, ctx: RunContext):
+    def __init__(self, collab: Collab, member: Staff, turn: Turn, ctx: RunContext,
+                 forwarded: Callable[[Staff, str, bool], None]):
+        self.forwarded = forwarded   # (member, answer, web): keeps what `forward` posted in the thread's lines
         self.collab = collab
         self.member = member
         self.turn = turn
@@ -110,10 +112,13 @@ class CollabTools:
         if web == YES and not WEB_TOOL_NAMES & set(member.tools):
             return _refuse(f"{member.name} has no web tools. Call assign with web=아니오, or pick another member.")
         job = self.turn.job_id
-        earlier = self.collab.of(job, member.handle)
+        earlier = self.collab.current(job, member.handle)
         if any(h.state in ("new", "running") for h in earlier):
             return _refuse(f"{member.name} already has a hand-off from you in this work. Do not assign again: end "
                            "your turn, the result comes to you as a message.")
+        if any(h.state == "done" for h in earlier):   # held: a pause, or a colleague still working
+            return _refuse(f"{member.name} already finished a hand-off from you in this work and you have not had the "
+                           "result yet. Do not assign again: end your turn, it comes to you after this turn.")
         if sum(h.state in ("done", "delivered") and h.outcome != "done" for h in earlier) >= 2:
             return _refuse(f"two hand-offs to {member.name} in this work did not finish. Do not assign them again: "
                            "do it yourself, or tell the person what did not work.")
@@ -132,8 +137,12 @@ class CollabTools:
         if refused:
             return refused
         found = self.collab.latest_answer(self.turn.job_id, member.handle)
-        if found is None:
+        if found is not None and found.outcome != "done":
+            return _refuse(f"{member.name}'s last hand-off did not finish, so there is no answer to post. Tell the "
+                           "person what did not work.")
+        if found is None or not found.answer:
             return _refuse(f"{member.name} has not answered in this work yet. If you have not asked them, call "
                            "assign; if you have, end your turn and wait for the result.")
         self.collab.desk.post(member, self.turn, found.answer)
+        self.forwarded(member, found.answer, found.web)
         return _result(f"posted {member.name}'s answer in this thread. Do not repeat it.")

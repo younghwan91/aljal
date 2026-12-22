@@ -8,7 +8,8 @@ as the member, sends the cards of the records it made, and finishes the turn in 
 The new user message holds what system blocks must not (they stay cached): the conversation's original request
 when it is no longer in the window, the time, then what was said, one tagged line each.
 
-The history is the member's own, under `turn.history`: the conversation, or `web:<job>` for a web turn, which is
+The history is the member's own, under `turn.history`: the conversation, the job's for a lead's turn in another
+thread of the job (a work thread), or `web:<job>` for a web turn, which is
 given only its assignment and the person's words for the member (no thread lines, pin, memory or notes) and may
 fetch a URL from them only when every URL it holds came from a person. A hand-off turn (`assign`) gives its reply to
 bot/collab.py instead of pausing the job on failures; a lead's reply ends with a line, written here, of what it
@@ -54,8 +55,21 @@ HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
-# what may be read as an address: with a scheme or `www.`, or a domain followed by a path or query
-URL = re.compile(r"""(?:https?://|www\.)[^\s<>"'`]+|(?<![\w@./-])(?:[\w-]+\.)+[A-Za-z]{2,}[/?#][^\s<>"'`]*""", re.I)
+# what may be read as an address: anything after a scheme, or a dotted host (letters of any script as its last
+# label, or an IPv4) with whatever port and path follow. Reading too much only turns fetching off. The lookbehinds
+# keep a match from starting inside a run an earlier start has read, so a long run costs one pass.
+URL = re.compile(r"""
+    (?<![a-z0-9+.-]) [a-z0-9+.-]+://[^\s<>]+
+    | (?<![\w-]) (?<![\w-]\.)
+      (?: (?:[\w-]+\.)+ (?:xn--[a-z0-9-]+|[^\W\d_]{2,}) (?![\w-]) | (?:\d{1,3}\.){3}\d{1,3} )
+      (?::\d+)? (?:[/?\#\\][^\s<>]*)?
+    """, re.I | re.X)
+TRAILING = ".,;:!?)]}\"'`"   # punctuation after an address, not part of it
+# Korean particles written straight after an address; only after a latin letter, digit, slash or bracket, so the end
+# of a Korean path is never taken for one
+PARTICLES = re.compile(r"""(?<=[A-Za-z0-9_/)\]"'`])
+    (?:으로|에서|에게|부터|까지|이랑|랑|하고|처럼|보다|이에요|예요|입니다|인데|이야|을|를|은|는|이|가|에|의|로|와|과|도|만|요|야)+$""",
+                       re.X)
 
 
 def said_line(kind: str, speaker: str, title: str, text: str) -> str:
@@ -96,7 +110,13 @@ def read_web(messages: list[dict]) -> bool:
 
 
 def urls(texts) -> set[str]:
-    return {m[0].rstrip(".,;:!?)]}") for t in texts for m in URL.finditer(t)}
+    return {m[0].lstrip(".+-").rstrip(TRAILING) for t in texts for m in URL.finditer(t)}
+
+
+def may_fetch(written: list[str], person: list[str]) -> bool:
+    """Whether every address in `written` is one a person wrote, as written or without the particle after it."""
+    theirs = urls(person)
+    return urls(written) <= theirs | {PARTICLES.sub("", u).rstrip(TRAILING) for u in theirs}
 
 
 def queries_line(messages: list[dict]) -> str:
@@ -202,7 +222,7 @@ class StaffRunner:
                          web_read=self.web_reads.seen(member.handle, turn.history))
         state.ctx = ctx
         if self.collab is not None and member.is_lead:
-            ctx.collab = CollabTools(self.collab, member, turn, ctx)
+            ctx.collab = CollabTools(self.collab, member, turn, ctx, self._forwarded(member, turn, ctx))
         if any(s.web for s in turn.inputs):   # a colleague's web text comes with its words
             self._read_web(turn, ctx)
 
@@ -266,6 +286,15 @@ class StaffRunner:
         self.collab.answered(turn, reply, list(dict.fromkeys(made)), bool(state.ctx and state.ctx.web_read))
         state.answered = True
 
+    def _forwarded(self, lead: Staff, turn: Turn, ctx: RunContext) -> Callable[[Staff, str, bool], None]:
+        """What `forward` posted, for colleagues called into this thread later; the lead has it already."""
+        def keep(member: Staff, answer: str, web: bool) -> None:
+            if web:
+                self._read_web(turn, ctx)
+            self.memory.said(turn.conversation, member.handle,
+                             said_line("staff", member.handle, member.label, answer), web=web, heard=lead.handle)
+        return keep
+
     def _read_web(self, turn: Turn, ctx: RunContext) -> None:
         if not ctx.web_read:
             ctx.web_read = True
@@ -276,7 +305,7 @@ class StaffRunner:
         message of the job: a staff member could else write an address carrying records into its assignment."""
         written = [b.get("text", "") for m in messages if m["role"] == "user" for b in m["content"]
                    if b.get("type") == "text"]
-        mode = "all" if urls(written) <= urls(self.queue.person_lines(turn.job_id)) else "none"
+        mode = "all" if may_fetch(written, self.queue.person_lines(turn.job_id)) else "none"
         for tool in tools:
             if tool["name"] == "web_fetch":
                 tool["url_sources"] = {**tool["url_sources"], "user_input": {"type": mode}}
@@ -349,8 +378,8 @@ class StaffRunner:
             if read_web(state.sent[state.first_added:]):
                 self._read_web(turn, ctx)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
-            if ctx.created or ctx.updated:
-                self.queue.made(turn.id, ctx.created + ctx.updated)
+            if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
+                self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call

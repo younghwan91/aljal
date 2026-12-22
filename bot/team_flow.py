@@ -142,7 +142,8 @@ class TeamDesk:
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
-            inputs=[Said(person.handle, "person", "사람", line, route.id, route.time)], job=job))
+            inputs=[Said(person.handle, "person", "사람", line, route.id, route.time)], job=job,
+            memory="" if job == conversation else job))   # in another thread of the job: the job's history
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
 
     def _first_notice(self, route: Route) -> bool:
@@ -227,6 +228,8 @@ class TeamDesk:
         """The cards of the records a turn had saved when a restart cut it off: their buttons would else never
         arrive."""
         for doc_id in ids:
+            if doc_id.startswith("drafts/"):   # saved work, not a record: it has no card of this kind
+                continue
             try:
                 self.sec.actions.send_card(doc_id)
             except Exception:
