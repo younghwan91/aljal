@@ -173,9 +173,8 @@ def chunks(text: str, limit: int) -> list[str]:
             buf = line
         else:
             buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out
+    out.append(buf)
+    return [piece for piece in out if piece.strip()]   # no platform takes a blank message
 
 
 class History:
