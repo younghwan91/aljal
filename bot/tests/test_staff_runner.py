@@ -20,7 +20,7 @@ from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQu
 from bot.people import People
 from bot.llm import MAX_BREAKPOINTS, count_breakpoints, serialize
 from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens
-from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
+from bot.staff_runner import HEARD_HEAD, SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
 from bot.tests import fakes
 from bot.tests.test_agent_loop import FakeLLM, cited, reply, server, text, tool_use, usage
@@ -137,6 +137,44 @@ class StaffRunnerTests(unittest.TestCase):
 
     def rows(self, conversation="th1") -> list[dict]:
         return [m for _, m in self.memory.messages(LEAD, conversation)]
+
+    # ------------------------------------------------------------------ what colleagues said in the same thread
+
+    def test_a_colleague_called_into_the_thread_hears_what_was_said_there(self):
+        llm = LLM((reply(text("가칭은 영수연결이에요")), usage()), (reply(text("영수연결, 좋아요")), usage()),
+                  (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        runner.run(self.turn("가칭 지어 줘"))
+        runner.run(self.turn("위 가칭이 뭐야?", staff_="@mkt-lead"))
+        (message,) = llm.calls[1]["messages"]
+        label = self.ops.label
+        self.assertEqual(texts(message)[-3:], ["[@minji · 사람] 가칭 지어 줘",
+                                               f"[@sec-lead · {label}] 가칭은 영수연결이에요",
+                                               "[@minji · 사람] 위 가칭이 뭐야?"])
+        self.assertIn(HEARD_HEAD, texts(message))
+        # the first lead hears the colleague next time, and nothing it already has
+        runner.run(self.turn("정리해 줘"))
+        mkt = self.org.staff["@mkt-lead"].label
+        new = texts(llm.calls[2]["messages"][-1])
+        self.assertEqual(new[-4:], [HEARD_HEAD, "[@minji · 사람] 위 가칭이 뭐야?",
+                                    f"[@mkt-lead · {mkt}] 영수연결, 좋아요", "[@minji · 사람] 정리해 줘"])
+
+    def test_another_thread_is_not_heard(self):
+        llm = LLM((reply(text("비밀 가칭")), usage()), (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        runner.run(self.turn("가칭 지어 줘"))
+        runner.run(self.turn("안녕", conversation="th2", staff_="@mkt-lead"))
+        self.assertNotIn("비밀 가칭", json.dumps(llm.calls[1]["messages"], ensure_ascii=False))
+
+    def test_a_colleague_s_web_use_follows_its_words(self):
+        llm = LLM((reply(text("네")), usage()), (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        runner.web_reads.mark(LEAD, "th1")
+        runner.run(self.turn("찾아 줘"))
+        self.assertFalse(runner.web_reads.seen("@mkt-lead", "th1"))
+        runner.run(self.turn("이어서 해 줘", staff_="@mkt-lead"))
+        self.assertTrue(runner.web_reads.seen("@mkt-lead", "th1"))
+        self.assertTrue(self.carded[1].web_read)
 
     # ------------------------------------------------------------------ the staff member's own context
 
