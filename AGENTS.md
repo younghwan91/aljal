@@ -92,13 +92,19 @@ do not write it yourself. A person's or a staff member's later lines appear quot
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
-A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on, and
-work for another team goes through that team's lead, called by a person). The member starts after the lead's turn
-ends, answers in the team's thread under its own name, and the bot gives its reply and what it made back to the
-lead; `forward` posts that reply again word for word. One open hand-off per member and job, no third after two that
-did not finish, 30 staff turns per job without a person. A person who writes a member's name reaches that team's
-lead, and the member gets the words as written (code hands them over if the lead does not; a turned-off team's
-member gets a notice). Under a lead's reply the bot writes who the work went to, or that it went to nobody.
+A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
+member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
+reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.
+One open hand-off per member and job, no third after two that did not finish, 30 staff turns per job without a
+person. A person who writes a member's name reaches that team's lead, and the member gets the words as written (code
+hands them over if the lead does not; a turned-off team's member gets a notice). Under a lead's reply the bot writes
+who the work went to and which team was asked, or that it went to nobody.
+Work for another team goes from lead to lead with `ask_team` (policy `leads-coordination`): `요청` runs that team's
+lead, whose last reply comes back to the asking lead; `알림` is only posted; `결정 필요` asks the asking team's sponsor,
+a person. Every one is a line in the leads channel. While on a request a lead cannot ask another team; it answers, or
+calls `decline_request` (`거절`, `입력 필요`), and a team that did is not asked again in that job. A person who names
+several leads gives the work to the first one; the others are asked by it. Team-note lines are removed from what
+leaves a team.
 Staff whose role lists `web_search` and `web_fetch` read the public web only in a hand-off with `web=예`
 (policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
