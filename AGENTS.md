@@ -107,8 +107,8 @@ one is a line in the leads channel. While on a request a lead cannot ask another
 after a person has written in it. A person who names several leads gives the work to the first one; the others are
 asked by it (unless the words ask for a discussion, below). Team-note lines are removed from what leaves a team.
 Leads talk a question over with `discuss` (policy `leads-coordination`). When a person's message names two or more
-leads and asks for it (의논, 논의, 협의, 상의 or 토론 followed by a request or connective such as `해 줘`, `해서`,
-`하고`, `부탁`; or the word `discuss`; not one that is negated, and nothing inside a URL), the bot opens it itself and
+leads and asks for it (의논, 논의, 협의, 상의 or 토론, with or without 을/를, followed by a request or connective such as
+`해 줘`, `해서`, `하고`, `부탁`; or the word `discuss`; not one that is negated, and nothing inside a URL), the bot opens it itself and
 the first named chairs. A word that only mentions one (지난 논의 결과) opens nothing. The bot gives the
 turns in one thread of the leads channel: the chair first, then everyone once per round in a fixed order, each
 reading what was said since its last turn. At most 4 leads and 3 members (a member comes in only through its own

@@ -46,15 +46,16 @@ MAX_DISCUSS_TURNS = 12    # speaking turns, the closing one not included
 AGREED, ASK_PERSON, NO_AGREEMENT = "합의", "사람 결정 필요", "합의 못 함"
 OUTCOMES = (AGREED, ASK_PERSON, NO_AGREEMENT)
 OPEN, CLOSING, CLOSED = "open", "closing", "closed"
-# What asks leads to talk something over, as opposed to mentioning it (논의 결과, 의논한 것, 토론토): the word followed by
-# a request or a connective. A missed discussion is cheap, the first lead has `discuss`; a wrong one costs a round of
-# turns and the work asked for is not done. 상의 only at the start of a word: 이상의, 영상의 and 대상의 hold it too
+# What asks leads to talk something over, as opposed to mentioning it (논의 결과, 의논한 것, 토론토): the word, with or
+# without 을/를, followed by a request or a connective. A missed discussion is cheap, the first lead has `discuss`; a
+# wrong one costs a round of turns and the work asked for is not done. 상의 only at the start of a word: 이상의, 영상의
+# and 대상의 hold it too
 _REQUEST = (r"(?:해(?:서|라(?![가-힣])|요(?![가-힣])|(?![가-힣])"
             r"(?!\s*(?:준|둔|놓은|온|본|줬|주신|주셨|주던|놨|뒀|왔|봤|보니|있던|오던)))"
             r"|해\s*(?:주(?!신|셨|던)|줘|줄|봐|보(?!니|았)|볼|달라)"
             r"|하고(?!\s*(?:있|계|난|나서|온|싶))|하여(?![가-힣])|하(?:세요|십시오|시죠)|합시다|하자(?![가-힣])(?!\s*보수)"
             r"|부탁(?!한|했|받))")
-_ASKS = re.compile(r"(?:의논|논의|협의|(?<![가-힣])상의|토론)\s*(?:(?:좀\s*)?" + _REQUEST + r"|좀(?=\s*(?:[.,!?~\n]|$)))"
+_ASKS = re.compile(r"(?:의논|논의|협의|(?<![가-힣])상의|토론)[을를]?\s*(?:(?:좀\s*)?" + _REQUEST + r"|좀(?=\s*(?:[.,!?~\n]|$)))"
                    r"|(?<![A-Za-z])discuss(?![A-Za-z])", re.I)
 # "…하지 말고", "…해 볼 필요 없어" right behind it, or "don't", "no need to" right before the English word
 _NEGATED_AFTER = re.compile(r"(?:\s|해|하|주|줄|줘|보|볼|서|드리|드릴|수|은|는|도)*?"

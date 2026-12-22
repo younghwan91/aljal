@@ -133,7 +133,8 @@ class DirectTests(DiscussBase):
                       "Please Discuss the launch date", "discuss해 주세요", ASKED, "둘이 토론해 봐", "협의하고 알려 주세요",
                       "협의하여 정해 주세요", "협의합시다", "논의하자", "상의 좀 해 주세요", "의논 좀", "토론해라", "협의해. 결론도",
                       "지난 논의 결과는 잊고 다시 논의해 주세요", "의논해서 메일은 보내지 말고 결론만 알려 줘",
-                      "https://x.io/discussions/3 보고 의논해 주세요"):
+                      "https://x.io/discussions/3 보고 의논해 주세요", "의논을 해 주세요", "논의를 부탁해요", "협의를 하고 알려 주세요",
+                      "토론을 좀 해 봐"):
             with self.subTest(words=words):
                 self.assertTrue(asks_discussion(words))
         for words in ("지난번 논의 결과를 보고 품의를 만들어 주세요", "토론토 고객 메일 초안 써 주세요", "서로 의논하지 말고 각자 알려 주세요",
@@ -142,7 +143,8 @@ class DirectTests(DiscussBase):
                       "의논할 필요 없어요", "의논 좀 하지 마", "상의해 볼 필요 없어", "논의해 주지 마세요", "협의해야 할 필요는 없어요",
                       "지난 협의 해지 건 확인", "협의 하자 보수 건 확인", "지난 논의 좀 정리해 줘", "의논해 주신 내용 정리해 줘",
                       "논의해 둔 것 정리해 줘", "논의하고 있는 건 알려 줘", "don't discuss, just tell me",
-                      "no need to discuss this"):
+                      "no need to discuss this", "논의를 정리해 줘", "의논을 하지 말고 각자 알려 주세요", "논의를 한 내용 정리해 줘",
+                      "협의를 해 줄 필요 없어요"):
             with self.subTest(words=words):
                 self.assertFalse(asks_discussion(words))
 
