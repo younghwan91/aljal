@@ -8,6 +8,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -146,6 +147,29 @@ class ReadTests(unittest.TestCase):
         (self.dir / "aljal.toml").write_text("[tax_invoice_csv]\ndate = [1]\n", encoding="utf-8")
         with self.assertRaisesRegex(config.ConfigError, "tax_invoice_csv.date"):
             config.load(start=self.dir)
+
+
+class XlsxLimitTests(unittest.TestCase):
+    """A small .xlsx may unpack to gigabytes, or claim a cell far away: refused or skipped, not filled in."""
+
+    def read(self, sheet: str):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/'
+                                                   f'spreadsheetml/2006/main"><sheetData>{sheet}</sheetData></worksheet>')
+        return tax_invoices.read_xlsx(out.getvalue())
+
+    def test_a_row_number_far_away(self):
+        with self.assertRaises(tax_invoices.TaxFileError):
+            self.read('<row r="3000000"><c r="A3000000"><v>1</v></c></row>')
+
+    def test_a_column_far_away(self):
+        rows = self.read('<row r="1"><c r="A1"><v>1</v></c><c r="ZZZZ1"><v>2</v></c></row>')
+        self.assertEqual(rows, [["1"]])
+
+    def test_a_part_that_unpacks_too_large(self):
+        with mock.patch.object(tax_invoices, "MAX_XML_BYTES", 1000), self.assertRaises(tax_invoices.TaxFileError):
+            self.read(" " * 2000)
 
 
 class ClassifyTests(unittest.TestCase):

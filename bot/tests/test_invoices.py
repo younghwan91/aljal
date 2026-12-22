@@ -231,7 +231,7 @@ class SlackInvoiceTests(unittest.TestCase):
     def test_the_same_invoice_number_in_another_file_is_refused(self):
         self.upload(PDF)
         self.upload(PDF + b"% printed again\n", ts="1796605300.000100")
-        self.assertIn("기록하지 못했어요: invoice WK-2026-1209 is already recorded as EXP-20261209-01",
+        self.assertIn("이미 `EXP-20261209-01`(으)로 기록된 지출이에요 (같은 인보이스 번호)",
                       self.slack.posts_to("D1")[-1]["text"])
         self.assertEqual(len(self.store.all_of("expense")), 3)
         self.assertEqual(len(list((self.root / "attachments" / "invoices").rglob("*.pdf"))), 1)   # the copy is gone

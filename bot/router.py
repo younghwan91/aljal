@@ -74,6 +74,12 @@ class Route:
     mentions: list[str] = field(default_factory=list)  # other people mentioned (user ids)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
+    skipped: list[str] = field(default_factory=list)   # names of files sent along that this flow does not take
+
+    def take(self, kinds: list[str], wanted: tuple[str, ...]) -> None:
+        """Keep the files of the wanted kinds; the names of the others go to `skipped`."""
+        self.skipped = [f.name for f, k in zip(self.files, kinds) if k not in wanted]
+        self.files = [f for f, k in zip(self.files, kinds) if k in wanted]
 
     @classmethod
     def of(cls, msg: Incoming, kind: str = "") -> "Route":
@@ -115,8 +121,9 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
         route.files = []
         return route
-    if asked:
+    if asked and (msg.text.strip() or not msg.files):   # a file alone is not an answer: it is read as a file
         route.kind = "answer"
+        route.skipped, route.files = [f.name for f in route.files], []
         return route
     if not msg.is_dm and not msg.addressed:
         kinds = [file_kind(f) for f in route.files]
@@ -134,12 +141,12 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         kinds = [file_kind(f) for f in route.files]
         if "invoice" in kinds:   # documents, and the photos sent with them (the invoice flow hands those on)
             route.kind = "invoice"
-            route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
+            route.take(kinds, ("receipt", "invoice"))
             return route
         for kind in ("receipt", "card_statement", "transcript", "audio"):
             if kind in kinds:
                 route.kind = kind
-                route.files = [f for f, k in zip(route.files, kinds) if k == kind]
+                route.take(kinds, (kind,))
                 return route
         route.kind = "unsupported"
         return route
