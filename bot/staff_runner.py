@@ -109,6 +109,7 @@ class StaffRunner:
         self.cards = cards
         self.refuse = refuse
         self.now = now or (lambda: self.agent.config().now())
+        self.web_reads = team_notes.WebReads(queue.path)   # conversations a member used the web in
 
     def run(self, turn: Turn) -> None:
         """Run `turn` to the end and finish it in the queue. Never raises: an error fails the turn and the person
@@ -152,7 +153,8 @@ class StaffRunner:
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
                          staff=member.handle, team=member.team.name,
                          allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org),
-                         tags=tags, usages=state.usages)
+                         tags=tags, usages=state.usages,
+                         web_read=self.web_reads.seen(member.handle, turn.conversation))
         state.ctx = ctx
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
@@ -169,6 +171,7 @@ class StaffRunner:
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages)
         self._save(turn, state)
+        self._remember_web(turn, state)
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
             self.queue.pause(turn.conversation, "failures")
         self.post(member, turn, agent.reply_text(res))
@@ -233,7 +236,9 @@ class StaffRunner:
             label = name if known else "unknown"       # never model-made text in an event
             self.queue.event(turn.id, "execute_tool", "start", label)
             # the loop extends `state.sent` in place: what this turn has answered so far, the current answer included
-            ctx.web_read = ctx.web_read or read_web(state.sent[state.first_added:])
+            if not ctx.web_read and read_web(state.sent[state.first_added:]):
+                ctx.web_read = True
+                self.web_reads.mark(turn.staff, turn.conversation)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
@@ -274,6 +279,13 @@ class StaffRunner:
         out = [state.new, *(m for m in added if m["content"])]
         self.memory.append(state.member.handle, turn.conversation, turn.id, out)
 
+    def _remember_web(self, turn: Turn, state: _Run) -> None:
+        """Mark the conversation when this turn used the web, also when no tool ran after the page (team_notes.py)."""
+        ctx = state.ctx
+        if ctx is not None and not ctx.web_read and state.sent and read_web(state.sent[state.first_added:]):
+            ctx.web_read = True
+            self.web_reads.mark(turn.staff, turn.conversation)
+
     def _cards(self, member: Staff, turn: Turn, state: _Run) -> None:
         """Cards for what the turn made (buttons a person presses); notes about cards that could not go out are posted
         after the reply. A failure here loses only the cards."""
@@ -294,6 +306,10 @@ class StaffRunner:
             self._save(turn, state)
         except Exception:
             log.exception("turn %s: could not store its messages", turn.id)
+        try:
+            self._remember_web(turn, state)
+        except Exception:
+            log.exception("turn %s: could not note its web use", turn.id)
         try:
             if state.member is not None:
                 self.post(state.member, turn, text)

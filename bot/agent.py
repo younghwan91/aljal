@@ -302,8 +302,9 @@ class RunContext:
     usages: list = field(default_factory=list)   # Usage of every L1 call made for the run; a staff turn's cost
     earlier: str = ""              # a DM ask's last exchanges (dm_context.py): sent before the request, never in
                                    # the system prompt
-    web_read: bool = False         # a staff turn has used web_search or web_fetch so far (staff_runner.py)
-    notes: list[str] = field(default_factory=list)   # team notes of such a turn, for the requester's [저장]
+    web_read: bool = False         # the staff member has used web_search or web_fetch in this conversation so far
+                                   # (staff_runner.py, team_notes.WebReads)
+    notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -577,8 +578,8 @@ class Toolbox:
             if len(self.ctx.notes) >= team_notes.MAX_PROPOSED:
                 return _result(f"at most {team_notes.MAX_PROPOSED} notes wait for a person in one turn", True)
             self.ctx.notes.append(entry.text)
-        return _result(f"not saved yet: you read the web in this turn, so {self.ctx.requester} checks this note "
-                       "first. After you finish, the bot posts a card with [저장] [취소] in this thread; nothing is "
+        return _result(f"not saved yet: you have read the web in this conversation, so {self.ctx.requester} checks "
+                       "this note first. After you finish, the bot posts a card with [저장] [취소] in this thread; nothing is "
                        "written until they press [저장]. Tell them so; do not say it is saved.")
 
     def write_draft(self, args: dict) -> dict:

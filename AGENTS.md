@@ -85,8 +85,8 @@ status. `records/teams/<team>/notes.md` is one team's notes, written only throug
 edit it by hand.
 Staff whose role lists `web_search` and `web_fetch` read the public web (policy `web-research`): a
 search query leaves the company, so it holds only public names and topics, never facts from the records.
-In a turn that used a web tool, `team_note` writes nothing: the note becomes a [저장] [취소] card in the thread, and
-only the person who gave the work saves it (policy `staff-collab`).
+Once a staff member has used a web tool in a conversation, its `team_note` there writes nothing: the note becomes a
+[저장] [취소] card in the thread, and only the person who gave the work saves it (policy `staff-collab`).
 
 ## How to write a document
 

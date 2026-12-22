@@ -373,6 +373,31 @@ class TeamModeTests(TeamBase):
         self.assertIn("이미 처리한", self.press(save, D_MINJI, card).named("followup")[0]["content"])
         self.assertFalse((self.root / team_notes.path(OPS)).exists())
 
+    def test_after_web_use_later_notes_in_the_conversation_wait_too(self):
+        """Turn 1 reads the web and notes nothing; turn 2 in the same thread reads no page, but the page is still in the
+        lead's history, so its note is a card. A new conversation writes directly."""
+        self.llm.responses = [
+            (reply(server("server_tool_use"), server("web_search_tool_result"),
+                   cited("새 공장은 2027년 1월에 엽니다.", ("https://a.example", "A"))), usage()),
+            (reply(tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
+            (reply(text("확인 카드로 올렸어요")), usage()),
+            (reply(tool_use("n2", "team_note", {"text": "회의록은 금요일까지 올린다"}), stop="tool_use"), usage()),
+            (reply(text("노트에 남겼어요")), usage())]
+        self.send(fd.message(D_MINJI, "한빛정밀 소식 찾아 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        self.send(fd.message(D_MINJI, "그 내용 노트에 남겨 줘", channel=str(thread.id), guild=True, thread_of=OPS_CHANNEL))
+        self.settle()
+        (card,) = self.client.posts_to(thread.id)
+        self.assertIn(WEB_NOTE, card.embed.description)
+        self.assertEqual(team_notes.read(self.root, OPS), [])
+        self.send(fd.message(D_MINJI, "회의록 기한 노트에 남겨 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        self.assertEqual(len(self.client.threads), 2)
+        self.assertEqual([e.text for e in team_notes.read(self.root, OPS)], ["회의록은 금요일까지 올린다"])
+        self.assertEqual(self.client.sent, [card])               # no card for the new conversation's note
+        self.assertEqual([t[1] for t in self.turns()], ["done", "done", "done"])
+
     def test_a_note_without_web_use_is_written_at_once(self):
         self.llm.responses = [(reply(tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
                               (reply(text("노트에 남겼어요")), usage())]

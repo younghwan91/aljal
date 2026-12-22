@@ -538,26 +538,46 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertNotIn("encrypted_content", json.dumps(rows, ensure_ascii=False))
         self.assertEqual(self.posts, [(LEAD, t.id, "찾아볼게요.\n1조 원입니다.\n\n출처\n- A <https://a.example>")])
 
-    def test_team_note_knows_whether_this_turn_read_the_web(self):
-        """`ctx.web_read` at each team_note call: False before a web tool ran in this turn (a paused answer counts),
-        True after it, and False again in the next turn, whose history keeps no web blocks."""
-        seen = []
-
+    @staticmethod
+    def seeing(seen: list):
+        """A stand-in for Toolbox.team_note that records (text, ctx.web_read) of each call."""
         def team_note(toolbox, args):
             seen.append((args["text"], toolbox.ctx.web_read))
             return {"content": [{"type": "text", "text": "ok"}]}
+        return mock.patch.object(agent.Toolbox, "team_note", team_note)
+
+    def test_team_note_knows_whether_the_conversation_read_the_web(self):
+        """`ctx.web_read` at each team_note call: False before the member used a web tool in this conversation (a
+        paused answer counts), True after it, in this turn and every later one there; another conversation starts
+        afresh."""
+        seen = []
         before = reply(tool_use("n1", "team_note", {"text": "먼저"}), stop="tool_use")
         paused = reply(text("찾아볼게요."), server("server_tool_use"), stop="pause_turn")
         after = reply(server("web_search_tool_result"), cited("1조 원입니다.", ("https://a.example", "A")),
                       tool_use("n2", "team_note", {"text": "나중"}), stop="tool_use")
         later = reply(tool_use("n3", "team_note", {"text": "다음 차례"}), stop="tool_use")
+        other = reply(tool_use("n4", "team_note", {"text": "다른 대화"}), stop="tool_use")
         llm = LLM((before, usage()), (paused, usage()), (after, usage()), (reply(text("네")), usage()),
-                  (later, usage()), (reply(text("네")), usage()))
+                  (later, usage()), (reply(text("네")), usage()), (other, usage()), (reply(text("네")), usage()))
         runner = self.runner(llm)
-        with mock.patch.object(agent.Toolbox, "team_note", team_note):
+        with self.seeing(seen):
             runner.run(self.turn("시장 규모 찾아 줘"))
             runner.run(self.turn("고마워요"))
-        self.assertEqual(seen, [("먼저", False), ("나중", True), ("다음 차례", False)])
+            runner.run(self.turn("새 일이에요", conversation="th2"))
+        self.assertEqual(seen, [("먼저", False), ("나중", True), ("다음 차례", True), ("다른 대화", False)])
+
+    def test_a_conversation_that_read_the_web_stays_marked(self):
+        """A turn that searched and answered without another tool call marks the conversation in the state db: the
+        next turn there, even of a restarted bot, notes through the card."""
+        seen = []
+        searched = reply(server("server_tool_use"), server("web_search_tool_result"),
+                         cited("1조 원입니다.", ("https://a.example", "A")))
+        note = reply(tool_use("n1", "team_note", {"text": "메모"}), stop="tool_use")
+        llm = LLM((searched, usage()), (note, usage()), (reply(text("네")), usage()))
+        self.runner(llm).run(self.turn("시장 규모 찾아 줘"))
+        with self.seeing(seen):
+            self.runner(llm).run(self.turn("노트에 남겨 줘"))   # a new runner on the same state db
+        self.assertEqual(seen, [("메모", True)])
 
     def test_a_note_after_reading_the_web_goes_to_the_cards_unwritten(self):
         searched = reply(server("server_tool_use"), server("web_search_tool_result"),
