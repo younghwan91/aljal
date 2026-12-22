@@ -302,6 +302,9 @@ class RunContext:
     usages: list = field(default_factory=list)   # Usage of every L1 call made for the run; a staff turn's cost
     earlier: str = ""              # a DM ask's last exchanges (dm_context.py): sent before the request, never in
                                    # the system prompt
+    web_read: bool = False         # the staff member has used web_search or web_fetch in this conversation so far
+                                   # (staff_runner.py, team_notes.WebReads)
+    notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -561,12 +564,23 @@ class Toolbox:
         if why:
             return _result(why, True)
         entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
-        team = self.ctx.team
-        res = self.store.edit_file(team_notes.path(team), lambda old: team_notes.add_line(old, entry, team),
-                                   f"notes: add a team note by {self.ctx.staff}")
+        if self.ctx.web_read:   # page text is untrusted: a person reads the note before teammates do (team_notes.py)
+            return self._propose_note(entry)
+        res = team_notes.write(self.store, self.ctx.team, entry)
         if not res.ok:
             return _result("not saved: " + "; ".join(res.errors[:3]), True)
         return _result(f"added to the {self.ctx.team} notes: {entry.line}")
+
+    def _propose_note(self, entry: team_memory.Entry) -> dict:
+        if why := team_notes.refusal(self.store.root, self.ctx.team, entry):
+            return _result("not saved: " + why, True)
+        if entry.text not in self.ctx.notes:
+            if len(self.ctx.notes) >= team_notes.MAX_PROPOSED:
+                return _result(f"at most {team_notes.MAX_PROPOSED} notes wait for a person in one turn", True)
+            self.ctx.notes.append(entry.text)
+        return _result(f"not saved yet: you have read the web in this conversation, so {self.ctx.requester} checks "
+                       "this note first. After you finish, the bot posts a card with [저장] [취소] in this thread; nothing is "
+                       "written until they press [저장]. Tell them so; do not say it is saved.")
 
     def write_draft(self, args: dict) -> dict:
         if refused := self._read_only():

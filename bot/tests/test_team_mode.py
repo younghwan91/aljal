@@ -21,15 +21,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import l1, llm, main, meter, repo_tools, staff
+from bot import l1, llm, main, meter, repo_tools, staff, team_notes
 from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
+from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
-from bot.tests.test_agent_loop import reply, text, tool_use, usage
+from bot.tests.test_agent_loop import cited, reply, server, text, tool_use, usage
 from bot.tests.test_drafts import EXT_BODY, MAIL
 from bot.tests.test_llm import FakeClient
 from bot.tests.test_main import IMAGE
@@ -45,6 +46,7 @@ EXAMPLE_ORG = (fakes.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8
 TEAMS = EXAMPLE_ORG.replace('name = "Marketing"\nactive = false\n', 'name = "Marketing"\nactive = true\n')
 assert TEAMS != EXAMPLE_ORG and f'channel = "{MKT_CHANNEL}"' in TEAMS   # Marketing ships off, on this channel
 OPS_NOTE = "한빛정밀 견적은 @jun이 맡아요"
+WEB_NOTE = "한빛정밀은 2027년 1월에 새 공장을 연다 (https://a.example)"
 APPROVAL = {"type": "approval", "title": "개발용 노트북 2대", "owner": "@minji", "date": "2026-12-07",
             "fields": {"status": "requested", "amount": 3800000, "payment_method": "corp_card", "vendor": "하늘전자"},
             "body": "## 목적\n\n개발용 노트북 교체\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n"
@@ -310,6 +312,99 @@ class TeamModeTests(TeamBase):
         (notice,) = self.client.posts_to(OPS_CHANNEL)
         self.assertIn("`Discord ID` 칸", notice.content)
         self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
+
+    # ------------------------------------------------------------------ a note after reading the web
+
+    def web_note_turn(self):
+        """A lead turn that searched the web, then called team_note: (its thread, the bot's card in it)."""
+        self.llm.responses = [
+            (reply(server("server_tool_use"), server("web_search_tool_result"),
+                   cited("새 공장은 2027년 1월에 엽니다.", ("https://a.example", "A")),
+                   tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
+            (reply(text("찾았어요. 노트는 확인 카드로 올렸어요")), usage())]
+        self.assertEqual(self.send(fd.message(D_MINJI, "한빛정밀 소식 찾아 줘", channel=OPS_CHANNEL, guild=True)), "team")
+        self.settle()
+        (thread,) = self.client.threads
+        (card,) = self.client.posts_to(thread.id)
+        return thread, card
+
+    def press(self, custom_id, user, card):
+        click = fd.FakeInteraction(custom_id, user, card.channel, card.id)
+        self.loop.run(self.messenger.on_interaction(click, self.bot.actions))
+        return click
+
+    def test_a_note_after_reading_the_web_waits_for_the_requesters_save(self):
+        notes = self.root / team_notes.path(OPS)
+        commits = len(fakes.git_log(self.root))
+        thread, card = self.web_note_turn()
+        self.assertFalse(notes.exists())                         # nothing written by the model's call
+        self.assertEqual(len(fakes.git_log(self.root)), commits)
+        self.assertIn("팀 노트", card.embed.title)
+        self.assertIn(WEB_NOTE, card.embed.description)
+        self.assertIn("@sec-lead", card.embed.description)       # who proposed it
+        save, cancel = (b.custom_id for b in card.view.children)
+        self.assertTrue(save.startswith("aljal:memory_save:") and cancel.startswith("aljal:memory_skip:"))
+
+        other = self.press(save, D_JUN, card)                    # an owner, but not the one who gave the work
+        self.assertIn("@minji만", other.named("followup")[0]["content"])
+        self.assertFalse(notes.exists())
+
+        self.press(save, D_MINJI, card)
+        today = self.bot.actions._today()
+        self.assertEqual(team_notes.read(self.root, OPS), [Entry(WEB_NOTE, "@sec-lead", today)])
+        self.assertEqual(len(fakes.git_log(self.root)), commits + 1)
+        self.assertIn("notes: add a team note by @sec-lead", fakes.git_log(self.root)[0])
+        self.assertEqual(fakes.git_status(self.root), "")
+        check = subprocess.run([sys.executable, "scripts/validate.py"], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        closed = self.client.edits[-1]
+        self.assertIsNone(closed.view)
+        self.assertIn("저장했어요 — @minji", closed.embed.footer)
+        again = self.press(save, D_MINJI, card)
+        self.assertIn("이미 처리한", again.named("followup")[0]["content"])
+
+    def test_cancel_closes_a_web_note_card(self):
+        _, card = self.web_note_turn()
+        save, cancel = (b.custom_id for b in card.view.children)
+        self.assertIn("@minji만", self.press(cancel, D_JUN, card).named("followup")[0]["content"])
+        self.press(cancel, D_MINJI, card)
+        self.assertIsNone(self.client.edits[-1].view)
+        self.assertIn("저장하지 않았어요", self.client.edits[-1].embed.footer)
+        self.assertIn("이미 처리한", self.press(save, D_MINJI, card).named("followup")[0]["content"])
+        self.assertFalse((self.root / team_notes.path(OPS)).exists())
+
+    def test_after_web_use_later_notes_in_the_conversation_wait_too(self):
+        """Turn 1 reads the web and notes nothing; turn 2 in the same thread reads no page, but the page is still in the
+        lead's history, so its note is a card. A new conversation writes directly."""
+        self.llm.responses = [
+            (reply(server("server_tool_use"), server("web_search_tool_result"),
+                   cited("새 공장은 2027년 1월에 엽니다.", ("https://a.example", "A"))), usage()),
+            (reply(tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
+            (reply(text("확인 카드로 올렸어요")), usage()),
+            (reply(tool_use("n2", "team_note", {"text": "회의록은 금요일까지 올린다"}), stop="tool_use"), usage()),
+            (reply(text("노트에 남겼어요")), usage())]
+        self.send(fd.message(D_MINJI, "한빛정밀 소식 찾아 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        self.send(fd.message(D_MINJI, "그 내용 노트에 남겨 줘", channel=str(thread.id), guild=True, thread_of=OPS_CHANNEL))
+        self.settle()
+        (card,) = self.client.posts_to(thread.id)
+        self.assertIn(WEB_NOTE, card.embed.description)
+        self.assertEqual(team_notes.read(self.root, OPS), [])
+        self.send(fd.message(D_MINJI, "회의록 기한 노트에 남겨 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        self.assertEqual(len(self.client.threads), 2)
+        self.assertEqual([e.text for e in team_notes.read(self.root, OPS)], ["회의록은 금요일까지 올린다"])
+        self.assertEqual(self.client.sent, [card])               # no card for the new conversation's note
+        self.assertEqual([t[1] for t in self.turns()], ["done", "done", "done"])
+
+    def test_a_note_without_web_use_is_written_at_once(self):
+        self.llm.responses = [(reply(tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
+                              (reply(text("노트에 남겼어요")), usage())]
+        self.send(fd.message(D_MINJI, "이 내용 노트에 남겨 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        self.assertEqual([e.by for e in team_notes.read(self.root, OPS)], ["@sec-lead"])
+        self.assertEqual(self.client.sent, [])                   # no card
 
     def test_owner_addressing_the_bot_in_a_team_channel_uses_todays_flows(self):
         remember = fd.message(D_MINJI, f"<@{BOT}> 기억해: 회의실 예약은 @seoyeon이 맡아요", channel=OPS_CHANNEL,
