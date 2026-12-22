@@ -272,6 +272,8 @@ class StaffRunner:
                 ctx.web_read = True
                 self.web_reads.mark(turn.staff, turn.conversation)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
+            if ctx.created or ctx.updated:
+                self.queue.made(turn.id, ctx.created + ctx.updated)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call

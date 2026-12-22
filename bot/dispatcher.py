@@ -55,6 +55,8 @@ NOTICES: dict[str, str] = {
     "failures": "도구가 연속 {n}번 실패해서 멈췄어요. 막힌 내용은 위에 적었어요. 확인하고 다시 말씀해 주세요.",
     "interrupted": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록은 그대로예요. "
                     "이어서 하려면 다시 말씀해 주세요."),
+    "interrupted_saved": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록({ids})은 그대로예요. "
+                          "이어서 하려면 다시 말씀해 주세요."),
     "error": "처리하다가 문제가 생겨서 이 일을 시작하지 못했어요. 잠시 뒤에 다시 말씀해 주세요.",
 }
 
@@ -133,6 +135,7 @@ class TurnQueue(StateDB):
         "CREATE TABLE IF NOT EXISTS conversation_state (conversation TEXT PRIMARY KEY, "
         "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '')",
         "CREATE TABLE IF NOT EXISTS turns_answering (turn TEXT PRIMARY KEY)",
+        "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (turn, doc))",
     )
 
     # ------------------------------------------------------------------ turns
@@ -196,6 +199,16 @@ class TurnQueue(StateDB):
         """Called before a tool that changes something runs: after a restart this turn is not run again."""
         with self._db() as db:
             db.execute("UPDATE turns SET side_effects = side_effects + 1 WHERE id = ?", (turn,))
+
+    def made(self, turn: str, ids: list[str]) -> None:
+        """The records a running turn has made or changed so far: their cards go out after its answer, so a restart
+        that cuts the turn off needs them to send those cards itself."""
+        with self._db() as db:
+            db.executemany("INSERT OR IGNORE INTO turn_records (turn, doc) VALUES (?, ?)", [(turn, i) for i in ids])
+
+    def records_of(self, turn: str) -> list[str]:
+        with self._db() as db:
+            return [r[0] for r in db.execute("SELECT doc FROM turn_records WHERE turn = ? ORDER BY rowid", (turn,))]
 
     def mark_answering(self, turn: str) -> None:
         """Called before the turn's answer is stored and posted: after a restart it is not run again, so the person
@@ -326,6 +339,8 @@ class Dispatcher:
         self.run = run
         self.org = org
         self.refuse = refuse
+        # the cards of what an interrupted turn had already saved; team_flow wires it
+        self.recovered: Callable[[Turn, list[str]], None] = lambda turn, ids: None
         self.tz = tz
         self.workers = workers
         self._cond = threading.Condition()
@@ -357,6 +372,15 @@ class Dispatcher:
             self._tell(turn, notice)
         return None
 
+    def _tell_interrupted(self, turn: Turn) -> None:
+        try:
+            ids = self.queue.records_of(turn.id)
+            self._tell(turn, NOTICES["interrupted_saved"].format(ids=", ".join(ids)) if ids else NOTICES["interrupted"])
+            if ids:
+                self.recovered(turn, ids)
+        except Exception:   # the workers still start
+            log.exception("turn %s: could not report what it had saved", turn.id)
+
     def start(self) -> None:
         """Recover the turns a restart cut off, tell the people whose turn was interrupted, start the workers.
         Once workers run, later calls do nothing (Discord's on_ready comes again after a reconnect). When recovery
@@ -373,7 +397,7 @@ class Dispatcher:
                 log.info("turn queue: %d turns queued again, %d interrupted after a restart", len(requeued),
                          len(interrupted))
             for turn in interrupted:
-                self._tell(turn, NOTICES["interrupted"])
+                self._tell_interrupted(turn)
             for i in range(self.workers):
                 thread = threading.Thread(target=self._work, daemon=True, name=f"aljal-turn-{i}")
                 try:
