@@ -13,7 +13,7 @@ from bot import team_notes
 from bot.dispatcher import Said, Turn
 from bot.tests import fake_discord as fd
 from bot.tests.fakes import D_JUN, D_MINJI
-from bot.tests.test_agent_loop import usage
+from bot.tests.test_agent_loop import reply, server, text, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, MKT_CHANNEL, NORA, PRODUCT_CHANNEL, TAYLOR,
                                           CollabBase, assigns, calls, everything, result_of, said_in, says, tools_of)
 from bot.tests.test_team_mode import LEADS, TEAMS
@@ -130,7 +130,7 @@ class AskTeamTests(RequestBase):
         self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (TAYLOR, "request", "done"), (NORA, "assign", "done"),
                                        (TAYLOR, "result", "done"), (CASEY, "result", "done")])
         (answer,) = self.in_thread(self.request_thread())
-        self.assertEqual(answer, (TAYLOR_AS, "Nora 확인: 1월 11일이에요.\n\nNora 답:\n1월 11일 시작이에요."))
+        self.assertEqual(answer, (TAYLOR_AS, "Nora 확인: 1월 11일이에요."))   # the reply holds the content: alone
         last = everything(self.llm.of(TAYLOR)[-1])
         self.assertIn("출시 일정을 알려 주세요", last)     # the result turn still has the request
         given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
@@ -440,6 +440,44 @@ class AskTeamTests(RequestBase):
         self.settle()
         (answer,) = self.in_thread(self.request_thread())
         self.assertEqual(answer[1], "확인했어요.\n- 화면은 3개예요.\n- 1월에 나와요.")
+
+    def answer_after(self, *lead, member=NORA, answers=("네",)) -> str:
+        """The answer posted for a request the asked lead handed to `member`: the lead's answers in order."""
+        self.llm.add(CASEY, asks(), says("물었어요."), says("답이 왔어요."))
+        self.llm.add(TAYLOR, *lead)
+        self.llm.add(member, *answers)
+        self.ask("@Casey 확인해 줘")
+        self.settle()
+        (answer,) = self.in_thread(self.request_thread())
+        return answer[1]
+
+    def test_a_paraphrase_of_similar_length_is_sent_alone(self):
+        answer = self.answer_after(assigns(NORA), says("맡겼어요."), says("시작일은 1월 11일이에요."),
+                                   answers=(says("1월 11일에 시작해요."),))
+        self.assertEqual(answer, "시작일은 1월 11일이에요.")
+
+    def test_after_a_re_assign_only_the_newer_answer_is_appended(self):
+        old, new = "예전 확인으로는 3월 2일 시작이라고 해요.", "다시 확인해 보니 1월 11일에 시작해요."
+        answer = self.answer_after(assigns(NORA), says("맡겼어요."), assigns(NORA, "다시 확인", id_="a2"),
+                                   says("다시 맡겼어요."), says("위에 있어요."), answers=(says(old), says(new)))
+        self.assertEqual(answer, f"위에 있어요.\n\nNora 답:\n{new}")
+
+    def web_answer_after(self, said: str) -> str:
+        found = (reply(server("server_tool_use"), server("web_search_tool_result"),
+                       text("협업툴 출시는 1월에 몰려 있어요.")), usage())
+        return self.answer_after(assigns("@research1", "시장 조사", web="예"), says("맡겼어요."), says(said),
+                                 member="@research1", answers=(found,))
+
+    def test_a_web_members_copied_answer_is_not_sent_twice(self):
+        said = "협업툴 출시는 1월에 몰려 있어요."     # without the `검색어:` line code wrote under it
+        self.assertEqual(self.web_answer_after(said), said)
+
+    def test_the_search_queries_line_does_not_make_a_reply_look_short(self):
+        self.assertEqual(self.web_answer_after("출시는 1월이 많대요."), "출시는 1월이 많대요.")
+
+    def test_a_web_answer_the_reply_only_points_at_is_appended_with_its_queries(self):
+        self.assertEqual(self.web_answer_after("위에 있어요."),
+                         "위에 있어요.\n\nVera 답:\n협업툴 출시는 1월에 몰려 있어요.\n\n검색어: `협업툴 시장 규모`")
 
     def test_a_declined_request_hands_no_words_to_the_named_member(self):
         self.llm.add(CASEY, asks(), says("물었어요."), says("거절됐어요."))

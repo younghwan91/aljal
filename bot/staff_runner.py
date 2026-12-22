@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
-from .collab import DECLINE, NEED_INPUT
+from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD
 from .collab_tools import CollabTools
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
 from .llm import Usage, serialize, spent
@@ -131,7 +131,7 @@ def queries_line(messages: list[dict]) -> str:
              for m in messages if m["role"] == "assistant" for b in m["content"]
              if get(b, "type") == "server_tool_use" and get(b, "name") == "web_search"]
     found = [" ".join(q.split()) for q in dict.fromkeys(found) if q.strip()]
-    return "\n\n검색어: " + " · ".join(f"`{q}`" for q in found) if found else ""
+    return f"\n\n{QUERIES_HEAD}" + " · ".join(f"`{q}`" for q in found) if found else ""
 
 
 def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:

@@ -15,9 +15,9 @@ turn it queues is inherited from the lead's turn, and must still be an owner.
 
 A request is a hand-off (`kind="request"`) to another team's lead. Its turn `H<id>` runs in that team's work thread;
 it and the turns that collect what that lead assigned while on it carry `ref = R<id>` (`request_of`). It closes when
-none of them is queued or running and no hand-off made by one is open: the lead's last reply is the answer, with the
-finished members' answers it does not hold added by code (unless it declined), posted in the request's thread in the
-leads channel and given to the asking lead like any result. A reply written before the members' results came in is
+none of them is queued or running and no hand-off made by one is open: the lead's last reply is the answer, posted in
+the request's thread in the leads channel and given to the asking lead like any result. A reply too short to hold what
+a member answered gets that answer added by code (unless the lead declined). A reply written before the members' results came in is
 dropped when the turn that collects them is queued. `결정 필요` is only a row (`kind="decision"`): it gets no turn, and
 keeps which lead a person writing in its thread reaches.
 
@@ -50,6 +50,7 @@ REFUSED = ("refused_budget", "refused_cap")
 NOT_GIVEN = (*REFUSED, "interrupted")   # a result turn that ended so: the lead may not have told anyone
 NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널에 글을 쓸 수 있는지(채널 ID, 봇 권한) 확인하고 "
                    "다시 말씀해 주세요.")
+QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
 NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 STATES = {"done": "끝냄", "failed": "실패", "loop": "실패", "interrupted": "끊김",
@@ -142,6 +143,11 @@ def _request_input(h: Handoff, lead: Staff) -> str:
 
 def _plain(text: str) -> str:
     return " ".join(textguard.folded(text).split()).casefold()
+
+
+def _content(text: str) -> str:
+    """`_plain` without the search queries line code writes under a web member's reply."""
+    return _plain("\n".join(line for line in text.splitlines() if not line.startswith(QUERIES_HEAD)))
 
 
 class Collab(StateDB):
@@ -501,8 +507,8 @@ class Collab(StateDB):
                 log.exception("request %s: could not close it", h.id)
 
     def _close_request(self, h: Handoff, made: list[Handoff]) -> None:
-        """The request's answer, for the request's thread and the asking lead: the asked lead's last reply, and what
-        its members answered when the reply does not hold it, so a reply that only points at it loses nothing."""
+        """The request's answer, for the request's thread and the asking lead: the asked lead's last reply. One that
+        only points at what a member answered gets that answer added, so nothing is lost."""
         member = self.org().staff.get(h.to_staff)
         turns = self._turns(h)
         status = self.queue.outcome_of(turns[-1][0])
@@ -526,11 +532,14 @@ class Collab(StateDB):
             log.exception("request %s: could not post the answer in its thread", h.id)
 
     def _not_in(self, reply: str, made: list[Handoff]) -> list[str]:
-        """The finished members' answers, under their names, that `reply` does not hold line for line."""
-        said, staff = _plain(reply), self.org().staff
-        return [f"{staff[c.to_staff].name if c.to_staff in staff else c.to_staff} 답:\n{c.answer}" for c in made
-                if c.kind == "assign" and c.outcome == "done" and c.answer
-                and not all(_plain(line) in said for line in c.answer.splitlines())]
+        """What to add under `reply`: each member's latest finished answer, under their name, when the reply is under
+        half its length and does not hold its lines. A longer reply is the lead's own wording of it, maybe corrected,
+        and goes alone."""
+        latest = {c.to_staff: c for c in made if c.kind == "assign" and c.outcome == "done" and c.answer}
+        said, staff = _content(reply), self.org().staff
+        return [f"{staff[h].name if h in staff else h} 답:\n{c.answer}" for h, c in latest.items()
+                if 2 * len(said) < len(_content(c.answer))
+                and not all(_content(line) in said for line in c.answer.splitlines())]
 
     def _collect(self) -> None:
         for h in self._where("state = 'running'"):
