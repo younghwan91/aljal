@@ -300,6 +300,8 @@ class RunContext:
     tags: dict | None = None       # meter tags of a staff turn (staff, team, turn, owner, span); L1 calls made for
                                    # the run carry them (l1.py), so they count for that member and turn
     usages: list = field(default_factory=list)   # Usage of every L1 call made for the run; a staff turn's cost
+    earlier: str = ""              # a DM ask's last exchanges (dm_context.py): sent before the request, never in
+                                   # the system prompt
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -945,7 +947,8 @@ def _image_block(path: Path) -> dict | None:
 
 
 def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
-    """The request as the first user message: the attached image or PDF (if any), then the prompt."""
+    """The request as the first user message: the attached image or PDF (if any), the earlier DM exchanges (if any),
+    then the prompt."""
     content: list[dict] = []
     note = ""
     if ctx.attachment:
@@ -964,6 +967,8 @@ def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
             else:
                 note = "\n\n" + NOT_ATTACHED
         # other files (a transcript) are text: the prompt names them and the model reads them with read_file
+    if ctx.earlier:   # its own block: the prompt (and the skills the system loads from it) stays as it is
+        content.append({"type": "text", "text": ctx.earlier})
     content.append({"type": "text", "text": prompt + note})
     return {"role": "user", "content": content}
 
