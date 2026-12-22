@@ -11,6 +11,23 @@ button and approval permissions, (7) live agent attacks and memory/notes poisoni
 Done criteria: each iteration lands as a PR into develop with validate, bot and perf green, every fix has a
 test that failed before it, and what each iteration found and left open is logged here.
 
+### Hardening 2: records store and concurrent writes (2026-12-23)
+
+Fixed: line breaks in a title, value or field name added frontmatter keys (an agent could commit a task as `done`
+with a forged `reviewed_by`); `new.py` failed past the tenth record of a kind; a failed commit reported success and
+stayed uncommitted; in-place rewrites left half records; the sync rebased over a person's merge; rebuilding
+`index.db` next to a reader corrupted it; `update_record` could overwrite a fresh approval; one non-UTF-8 file made
+every write fail. Records repos copy `scripts/`, so the `new.py`, `validate.py` and `index.py` fixes reach a company
+only when its copy is updated.
+
+Left open:
+- A process killed between write and commit leaves whole but uncommitted files; nothing commits them later, and
+  they cannot be told apart from a person's hand edit without a write journal.
+- A backdated expense that duplicates a later-dated one passes `validate.Validator`: the error lands on the other
+  file.
+- A rejected write can stay in the validator's view for a moment after `git_lock` is released.
+- `drafts.py` keeps a draft whose commit failed; no later commit picks it up.
+
 ## Goal (v3 AI company, user 2026-12-21, design approved)
 
 AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
