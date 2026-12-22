@@ -139,6 +139,7 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(o["teams"][0]["lead"], "@sec-lead")
         self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
+        self.assertEqual(o["budget_usd_per_day"], 10.0)
         self.assertEqual(o["staff"][0]["avatar"], "")
 
     def test_shipped_team_block_uncommented_is_the_example(self):
@@ -244,7 +245,9 @@ class OrgTests(unittest.TestCase):
         t, s = self.team(), self.staff()
         for company, key in (('company = "x"\n', "company"), ('[company]\nowners = "abc"\nleads_channel = "1"\n', "owners"),
                              ('[company]\nowners = [1]\nleads_channel = "1"\n', "owners"),
-                             ('[company]\nowners = ["@minji"]\nleads_channel = 5\n', "leads_channel")):
+                             ('[company]\nowners = ["@minji"]\nleads_channel = 5\n', "leads_channel"),
+                             (self.BASE + 'budget_usd_per_day = "x"\n', "company.budget_usd_per_day"),
+                             (self.BASE + "budget_usd_per_day = -1\n", "company.budget_usd_per_day")):
             (self.root / "aljal.toml").write_text(company + t + s, encoding="utf-8")
             o = org.load(config.load(self.root / "aljal.toml"), self.root)
             self.assertTrue(any(key in e for e in o["errors"]), (company, o["errors"]))

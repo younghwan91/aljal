@@ -20,16 +20,17 @@ pipeline and cards.
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first,
 else the thread's staff member, else the channel's team lead; a top-level message gets a thread of its own,
 which is the conversation from then on. The staff member answers in that thread under its own name (`post`, a
-webhook persona post); notices about the turn (budget, caps, a restart) are bot posts that start with the
+webhook persona post), every record id in it followed by the record's status now; notices about the turn (budget, caps, a restart) are bot posts that start with the
 requester's mention (`refuse`).
 """
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import TYPE_CHECKING
 
-from . import team_notes
+from . import team_notes, textguard
 from .calendars import address_in
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
@@ -64,6 +65,10 @@ class TeamDesk:
         self.queue = queue
         self._told: BoundedCache = BoundedCache(TOLD)
         self._told_lock = threading.Lock()
+        from .staff import KIT, org_script   # loads scripts/: team mode only
+        validate, schemas = org_script.validate, sec.store.root / "schemas"
+        ids = validate.id_regex(validate.load_schemas(schemas if schemas.is_dir() else KIT / "schemas"))
+        self._ids = re.compile(f"(?:{ids.pattern})(?:\\.md)?`?")   # with what closes it: a file name, a code span
 
     # ------------------------------------------------------------------ routing
 
@@ -161,8 +166,23 @@ class TeamDesk:
     # ------------------------------------------------------------------ what the dispatcher and runner call
 
     def post(self, member: Staff, turn: Turn, text: str) -> None:
-        """The staff member's message in the turn's thread, under its own name and picture."""
-        self.sec.messenger.post_as(turn.channel, member.persona, text, turn.thread)
+        """The staff member's message in the turn's thread, under its own name and picture. The one place staff text
+        is posted."""
+        self.sec.messenger.post_as(turn.channel, member.persona, self._with_statuses(text), turn.thread)
+
+    def _with_statuses(self, text: str) -> str:
+        """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
+        of a staff member passes a record off as approved or done."""
+        def mark(m: re.Match) -> str:
+            shown = m[0].rstrip(".")   # an id that ends in a name takes a sentence's full stop with it
+            try:
+                loaded = self.sec.store.read(shown.rstrip("`").removesuffix(".md"))
+                status = (loaded[0].get("status") or "상태 없음") if loaded else "없는 기록"
+            except Exception:   # a record broken by hand must not lose the answer
+                log.warning("could not read the status of %s", shown, exc_info=True)
+                status = "상태 확인 필요"
+            return f"{shown} ({status}){m[0][len(shown):]}"
+        return self._ids.sub(mark, textguard.visible(text))
 
     def recovered(self, turn: Turn, ids: list[str]) -> None:
         """The cards of the records a turn had saved when a restart cut it off: their buttons would else never

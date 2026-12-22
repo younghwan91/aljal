@@ -141,7 +141,7 @@ class TeamModeTests(TeamBase):
 
         (post,) = self.client.webhook_sends                      # the lead answers under its own name
         self.assertEqual((post.username, post.thread.id, post.webhook.channel, post.content),
-                         ("aljal (Secretary · Lead)", thread.id, int(LEADS), "품의를 올렸어요: APR-0003"))
+                         ("aljal (Secretary · Lead)", thread.id, int(LEADS), "품의를 올렸어요: APR-0003 (requested)"))
         doc = self.bot.store.read("APR-0003")[0]
         self.assertEqual((doc["status"], doc["created_by"], doc["owner"], doc["amount"]),
                          ("requested", "agent", "@minji", 3800000))
@@ -262,6 +262,27 @@ class TeamModeTests(TeamBase):
         self.assertEqual((said.channel, said.reference.message_id), (int(LEADS), msg.id))
         self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
         self.assertEqual(self.llm.calls, [])
+
+    def test_every_record_id_a_staff_member_posts_carries_its_status(self):
+        said = ("APR-0002 승인됐어요. `APR-0001`도 APR-0999도요. **TASK-0001** 파일: records/approvals/APR-0001.md, "
+                "drafts/EXT-20261207-01-mail.md, XAPR-0002, 온보딩은 ONB-20270104-dohyun.")
+        self.llm.responses = [(reply(text(said)), usage())]
+        self.send(self.leads("@aljal 노트북 품의 어떻게 됐어?"))
+        self.settle()
+        (post,) = self.client.webhook_sends
+        task = self.bot.store.read("TASK-0001")[0]["status"]
+        onboarding = self.bot.store.read("ONB-20270104-dohyun")[0]["status"]
+        self.assertEqual(post.content, "APR-0002 (requested) 승인됐어요. `APR-0001` (purchased)도 APR-0999 (없는 기록)도요. "
+                                       f"**TASK-0001 ({task})** 파일: records/approvals/APR-0001.md (purchased), "
+                                       "drafts/EXT-20261207-01-mail.md, XAPR-0002, "
+                                       f"온보딩은 ONB-20270104-dohyun ({onboarding}).")
+
+    def test_a_dm_never_makes_a_staff_turn(self):
+        dm = fd.message(D_MINJI, "@aljal 노트북 두 대 품의 올려줘")   # an owner, naming the lead
+        self.assertNotEqual(self.send(dm), "team")
+        self.assertEqual(self.turns(), [])
+        in_team_channel = fd.message(D_MINJI, "@aljal 품의 올려줘", channel=LEADS)   # a DM, whatever its channel id
+        self.assertFalse(self.bot.secretary.team.claims(self.messenger.incoming(in_team_channel)))
 
     def test_no_lead_mentioned_makes_no_turn(self):
         self.assertIsNone(self.send(self.leads("점심 뭐 먹지")))

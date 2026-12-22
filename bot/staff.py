@@ -148,6 +148,7 @@ class Org:
     leads_channel: str
     teams: dict
     staff: dict
+    budget_usd_per_day: float = 10.0   # all teams together ([company])
 
     def team_of(self, channel: str, parent: str | None = None) -> Team | None:
         """The team whose channel is `channel`, or the thread's parent channel."""
@@ -219,7 +220,8 @@ def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
             return None, [], warnings
         members = {m["handle"]: Staff(m["handle"], m["name"], roles[m["role"]], teams[m["team"]], m["avatar"])
                    for m in raw["staff"] if m["team"] in teams}
-        return Org(tuple(raw["owners"]), raw["leads_channel"], teams, members), [], warnings
+        return Org(tuple(raw["owners"]), raw["leads_channel"], teams, members,
+                   raw["budget_usd_per_day"]), [], warnings
     except (org_script.OrgError, ValueError, TypeError, KeyError, AttributeError, tomllib.TOMLDecodeError, OSError) as e:
         return None, [f"aljal.toml: {e}"], []
 

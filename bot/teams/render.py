@@ -43,9 +43,17 @@ MAX_PAYLOAD = 24_000     # bytes of card JSON; a Teams message is capped at abou
 MENTION = re.compile(r"<@([^\s<>@]+)>")
 AT_TAG = re.compile(r"<at>(.*?)</at>", re.S)
 STYLES = {"primary": "positive", "danger": "destructive"}
+# image markup (markdown, HTML): the client fetches an image by itself, with whatever model-written text put in its
+# address
+IMAGE_MARKUP = re.compile(r"!(?=\[)|<(?=\s*(?:img|image)\b)", re.I)
 
 
 # --------------------------------------------------------------------------- text
+
+def _no_images(text: str) -> str:
+    """`![x](url)` stays a link behind a "!", `<img ...>` stays text."""
+    return IMAGE_MARKUP.sub(lambda m: "! " if m[0] == "!" else "&lt;", text)
+
 
 def _mention_entities(text: str, names: dict | None) -> tuple[str, list[dict]]:
     """`<@id>` -> `<at>name</at>` plus the mention entities Teams needs to notify that person."""
@@ -58,7 +66,7 @@ def _mention_entities(text: str, names: dict | None) -> tuple[str, list[dict]]:
         if not any(e["mentioned"]["id"] == uid for e in entities):
             entities.append({"type": "mention", "text": tag, "mentioned": {"id": uid, "name": name}})
         return tag
-    return MENTION.sub(sub, text), entities
+    return MENTION.sub(sub, _no_images(text)), entities
 
 
 def message_text(text: str, names: dict | None = None) -> tuple[str, list[dict]]:
@@ -108,7 +116,7 @@ def card_content(card: Card, dialog_actions: Iterable[str] = (), names: dict | N
     if len(card.lines) > MAX_LINES:
         body.append(block(f"… 외 {len(card.lines) - MAX_LINES}줄", isSubtle=True, spacing="Small"))
     if card.footer:
-        body.append({"type": "TextBlock", "text": _cut(card.footer, MAX_LINE), "wrap": True, "isSubtle": True,
+        body.append({"type": "TextBlock", "text": _no_images(_cut(card.footer, MAX_LINE)), "wrap": True, "isSubtle": True,
                      "size": "Small", "spacing": "Medium"})
     content: dict = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",

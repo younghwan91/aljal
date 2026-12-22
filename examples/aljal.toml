@@ -2,6 +2,7 @@
 [company]
 owners = ["@minji", "@jun"]          # 사람. INV-PEOPLE 핸들
 leads_channel = "300000000000000100"   # 팀장 회의실 (Discord 채널 ID)
+budget_usd_per_day = 10              # 모든 팀을 합친 하루 AI 비용 상한(USD)
 
 # Secretary (비서): 영수증, 품의, 회의록, 업무 지시, 입퇴사. 팀 모드를 켜는 순간 켠다.
 [[team]]

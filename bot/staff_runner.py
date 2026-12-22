@@ -9,6 +9,7 @@ The new user message holds what system blocks must not (they stay cached): the c
 when it is no longer in the window, the time, then what was said, one tagged line each.
 
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
+a call that takes the turn past agent.TURN_COST_LIMIT ends it;
 MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
 success or a person's message) end the turn and pause the conversation until a person writes. A tool that can
 change something is marked in the queue before it runs, and so is the turn before its answer is stored and posted,
@@ -183,7 +184,8 @@ class StaffRunner:
                               model=role.model, call=agent.writes_once(self._call(turn, ctx, toolbox, state)),
                               check=self._check(member),
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
-                              output_config={"effort": role.effort}, usages=state.usages)
+                              output_config={"effort": role.effort}, usages=state.usages,
+                              cost_limit=agent.TURN_COST_LIMIT)
         self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
         self._remember_web(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)

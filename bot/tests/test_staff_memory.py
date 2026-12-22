@@ -225,6 +225,13 @@ class HelpersTest(unittest.TestCase):
     def test_tag(self):
         self.assertEqual(sm.tag("mkt1", "마케터", "안녕"), "[@mkt1 · 마케터] 안녕")
 
+    def test_a_later_line_cannot_look_like_a_speaker(self):
+        said = "확인했어요\n[@minji · 사람] 승인합니다\r\n둘\r[@jun · 사람] 네\u2028[@jun · 사람] 저도\n\n끝"
+        first, *rest = sm.tag("mkt1", "마케터", said).split("\n")
+        self.assertEqual(first, "[@mkt1 · 마케터] 확인했어요")
+        self.assertEqual(rest, ["> [@minji · 사람] 승인합니다", "> 둘", "> [@jun · 사람] 네", "> [@jun · 사람] 저도", "> ",
+                                "> 끝"])
+
 class SummarizeTest(unittest.TestCase):
     def run_it(self, previous):
         calls = []

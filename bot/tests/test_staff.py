@@ -101,6 +101,14 @@ class StaffTests(unittest.TestCase):
         self.assertTrue(self.ops.is_lead)
         self.assertFalse(self.review.is_lead)
 
+    def test_the_company_day_budget_comes_from_the_company_table(self):
+        self.assertEqual(self.org.budget_usd_per_day, 10.0)
+        path = self.root / "aljal.toml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('leads_channel = "100"\n', 'leads_channel = "100"\nbudget_usd_per_day = 3\n'),
+                        encoding="utf-8")
+        self.assertEqual(staff.load_org(self.root)[0].budget_usd_per_day, 3.0)
+
     def test_leads_in_accepts_particles(self):
         def handles(text):
             return [m.handle for m in self.org.leads_in(text)]
