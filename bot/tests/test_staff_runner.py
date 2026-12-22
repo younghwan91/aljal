@@ -678,9 +678,9 @@ class StaffRunnerTests(unittest.TestCase):
         got = self.queue.get(t.id)
         self.assertEqual(got.status, "failed")
         self.assertAlmostEqual(got.cost_usd, usage().cost_usd())
-        self.assertEqual(self.posts, [(LEAD, t.id, agent.FAILED)])
         (ctx,) = self.carded                                  # the record made before the error gets its card
         self.assertEqual(ctx.created, ["APR-0001"])
+        self.assertEqual(self.posts, [(LEAD, t.id, agent.FAILED + agent.saved_note(ctx))])
         self.assertEqual([m["role"] for m in self.rows()], ["user", "assistant", "user"])   # so it is not redone
         self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
 
