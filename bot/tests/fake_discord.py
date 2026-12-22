@@ -3,6 +3,9 @@
 `LIB` replaces the `discord` module (embeds, views, buttons, modals); `FakeClient` records every
 message sent, edited and reacted to; `FakeInteraction` enforces Discord's rule that an
 interaction is answered once (then only follow-ups), like discord.py raising InteractionResponded.
+Discord's limits are enforced as the API would (HTTPException 400, code 50035): message and embed
+lengths, buttons and custom ids, modal fields, thread and webhook names, webhooks per channel.
+`FakeClient.pings` lists the messages that would have pinged @everyone or a role.
 `LoopThread` runs an event loop in the background, as `discord.Client.run` does.
 """
 from __future__ import annotations
@@ -14,6 +17,47 @@ import threading
 from types import SimpleNamespace
 
 _ids = itertools.count(500000000000000001)
+
+
+# --------------------------------------------------------------------------- Discord's limits (the API's, not the lib's)
+
+def limit(ok: bool, what: str, code: int = 50035) -> None:
+    if not ok:
+        raise HTTPException(None, what, code)
+
+
+def check_view(view) -> None:
+    if view is None:
+        return
+    ids = [c.custom_id for c in view.children]
+    limit(all(1 <= len(i) <= 100 for i in ids), "custom_id must be 1-100 characters")
+    limit(len(set(ids)) == len(ids), "custom_id must be unique in a message")
+    limit(all(len(c.label) <= 80 for c in view.children), "button label over 80")
+
+
+def check_message(content=None, embed=None, view=None) -> None:
+    limit(content is None or len(content) <= 2000, "content over 2000")
+    limit(bool((content or "").strip()) or embed is not None or view is not None, "empty message", 50006)
+    if embed is not None:
+        title, description, footer = embed.title or "", embed.description or "", embed.footer or ""
+        limit(len(title) <= 256, "embed title over 256")
+        limit(len(description) <= 4096, "embed description over 4096")
+        limit(len(footer) <= 2048, "embed footer over 2048")
+        limit(len(title) + len(description) + len(footer) <= 6000, "embed over 6000 in total")
+    check_view(view)
+
+
+class AllowedMentions:
+    def __init__(self, *, everyone=True, users=True, roles=True, replied_user=True):
+        self.everyone, self.users, self.roles, self.replied_user = everyone, users, roles, replied_user
+
+
+def pings_crowd(content, allowed) -> bool:
+    """Whether the content would notify @everyone, @here or a role (`allowed` None: Discord allows all)."""
+    text = content or ""
+    everyone = allowed is None or allowed.everyone
+    roles = allowed is None or allowed.roles
+    return bool((everyone and ("@everyone" in text or "@here" in text)) or (roles and "<@&" in text))
 
 
 # --------------------------------------------------------------------------- the `discord` module
@@ -43,6 +87,8 @@ class View:
         self.stopped = False
 
     def add_item(self, item):
+        if len(self.children) >= 25:   # discord.py raises this itself
+            raise ValueError("maximum number of children exceeded")
         self.children.append(item)
         return self
 
@@ -58,11 +104,15 @@ class Button:
 class Modal(View):
     def __init__(self, *, title, custom_id, timeout=None):
         super().__init__(timeout=timeout)
+        limit(1 <= len(title) <= 45, "modal title must be 1-45")
+        limit(1 <= len(custom_id) <= 100, "modal custom_id must be 1-100")
         self.title, self.custom_id = title, custom_id
 
 
 class TextInput:
     def __init__(self, *, label, style, custom_id, placeholder=None, max_length=None):
+        limit(1 <= len(label) <= 45, "text input label must be 1-45")
+        limit(len(placeholder or "") <= 100, "placeholder over 100")
         self.label, self.style, self.custom_id, self.placeholder = label, style, custom_id, placeholder
 
 
@@ -77,7 +127,7 @@ class Object:
 
 
 LIB = SimpleNamespace(Object=Object, Embed=Embed, ButtonStyle=ButtonStyle, TextStyle=TextStyle,
-                      MessageReference=MessageReference,
+                      MessageReference=MessageReference, AllowedMentions=AllowedMentions,
                       ui=SimpleNamespace(View=View, Button=Button, Modal=Modal, TextInput=TextInput))
 
 
@@ -88,9 +138,13 @@ class Channel:
     def __init__(self, client: "FakeClient", channel_id):
         self.client, self.id = client, int(channel_id)
 
-    async def send(self, content=None, *, embed=None, view=None, reference=None):
+    async def send(self, content=None, *, embed=None, view=None, reference=None, allowed_mentions=None):
+        await asyncio.sleep(self.client.delay)   # the request takes a while: other tasks run meanwhile
+        check_message(content, embed, view)
         msg = SimpleNamespace(id=next(_ids), channel=self.id, content=content, embed=embed, view=view,
-                              reference=reference)
+                              reference=reference, allowed=allowed_mentions)
+        if pings_crowd(content, allowed_mentions or self.client.allowed_mentions):
+            self.client.pings.append(msg)
         self.client.sent.append(msg)
         return msg
 
@@ -108,6 +162,8 @@ class Channel:
     async def create_webhook(self, *, name):
         if self.client.webhooks_forbidden:
             raise Forbidden(None, "create_webhook")
+        check_webhook_name(name)
+        limit(len(self.client.channel_webhooks.get(self.id, [])) < 15, "maximum number of webhooks reached", 30007)
         hook = Webhook(self.client, self.id, name)
         self.client.channel_webhooks.setdefault(self.id, []).append(hook)
         self.client.created_webhooks.append(hook)
@@ -121,7 +177,7 @@ class Channel:
 
     def history(self, *, limit=100, oldest_first=None, after=None):
         msgs = [m for m in self.client.history.get(self.id, []) if after is None or m.created_at > after]
-        if after is not None and oldest_first is False:   # discord.py: newest first unless told otherwise
+        if not (after is not None if oldest_first is None else oldest_first):   # discord.py's default: newest first
             msgs = msgs[::-1]
 
         async def gen():
@@ -137,10 +193,13 @@ class PartialMessage:
     async def edit(self, *, embed=None, view=None, content=None):
         if self.id in self.client.deleted:
             raise NotFound(None, f"message {self.id}")
+        limit(content is None or 0 < len(content) <= 2000, "content must be 1-2000")
+        check_message(content or "-", embed, view)
         self.client.edits.append(SimpleNamespace(channel=self.channel, id=self.id, embed=embed, view=view,
                                                  content=content))
 
     async def create_thread(self, *, name):
+        limit(1 <= len(name.strip()) <= 100, "thread name must be 1-100")
         thread = SimpleNamespace(id=next(_ids), name=name, parent=self.channel, message=self.id)
         self.client.threads.append(thread)
         return thread
@@ -166,23 +225,28 @@ def dm_of(user_id) -> str:
     return "9" + str(user_id)
 
 
-class _HTTPException(Exception):
+class HTTPException(Exception):
     """discord.HTTPException: built from (response, message) like discord.py's, so a wrong call fails here too."""
 
-    def __init__(self, response, message):
+    def __init__(self, response, message, code=0):
         super().__init__(message)
-        self.response, self.text = response, message
+        self.response, self.text, self.code = response, message, code
 
 
-class NotFound(_HTTPException):
+class NotFound(HTTPException):
     """discord.NotFound: the message was deleted."""
 
 
-class Forbidden(_HTTPException):
+class Forbidden(HTTPException):
     """discord.Forbidden: the bot lacks a permission (here: Manage Webhooks)."""
 
 
-LIB.NotFound, LIB.Forbidden = NotFound, Forbidden
+LIB.NotFound, LIB.Forbidden, LIB.HTTPException = NotFound, Forbidden, HTTPException
+
+
+def check_webhook_name(name: str) -> None:
+    limit(1 <= len(name.strip()) <= 80, "webhook name must be 1-80")
+    limit(not any(w in name.lower() for w in ("discord", "clyde")), "webhook name contains a reserved word")
 
 
 OMITTED = "<omitted>"   # a send that passed no avatar_url (the real one would then use the webhook's own)
@@ -193,8 +257,18 @@ class Webhook:
 
     def __init__(self, client, channel_id, name):
         self.client, self.channel, self.name, self.id = client, channel_id, name, next(_ids)
+        self.token = "t"   # None for a webhook another application owns: it cannot be used
 
-    async def send(self, content=None, *, username=None, avatar_url=OMITTED, thread=None, wait=False):
+    async def send(self, content=None, *, username=None, avatar_url=OMITTED, thread=None, wait=False,
+                   allowed_mentions=None):
+        await asyncio.sleep(self.client.delay)
+        if self.token is None:
+            raise ValueError("This webhook does not have a token associated with it")
+        if self.client.thread_locked and thread is not None:
+            raise Forbidden(None, "thread is locked", 160005)
+        check_message(content)
+        if username is not None:
+            check_webhook_name(username)
         if self.client.webhooks_forbidden:
             raise Forbidden(None, "webhook send")
         if self.client.webhook_not_found > 0:   # a person deleted the webhook: it is gone from the channel
@@ -204,6 +278,8 @@ class Webhook:
         msg = SimpleNamespace(id=next(_ids), channel=self.channel, content=content, username=username,
                               avatar_url=avatar_url,
                               thread=thread, webhook=self)
+        if pings_crowd(content, allowed_mentions):   # a webhook's state does not carry the client's allowed_mentions
+            self.client.pings.append(msg)
         self.client.webhook_sends.append(msg)
         return msg
 
@@ -219,6 +295,10 @@ class FakeClient:
         self.webhook_calls = 0              # webhooks() calls, to see a Forbidden is not retried
         self.webhooks_forbidden = False     # raise Forbidden on every webhook call
         self.webhook_not_found = 0          # raise NotFound (and drop the webhook) on this many sends
+        self.thread_locked = False          # raise Forbidden on webhook sends into a thread
+        self.allowed_mentions = None        # discord.Client.allowed_mentions
+        self.pings: list = []               # messages that notified @everyone, @here or a role
+        self.delay = 0                      # seconds each send takes (a rate limit being waited out)
 
     def said(self, msg):
         """Put a received message into its channel's history."""
@@ -246,14 +326,15 @@ class FakeClient:
 
 def message(user, content="", *, channel="300000000000000001", guild=False, attachments=(), bot=False,
             mentions=(), kind="default", when=dt.datetime(2026, 12, 7, 1, 0, tzinfo=dt.timezone.utc),
-            thread_of=None, reply_to=None, webhook_id=None):
+            thread_of=None, reply_to=None, webhook_id=None, self_role=None):
     """A received discord.Message (DM unless guild=True). `thread_of`: the parent channel of the thread
     `channel` is; `reply_to`: the message id it replies to; `webhook_id`: the webhook that posted it."""
     where = SimpleNamespace(id=int(channel))
     if thread_of:
         where.type, where.parent_id = SimpleNamespace(name="public_thread"), int(thread_of)
     return SimpleNamespace(id=next(_ids), author=SimpleNamespace(id=int(user), bot=bot), content=content,
-                           guild=SimpleNamespace(id=1) if guild else None, channel=where,
+                           guild=SimpleNamespace(id=1, self_role=SimpleNamespace(id=int(self_role)) if self_role else None)
+                           if guild else None, channel=where,
                            attachments=list(attachments), mentions=[SimpleNamespace(id=int(m)) for m in mentions],
                            type=SimpleNamespace(name="reply" if reply_to and kind == "default" else kind),
                            created_at=when, webhook_id=int(webhook_id) if webhook_id else None,
@@ -284,6 +365,7 @@ class _Response:
         self._answer("defer", **kw)
 
     async def send_message(self, content=None, *, ephemeral=False, view=None):
+        check_message(content, None, view)
         self._answer("send_message", content=content, ephemeral=ephemeral, view=view)
 
     async def send_modal(self, modal):
@@ -299,6 +381,7 @@ class _Followup:
 
     async def send(self, content=None, *, ephemeral=False):
         assert self.i.answered, "a follow-up needs an answered interaction"
+        check_message(content)
         self.i.calls.append(("followup", {"content": content, "ephemeral": ephemeral}))
 
 
