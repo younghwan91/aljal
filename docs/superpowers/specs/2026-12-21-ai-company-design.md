@@ -172,7 +172,7 @@ team_notes = "read_write"       # read_write | read_only | none  (외부 자료�
 company_read = true             # 회사 공용 기록 읽기 (쓰기 규칙은 지금 그대로)
 
 [context]
-recent_turns = 20               # 원문으로 넣는 최근 메시지 수
+recent_turns = 20               # 원문으로 넣는 메시지 수의 상한. 넘으면 오래된 턴을 요약하고 최근 10개쯤(절반)만 남긴다
 max_input_tokens = 40000        # 넘으면: 1) 오래된 도구 결과를 자리표시로 2) 그래도 넘으면 요약
 summary_model = "claude-haiku-5-5"
 summary_schema = ["결정", "바뀐 파일", "남은 일", "막힌 것", "근거 ID·경로"]

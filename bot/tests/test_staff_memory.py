@@ -36,6 +36,11 @@ def rows(n_turns, body="x"):
     return out
 
 
+def chat(n):
+    """Rows 1..n of plain talk: user text at odd ids, assistant text at even ids."""
+    return [(i, user(f"q{i}") if i % 2 else asst(f"a{i}")) for i in range(1, n + 1)]
+
+
 def has_result(m):
     return any(b.get("type") == "tool_result" for b in m["content"])
 
@@ -92,6 +97,35 @@ class WindowTest(unittest.TestCase):
         r = [(1, asst("a")), (2, user("q")), (3, asst("b"))]
         w = sm.window(r, recent_turns=10, max_input_tokens=10**6, summary=None)
         self.assertEqual(w.messages[0]["role"], "user")
+
+    def test_summary_comes_in_steps_and_the_window_start_holds_between_them(self):
+        """Over `recent_turns` the window drops to about half, so the summary (and the first message, the start of
+        the cached prefix) changes once every `recent_turns // 2` messages, not on every turn."""
+        r = chat(40)
+        summary, summarized, firsts = None, [], {}
+        for n in range(1, len(r) + 1):
+            w = sm.window(r[:n], recent_turns=20, max_input_tokens=10**6, summary=summary)
+            if w.older:
+                summarized.append(n)
+                self.assertEqual([i for i, _ in w.older], list(range(w.older[0][0], w.older[-1][0] + 1)))
+                summary = (w.older[-1][0], f"s{n}")
+                w = sm.window(r[:n], recent_turns=20, max_input_tokens=10**6, summary=summary)
+                self.assertEqual(w.older, [])
+                self.assertIn(len(w.messages), (10, 11))   # half of recent_turns, from the turn boundary before it
+            self.assertEqual(w.messages[0]["role"], "user")
+            self.assertLessEqual(len(w.messages), 20)
+            firsts[n] = w.messages[0]
+        self.assertEqual(summarized, [21, 31])
+        self.assertEqual([b["text"] for b in firsts[21]["content"]], [sm.SUMMARY_HEAD + "s21", "q11"])
+        self.assertTrue(all(firsts[n] == firsts[21] for n in range(21, 31)))
+        self.assertEqual([b["text"] for b in firsts[31]["content"]], [sm.SUMMARY_HEAD + "s31", "q21"])
+        self.assertTrue(all(firsts[n] == firsts[31] for n in range(31, 41)))
+        self.assertTrue(all(firsts[n] == firsts[1] for n in range(1, 21)))   # nothing cut before the first overflow
+
+    def test_recent_turns_one_keeps_the_newest_message(self):
+        w = sm.window(chat(3), recent_turns=1, max_input_tokens=10**6, summary=None)
+        self.assertEqual(w.messages, [user("q3")])
+        self.assertEqual([i for i, _ in w.older], [1, 2])
 
 
 class StoreTest(unittest.TestCase):
