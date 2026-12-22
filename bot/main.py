@@ -982,7 +982,8 @@ def main() -> None:
     calendars.redact_logs()   # no log line shows a calendar address, chat libraries at DEBUG included
     read_env_file(Path(os.environ.get("ALJALTTAK_ENV_FILE", ".env")))
     settings = load_settings()
-    from . import hub
+    from . import hub, preflight
+    preflight.check(settings)
     hub.run(settings)
 
 

@@ -145,7 +145,7 @@ class OrgTests(unittest.TestCase):
         """aljal.toml says to uncomment its team block: done for the first team, it must check clean and be
         examples/aljal.toml (so [company] keys never land in the table above them)."""
         lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
-        start = next(i for i, line in enumerate(lines) if line.startswith("# --- AI 팀"))
+        start = next(i for i, line in enumerate(lines) if line.startswith("## --- AI 팀"))
         stop = len(lines)   # the whole team section: teams that start off carry `active = false`
         toml_line = re.compile(r"^# (\[|[a-z_]+ = )")
         on = lines[:start] + [line[2:] if toml_line.match(line) else line for line in lines[start:stop]] + lines[stop:]
@@ -154,11 +154,29 @@ class OrgTests(unittest.TestCase):
         o = org.load(cfg, self.root)
         self.assertEqual(org.check(o, org.people(self.root)), ([], []))
         example = (EXAMPLES / "aljal.toml").read_text(encoding="utf-8")
-        self.assertEqual("".join(on).split("\n[company]\n", 1)[1], example.split("\n[company]\n", 1)[1])
+        self.assertEqual("".join(on).split("\n[company]\n", 1)[1].replace("\n## ", "\n# "), example.split("\n[company]\n", 1)[1])
         ex = config.load(EXAMPLES / "aljal.toml")
         for key in ("company", "team", "staff"):
             self.assertEqual(cfg[key], ex[key], key)
         self.assertEqual(cfg["expense_rules"], config.DEFAULTS["expense_rules"])
+
+    def test_team_channels_must_be_discord_ids(self):
+        """A channel name where an id belongs matched no message: the bot said nothing."""
+        t, s = self.team(), self.staff()
+        self.assertError(self.BASE + t.replace('channel = "2"', 'channel = "#secretary"') + s, "Secretary channel")
+        self.assertError(self.BASE + t.replace('channel = "2"\n', "") + s, "Secretary channel")
+        self.assertError(self.BASE.replace('leads_channel = "1"', 'leads_channel = "#leads"') + t + s, "leads_channel")
+        off = self.team(extra="active = false").replace('channel = "2"\n', "")
+        self.assertEqual(self.run_check(self.BASE + off + s), ([], []))   # a team that is off may wait for its channel
+
+    def test_uncommenting_every_line_of_the_team_block_gives_toml(self):
+        """"주석을 모두 풀고": removing one `# ` from each line of the block must not turn its prose into TOML."""
+        lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if "AI 팀 (팀 모드)" in line)
+        on = lines[:start] + [line.removeprefix("# ") for line in lines[start:]]
+        (self.root / "aljal.toml").write_text("".join(on), encoding="utf-8")
+        cfg = config.load(self.root / "aljal.toml")
+        self.assertEqual(cfg["staff"], config.load(EXAMPLES / "aljal.toml")["staff"])
 
     def test_label(self):
         self.assertEqual(org.label("Robin", "Secretary", "lead", "Lead"), "Robin (Secretary · Lead)")
