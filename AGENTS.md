@@ -105,7 +105,16 @@ not hold it, the bot adds that answer); `알림` is only posted; `결정 필요`
 one is a line in the leads channel. While on a request a lead cannot ask another team; it answers, or calls
 `decline_request` (`거절`, `입력 필요`). A team that declined is not asked again in that job; one that needs input, only
 after a person has written in it. A person who names several leads gives the work to the first one; the others are
-asked by it. Team-note lines are removed from what leaves a team.
+asked by it (unless the words ask for a discussion, below). Team-note lines are removed from what leaves a team.
+Leads talk a question over with `discuss` (policy `leads-coordination`); when a person names two or more leads and
+writes 의논, 논의, 협의, 상의, 토론 or `discuss`, the bot opens it itself and the first named chairs. The bot gives the
+turns in one thread of the leads channel: the chair first, then everyone once per round in a fixed order, each
+reading what was said since its last turn. At most 4 leads and 3 members (a member comes in only through its own
+lead: named in `discuss`, or `bring`), 3 rounds, 12 speaking turns and one closing turn. A speaking turn writes no
+record, draft or note and has no web tools; only `bring` and the chair's `conclude` (`합의`, `사람 결정 필요`,
+`합의 못 함`, once everyone has spoken) change anything, and nobody opens a discussion, asks a team or assigns from
+inside one. The bot posts the conclusion with each participant's last line where the work was asked; unless it is
+`합의`, it calls the chair team's sponsor. A conclusion is not a decision record and confirms nothing.
 Staff whose role lists `web_search` and `web_fetch` read the public web only in a hand-off with `web=예`
 (policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
