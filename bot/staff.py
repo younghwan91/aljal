@@ -339,7 +339,8 @@ def system_blocks_for(member: Staff, org: Org, root: Path, *, web: bool = False)
 
 def tool_defs_for(member: Staff, org: Org, *, web: bool = False) -> list[dict]:
     """Repo read tools, then the bot's tools in `agent.TOOL_NAMES` order, then `team_note`, then a lead's `assign`
-    and `forward` (only when its team has members); only those the member may use. `team_note` needs
+    and `forward` (only when its team has members) and `ask_team` and `decline_request` (only when another team
+    runs); only those the member may use. `team_note` needs
     `team_notes = "read_write"` in the role. The web tools are added in a web turn only: a turn with company records
     has none. A web turn keeps the other definitions, and `call_tool` refuses what it may not use."""
     allowed = set(member.tools) - NEVER_FOR_STAFF

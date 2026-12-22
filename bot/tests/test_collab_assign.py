@@ -293,8 +293,7 @@ class HandOffTests(CollabBase):
         self.settle()
         out, is_error = result_of(self.llm.of(CASEY)[1])
         self.assertTrue(is_error)
-        for part in ("Product", "Taylor", "@Taylor"):
-            self.assertIn(part, out)
+        self.assertIn("ask_team with team=Product", out)
         self.assertEqual([r[0] for r in self.rows()], [CASEY])
         self.assertEqual([t for t in self.client.threads if t.parent == int(PRODUCT_CHANNEL)], [])
 
@@ -398,6 +397,33 @@ class HandOffTests(CollabBase):
         self.assertEqual([c for _, c in mikas], [answer, answer])
         self.assertEqual(mikas[1][0], int(self.thread_of(msg)))
         self.assertFalse(result_of(self.llm.of(CASEY)[-1])[1])
+
+    def test_forward_refuses_an_answer_already_above_in_this_thread(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), calls("forward", {"member": MIKA}, "f1"),
+                     says("위에 있어요."))
+        self.llm.add(MIKA, says("초안이 여기 있어요"))
+        self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        work = self.rows("conversation")[1][0]      # where Mika answered
+        self.assertEqual(self.send(fd.message(D_MINJI, "초안 다시 보여 줘", channel=work, guild=True,
+                                              thread_of=MKT_CHANNEL)), "team")
+        self.settle()
+        out, is_error = result_of(self.llm.of(CASEY)[-1])
+        self.assertTrue(is_error)
+        for part in ("already", "Do not repeat it"):
+            self.assertIn(part, out)
+        self.assertEqual(len([1 for who, _, _ in self.posts() if who == MIKA_AS]), 1)
+
+    def test_forward_does_not_post_the_same_answer_twice_in_a_thread(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), calls("forward", {"member": MIKA}, "f1"),
+                     calls("forward", {"member": MIKA, "again": "1"}, "f2"), says("위에 옮겼어요."))
+        self.llm.add(MIKA, says("초안 끝"))
+        self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        out, is_error = result_of(self.llm.of(CASEY)[-1])
+        self.assertTrue(is_error)
+        self.assertIn("already", out)
+        self.assertEqual(len([1 for who, _, _ in self.posts() if who == MIKA_AS]), 2)   # its own, then one copy
 
     def test_forward_records_the_posted_answer_and_its_web_mark(self):
         self.llm.add(CASEY, assigns(MIKA, "조사", web="예"), says("맡겼어요."), calls("forward", {"member": MIKA}, "f1"),

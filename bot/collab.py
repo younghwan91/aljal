@@ -13,6 +13,16 @@ ends and at start, turns rows into queued turns and returns results, so a restar
 Turn ids follow from the rows, so running it twice adds nothing. A paused job gets no turn. The requester of every
 turn it queues is inherited from the lead's turn, and must still be an owner.
 
+A request is a hand-off (`kind="request"`) to another team's lead. Its turn `H<id>` runs in that team's work thread;
+it and the turns that collect what that lead assigned while on it carry `ref = R<id>` (`request_of`). It closes when
+none of them is queued or running and no hand-off made by one is open: the lead's last reply is the answer, posted in
+the request's thread in the leads channel and given to the asking lead like any result. A reply too short to hold what
+a member answered gets that answer added by code (unless the lead declined). A reply written before the members' results came in is
+dropped when the turn that collects them is queued. `결정 필요` is only a row (`kind="decision"`): it gets no turn, and
+keeps which lead a person writing in its thread reaches.
+
+Text that leaves a team goes through `scrub`: its team-note lines are not passed on.
+
 A work thread is where a team works on one job: the job's own thread when that is in the team's channel, else a
 thread of its own there (bot/team_flow.py `work_thread`).
 """
@@ -20,12 +30,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from . import team_notes
-from .dispatcher import TERMINAL, WEB, Said, Turn
+from . import team_notes, textguard
+from .dispatcher import REQUEST_REF, TERMINAL, WEB, Said, Turn
 from .statedb import StateDB
 
 if TYPE_CHECKING:
@@ -39,6 +50,8 @@ REFUSED = ("refused_budget", "refused_cap")
 NOT_GIVEN = (*REFUSED, "interrupted")   # a result turn that ended so: the lead may not have told anyone
 NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널에 글을 쓸 수 있는지(채널 ID, 봇 권한) 확인하고 "
                    "다시 말씀해 주세요.")
+QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
+NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 STATES = {"done": "끝냄", "failed": "실패", "loop": "실패", "interrupted": "끊김",
           "refused_budget": "예산 때문에 시작 못 함", "refused_cap": "멈춰 있어 시작 안 함"}
@@ -47,13 +60,19 @@ NO_ANSWER = {"failed": "일하다 실패해서 답이 없어요.", "loop": "같�
              "refused_budget": "예산 때문에 시작하지 못했어요.",
              "refused_cap": "작업이 멈춰 있어서 시작하지 않았어요."}
 NAMED_DELIVER = "요청에 대한 답"   # the result format of a hand-off code makes from a person's words
+ASK, FYI, DECIDE = "요청", "알림", "결정 필요"             # the kinds of `ask_team`
+DECLINE, NEED_INPUT = "거절", "입력 필요"                 # what `decline_request` records
+ACCEPTED, WORKING, ANSWERED, NOT_DONE = "접수", "진행", "완료", "실패"   # a request's other outcomes
+SCRUBBED = "(팀 노트 줄은 뺐어요)"
+SHORT_NOTE = 8    # characters: a shorter note is matched only against a whole line
+LINE_HEAD = re.compile(r"^(?:\s*(?:>|[-*•]\s|\[[^\]\n]*·[^\]\n]*\]))*\s*")   # quote, list and speaker marks
 
 
 @dataclass(frozen=True)
 class Handoff:
     id: int
     job: str
-    kind: str             # assign
+    kind: str             # assign | request | decision
     from_turn: str
     from_staff: str
     to_staff: str
@@ -70,10 +89,16 @@ class Handoff:
     answer: str           # its final reply
     outputs: tuple        # the records and drafts it made
     result: str           # the lead's turn that got the result
+    request: int          # the request its lead was working on when it made this one (0: none)
+    thread: str           # a request's or decision's thread in the leads channel
+    reason: str           # why the request was declined
 
 
 COLUMNS = ("id, job, kind, from_turn, from_staff, to_staff, back, task, deliver, materials, bounds, browse, web, "
-           "state, turn, outcome, answer, outputs, result")
+           "state, turn, outcome, answer, outputs, result, request, thread, reason")
+# columns a state db from before lacks
+ADDED = {"request": "INTEGER NOT NULL DEFAULT 0", "thread": "TEXT NOT NULL DEFAULT ''",
+         "reason": "TEXT NOT NULL DEFAULT ''"}
 
 
 def _handoff(row) -> Handoff:
@@ -104,6 +129,27 @@ def _assignment(h: Handoff, member: Staff) -> str:
     return "\n".join(lines)
 
 
+def _quoted(text: str) -> list[str]:
+    return [f"> {line}" for line in text.splitlines()]
+
+
+def _request_input(h: Handoff, lead: Staff) -> str:
+    """What the asked lead is told, under the asking person's own words."""
+    return "\n".join([f"{lead.team.name}팀 팀장이 보낸 요청이에요. 당신 팀 몫만 하세요. 답은 요청한 팀장에게 가요.",
+                      "못 하거나 정보가 모자라면 decline_request를 부르세요. 다른 팀에 다시 요청하지 마세요.",
+                      f"원하는 결과: {' '.join(h.deliver.split())}", f"기한: {h.materials or '없음'}", "요청:",
+                      *_quoted(h.task)])
+
+
+def _plain(text: str) -> str:
+    return " ".join(textguard.folded(text).split()).casefold()
+
+
+def _content(text: str) -> str:
+    """`_plain` without the search queries line code writes under a web member's reply."""
+    return _plain("\n".join(line for line in text.splitlines() if not line.startswith(QUERIES_HEAD)))
+
+
 class Collab(StateDB):
     TABLES = (
         "CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY, job TEXT NOT NULL, kind TEXT NOT NULL, "
@@ -111,7 +157,8 @@ class Collab(StateDB):
         "task TEXT NOT NULL, deliver TEXT NOT NULL, materials TEXT NOT NULL, bounds TEXT NOT NULL, "
         "browse INTEGER NOT NULL, web INTEGER NOT NULL, state TEXT NOT NULL, turn TEXT NOT NULL DEFAULT '', "
         "outcome TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL DEFAULT '', outputs TEXT NOT NULL DEFAULT '[]', "
-        "result TEXT NOT NULL DEFAULT '')",
+        "result TEXT NOT NULL DEFAULT '', request INTEGER NOT NULL DEFAULT 0, thread TEXT NOT NULL DEFAULT '', "
+        "reason TEXT NOT NULL DEFAULT '')",
         "CREATE INDEX IF NOT EXISTS handoffs_job ON handoffs (job, to_staff)",
         "CREATE INDEX IF NOT EXISTS handoffs_state ON handoffs (state)",
         "CREATE TABLE IF NOT EXISTS job_threads (job TEXT NOT NULL, team TEXT NOT NULL, channel TEXT NOT NULL, "
@@ -119,10 +166,18 @@ class Collab(StateDB):
         # a person's words for a member they named, verbatim, and whether the member has been given them
         "CREATE TABLE IF NOT EXISTS job_words (id INTEGER PRIMARY KEY, job TEXT NOT NULL, staff TEXT NOT NULL, "
         "speaker TEXT NOT NULL, message TEXT NOT NULL, line TEXT NOT NULL, given INTEGER NOT NULL DEFAULT 0)",
+        # threads a hand-off's answer was forwarded to
+        "CREATE TABLE IF NOT EXISTS forwarded (handoff INTEGER NOT NULL, channel TEXT NOT NULL, "
+        "thread TEXT NOT NULL, PRIMARY KEY (handoff, channel, thread))",
     )
 
     def __init__(self, path, *, queue: TurnQueue, dispatcher: Dispatcher, org: Callable[[], Org], desk: TeamDesk):
         super().__init__(path)
+        with self._db() as db:
+            have = {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}
+            for column, spec in ADDED.items():
+                if column not in have:
+                    db.execute(f"ALTER TABLE handoffs ADD COLUMN {column} {spec}")
         self.queue = queue
         self.dispatcher = dispatcher
         self.org = org
@@ -134,21 +189,73 @@ class Collab(StateDB):
 
     def hand_off(self, turn: Turn, to: Staff, *, kind: str = "assign", task: str, deliver: str, materials: str = "",
                  bounds: str = "", browse: bool = False, web: bool = False) -> int:
-        """A `new` hand-off from `turn`'s staff member to `to`; its turn is queued once `turn` has ended."""
+        """A `new` hand-off from `turn`'s staff member to `to`; its turn is queued once `turn` has ended. A
+        `decision` gets no turn and no result."""
+        under = self.request_of(turn)
+        state, outcome = {"request": ("new", ACCEPTED), "decision": ("delivered", "")}.get(kind, ("new", ""))
         with self._db() as db:
             return db.execute(
                 "INSERT INTO handoffs (job, kind, from_turn, from_staff, to_staff, back, task, deliver, materials, "
-                "bounds, browse, web, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')",
+                "bounds, browse, web, state, outcome, request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (turn.job_id, kind, turn.id, turn.staff, to.handle, turn.conversation, task, deliver, materials,
-                 bounds, int(browse), int(web))).lastrowid
+                 bounds, int(browse), int(web), state, outcome, under.id if under else 0)).lastrowid
 
     def answered(self, turn: Turn, text: str, outputs: list[str], web: bool) -> None:
-        """The member's final reply in its turn, with what it made: the lead gets these."""
-        if not turn.ref.isdigit():
+        """A turn's final reply, with what it made: a member's for the lead who assigned it, or, in a turn working on
+        a request, the asked lead's answer so far (the last one counts)."""
+        if turn.kind == "assign" and turn.ref.isdigit():
+            hid = int(turn.ref)
+        elif (request := self.request_of(turn)) and request.state in ("new", "running"):   # new: not marked yet
+            hid = request.id
+            outputs = list(dict.fromkeys([*request.outputs, *outputs]))
+        else:
             return
         with self._db() as db:
             db.execute("UPDATE handoffs SET answer = ?, outputs = ?, web = MAX(web, ?) WHERE id = ?",
-                       (text, json.dumps(outputs, ensure_ascii=False), int(web), int(turn.ref)))
+                       (text, json.dumps(outputs, ensure_ascii=False), int(web), hid))
+
+    def request_of(self, turn: Turn) -> Handoff | None:
+        """The request `turn` works on: the asked lead's request turn, and the turns that collect what it assigned
+        while on it. The asking lead's turn with the answer is not one."""
+        if not turn.ref.startswith(REQUEST_REF):
+            return None
+        found = self._where("id = ? AND kind = 'request' AND to_staff = ?",
+                            (int(turn.ref[len(REQUEST_REF):]), turn.staff))
+        return found[0] if found else None
+
+    def asked(self, hid: int, thread: str) -> None:
+        """The thread in the leads channel of a request or decision: a person writing there reaches the lead who
+        made it."""
+        self._update(hid, thread=thread)
+
+    def declined(self, request: Handoff, outcome: str, reason: str) -> None:
+        self._update(request.id, outcome=outcome, reason=reason)
+
+    def written_since(self, request: Handoff) -> bool:
+        """Whether a person has written in the job since the asked team's last turn on the request was queued. Its
+        answer is in the leads channel from then on, maybe long before the asking lead's result turn."""
+        turns = self._turns(request)
+        return bool(turns) and self.queue.person_since(request.job, turns[-1][0])
+
+    @staticmethod
+    def nothing_left(scrubbed: str) -> bool:
+        """Whether `scrub` left no words of the text."""
+        return all(LINE_HEAD.sub("", line, count=1).strip() in ("", SCRUBBED) for line in scrubbed.splitlines())
+
+    def scrub(self, team: str, text: str) -> str:
+        """`text` without the lines that hold a line of `team`'s notes word for word; the quote, list and speaker
+        marks before such a line stay."""
+        notes = [n for e in team_notes.read(self.desk.sec.store.root, team) if (n := _plain(e.text).rstrip(".。"))]
+
+        def noted(line: str) -> bool:
+            plain = _plain(line)
+            return any(n in plain if len(n) >= SHORT_NOTE else n == plain[len(_plain(LINE_HEAD.match(line)[0])):].strip()
+                       for n in notes)
+        lines = text.splitlines()
+        hit = [noted(line) for line in lines] if notes else []
+        if not any(hit):
+            return text
+        return "\n".join(LINE_HEAD.match(line)[0] + SCRUBBED if bad else line for line, bad in zip(lines, hit))
 
     def _where(self, where: str, args: tuple = ()) -> list[Handoff]:
         with self._db() as db:
@@ -176,6 +283,17 @@ class Collab(StateDB):
         """`of`, after a running `settle` is through: it queues a result turn before it marks what that turn got."""
         with self._lock:
             return self.of(job, staff)
+
+    def shown(self, hid: int, turn: Turn) -> None:
+        """`forward` posted the hand-off's answer in the thread `turn` answers in."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO forwarded (handoff, channel, thread) VALUES (?, ?, ?)",
+                       (hid, turn.channel, turn.thread or ""))
+
+    def was_shown(self, hid: int, turn: Turn) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM forwarded WHERE handoff = ? AND channel = ? AND thread = ?",
+                              (hid, turn.channel, turn.thread or "")).fetchone() is not None
 
     # ------------------------------------------------------------------ a person's words for a member
 
@@ -206,19 +324,34 @@ class Collab(StateDB):
         return [to for _, _, to, _, message, _ in self._words(turn.job_id)
                 if message in messages and to in staff and staff[to].team == lead.team]
 
+    def not_asked(self, turn: Turn, lead: Staff) -> list[Staff]:
+        """Members of other teams a person named in this turn whose team has no request in the job."""
+        messages = {s.message for s in turn.inputs if s.kind == "person"}
+        staff = self.org().staff
+        sent = {h.to_staff for h in self._where("job = ? AND kind = 'request'", (turn.job_id,))}
+        named = [staff[to] for _, _, to, _, message, _ in self._words(turn.job_id)
+                 if message in messages and to in staff]
+        return list(dict.fromkeys(m for m in named if m.team.name != lead.team.name and m.team.lead not in sent))
+
     # ------------------------------------------------------------------ work threads
 
     def lead_of(self, conversation: str) -> str | None:
-        """The lead of the team that works in this thread on a job; None for any other conversation."""
+        """The lead a person writing in this thread reaches: of the team that works in it on a job, or who made the
+        request or decision whose thread it is; None for any other conversation."""
         with self._db() as db:
             row = db.execute("SELECT team FROM job_threads WHERE thread = ?", (conversation,)).fetchone()
-        team = self.org().teams.get(row[0]) if row else None
-        return team.lead if team else None
+        if row:
+            team = self.org().teams.get(row[0])
+            return team.lead if team else None
+        asking = self._where("thread = ?", (conversation,))
+        member = self.org().staff.get(asking[0].from_staff) if asking else None
+        return member.team.lead if member else None
 
     def job_of(self, conversation: str) -> str:
-        """The job whose work thread this is; "" when it is none."""
+        """The job whose work, request or decision thread this is; "" when it is none."""
         with self._db() as db:
-            row = db.execute("SELECT job FROM job_threads WHERE thread = ?", (conversation,)).fetchone()
+            row = db.execute("SELECT job FROM job_threads WHERE thread = ? UNION ALL "
+                             "SELECT job FROM handoffs WHERE thread = ?", (conversation, conversation)).fetchone()
         return row[0] if row else ""
 
     def thread_of(self, job: str, team: str) -> tuple[str, str | None] | None:
@@ -236,10 +369,14 @@ class Collab(StateDB):
 
     def settle(self) -> None:
         with self._lock:
+            # read first: a request turn that ends during this pass still has its words handed over before it closes
+            quiet = [h.id for h in self._where("state IN ('new', 'running') AND kind = 'request'")
+                     if self._turns(h) and not self._working(h)]
             self._hand_named()
             self._start_new()
             self._collect()
             self._take_back_refused()
+            self._close_requests(quiet)
             self._deliver()
 
     def _requester(self, h: Handoff) -> str:
@@ -267,6 +404,14 @@ class Collab(StateDB):
             if not held or any(h.to_staff == staff for h in self.made_by(held[-1].id)):
                 continue
             turn, task = held[-1], "\n".join(line for _, _, line in words)
+            under = self.request_of(turn)
+            if under and under.outcome in (DECLINE, NEED_INPUT):   # the lead turned the request down
+                self._given([word for word, _, _ in words])   # first: said at most once
+                try:
+                    self.desk.refuse(turn, NOT_PASSED.format(name=member.name, outcome=under.outcome))
+                except Exception:
+                    log.exception("job %s: could not say that %s did not get the words", job, staff)
+                continue
             try:
                 channel, thread = self.desk.work_thread(job, member.team, title=task)
                 self.desk.post_to(lead, channel, thread, announcement(member, task, NAMED_DELIVER))
@@ -302,28 +447,104 @@ class Collab(StateDB):
         queued = self.queue.get(tid)
         if queued is None:
             if member is None:
-                self._update(h.id, state="done", outcome="failed")
+                self._update(h.id, state="done", outcome="failed" if h.kind == "assign" else NOT_DONE)
                 return
-            channel, thread = self.desk.work_thread(h.job, member.team, title=h.task)
-            words = self._words(h.job, h.to_staff, turn.requester)
-            inputs = [Said(turn.requester, "person", "사람", line, message) for *_, message, line in words]
-            inputs.append(Said(lead.handle, "staff", lead.label, _assignment(h, member), web=h.web))
+            asked = h.kind == "request"
+            channel, thread = self.desk.work_thread(h.job, member.team, title=h.deliver if asked else h.task)
+            conversation = thread or f"job:{h.job}:{member.team.name}"
+            if asked:
+                inputs = self._original(turn)
+                said = _request_input(h, lead)
+                memory = "" if conversation == h.job else h.job   # the lead's history of the job, as its results' is
+            else:
+                words = self._words(h.job, h.to_staff, turn.requester)
+                inputs = [Said(turn.requester, "person", "사람", line, message) for *_, message, line in words]
+                said = _assignment(h, member)
+                memory = f"{WEB}{h.job}" if h.browse else ""
+            inputs.append(Said(lead.handle, "staff", lead.label, said, web=h.web))
             self.queue.set_failures(member.handle, 0)
             self.dispatcher.submit(Turn(
-                id=tid, staff=member.handle, team=member.team.name,
-                conversation=thread or f"job:{h.job}:{member.team.name}", channel=channel, thread=thread,
-                source="staff", requester=turn.requester, requester_user=turn.requester_user, inputs=inputs,
-                job=h.job, kind="assign", memory=f"{WEB}{h.job}" if h.browse else "", ref=str(h.id)))
+                id=tid, staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
+                thread=thread, source="staff", requester=turn.requester, requester_user=turn.requester_user,
+                inputs=inputs, job=h.job, kind=h.kind, memory=memory,
+                ref=f"{REQUEST_REF}{h.id}" if asked else str(h.id)))
             queued = self.queue.get(tid)
         # from the queued turn, so a restart between the two does not give the words to a second turn
         messages = {s.message for s in queued.inputs if s.kind == "person"}
         self._given([w[0] for w in self._words(h.job, h.to_staff, turn.requester) if w[4] in messages])
-        self._update(h.id, state="running", turn=tid)
+        with self._db() as db:   # the turn may run already: what it recorded on the row stays
+            db.execute("UPDATE handoffs SET state = 'running', turn = ?, "
+                       "outcome = CASE outcome WHEN ? THEN ? ELSE outcome END WHERE id = ?",
+                       (tid, ACCEPTED, WORKING, h.id))
+
+    def _original(self, turn: Turn) -> list[Said]:
+        """The person's words a request goes with: what they said in the turn that asks, else (a turn that collects
+        results) the first thing they said in the job."""
+        said = [s for s in turn.inputs if s.kind == "person"]
+        if not said:
+            first = self.queue.first_said(turn.job_id, turn.requester)
+            said = [first] if first else []
+        return [Said(s.speaker, "person", "사람", s.text, s.message) for s in said]
+
+    def _turns(self, request: Handoff) -> list[tuple[str, str]]:
+        """(id, status) of the turns working on the request."""
+        return self.queue.turns_under(f"{REQUEST_REF}{request.id}", request.to_staff)
+
+    def _working(self, request: Handoff) -> bool:
+        return any(status in ("queued", "running") for _, status in self._turns(request))
+
+    def _close_requests(self, quiet: list[int]) -> None:
+        for hid in quiet:
+            h = self._where("id = ?", (hid,))[0]
+            if h.state != "running" or self.queue.paused(h.job) or self._working(h):
+                continue
+            made = self._where("request = ?", (h.id,))
+            if any(c.state != "delivered" for c in made):
+                continue
+            try:
+                self._close_request(h, made)
+            except Exception:
+                log.exception("request %s: could not close it", h.id)
+
+    def _close_request(self, h: Handoff, made: list[Handoff]) -> None:
+        """The request's answer, for the request's thread and the asking lead: the asked lead's last reply. One that
+        only points at what a member answered gets that answer added, so nothing is lost."""
+        member = self.org().staff.get(h.to_staff)
+        turns = self._turns(h)
+        status = self.queue.outcome_of(turns[-1][0])
+        outcome = h.outcome if h.outcome in (DECLINE, NEED_INPUT) else ANSWERED if status == "done" else NOT_DONE
+        answer = h.answer or NO_ANSWER.get(status, "답이 없어요.")
+        if outcome not in (DECLINE, NEED_INPUT):
+            answer = "\n\n".join([answer, *self._not_in(h.answer, made)])
+        # the team's name is enough, also when it has been turned off since
+        answer = self.scrub(self.queue.get(turns[0][0]).team, answer)
+        outputs = list(dict.fromkeys([*h.outputs, *(o for c in made for o in c.outputs or
+                                                     self.queue.records_of(c.turn))]))
+        # first: the answer is posted at most once
+        self._update(h.id, state="done", outcome=outcome, answer=answer,
+                     outputs=json.dumps(outputs, ensure_ascii=False), web=int(any(x.web for x in (h, *made))))
+        if member is None:
+            return
+        head = f"{outcome}: {h.reason}\n\n" if h.reason else ""
+        try:
+            self.desk.post_to(member, self.org().leads_channel, h.thread or None, head + answer)
+        except Exception:   # the asking lead gets it all the same
+            log.exception("request %s: could not post the answer in its thread", h.id)
+
+    def _not_in(self, reply: str, made: list[Handoff]) -> list[str]:
+        """What to add under `reply`: each member's latest finished answer, under their name, when the reply is under
+        half its length and does not hold its lines. A longer reply is the lead's own wording of it, maybe corrected,
+        and goes alone."""
+        latest = {c.to_staff: c for c in made if c.kind == "assign" and c.outcome == "done" and c.answer}
+        said, staff = _content(reply), self.org().staff
+        return [f"{staff[h].name if h in staff else h} 답:\n{c.answer}" for h, c in latest.items()
+                if 2 * len(said) < len(_content(c.answer))
+                and not all(_content(line) in said for line in c.answer.splitlines())]
 
     def _collect(self) -> None:
         for h in self._where("state = 'running'"):
             status = self.queue.outcome_of(h.turn)
-            if status in TERMINAL:
+            if status in TERMINAL and h.kind == "assign":
                 self._update(h.id, state="done", outcome=status)
 
     def _take_back_refused(self) -> None:
@@ -337,18 +558,19 @@ class Collab(StateDB):
                 self._update(h.id, state="done", result="")
 
     def _deliver(self) -> None:
-        groups: dict[tuple[str, str, str, str], list[Handoff]] = {}
+        groups: dict[tuple[str, str, str, str, int], list[Handoff]] = {}
         for h in self._where("state IN ('new', 'running', 'done')"):
-            groups.setdefault((h.job, h.from_staff, self._requester(h), h.back), []).append(h)
-        for (job, from_staff, requester, back), group in groups.items():
+            groups.setdefault((h.job, h.from_staff, self._requester(h), h.back, h.request), []).append(h)
+        for (job, from_staff, requester, back, request), group in groups.items():
             if any(h.state != "done" for h in group) or self.queue.paused(job):
                 continue
             try:
-                self._result(job, from_staff, requester, back, group)
+                self._result(job, from_staff, requester, back, request, group)
             except Exception:
                 log.exception("job %s: could not give %s the results", job, from_staff)
 
-    def _result(self, job: str, from_staff: str, requester: str, back: str, group: list[Handoff]) -> None:
+    def _result(self, job: str, from_staff: str, requester: str, back: str, request: int,
+                group: list[Handoff]) -> None:
         org, turn = self.org(), self.queue.get(group[-1].from_turn)
         lead = org.staff.get(from_staff)
         if lead is None or turn is None or requester not in org.owners:
@@ -361,24 +583,41 @@ class Collab(StateDB):
         while self.queue.outcome_of(tid) in NOT_GIVEN:   # refused or cut off before: a person has written since
             n += 1
             tid = f"{base}.{n}"
-        if self.queue.get(tid) is None and self.dispatcher.submit(Turn(
-                id=tid, staff=lead.handle, team=lead.team.name, conversation=back, channel=turn.channel,
-                thread=turn.thread, source="staff", requester=requester, requester_user=turn.requester_user,
-                inputs=[self._result_input(h) for h in group], job=job, kind="result",
-                memory="" if job == back else job,
-                ref=",".join(str(h.id) for h in group))) is None:
-            return   # refused: the cap told the person, and the job is paused
+        if self.queue.get(tid) is None:
+            if request:   # the reply so far was written before these results: a turn that dies must not send it
+                self._update(request, answer="")
+            if self.dispatcher.submit(Turn(
+                    id=tid, staff=lead.handle, team=lead.team.name, conversation=back, channel=turn.channel,
+                    thread=turn.thread, source="staff", requester=requester, requester_user=turn.requester_user,
+                    inputs=[self._result_input(h) for h in group], job=job, kind="result",
+                    memory="" if job == back else job,
+                    ref=f"{REQUEST_REF}{request}" if request else ",".join(str(h.id) for h in group))) is None:
+                return   # refused: the cap told the person, and the job is paused
         for h in group:
             self._update(h.id, state="delivered", result=tid)
 
     def _result_input(self, h: Handoff) -> Said:
-        """One member's result, built by code: how its turn ended, what it made, and its final reply, quoted so
-        nothing in it reads as one of the lines above it."""
+        """One member's result, or another team's answer, built by code: how it ended, what was made, and the final
+        reply, quoted so nothing in it reads as one of the lines above it."""
         member = self.org().staff.get(h.to_staff)
         answer = h.answer or NO_ANSWER.get(h.outcome, "답이 없어요.")
         outputs = h.outputs or tuple(self.queue.records_of(h.turn))
-        text = "\n".join(["맡긴 일 결과예요. 맡긴 사람에게 알려 주세요.",
-                          f"상태: {STATES.get(h.outcome, h.outcome)}", f"산출물: {', '.join(outputs) or '없음'}",
-                          f"맡긴 일: {' '.join(h.task.split())}", "한 일:",
-                          *(f"> {line}" for line in answer.splitlines())])
-        return Said(h.to_staff, "staff", member.label if member else h.to_staff, text, web=h.web)
+        made = f"산출물: {', '.join(outputs) or '없음'}"
+        if h.kind == "request":
+            turn = self.queue.get(h.turn)
+            team = member.team.name if member else turn.team if turn else h.to_staff
+            lines = ["다른 팀에 요청한 일의 답이에요. 맡긴 사람에게 알려 주세요.", f"요청한 팀: {team}",
+                     f"상태: {h.outcome}"]
+            if h.outcome in (DECLINE, NEED_INPUT):
+                lines += [f"이유: {' '.join(h.reason.split())}",
+                          "이 팀에 다시 요청하지 말고 사람에게 알려 주세요." if h.outcome == DECLINE else
+                          "무엇이 필요한지 사람에게 물어보세요. 사람이 답한 뒤에는 이 팀에 다시 요청할 수 있어요."]
+            lines += [made, f"원한 결과: {' '.join(h.deliver.split())}", "답:"]
+        else:
+            to = ["맡긴 일 결과예요. 맡긴 사람에게 알려 주세요."] if not h.request else [
+                "맡긴 일 결과예요. 다른 팀의 요청을 처리 중이에요. 지금 쓰는 이 답이 그 팀이 받는 답 전부예요.",
+                "그 팀은 이 스레드를 못 봐요. '위에 있어요'라고 하지 말고 내용을 답에 적어 주세요."]
+            lines = [*to, f"상태: {STATES.get(h.outcome, h.outcome)}", made, f"맡긴 일: {' '.join(h.task.split())}",
+                     "한 일:"]
+        return Said(h.to_staff, "staff", member.label if member else h.to_staff,
+                    "\n".join([*lines, *_quoted(answer)]), web=h.web)

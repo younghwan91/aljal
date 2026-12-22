@@ -13,7 +13,8 @@ code here, not prompt text:
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
 - queued turns become one only when the staff member, the conversation, the history, the kind, the source and the
-  requester are the same and the kind is `ask` or `result`: a turn runs under one person's name;
+  requester are the same and the kind is `ask` or `result`: a turn runs under one person's name. Results for another
+  team's request (bot/collab.py) merge only with results of the same request;
 - a paused job runs no staff turn (by the turn's `source`, whoever spoke its inputs) until a person writes
   (`pause`, set by the runner after `MAX_CONSECUTIVE_FAILURES`); a person's turn always runs.
 
@@ -51,6 +52,7 @@ MAX_ATTEMPTS = 3                # a turn the bot died in this often is not run a
 CLAIM_RETRY = 5.0               # seconds before a worker tries again after a claim failed
 MERGEABLE = ("ask", "result")   # kinds whose queued turns may run as one (never an ask with a result)
 WEB = "web:"                    # the history key of a web turn starts with this: web:<job>
+REQUEST_REF = "R"               # the `ref` of a turn working on another team's request: R<hand-off id>
 
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
@@ -111,7 +113,7 @@ class Turn:
     job: str = ""             # the root conversation; "" means `conversation` (rows from before jobs too)
     kind: str = "ask"         # ask | assign | result | request | discuss
     memory: str = ""          # the history key (staff history, pin, web reads); "" means `conversation`
-    ref: str = ""             # the hand-off or discussion this turn works on
+    ref: str = ""             # the hand-off or discussion this turn works on; R<id>: another team's request
 
     @property
     def job_id(self) -> str:
@@ -145,7 +147,8 @@ def _inputs(inputs: list[Said]) -> str:
 
 def _one_turn(turn: Turn) -> tuple[str, ...]:
     """Queued turns that may run as one: what a turn may do follows its source, requester, kind and history."""
-    return turn.staff, turn.conversation, turn.history, turn.kind, turn.source, turn.requester
+    request = turn.ref if turn.ref.startswith(REQUEST_REF) else ""
+    return turn.staff, turn.conversation, turn.history, turn.kind, turn.source, turn.requester, request
 
 
 class TurnQueue(StateDB):
@@ -324,12 +327,34 @@ class TurnQueue(StateDB):
         return ""
 
     def done_asks(self, job: str, staff: str) -> list[Turn]:
-        """The staff member's `ask` turns of the job that ended `done`, oldest first."""
+        """The staff member's turns of the job that ended `done` on what was asked of it (`ask`, `request`), oldest
+        first."""
         with self._db() as db:
             rows = db.execute(f"SELECT {COLUMNS} FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
-                              "AND staff = ? AND kind = 'ask' AND status = 'done' ORDER BY rowid",
+                              "AND staff = ? AND kind IN ('ask', 'request') AND status = 'done' ORDER BY rowid",
                               (job, job, staff)).fetchall()
         return [_turn(r) for r in rows]
+
+    def turns_under(self, ref: str, staff: str) -> list[tuple[str, str]]:
+        """(id, status) of the staff member's turns with `ref`, oldest first."""
+        with self._db() as db:
+            return db.execute("SELECT id, status FROM turns WHERE ref = ? AND staff = ? ORDER BY rowid",
+                              (ref, staff)).fetchall()
+
+    def person_since(self, job: str, turn: str) -> bool:
+        """Whether a person has written in the job since `turn` was queued; False when there is no such turn."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
+                              "AND source = 'person' AND rowid > (SELECT rowid FROM turns WHERE id = ?)",
+                              (job, job, turn)).fetchone() is not None
+
+    def first_said(self, job: str, requester: str) -> Said | None:
+        """The first thing `requester` said in the job."""
+        with self._db() as db:
+            rows = db.execute("SELECT inputs FROM turns WHERE job = ? OR (job = '' AND conversation = ?) "
+                              "ORDER BY rowid", (job, job)).fetchall()
+        return next((Said(**s) for (inputs,) in rows for s in json.loads(inputs)
+                     if s["kind"] == "person" and s["speaker"] == requester), None)
 
     def person_lines(self, job: str) -> list[str]:
         """What people said in the turns of the job."""

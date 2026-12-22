@@ -12,8 +12,9 @@ The history is the member's own, under `turn.history`: the conversation, the job
 thread of the job (a work thread), or `web:<job>` for a web turn, which is
 given only its assignment and the person's words for the member (no thread lines, pin, memory or notes) and may
 fetch a URL from them only when every URL it holds came from a person. A hand-off turn (`assign`) gives its reply to
-bot/collab.py instead of pausing the job on failures; a lead's reply ends with a line, written here, of what it
-really handed over.
+bot/collab.py instead of pausing the job on failures, and so does every turn on another team's request (the answer). A
+lead's reply ends with a line, written here, of what it really handed over or asked another team; what a lead hears
+from another team's staff has that team's note lines removed.
 
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
 a call that takes the turn past agent.TURN_COST_LIMIT ends it;
@@ -37,6 +38,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
+from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD
 from .collab_tools import CollabTools
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
 from .llm import Usage, serialize, spent
@@ -55,6 +57,8 @@ HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
+ASKED = "(이번 답에서 요청한 팀: {teams}. 답은 따로 와요.)"
+NOT_ASKED = "({name} 님은 {team}팀이라 아직 전하지 않았어요. @{lead} 님을 불러 주세요.)"
 # what may be read as an address: anything after a scheme, or a dotted host (letters of any script as its last
 # label, or an IPv4) with whatever port and path follow. Reading too much only turns fetching off. The lookbehinds
 # keep a match from starting inside a run an earlier start has read, so a long run costs one pass.
@@ -127,7 +131,7 @@ def queries_line(messages: list[dict]) -> str:
              for m in messages if m["role"] == "assistant" for b in m["content"]
              if get(b, "type") == "server_tool_use" and get(b, "name") == "web_search"]
     found = [" ".join(q.split()) for q in dict.fromkeys(found) if q.strip()]
-    return "\n\n검색어: " + " · ".join(f"`{q}`" for q in found) if found else ""
+    return f"\n\n{QUERIES_HEAD}" + " · ".join(f"`{q}`" for q in found) if found else ""
 
 
 def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:
@@ -248,20 +252,24 @@ class StaffRunner:
         self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
         self._remember_web(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)
+        # an assignment, or work on another team's request: it goes back as failed, and the job goes on
+        handed = turn.kind == "assign" or bool(self.collab and self.collab.request_of(turn))
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
-            if turn.kind != "assign":   # a hand-off goes back to the lead as failed; the job goes on
+            if handed:
+                self.queue.set_failures(member.handle, 0)   # no person will write to reset it
+            else:
                 self.queue.pause(turn.job_id, "failures")
         reply = agent.reply_text(res)
         if turn.web_turn:
             reply += queries_line(state.sent[state.first_added:])
+        self._answer(turn, state, reply)   # without the line below: it speaks of this thread
         if member.is_lead and self.collab is not None and (note := self._handed(member, org, turn, reply, res.stop)):
             reply += "\n\n" + note
-        self._answer(turn, state, reply)
         self.post(member, turn, reply)
         self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),
                          web=ctx.web_read, heard=member.team.lead if turn.kind == "assign" else "")
         self._cards(member, turn, state)
-        if res.stop == "failures" and turn.kind != "assign":
+        if res.stop == "failures" and not handed:
             try:
                 self.refuse(turn, NOTICES["failures"].format(n=MAX_CONSECUTIVE_FAILURES))
             except Exception:   # the reply went out and the pause is set; only the notice is lost
@@ -269,18 +277,30 @@ class StaffRunner:
         return STATUS_OF_STOP.get(res.stop, "failed")
 
     def _handed(self, member: Staff, org: Org, turn: Turn, reply: str, stop: str) -> str:
-        """The line under a lead's reply: who this turn really handed work to (code hands over what a person said
-        for a member once the turn ends `done`), or, when the reply names a colleague, that nothing was."""
-        handed = [h.to_staff for h in self.collab.made_by(turn.id)]
-        if stop == "end_turn" and turn.kind == "ask":
+        """The lines under a lead's reply: who this turn really handed work to (code hands over what a person said
+        for a member once the turn ends `done`) and which teams it asked; which named member of another team it did
+        not reach; when the reply names a colleague and nothing was handed over, that nothing was."""
+        made = self.collab.made_by(turn.id)
+        handed = [h.to_staff for h in made if h.kind == "assign"]
+        under = self.collab.request_of(turn)
+        declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
+        if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:
             handed += self.collab.named_in(turn, member)
+        lines = []
         if names := [org.staff[h].name for h in dict.fromkeys(handed) if h in org.staff]:
-            return HANDED.format(names=", ".join(names))
-        return NOT_HANDED if org.mentioned(reply, member.handle) else ""
+            lines.append(HANDED.format(names=", ".join(names)))
+        if asked := [org.staff[h.to_staff].team.name for h in made if h.kind == "request" and h.to_staff in org.staff]:
+            lines.append(ASKED.format(teams=", ".join(asked)))
+        missed = self.collab.not_asked(turn, member) if turn.kind == "ask" else []
+        lines += [NOT_ASKED.format(name=m.name, team=m.team.name, lead=org.staff[m.team.lead].name) for m in missed]
+        if not lines and org.mentioned(reply, member.handle):
+            return NOT_HANDED
+        return "\n".join(lines)
 
     def _answer(self, turn: Turn, state: _Run, reply: str) -> None:
-        """A hand-off turn's reply and what it made, for the lead."""
-        if self.collab is None or turn.kind != "assign" or state.answered:
+        """A hand-off turn's reply and what it made, for the lead; in a turn on another team's request, the answer
+        so far."""
+        if self.collab is None or state.answered or not (turn.kind == "assign" or self.collab.request_of(turn)):
             return
         made = [*self.queue.records_of(turn.id), *(state.ctx.drafts if state.ctx else [])]
         self.collab.answered(turn, reply, list(dict.fromkeys(made)), bool(state.ctx and state.ctx.web_read))
@@ -318,7 +338,16 @@ class StaffRunner:
             return []
         if any(web for _, _, web in lines):
             self._read_web(turn, state.ctx)
-        return [HEARD_HEAD, *(line for _, line, _ in lines)]
+        return [HEARD_HEAD, *(self._from(member, speaker, line) for speaker, line, _ in lines)]
+
+    def _from(self, member: Staff, speaker: str, line: str) -> str:
+        """A line another team's staff said, without that team's note lines, also when it has been turned off."""
+        org = self.org()
+        running = org.staff.get(speaker)
+        team = running.team.name if running else next((s.team for s in org.off_staff if s.handle == speaker), None)
+        if self.collab is None or team is None or team == member.team.name:
+            return line
+        return self.collab.scrub(team, line)
 
     def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
                 state: _Run) -> list[dict]:
@@ -421,7 +450,7 @@ class StaffRunner:
         self.memory.append(state.member.handle, turn.history, turn.id, out)
         for s in turn.inputs:
             # for the colleagues this thread may call in later; a hand-off's words were said in the job's thread
-            if s.kind == "person" and turn.kind != "assign":
+            if s.kind == "person" and turn.kind not in ("assign", "request"):
                 self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
                                  heard=state.member.handle)
         if state.heard is not None:
