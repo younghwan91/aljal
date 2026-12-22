@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from bot.statedb import StateDB
 
 CLEARED = "[이전 도구 결과 생략]"
+HEARD_LINES = 10          # newest lines of a thread a member gets that others said since its last turn
+HEARD_CHARS = 1500        # of each
 SUMMARY_HEAD = "[이전 대화 요약]\n"
 KEEP_RAW_USER_MESSAGES = 2   # tool results in the last two user messages are never cleared
 
@@ -31,7 +33,41 @@ class StaffTurns(StateDB):
         "text TEXT NOT NULL, PRIMARY KEY (staff, conversation))",
         "CREATE TABLE IF NOT EXISTS staff_summaries (staff TEXT NOT NULL, conversation TEXT NOT NULL, "
         "upto INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (staff, conversation))",
+        # what was said in a conversation, for the other staff called into it (`said` / `unheard`)
+        "CREATE TABLE IF NOT EXISTS thread_lines (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, "
+        "speaker TEXT NOT NULL, heard TEXT NOT NULL, line TEXT NOT NULL, web INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS thread_lines_by_conv ON thread_lines (conversation, id)",
+        "CREATE TABLE IF NOT EXISTS thread_heard (staff TEXT NOT NULL, conversation TEXT NOT NULL, "
+        "upto INTEGER NOT NULL, PRIMARY KEY (staff, conversation))",
     )
+
+    def said(self, conversation: str, speaker: str, line: str, *, heard: str = "", web: bool = False) -> None:
+        """One tagged line said in `conversation`. `heard` is the member that already has it (the one a person's
+        message was for); `web` marks words of a staff member who had read the web."""
+        if len(line) > HEARD_CHARS:
+            line = line[:HEARD_CHARS] + " …"
+        with self._db() as db:
+            db.execute("INSERT INTO thread_lines (conversation, speaker, heard, line, web) VALUES (?,?,?,?,?)",
+                       (conversation, speaker, heard, line, int(web)))
+
+    def unheard(self, staff: str, conversation: str) -> tuple[list[tuple[str, str, bool]], int]:
+        """((speaker, line, web) others said that `staff` has not been given yet, oldest first, and the mark to hand
+        to `heard_up_to` once they are stored in its history)."""
+        with self._db() as db:
+            row = db.execute("SELECT upto FROM thread_heard WHERE staff=? AND conversation=?",
+                             (staff, conversation)).fetchone()
+            since = row[0] if row else 0
+            upto = db.execute("SELECT COALESCE(MAX(id), 0) FROM thread_lines WHERE conversation=?",
+                              (conversation,)).fetchone()[0]
+            got = db.execute("SELECT speaker, line, web FROM thread_lines WHERE conversation=? AND id>? AND id<=? "
+                             "AND speaker<>? AND heard<>? ORDER BY id DESC LIMIT ?",
+                             (conversation, since, upto, staff, staff, HEARD_LINES)).fetchall()
+        return [(speaker, line, bool(web)) for speaker, line, web in reversed(got)], upto
+
+    def heard_up_to(self, staff: str, conversation: str, upto: int) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO thread_heard (staff, conversation, upto) VALUES (?,?,?)",
+                       (staff, conversation, upto))
 
     def append(self, staff: str, conversation: str, turn: str, messages: list[dict]) -> None:
         """All of a turn's new messages in one transaction: all rows or none. Each id is above both the table's
