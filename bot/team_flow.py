@@ -34,7 +34,7 @@ from .calendars import address_in
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
 from .messenger import Incoming
-from .router import Route
+from .router import Route, code_command
 
 if TYPE_CHECKING:
     from .dispatcher import Dispatcher, TurnQueue
@@ -77,8 +77,8 @@ class TeamDesk:
             return False
         if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
             return False
-        if msg.addressed and team_notes.command(msg.text):   # code only, for a person (team_notes.on_message)
-            return False
+        if msg.addressed and (team_notes.command(msg.text) or code_command(msg.text)):
+            return False   # code only, for a person: memory, routines, `놓친 거`, ... also inside a staff thread
         parent = parent_of(msg.conversation)
         in_leads = bool(self.org.leads_channel) and self.org.leads_channel in (msg.channel, parent)
         if not in_leads and self.org.team_of(msg.channel, parent) is None:

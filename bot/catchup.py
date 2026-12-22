@@ -11,7 +11,10 @@ others said after it (from MAX_DAYS ago when they said nothing in that time). Th
 - the records: `scripts/catchup.py --owner @x --since <that moment>` (read-only, no LLM; the same script works
   from Claude Code): new decisions, tasks and approvals that came to the person, and status changes.
 
-Both go to the person by DM as one card (in a DM the card comes right there, with the records part only,
+- the AI staff (team mode): what was asked of them in this channel and how it ended, from the turn queue (code
+  only). They answer in threads under webhook names, which reading the channel back leaves out.
+
+All of it goes to the person by DM as one card (in a DM the card comes right there, with the records part only,
 since a DM has no channel to catch up on). Nothing is written or kept.
 """
 from __future__ import annotations
@@ -34,6 +37,9 @@ log = logging.getLogger(__name__)
 SCRIPT = "catchup.py"
 MAX_MESSAGES = 300      # read at most this many channel messages
 MAX_DAYS = 7            # and none older than this
+MAX_TURNS = 15          # list at most this many turns of the AI staff
+TURN_STATES = {"queued": "차례를 기다리는 중", "running": "하는 중", "done": "끝냄", "failed": "실패", "loop": "실패",
+               "interrupted": "끊김", "refused_budget": "예산 때문에 안 함", "refused_cap": "멈춤"}
 
 
 def last_spoke(said: list[Said], user: str, skip: str = "") -> float | None:
@@ -45,6 +51,30 @@ def last_spoke(said: list[Said], user: str, skip: str = "") -> float | None:
 def missed(said: list[Said], since: float, user: str, skip: str = "") -> list[Said]:
     """What others wrote after `since`, oldest first."""
     return [m for m in said if (m.time or 0) > since and m.id != skip and m.user != user]
+
+
+def staff_work(sec: "Secretary", channel: str, since: dt.datetime) -> list[str]:
+    """The AI staff's turns in this channel since `since`, as card lines; none outside team mode."""
+    team = sec.team
+    if team is None:
+        return []
+    turns = team.queue.recent(channel, since, MAX_TURNS + 1)
+    if not turns:
+        return []
+    tz, lines = sec.config().tz, ["**AI 직원이 한 일**"]
+    for turn, at in turns[-MAX_TURNS:]:
+        member = team.org.staff.get(turn.staff)
+        asked = l1.one_line(calendars.redact(turn.inputs[0].text), 60) if turn.inputs else ""
+        parts = [f"• {dt.datetime.fromisoformat(at).astimezone(tz):%m/%d %H:%M} "
+                 f"{member.label if member else turn.staff} «{asked}» → {TURN_STATES.get(turn.status, turn.status)}"]
+        if made := team.queue.records_of(turn.id):
+            parts.append(", ".join(made))
+        if turn.thread:
+            parts.append(f"<#{turn.thread}>")
+        lines.append(" · ".join(parts))
+    if len(turns) > MAX_TURNS:
+        lines.append(f"(최근 {MAX_TURNS}건만 보여 드려요.)")
+    return lines
 
 
 def records(sec: "Secretary", handle: str, since: dt.datetime, today: dt.date) -> list[str]:
@@ -63,7 +93,7 @@ def summarize(sec: "Secretary", route: "Route", handle: str, said: list[Said], s
     cfg = sec.config()
     chat = calendars.redact(thread_tasks.transcript(said, sec.people, cfg.tz, skip=route.id))
     if not chat.strip():
-        return ["그동안 이 채널에 새 대화가 없어요."]
+        return ["그동안 이 채널에 사람이 새로 쓴 말은 없어요."]
     today = cfg.today()
     ctx = RunContext(flow="catchup", requester=handle, requester_user=route.user, channel=route.channel,
                      thread=route.thread, today=today, platform=sec.messenger.name)
@@ -105,6 +135,11 @@ def on_message(sec: "Secretary", route: "Route") -> None:
             if len(said) >= MAX_MESSAGES:
                 lines.append(f"(최근 메시지 {MAX_MESSAGES}개만 읽었어요.)")
         lines.append("")
+        try:
+            if done := staff_work(sec, route.channel, since):
+                lines += [*done, ""]
+        except Exception:  # the rest still goes out
+            log.exception("could not list the staff's turns in %s", route.channel)
     try:
         lines += records(sec, person.handle, since, now.date())
     except Exception:  # the chat part still goes out
