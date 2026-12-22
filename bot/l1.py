@@ -36,7 +36,7 @@ from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_mes
 from .config import Settings
 from .expense_chase import suggest_args
 from .limits import WAIT_NOTICE, Gate
-from .llm import LLM, OutputInvalid
+from .llm import LLM, OutputInvalid, failure_kind, spent
 from .store import RecordStore, ScriptError
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,10 @@ TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 잠시 뒤에 다�
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 UNREADABLE = ("이 파일은 열어 읽지 못해서 아무것도 기록하지 않았어요. 사진은 JPG·PNG로, 문서는 암호 없는 PDF로 "
               "저장해서 다시 보내 주세요.")
+# the API answers 400 both for a file it will not take and for an account without credit
+FILE_REFUSED = UNREADABLE + " 파일이 멀쩡한데 계속 이러면 관리자에게 알려 주세요."
+REFUSED = "AI가 처리할 수 없는 내용이라고 답해서 아무것도 기록하지 않았어요. 직접 적어 주세요."
+REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요. 다시 해도 같을 수 있으니 관리자에게 알려 주세요."
 MAX_AMOUNT = 10_000_000_000   # won; more on one receipt is a number read from the wrong place
 MAX_TOKENS = {"catchup": 4000, "thread_tasks": 6000, "thread_tasks_fix": 6000}   # else DEFAULT_MAX_TOKENS
 DEFAULT_MAX_TOKENS = 8000
@@ -290,22 +294,18 @@ class L1Runner:
         except OutputInvalid as e:
             log.warning("l1 %s: answer not in shape (%s) cost=%s", flow, e, e.usage.cost_usd())
             self._metered(flow, e.usage, ctx)
-            raise L1Error(INVALID) from e
-        except anthropic.APITimeoutError as e:
-            log.error("l1 %s timed out", flow)
-            raise L1Error(TIMED_OUT) from e
-        except (anthropic.RateLimitError, anthropic.OverloadedError) as e:
-            log.warning("l1 %s: %s", flow, type(e).__name__)
-            raise L1Error(BUSY) from e
-        except anthropic.BadRequestError as e:   # a file the API will not take: "try later" would never work
-            log.exception("l1 %s: request refused", flow)
-            raise L1Error(UNREADABLE if ctx.attachment else FAILED) from e
-        except anthropic.APIError as e:
-            log.exception("l1 %s failed: API error", flow)
-            raise L1Error(FAILED) from e
-        except Exception as e:  # a bug or a missing credential: the person still gets an answer, nothing is half-written
-            log.exception("l1 %s failed", flow)
-            raise L1Error(FAILED) from e
+            raise L1Error(REFUSED if e.stop == "refusal" else INVALID) from e
+        except Exception as e:  # an API failure or a bug: the person still gets an answer, nothing is half-written
+            if spent(e) is not None:   # a call that broke off was still paid for
+                self._metered(flow, spent(e), ctx)
+            kind = failure_kind(e)
+            if kind in ("busy", "timeout"):
+                log.warning("l1 %s: %s", flow, type(e).__name__)
+            else:
+                log.exception("l1 %s failed", flow)
+            if isinstance(e, anthropic.BadRequestError) and ctx.attachment:   # "try later" would never work
+                raise L1Error(FILE_REFUSED) from e
+            raise L1Error({"timeout": TIMED_OUT, "busy": BUSY, "rejected": REJECTED, "failed": FAILED}[kind]) from e
         finally:
             self.gate.leave()
         log.info("l1 %s model=%s cost=%s", flow, usage.model, usage.cost_usd())
