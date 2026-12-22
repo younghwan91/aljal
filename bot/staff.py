@@ -200,6 +200,8 @@ def load_org(root: Path) -> tuple[Org | None, list[str], list[str]]:
             return None, [], []
         cfg = config_script.load(path)
         if not cfg.get("team"):
+            if cfg.get("company") or cfg.get("staff"):   # a half-uncommented block
+                return None, [], ["aljal.toml has [company] or [[staff]] but no [[team]]: team mode is off"]
             return None, [], []
         raw = org_script.load(cfg, root)
         errors, warnings = org_script.check(raw, org_script.people(root))

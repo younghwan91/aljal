@@ -5,7 +5,7 @@
 ## 1. 앱과 봇 만들기
 
 1. [Discord Developer Portal](https://discord.com/developers/applications)에서 *New Application*을 누르고 이름을 `aljal`로 정합니다. *General Information*의 **Application ID**는 초대 링크에 쓰니 적어 둡니다. 앱 아이콘으로 `docs/assets/slack-icon.png`를 올려도 됩니다.
-2. *Bot* 탭에서 *Reset Token*을 눌러 토큰을 받고 `deploy/.env`의 `DISCORD_BOT_TOKEN`에 넣습니다. 토큰은 한 번만 보여 줍니다.
+2. *Bot* 탭에서 *Reset Token*을 눌러 토큰을 받습니다. 4절에서 `deploy/.env`의 `DISCORD_BOT_TOKEN`에 넣습니다. 토큰은 한 번만 보여 줍니다.
 3. 같은 탭의 *Privileged Gateway Intents*에서 **Message Content Intent**를 켭니다. 영수증 채널에 올린 사진과 서버 채널에서 받는 답을 읽는 데 씁니다. 봇이 이 권한을 요청하므로 꺼져 있으면 접속하지 못합니다(`PrivilegedIntentsRequired`). *Presence Intent*와 *Server Members Intent*는 필요 없습니다.
 4. 회사 밖 사람이 봇을 다른 서버에 초대하지 못하게 *Bot* 탭의 **Public Bot**을 끕니다. 포털이 막으면 *Installation* 탭의 *Install Link*를 *None*으로 먼저 바꿉니다.
 
@@ -34,27 +34,35 @@ DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 �
 
 ## 3. 사람과 채널 이어 주기
 
-- **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다.
+- **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다. 명단(`records/inventory/INV-PEOPLE.md`)이 아직 없으면 회사 레포에서 `python3 scripts/new.py people --title "구성원" --owner @<내 핸들> --by human`으로 만들어 표를 채웁니다.
 - **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받습니다.
 - **`RECEIPT_CHANNELS`**: 사진을 올리기만 해도 영수증으로 받을 채널의 ID를 쉼표로 적습니다.
 - **`PROACTIVE_CHANNELS`**: 업무·결정·구매로 보이는 말 아래에 봇이 "기록할까요?" 카드를 먼저 띄울 채널의 ID를 쉼표로 적습니다.
 
 ## 4. 띄우기
 
+Docker가 도는 컴퓨터에 회사 레포를 받습니다. 회사 레포를 만드는 법은 [README의 회사에 설치하기](../README.md#회사에-설치하기)에 있습니다. 봇은 이 레포의 git 설정으로 커밋하므로 이름과 메일을 레포에 적어 둡니다. `--global` 설정은 컨테이너에 없습니다.
+
 ```bash
-cd <회사 레포>/deploy
-cp .env.example .env   # MESSENGER=discord, DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY
-docker compose up -d
+cd <회사 레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"
+cd deploy
+cp .env.example .env   # MESSENGER=discord, DISCORD_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_HOST_DIR=..
+docker compose up -d --build
+docker compose logs -f bot
 ```
 
-로그에 `aljal Discord bot up`이 보이면 알잘에게 DM으로 영수증 사진을 한 장 보내 봅니다.
+- `RECORDS_HOST_DIR`은 회사 레포의 경로입니다. 위처럼 그 레포의 `deploy`에서 실행하면 `..`입니다.
+- `id -u`나 `id -g`가 1000이 아니면 `.env`의 `BOT_UID`, `BOT_GID`에 그 값을 적습니다.
+
+로그에 `aljal Discord bot up`이 보이면 알잘에게 DM으로 영수증 사진을 한 장 보내 봅니다. 설정이 틀렸으면 같은 로그에 무엇을 고칠지 나옵니다. `.env`를 고친 뒤에는 `docker compose up -d`를 다시 실행합니다.
 
 ## 5. AI 팀으로 쓰기
 
 `aljal.toml`에 팀을 적으면 팀 채널과 팀장 회의실에서 AI 직원이 사람이 준 일을 자기 이름으로 맡습니다. 지금(1단계)은 `Secretary` 팀의 팀장 한 명이 알잘이 하던 일을 합니다. 팀원에게 일을 나누는 기능과 팀장끼리의 협의는 다음 단계입니다.
 
 1. 채널을 두 개 만들고 채널 ID를 복사합니다. 팀장 회의실(`#leads`)과 팀 채널(`#secretary`)입니다. 비공개 채널이면 채널 권한에 봇을 넣습니다.
-2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다. 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다.
+2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다(줄마다 `# `을 한 번 지웁니다. `##`으로 시작하는 설명 줄은 그대로 둡니다). 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다.
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
 4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다.
 

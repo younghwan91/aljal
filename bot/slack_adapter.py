@@ -363,7 +363,7 @@ def endpoint(settings, web=None):
     def serve(inbox) -> None:
         register(app, inbox.bot, messenger)
         inbox.bot.scheduler.start()
-        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model_in_use,
                  settings.git_push)
         SocketModeHandler(app, settings.slack_app_token).start()
 
