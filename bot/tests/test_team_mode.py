@@ -168,6 +168,28 @@ class TeamModeTests(TeamBase):
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertEqual(fakes.git_status(self.root), "")
 
+    def test_catchup_lists_what_the_staff_did_in_their_threads(self):
+        """Staff answer in threads, under webhook names the channel read back leaves out: `놓친 거` takes their part
+        from the turn queue."""
+        self.llm.responses = [(reply(tool_use("c1", "create_record", APPROVAL), stop="tool_use"), usage()),
+                              (reply(text("품의를 올렸어요: APR-0003")), usage())]
+        self.assertEqual(self.send(self.leads("@aljal 노트북 두 대 품의 올려줘, 190만원씩")), "team")
+        self.settle()
+        (thread,) = self.client.threads
+        ask = self.client.said(self.leads(f"<@{BOT}> 놓친 거", mentions=[BOT]))
+        self.assertEqual(self.send(ask), "catchup")
+        card = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed][-1].embed.description
+        self.assertIn("AI 직원이 한 일", card)
+        line = next(x for x in card.splitlines() if "노트북 두 대 품의" in x)
+        for part in ("aljal (Secretary · Lead)", "끝냄", "APR-0003", f"<#{thread.id}>"):
+            self.assertIn(part, line)
+        self.assertNotIn("AI 직원이 한 일", self.catchup_in(OPS_CHANNEL))     # nothing was asked there
+
+    def catchup_in(self, channel: str) -> str:
+        ask = self.client.said(fd.message(D_MINJI, f"<@{BOT}> 놓친 거", channel=channel, guild=True, mentions=[BOT]))
+        self.assertEqual(self.send(ask), "catchup")
+        return [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed][-1].embed.description
+
     def test_the_reply_draft_of_a_staff_turn_is_part_of_the_turn(self):
         """An external meeting the lead recorded without its reply mail gets one L1 call after the turn (finish_cards):
         that call is metered with the turn's tags and counted in its cost (team budgets, team_report)."""
@@ -507,6 +529,29 @@ class TeamNotesCommandTests(TeamBase):
         self.assertIn("회의록은 금요일까지 올린다 (@sec-lead, 2026-12-20)", said.content)
         self.assertIn("노트 지워:", said.content)
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
+
+    def test_commands_to_the_bot_in_a_staff_thread_stay_with_the_code(self):
+        """A staff member cannot save team memory or list routines: handed such a command it could only say it did."""
+        self.llm.responses = [(reply(text("일정 볼게요")), usage())]
+        self.send(fd.message(D_MINJI, "이번 주 일정 알려 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        for line, kind in (("기억해: 견적서 유효기간은 30일", "memory"), ("기억 목록", "memory"), ("놓친 거", "catchup"),
+                           ("반복 목록", "routine"), ("매주 월요일 9시에 지난주 지출 알려줘", "routine"),
+                           ("내 설정", "settings"), ("내 할 일", "mywork"), ("캘린더", "calendar")):
+            with self.subTest(line):
+                self.assertEqual(self.send(self.to_bot(line, channel=str(thread.id), thread_of=OPS_CHANNEL)), kind)
+        self.assertEqual(len(self.turns()), 1)                   # none of them became a staff turn
+
+    def test_work_said_to_the_bot_in_a_staff_thread_is_still_the_staffs(self):
+        self.llm.responses = [(reply(text("일정 볼게요")), usage()), (reply(text("표로 정리했어요")), usage())]
+        self.send(fd.message(D_MINJI, "이번 주 일정 알려 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        msg = self.to_bot("그 내용 표로 정리해 줘", channel=str(thread.id), thread_of=OPS_CHANNEL)
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        self.assertEqual(len(self.turns()), 2)
 
     def test_the_asker_removes_a_line_in_a_staff_thread(self):
         """In the thread of a staff turn (where a full-notes answer sends people), the command still goes to the bot."""

@@ -108,6 +108,15 @@ def file_kind(f: FileRef) -> str:
     return "unsupported"
 
 
+def code_command(text: str) -> bool:
+    """Whether `text` is one of the commands only code answers (no agent): memory, settings, calendar, one's own
+    work, routines, catch-up. Said to the bot, it is never work for an AI staff member."""
+    line = (text or "").strip()
+    return bool(team_memory.command(line) or SETTINGS_WORDS.match(line) or CALENDAR_WORDS.match(line)
+                or MYWORK_WORDS.match(line) or CATCHUP_WORDS.match(line) or routines.command(line)
+                or routines.parse(line))
+
+
 def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] = lambda *a: False,
              receipt_channels: frozenset[str] | set[str] = frozenset(),
              proactive_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
