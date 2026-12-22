@@ -48,6 +48,12 @@ HANDLE = re.compile(r"@[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
 
 # --------------------------------------------------------------------------- record helpers
 
+def suggest_args(merchant: str | None, owner: str, card: str | None = None, biz_no: str | None = None) -> list[str]:
+    """scripts/suggest.py's arguments. The merchant comes out of a receipt, a statement or a tax invoice list:
+    after `--`, a name such as `--root=/elsewhere` stays a name."""
+    args = ([f"--card={card}"] if card else []) + ([f"--biz-no={biz_no}"] if biz_no else []) + [f"--owner={owner}"]
+    return args + (["--", merchant] if merchant else [])
+
 def is_card_draft(doc: dict) -> bool:
     """An expense drafted from a card statement line that still has no receipt and no confirm.
     The same rule as scripts/report.py `waits_for_receipt` (소명 대기)."""
@@ -277,8 +283,7 @@ class ExpenseChase:
     def _draft(self, row: dict, owner: str, uploader: str) -> tuple[str | None, bool, list[str]]:
         """(EXP id or None, filled from a confirmed expense, errors) for one card line."""
         card = row.get("card_last4")
-        args = [row["merchant"]] + (["--card", card] if card else []) + ["--owner", owner]
-        found = self._script_json("suggest.py", *args) or {}
+        found = self._script_json("suggest.py", *suggest_args(row["merchant"], owner, card)) or {}
         category = (found.get("category") or {}).get("value")
         attendees = (found.get("attendees") or {}).get("value")
         purpose = (found.get("purpose") or {}).get("value")

@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import cards, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
 from .config import Settings
+from .expense_chase import suggest_args
 from .limits import WAIT_NOTICE, Gate
 from .llm import LLM, OutputInvalid
 from .store import RecordStore, ScriptError
@@ -352,10 +353,8 @@ def suggestion(store: RecordStore, merchant: str | None, owner: str, card: str |
     """scripts/suggest.py's JSON for this expense ({} when there is nothing to ask or it failed)."""
     if not (merchant or card or biz_no) or not (store.scripts / "suggest.py").exists():
         return {}
-    args = ([merchant] if merchant else []) + (["--card", card] if card else []) + \
-        (["--biz-no", biz_no] if biz_no else []) + ["--owner", owner]
     try:
-        proc = store.run_script("suggest.py", *args, timeout=60)
+        proc = store.run_script("suggest.py", *suggest_args(merchant, owner, card, biz_no), timeout=60)
     except (ScriptError, subprocess.TimeoutExpired) as e:
         log.warning("suggest failed: %s", e)
         return {}
