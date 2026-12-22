@@ -257,6 +257,17 @@ class TurnQueue(StateDB):
                              (conversation,)).fetchone()
         return row[0] if row else None
 
+    def recent(self, channel: str, since: dt.datetime, limit: int) -> list[tuple[Turn, str]]:
+        """The newest `limit` turns of a channel (or of one thread) asked or finished since `since`, oldest first,
+        each with when. A merged turn is left out: its messages are in the turn that answered them."""
+        after = since.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        with self._db() as db:
+            rows = db.execute(f"SELECT {COLUMNS}, COALESCE(finished_at, created_at) FROM turns "
+                              "WHERE (channel = ? OR thread = ?) AND status <> 'merged' "
+                              "AND COALESCE(finished_at, created_at) >= ? ORDER BY rowid DESC LIMIT ?",
+                              (channel, channel, after, limit)).fetchall()
+        return [(_turn(r[:-1]), r[-1]) for r in reversed(rows)]
+
     # ------------------------------------------------------------------ cost
 
     def _spent(self, where: str, args: tuple) -> float:

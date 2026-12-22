@@ -130,7 +130,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
         self.slack.channels["C1"] = [{"ts": self.ask_ts, "user": MINJI, "text": "<@UBOT> 놓친 거"}]
         self.ask()
         self.assertEqual(self.l1.runs, [])
-        self.assertIn("새 대화가 없어요", self.dm_card())
+        self.assertIn("사람이 새로 쓴 말은 없어요", self.dm_card())
         self.assertIn("놓친 기록", self.dm_card())
 
     def test_an_unreadable_channel_still_gets_the_records(self):
