@@ -283,7 +283,7 @@ class StaffTests(unittest.TestCase):
     def test_tools_are_the_allowlist(self):
         names = [d["name"] for d in staff.tool_defs_for(self.ops, self.org)]
         self.assertEqual(names, ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting",
-                                 "team_note"])
+                                 "team_note", "ask_team", "decline_request"])   # no members: no assign
         self.assertEqual(self.ops.tools[-1], "prep_meeting")
         rev = [d["name"] for d in staff.tool_defs_for(self.review, self.org)]
         self.assertEqual(rev, ["read_file", "glob", "grep", "search"])

@@ -34,7 +34,7 @@ ROLE_DEFAULTS: dict = {
     },
 }
 
-LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "report", "discuss", "conclude")
+LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "decline_request", "report", "discuss", "conclude")
 
 
 class OrgError(ValueError):
@@ -300,6 +300,10 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
         others = [m for m in members if m["handle"] != t["lead"]]
         if others and leads and t.get("active", True) and "assign" not in _tool_names(org, leads[0]):
             warns.append(f"team {n}: the lead role lists no assign, so it cannot hand work to its members "
+                         "(update roles/lead/role.toml)")
+        if leads and t.get("active", True) and len([x for x in teams if x.get("active", True)]) > 1 \
+                and "ask_team" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no ask_team, so it cannot ask another team "
                          "(update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")

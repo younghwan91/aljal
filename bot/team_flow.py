@@ -18,12 +18,13 @@ pipeline and cards.
 
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
-the lead of a member named, else the lead at work in this work thread (bot/collab.py), else the thread's staff
-member, else the channel's team lead; a top-level message gets a thread of its own, which is the conversation from
-then on. A member named has the message kept word for word for them; one whose team is off gets a notice. The staff
-member answers in the thread under its own name (`post`, a webhook persona post), every record id in it followed by
-the record's status now; notices about the turn (budget, caps, a restart) are bot posts that start with the
-requester's mention (`refuse`).
+the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
+bot/collab.py), else the thread's staff member, else the channel's team lead; a top-level message gets a thread of
+its own, which is the conversation from then on. A member named has the message kept word for word for them; one
+whose team is off gets a notice. Leads and members of other teams named beside the lead who takes it are noted in
+its input, and each other lead named leaves one line saying who owns the work. The staff member answers in the thread
+under its own name (`post`, a webhook persona post), every record id in it followed by the record's status now;
+notices about the turn (budget, caps, a restart) are bot posts that start with the requester's mention (`refuse`).
 """
 from __future__ import annotations
 
@@ -49,6 +50,9 @@ log = logging.getLogger(__name__)
 
 OWNERS_ONLY = "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요."
 OFF_TEAM = "{name} 님의 {team} 팀은 지금 꺼져 있어서 일을 맡길 수 없어요. aljal.toml에서 켜 주세요."
+OWNER_LINE = "주관: {name}({team}). {other} 몫은 요청이 오면 맡습니다"
+OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이에요. 다른 팀 몫은 ask_team으로 맡기고, 사람에게는 당신이 "
+                "알려 주세요.")
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -120,9 +124,11 @@ class TeamDesk:
                     self.sec.say(route, OWNERS_ONLY)
             return
         parent = parent_of(route.conversation)
-        named = self.org.members_in(route.text)
-        if not named and not self.org.leads_in(route.text) and (off := self.org.off_in(route.text)):
-            self.sec.say(route, OFF_TEAM.format(name=off[0].name, team=off[0].team))
+        named, leads = self.org.members_in(route.text), self.org.leads_in(route.text)
+        off = self.org.off_in(route.text)
+        for staff in off:
+            self.sec.say(route, OFF_TEAM.format(name=staff.name, team=staff.team))
+        if off and not (named or leads):
             return
         member = self._target(route, parent)
         if member is None:
@@ -137,14 +143,25 @@ class TeamDesk:
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles(route.text)
         for named_member in named:   # before the turn is queued: its end hands the words over if the lead did not
-            if self.collab and named_member.team == member.team:
+            if self.collab:
                 self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
+        inputs = [Said(person.handle, "person", "사람", line, route.id, route.time)]
+        other_leads = [s for s in leads if s != member]
+        if others := [*other_leads, *(m for m in named if m.team != member.team)]:
+            who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
+            inputs.append(Said("@봇", "code", "안내", OTHERS_NAMED.format(who=who), at=route.time))
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
-            inputs=[Said(person.handle, "person", "사람", line, route.id, route.time)], job=job,
+            inputs=inputs, job=job,
             memory="" if job == conversation else job))   # in another thread of the job: the job's history
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
+        for other in other_leads:
+            try:
+                self.post_to(other, channel, thread, OWNER_LINE.format(
+                    name=member.name, team=member.team.name, other=other.team.name))
+            except Exception:   # the work is queued all the same
+                log.warning("could not post %s's line in %s", other.handle, channel, exc_info=True)
 
     def _first_notice(self, route: Route) -> bool:
         """True the first time this person is turned away in this conversation (a thread, or a channel's top
@@ -169,8 +186,8 @@ class TeamDesk:
         return self.org.staff.get(team.lead) if team else None
 
     def _thread_staff(self, conversation: str) -> str | None:
-        """Who a person writing in this thread reaches: the lead at work on a job there, else the staff member of
-        its first turn."""
+        """Who a person writing in this thread reaches: the lead at work on a job there or whose request or decision
+        it is, else the staff member of its first turn."""
         lead = self.collab.lead_of(conversation) if self.collab else None
         return lead or self.queue.owner_of(conversation)
 
@@ -186,12 +203,13 @@ class TeamDesk:
             return None
 
     def work_thread(self, job: str, team: Team, *, title: str = "") -> tuple[str, str | None]:
-        """(channel, thread) where `team` works on `job`: the job's own thread when it is in the team's channel, else
-        a line in the team channel with a thread on it (the channel itself without Create Public Threads)."""
+        """(channel, thread) where `team` works on `job`: the job's own thread when it is in the team's channel and
+        this team's, else a line in the team channel with a thread on it (the channel itself without Create Public
+        Threads)."""
         if got := self.collab.thread_of(job, team.name):
             return got
         root = self.queue.first_in(job)
-        if root and root.thread and root.channel == team.channel:
+        if root and root.thread and root.channel == team.channel and root.team == team.name:
             thread = root.thread
         else:
             name = " ".join(title.split())[:THREAD_NAME] or team.name
@@ -199,6 +217,17 @@ class TeamDesk:
             thread = self._thread_on(team.channel, sent.message, name)
         self.collab.set_thread(job, team.name, team.channel, thread)
         return team.channel, thread
+
+    def leads_line(self, member: Staff, text: str, *, thread: str = "") -> str | None:
+        """`text` as a line of `member` in the leads channel; with `thread` (its name), a thread on it."""
+        sent = self.post_to(member, self.org.leads_channel, None, text)
+        return self._thread_on(self.org.leads_channel, sent.message, " ".join(thread.split())[:THREAD_NAME]) \
+            if thread else None
+
+    def mention(self, handle: str) -> str:
+        """A person as the messenger pings them, else the handle."""
+        user = self.sec.people.user_for(handle)
+        return self.sec.messenger.mention(user) if user else handle
 
     # ------------------------------------------------------------------ what the dispatcher and runner call
 

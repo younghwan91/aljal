@@ -67,7 +67,8 @@ def staff_work(sec: "Secretary", channel: str, since: dt.datetime) -> list[str]:
         if turn.kind == "result":   # its inputs are the members' answers, not a request
             names = dict.fromkeys(staff.name if (staff := team.org.staff.get(s.speaker)) else s.speaker
                                   for s in turn.inputs)
-            asked = f"팀원 결과 정리 ({', '.join(names)})"
+            leads = all((staff := team.org.staff.get(s.speaker)) and staff.is_lead for s in turn.inputs)
+            asked = f"{'다른 팀 답' if leads else '팀원 결과'} 정리 ({', '.join(names)})"
         else:
             asked = f"«{l1.one_line(calendars.redact(turn.inputs[0].text), 60) if turn.inputs else ''}»"
         parts = [f"• {dt.datetime.fromisoformat(at).astimezone(tz):%m/%d %H:%M} "

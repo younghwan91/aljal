@@ -320,7 +320,7 @@ class RunContext:
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
     outside_read: bool = False     # the staff turn has read attachments/ or drafts/ (call_tool)
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
-    collab: object | None = None   # a lead turn's assign and forward (collab_tools.CollabTools)
+    collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
