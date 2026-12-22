@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import time
 from dataclasses import dataclass
 from typing import Callable, TypeVar
@@ -17,6 +18,9 @@ from typing import Callable, TypeVar
 log = logging.getLogger(__name__)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# When set, every request goes to this model whatever the role or flow asks for (a spending limit for trials
+# and tests: ALJALTTAK_ONLY_MODEL=claude-haiku-5-5). A model without a price below is refused.
+ONLY_MODEL_ENV = "ALJALTTAK_ONLY_MODEL"
 
 # USD per 1M tokens: (input, output, cache read). Cache write is 1.25 x input.
 WEB_SEARCH_USD = 0.01   # per search of the web_search server tool ($10 per 1,000); web_fetch costs only its tokens
@@ -25,6 +29,14 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
 }
+
+
+def only_model() -> str:
+    """The model every request is forced to, or "" (not set). An unknown id raises: a typo must not spend money."""
+    name = os.environ.get(ONLY_MODEL_ENV, "").strip()
+    if name and name not in PRICES:
+        raise ValueError(f"{ONLY_MODEL_ENV}={name!r} is not one of: {', '.join(PRICES)}")
+    return name
 
 
 @dataclass
@@ -234,6 +246,7 @@ class LLM:
         n = count_breakpoints(system, messages, tools)
         if n > MAX_BREAKPOINTS:  # the API would answer 400; a bug in how the request was built
             raise ValueError(f"{n} cache breakpoints in one request (at most {MAX_BREAKPOINTS})")
+        model = only_model() or model
         client = self._get_client()
         kwargs = dict(model=model, system=system, messages=messages, max_tokens=max_tokens)
         if tools:
