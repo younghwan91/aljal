@@ -336,5 +336,26 @@
         "@product-lead"
       ]
     }
+  },
+ {
+  "id": "collab-discuss",
+  "channel": "leads",
+  "from": "@minji",
+  "modes": [
+   "team"
+  ],
+  "teams_on": [
+   "Marketing",
+   "Product"
+  ],
+  "text": "@Casey @Taylor 한빛정밀 PoC에서 QR 라벨 안내 글을 먼저 낼지 화면을 먼저 보여 줄지 의논해서 결론을 알려 주세요.",
+  "expect": {
+   "records": [],
+   "max_person_messages": 2,
+   "staff": [
+    "@mkt-lead",
+    "@product-lead"
+   ]
   }
+ }
 ]
