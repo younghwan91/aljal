@@ -474,6 +474,11 @@ class Toolbox:
         if refused := self._listing_only():
             return refused
         doc_id = str(args.get("id", "")).strip()
+        # read, check and write as one step: a button pressed meanwhile (approve, confirm) is seen, not overwritten
+        with self.store.doc_lock(doc_id):
+            return self._update_draft(doc_id, args)
+
+    def _update_draft(self, doc_id: str, args: dict) -> dict:
         loaded = self.store.read(doc_id)
         if not loaded:
             return _result(f"{doc_id} does not exist", True)

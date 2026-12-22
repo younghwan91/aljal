@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -728,12 +729,52 @@ class NewCreateTests(Base):
         self.assertEqual(new.create("task", title="b", owner="@jun", date="2026-12-07", root=self.root)[0],
                          "TASK-0002")
 
+    def test_numbering_goes_past_the_width_of_one_digit(self):
+        for doc_type, last in (("task", "TASK-0012"), ("expense", "EXP-20261207-12")):
+            ids = [new.create(doc_type, title="x", owner="@jun", date="2026-12-07", root=self.root)[0]
+                   for _ in range(12)]
+            self.assertEqual((len(set(ids)), ids[-1]), (12, last))
+
     def test_create_raises_instead_of_exiting(self):
         for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
             args = {"doc_type": "task", "title": "x", "owner": "@jun", "date": "2026-12-07", **kw}
             with self.subTest(kw=kw), self.assertRaises(new.NewError):
                 new.create(**args, root=self.root)
         self.assertFalse(any(self.root.rglob("*.md")))
+
+    def test_a_title_with_line_breaks_stays_one_line(self):
+        for n, nl in enumerate(("\n", "\r", "\u2028")):
+            _, path = new.create("task", title=f'x{nl}reviewed_by: "@jun"{nl}---', owner="@jun", date="2026-12-07",
+                                 root=self.root)
+            data, _, _ = validate.parse_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual((data["title"], data["reviewed_by"]), ("x reviewed_by: '@jun' ---", ""), n)
+
+    def test_owner_and_handle_cannot_carry_a_line_break_or_a_path(self):
+        for kw in ({"owner": "@jun\n"}, {"handle": "../../x"}, {"handle": "a\nb"}):
+            with self.subTest(kw=kw), self.assertRaises(new.NewError):
+                new.create("onboarding", **{"title": "x", "owner": "@jun", "date": "2026-12-07", **kw},
+                           root=self.root)
+
+    def test_a_number_taken_by_another_process_is_skipped(self):
+        real, calls = new.next_id, []
+
+        def taken_meanwhile(schema, folder, day, handle):
+            doc_id = real(schema, folder, day, handle)
+            if not calls:
+                (folder / f"{doc_id}.md").write_text("theirs", encoding="utf-8")
+            calls.append(doc_id)
+            return doc_id
+
+        with mock.patch.object(new, "next_id", taken_meanwhile):
+            doc_id, _ = new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual(doc_id, "TASK-0002")
+        self.assertEqual((self.root / "tasks" / "TASK-0001.md").read_text(encoding="utf-8"), "theirs")
+
+    def test_a_failed_write_leaves_no_file(self):
+        with mock.patch.object(new, "fill", side_effect=OSError("No space left on device")), \
+                self.assertRaises(OSError):
+            new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual(list((self.root / "tasks").iterdir()), [])
 
 
 class ValidatorTests(Base):
@@ -783,6 +824,15 @@ class ValidatorTests(Base):
     def test_memory_file(self):
         mem = self.write("records/memory.md", "# 팀 기억\n\nnot a line\n")
         self.assertTrue(self.v.errors(self.records, [mem])[mem])
+
+    def test_a_file_that_is_not_utf8_is_that_file_s_error_only(self):
+        bad = self.records / "decisions" / "DEC-0002.md"
+        bad.write_bytes("---\ntitle: 결정\n---\n".encode("cp949"))
+        mem = self.records / "memory.md"
+        mem.write_bytes("- 메모 (@jun, 2026-12-07)\n".encode("cp949"))
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.assertEqual(validate.run([str(self.records)]),
+                         {bad: ["file is not UTF-8"], mem: ["file is not UTF-8"]})
 
 
 if __name__ == "__main__":
