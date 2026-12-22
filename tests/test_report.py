@@ -163,6 +163,17 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(ids(run(docs=[doc(project)])["review"]), listed)
 
 
+class ProjectTests(unittest.TestCase):
+    def test_work_lines_of_a_project_are_not_tasks(self):
+        body = "## 작업\n\n- [ ] 블로그 글 (@mkt1, ~2026-12-01)\n- [ ] 오늘 할 것 (@mkt1, ~2026-12-14)\n"
+        for status in ("active", "review", "done", "dropped"):
+            with self.subTest(status):
+                project = {"type": "project", "id": "PRJ-0002", "title": "x", "owner": "@jun", "status": status,
+                           "created_by": "agent", "reviewed_by": ""}
+                out = run(docs=[doc(project, body)])
+                self.assertEqual(out["tasks_overdue"] + out["tasks_today"] + out["tasks_week"], [])
+
+
 class RegisterTests(unittest.TestCase):
     def test_renewal_cell_with_note_is_parsed(self):
         rep = run(dt.date(2027, 1, 20))

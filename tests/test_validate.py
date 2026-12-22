@@ -892,6 +892,14 @@ class ProjectTests(Base):
                 (errs,) = self.errors().values()
                 self.assertIn("작업", errs[0])
 
+    def test_a_work_line_closed_without_a_result_says_why(self):
+        self.write("records/projects/PRJ-0001.md",
+                   GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", "- [-] 초안 (@mkt1, ~2026-12-11) — 거절"))
+        self.assertEqual(self.errors(), {})
+        self.write("records/projects/PRJ-0001.md", GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", "- [-] 초안 (@mkt1)"))
+        (errs,) = self.errors().values()
+        self.assertIn("작업", errs[0])
+
     def test_agent_project_cannot_reach_done_without_reviewed_by(self):
         for status in ("done", "dropped"):
             with self.subTest(status=status):

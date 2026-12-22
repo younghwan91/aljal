@@ -155,8 +155,9 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 add_task({"doc": doc_id, "what": data.get("title"), "owner": data.get("owner"),
                           "due": str(data.get("due")), "status": status,
                           "blocked_reason": data.get("blocked_reason")})
-        elif not (typ == "meeting" and data.get("tasks")):
-            # documents without TASK documents: their unchecked action lines are the tasks
+        elif typ != "project" and not (typ == "meeting" and data.get("tasks")):
+            # documents without TASK documents: their unchecked action lines are the tasks (a project's work lines
+            # are the AI staff's, not a person's to do)
             for line in validate._strip_html_comments(body).split("\n"):
                 m = ACTION.match(line.strip())
                 if m and mine(m["who"]):

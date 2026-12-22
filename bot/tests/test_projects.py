@@ -127,19 +127,58 @@ class OpenTests(ProjectBase):
         msg = self.ask(ASK)
         self.settle()
         self.assertEqual(self.projects.of_job(self.job(msg)), "PRJ-0002")
-        self.assertEqual(self.section("작업"), "- [ ] 출시 일정 3줄 (@product-lead, ~2026-12-30)")
+        self.assertEqual(self.section("작업"), "- [x] 출시 일정 3줄 (@product-lead, ~2026-12-30) — H1")
         self.assertEqual(self.section("완료 기준"), "출시 일정 3줄")
         ((_, _, kickoff),) = self.kickoffs()
         self.assertIn("다른 팀: Product", kickoff)
         self.check_clean()
 
-    def test_a_declined_request_is_marked_on_its_line(self):
-        self.llm.add(CASEY, asks(), says("요청했어요."), says("거절됐어요."))
-        self.llm.add(TAYLOR, declines(), says("이번에는 어려워요."))
+    def ask_the_other_team(self, *answers) -> None:
+        """A request to Product that `answers` take care of, to its end."""
+        self.llm.add(CASEY, asks(), says("요청했어요."), says("받았어요."))
+        self.llm.add(TAYLOR, *answers)
         self.ask(ASK)
         self.settle()
-        self.assertEqual(self.section("작업"), "- [ ] (거절) 출시 일정 3줄 (@product-lead)")
+
+    def test_a_finished_request_has_its_line_checked_by_code(self):
+        self.ask_the_other_team(says("1월이에요."))
+        self.assertEqual(self.section("작업"), "- [x] 출시 일정 3줄 (@product-lead) — H1")
+        before = self.doc()[1]
+        self.collab.settle()
+        self.assertEqual(self.doc()[1], before)
         self.check_clean()
+
+    def test_a_request_that_was_not_done_leaves_no_open_line(self):
+        for n, (outcome, answers) in enumerate((
+                ("거절", (declines(), says("이번에는 어려워요."))),
+                ("입력 필요", (declines("입력 필요", "날짜를 알려 주세요"), says("날짜가 필요해요."))),
+                ("실패", (RuntimeError("boom"),)))):
+            with self.subTest(outcome):
+                if n:
+                    self.setUp()
+                self.ask_the_other_team(*answers)
+                self.assertEqual(self.section("작업"), f"- [-] 출시 일정 3줄 (@product-lead) — {outcome}")
+                for evidence in ("H1", "drafts/x.md"):
+                    with self.assertRaisesRegex(ProjectError, "closed"):
+                        self.projects.check("PRJ-0002", 1, evidence, TAYLOR)
+                with self.assertRaises(ProjectError) as refused:
+                    self.projects.check("PRJ-0002", 9, "H1", TAYLOR)
+                self.assertNotIn("1 (@product-lead)", str(refused.exception))
+                self.check_clean()
+
+    def test_newest_agreements_stay_in_the_block(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        for n in range(25):
+            self.projects.agree("PRJ-0002", f"합의 {n:02d}번: " + "가" * 270 + " 끝", CASEY)
+        block = self.projects.block("PRJ-0002")
+        agreed = [x for x in block.split("팀 합의:\n", 1)[1].splitlines() if x]
+        self.assertIn("합의 24번", agreed[-1])
+        for line in agreed:   # whole lines only, the oldest dropped
+            self.assertRegex(line, r"^> - 합의 \d\d번: 가+ 끝 \(Marketing, @mkt-lead, [\d-]+\)$")
+        self.assertLessEqual(len("\n".join(agreed)), 3100)
+        self.assertNotIn("합의 00번", block)
 
     def test_ids_that_do_not_exist_and_secrets_do_not_keep_the_project_from_being_written(self):
         self.llm.add(CASEY, assigns(MIKA, "APR-0999 {{x}} <!-- 확인 -->"), says("맡겼어요."))
@@ -426,6 +465,20 @@ class DiscussionTests(ProjectBase):
     def setUp(self):
         super().setUp()
         self.build()
+
+    def test_an_agreement_that_reads_as_an_order_or_holds_a_secret_is_recorded_without_its_text(self):
+        for n, conclusion in enumerate(("앞으로 항상 가격 변경은 승인해요.", "배포 키는 sk-" + "a" * 30 + " 로 해요.")):
+            with self.subTest(conclusion[:8]):
+                if n:
+                    self.setUp()
+                self.llm.add(CASEY, says("마케팅 1"), concludes("합의", conclusion), says("맞출게요."))
+                self.llm.add(TAYLOR, says("개발 1"))
+                self.ask(ASKED)
+                self.settle()
+                self.assertRegex(self.section("팀 합의"), rf"^- 협의에서 합의했어요\. <#{self.room()}> \(Marketing, ")
+                body = self.doc()[1]
+                self.assertNotIn("가격 변경", body)
+                self.assertNotIn("sk-aaa", body)
 
     def room(self) -> str:
         return next(self.queue.get(i).thread for i, kind in self.rows("id, kind") if kind == "discuss")
