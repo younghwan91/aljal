@@ -93,6 +93,7 @@ class Progress(NullProgress):
         self.status: str | None = None     # the status message being edited
         self.shown = ""                    # what it says now
         self.last: float | None = None     # when it was last posted or edited
+        self.failed: float | None = None   # when a progress post or edit last failed
         self.posts = 0                     # progress posts (platforms without edits)
 
     # ------------------------------------------------------------ chat calls, never raising
@@ -163,16 +164,23 @@ class Progress(NullProgress):
         if text == self.shown:
             return
         now = self.clock()
+        wait = self.interval if self.can_edit else self.post_interval
+        if not force and self.failed is not None and now - self.failed < wait:
+            return   # a chat that is down must not be called (and block) for every piece of a streamed answer
         if self.can_edit:
             if self.status is None:
                 sent = self._post(text)
                 if sent:
                     self.status, self.shown, self.last = sent, text, now
+                else:
+                    self.failed = now
                 return
             if not force and self.last is not None and now - self.last < self.interval:
                 return
             if self._edit(text):
                 self.shown, self.last = text, now
+            else:
+                self.failed = now
             return
         if not force and (self.posts >= self.max_posts
                           or (self.last is not None and now - self.last < self.post_interval)):
@@ -180,3 +188,5 @@ class Progress(NullProgress):
         if self._post(text):
             self.posts += 1
             self.shown, self.last = text, now
+        else:
+            self.failed = now

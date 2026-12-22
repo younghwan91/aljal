@@ -40,6 +40,10 @@ def example_org_with_marketing_on() -> str:
     return on
 
 
+class Crash(BaseException):
+    """The process died here: not an Exception, so no handler of the runner's sees it."""
+
+
 class LLM(FakeLLM):
     """FakeLLM that meters every call like bot.llm.LLM, answers `call` (summaries), and raises a queued
     exception instead of answering."""
@@ -653,6 +657,58 @@ class StaffRunnerTests(unittest.TestCase):
                 self.assertEqual((got.status, got.cost_usd), ("failed", 0.0))
                 self.assertEqual(self.posts, [(LEAD, t.id, agent.TIMED_OUT)])
                 self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
+
+    # ------------------------------------------------------------------ crashes and races
+
+    def crash_while_posting(self, llm) -> Turn:
+        """The process dies as the reply (or failure notice) goes out: nothing after that point happens."""
+        def die(member, turn, text_):
+            self.posts.append((member.handle, turn.id, text_))
+            raise Crash
+
+        t = self.turn()
+        runner = self.runner(llm)
+        runner.post = die
+        with self.assertRaises(Crash):
+            runner.run(t)
+        return t
+
+    def test_a_crash_while_the_reply_goes_out_does_not_run_the_turn_again(self):
+        t = self.crash_while_posting(LLM((reply(text("다 했어요")), usage())))
+        requeued, interrupted = self.queue.recover()
+        self.assertEqual((requeued, [x.id for x in interrupted]), ([], [t.id]))
+
+    def test_a_crash_while_the_failure_notice_goes_out_does_not_run_the_turn_again(self):
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            t = self.crash_while_posting(LLM(RuntimeError("overloaded")))
+        requeued, interrupted = self.queue.recover()
+        self.assertEqual((requeued, [x.id for x in interrupted]), ([], [t.id]))
+
+    def test_a_person_writing_while_a_turn_runs_starts_its_failure_count_again(self):
+        def search(q):
+            return reply(tool_use(f"s-{q}", "search", {"query": q}), stop="tool_use")
+        llm = LLM(*[(m, usage()) for m in (search("a"), search("b"), search("c"), reply(text("못 찾았어요")))])
+        real, calls = llm.stream, []
+
+        def stream(**kw):
+            calls.append(1)
+            if len(calls) == 3:   # two searches have failed; a person writes now (Dispatcher.submit)
+                self.queue.set_failures(LEAD, 0)
+            return real(**kw)
+
+        llm.stream = stream
+        with search_answers(is_error=True):
+            self.runner(llm).run(self.turn())
+        self.assertEqual(len(calls), 4)
+        self.assertEqual((self.queue.failures(LEAD), self.queue.paused("th1")), (1, ""))
+
+    def test_an_unpriced_call_does_not_hide_what_the_priced_ones_cost(self):
+        big, unpriced = usage(inp=1_000_000), usage(model="claude-unknown-9")
+        llm = LLM((reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use"), big),
+                  (reply(text("다 봤어요")), unpriced))
+        t = self.turn()
+        self.runner(llm).run(t)
+        self.assertGreaterEqual(self.queue.spent_in("th1"), big.cost_usd())
 
 
 if __name__ == "__main__":

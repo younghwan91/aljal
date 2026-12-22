@@ -195,6 +195,16 @@ class TeamModeTests(TeamBase):
         self.assertAlmostEqual(cost, sum(r["cost_usd"] for r in rows), places=5)
         self.assertGreater(draft["cost_usd"], 0)
 
+    def test_the_turn_is_in_the_queue_before_the_message_is_acknowledged(self):
+        """A 👀 without a queued turn would be a lost request if the bot died in between; and the slower of two
+        quick messages must not be queued second."""
+        seen = []
+        with mock.patch.object(self.bot.secretary, "_react", lambda route: seen.append(len(self.turns()))):
+            self.llm.responses = [(reply(text("네")), usage())]
+            self.send(self.leads("@aljal 확인해 줘"))
+        self.settle()
+        self.assertEqual(seen, [1])
+
     def test_isolation(self):
         notes = self.root / "records" / "teams" / OPS / "notes.md"
         notes.parent.mkdir(parents=True)
