@@ -380,6 +380,21 @@ class DispatcherTests(Base):
         self.assertEqual([(t.id, text) for t, text in self.refused], [(touched, NOTICES["interrupted"])])
         self.assertEqual((self.status(clean), self.status(touched)), ("done", "interrupted"))
 
+    def test_an_interrupted_turn_s_records_are_named_and_carded(self):
+        tid = self.queue.enqueue(make("@bora", "c2"))
+        self.queue.claim(set(), {})
+        self.queue.mark_side_effect(tid)
+        self.queue.made(tid, ["TASK-0009", "TASK-0009"])
+        self.queue.made(tid, ["APR-0003"])
+        carded = []
+        d = self.dispatcher(queue=TurnQueue(self.path))
+        d.recovered = lambda turn, ids: carded.append((turn.id, ids))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(carded, [(tid, ["TASK-0009", "APR-0003"])])
+        ((_, text),) = self.refused
+        self.assertIn("(TASK-0009, APR-0003)", text)
+
     def test_start_after_a_failed_recovery_tries_again(self):
         cut_off = self.queue.enqueue(make("@daon", "c1"))
         self.queue.claim(set(), {})

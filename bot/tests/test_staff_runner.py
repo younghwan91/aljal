@@ -208,6 +208,17 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(texts(llm.calls[0]["messages"][0]), ["[지금] 2026-12-21(월) 10:30",
                                                               "[@minji · 사람] 한빛정밀 미팅 준비해 줘"])
 
+    def test_the_records_a_turn_makes_are_noted_as_it_goes(self):
+        task = {"type": "task", "title": "견적서", "owner": "@jun", "date": "2026-12-21",
+                "fields": {"requested_by": "@minji", "due": "2026-12-30", "source": "discord"},
+                "body": "## 내용\n\n견적서를 보낸다\n\n## 완료 기준\n\n- 보냄\n"}
+        llm = LLM((reply(tool_use("c1", "create_record", task), stop="tool_use"), usage()),
+                  (reply(text("만들었어요")), usage()))
+        t = self.turn()
+        self.runner(llm).run(t)
+        self.assertEqual(self.queue.records_of(t.id), list(self.carded[0].created))
+        self.assertTrue(self.queue.records_of(t.id))
+
     def test_run_context(self):
         llm = LLM((reply(text("네")), usage()))
         t = self.turn()

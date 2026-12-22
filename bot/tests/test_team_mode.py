@@ -261,6 +261,15 @@ class TeamModeTests(TeamBase):
         self.assertIsNone(self.send(self.leads("@Mika 점심 뭐 먹어요", user=D_HANA)))
         self.assertEqual(self.client.sent, [])
 
+    def test_a_restart_sends_the_cards_of_what_the_cut_turn_had_saved(self):
+        res = self.bot.store.create(APPROVAL["type"], title=APPROVAL["title"], owner=APPROVAL["owner"],
+                                    date=APPROVAL["date"], fields={**APPROVAL["fields"], "approver": "@minji"},
+                                    body=APPROVAL["body"])
+        self.assertTrue(res.ok, res.errors)
+        self.bot.dispatcher.recovered(SimpleNamespace(id="t1"), [res.id])
+        (card,) = self.client.sent
+        self.assertIn(res.id, card.embed.title)
+
     def test_receipt_in_team_channel_uses_todays_flow(self):
         photo = fd.message(D_JUN, f"<@{BOT}> 회의 커피", channel=OPS_CHANNEL, guild=True, mentions=[BOT],
                            attachments=[fd.attachment("r.png", "image/png")])
