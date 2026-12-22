@@ -11,6 +11,19 @@ button and approval permissions, (7) live agent attacks and memory/notes poisoni
 Done criteria: each iteration lands as a PR into develop with validate, bot and perf green, every fix has a
 test that failed before it, and what each iteration found and left open is logged here.
 
+### Hardening 4: every team live, reviewed by another team (2026-12-23, Haiku 5.5)
+
+Seven leads each took one request in Discord, then another team's lead reviewed each answer. All 14 turns finished
+($0.02 for the first five). Fixed: naming a team member in the leads channel got no answer at all; an approval
+nobody had decided showed as "승인 110만" (`spend.py`, the `approvals` index view), which one lead then reported as
+data; leads proposed asking teammates they cannot call, and one draft claimed a product feature no record has (two
+lines in the lead role).
+
+Left open:
+- Dev and Infra leads cannot see the bot's own code from a records repo; they say so.
+- Drafts still use internal words (`PRJ owner`, `sponsor`).
+- A second run after the role change still has to be compared with the first.
+
 ### Hardening 2: records store and concurrent writes (2026-12-23)
 
 Fixed: line breaks in a title, value or field name added frontmatter keys (an agent could commit a task as `done`

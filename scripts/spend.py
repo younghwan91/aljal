@@ -6,7 +6,8 @@
     python3 scripts/spend.py --json
 
 The rule:
-  - approved  = `approved_amount`, or `amount` when there is none
+  - approved  = `approved_amount`, or `amount` when there is none, once the approval is
+    `approved` or `purchased`; before that nothing is approved, `amount` is what was asked for
   - an expense counts toward an approval when either side names the other
     (the expense's `approval`, or the approval's `expenses` list); each counts once
   - spent     = every linked expense with a whole-won amount; `recorded` (confirmed by the
@@ -46,9 +47,13 @@ def links(docs: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
+DECIDED = ("approved", "purchased")
+
+
 def of(approval: dict, expenses: list[dict]) -> dict:
     """The money of one approval, given the expenses linked to it."""
-    approved = approval.get("approved_amount") or approval.get("amount")
+    decided = approval.get("status") in DECIDED   # before that, `amount` is only what was asked for
+    approved = (approval.get("approved_amount") or approval.get("amount")) if decided else None
     approved = approved if _whole(approved) else None
     recorded = pending = 0
     last = ""
@@ -61,7 +66,7 @@ def of(approval: dict, expenses: list[dict]) -> dict:
             pending += x["amount"]
         last = max(last, str(x.get("date") or ""))
     spent = recorded + pending
-    return {"approved": approved, "spent": spent, "recorded": recorded, "pending": pending,
+    return {"decided": decided, "requested": approval.get("amount"), "approved": approved, "spent": spent, "recorded": recorded, "pending": pending,
             "remaining": None if approved is None else approved - spent,
             "over": approved is not None and spent > approved * OVER_BUDGET,
             "expenses": [x.get("id") for x in expenses], "last_spent": last or None}
@@ -89,6 +94,8 @@ def man(n) -> str:
 
 def line(s: dict) -> str:
     """"승인 64만 / 집행 42만 / 잔액 22만", or "... / 초과 6만" over budget; unconfirmed spending noted."""
+    if not s["decided"]:
+        return f"승인 전 (요청 {man(s['requested'])}) / 집행 {man(s['spent'])}"
     rest = s["remaining"]
     tail = "잔액 미상" if rest is None else (f"초과 {man(-rest)}" if rest < 0 else f"잔액 {man(rest)}")
     out = f"승인 {man(s['approved'])} / 집행 {man(s['spent'])} / {tail}"
@@ -115,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     missing = [i for i in args.ids if i not in money]
     if missing:
         sys.exit(f"no such approval: {', '.join(missing)}")
-    wanted = args.ids or [i for i in money if status.get(i) in ("approved", "purchased")]
+    wanted = args.ids or [i for i in money if status.get(i) in DECIDED]
     if args.json:
         print(json.dumps({i: {**money[i], "status": status[i]} for i in wanted}, ensure_ascii=False, indent=2))
     else:

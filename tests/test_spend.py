@@ -68,6 +68,12 @@ class BriefTests(unittest.TestCase):
     def run_brief(self, docs, today, owner=None):
         return report.build([doc(d) for d in docs], today, 7, owner)
 
+    def test_an_approval_nobody_decided_has_no_approved_money(self):
+        for status in ("requested", "rejected", "cancelled"):
+            m = spend.table([{**APR, "status": status}, exp(1, 120000, approval="APR-0001")])["APR-0001"]
+            self.assertEqual((m["approved"], m["remaining"], m["over"]), (None, None, False), status)
+            self.assertEqual(spend.line(m), "승인 전 (요청 64만) / 집행 12만", status)
+
     def test_open_spending_shows_for_a_week_after_the_last_activity(self):
         docs = [APR, exp(1, 420000, date="2026-12-02")]
         rep = self.run_brief(docs, dt.date(2026, 12, 9))
@@ -107,7 +113,8 @@ class CommandLineTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             spend.main(["--root", str(ROOT / "examples" / "records"), "--json", "APR-0002"])
-        self.assertEqual(json.loads(out.getvalue())["APR-0002"]["remaining"], 1100000)
+        asked = json.loads(out.getvalue())["APR-0002"]   # requested: the money is asked for, not approved
+        self.assertEqual((asked["requested"], asked["approved"], asked["remaining"]), (1100000, None, None))
 
 
 if __name__ == "__main__":

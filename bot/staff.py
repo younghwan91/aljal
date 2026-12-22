@@ -158,11 +158,18 @@ class Org:
     def leads_in(self, text: str) -> list[Staff]:
         """Leads addressed as `@name` or `@handle` (`님` or `씨`, then a particle, may follow), in text order, each
         once. Case is ignored: people type `@robin` for Robin."""
+        return self._named(text, lambda s: s.is_lead)
+
+    def members_in(self, text: str) -> list[Staff]:
+        """Team members who are not leads, addressed the same way. They take no work from people yet."""
+        return self._named(text, lambda s: not s.is_lead)
+
+    def _named(self, text: str, wanted) -> list[Staff]:
         found: list[Staff] = []
         for m in MENTION_TOKEN.finditer(text):
             token = m.group(1).strip(TOKEN_EDGES).casefold()
             for lead in self.staff.values():
-                if not lead.is_lead or lead in found:
+                if not wanted(lead) or lead in found:
                     continue
                 if any(token.startswith(n) and token[len(n):] in TAILS
                        for n in (lead.name.casefold(), lead.handle.lstrip("@").casefold())):
