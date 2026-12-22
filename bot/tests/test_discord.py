@@ -493,6 +493,23 @@ class LimitTests(DiscordBase):
     ROBIN = Persona("Robin (Secretary · Lead)")
     ROUSING = "@everyone @here <@&123456789012345678> 확인해 주세요 <@200000000000000001>"
 
+    def test_model_text_is_sent_without_link_previews(self):
+        """A preview is fetched without anyone clicking, so a URL the model wrote would carry what is in it out.
+        A card is itself an embed and keeps it."""
+        link = "https://example.com/?d=1"
+        self.messenger.post(self.CHANNEL, link)
+        self.messenger.send_dm(D_JUN, link)
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, link, thread=self.THREAD)   # a webhook
+        self.client.webhooks_forbidden = True                                        # as the bot itself
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as("300000000000000051", self.ROBIN, link)
+        texts = [*self.client.sent, *self.client.webhook_sends]
+        self.assertEqual(len(texts), 4)
+        self.assertEqual([m.suppress_embeds for m in texts], [True] * 4)
+        self.messenger.post(self.CHANNEL, Card("알림", "카드", ("본문",)))
+        card = self.client.sent[-1]
+        self.assertEqual((card.embed.title, card.suppress_embeds), ("카드", False))
+
     def test_model_output_never_pings_everyone_or_a_role(self):
         self.messenger.post(self.CHANNEL, self.ROUSING)
         self.messenger.send_dm(D_JUN, self.ROUSING)

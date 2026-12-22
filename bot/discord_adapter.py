@@ -343,7 +343,8 @@ class DiscordMessenger(Messenger):
             embed, view = self._draw(content)
             payloads = [{"embed": embed, **({"view": view} if view else {})}]
         else:
-            payloads = [{"content": c} for c, _, _ in split(content)]
+            # no link previews: Discord fetches them unasked, so a URL the model wrote would leave by itself
+            payloads = [{"content": c, "suppress_embeds": True} for c, _, _ in split(content)]
         last = None
         for n, kwargs in enumerate(payloads):
             if n == 0 and reply_to:
@@ -384,7 +385,7 @@ class DiscordMessenger(Messenger):
             try:
                 for content, _, _ in parts:
                     kwargs = {"content": content, "username": webhook_name(persona.name), "wait": True,
-                              "allowed_mentions": allowed_mentions(self.lib)}
+                              "allowed_mentions": allowed_mentions(self.lib), "suppress_embeds": True}
                     if persona.avatar_url:
                         kwargs["avatar_url"] = persona.avatar_url
                     if thread:

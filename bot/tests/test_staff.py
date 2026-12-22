@@ -289,13 +289,22 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(defs[-2:], [
             {"type": "web_search_20260318", "name": "web_search", "max_uses": staff.WEB_MAX_USES},
             {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES,
-             "max_content_tokens": staff.WEB_PAGE_MAX_TOKENS}])
+             "max_content_tokens": staff.WEB_PAGE_MAX_TOKENS,
+             "url_sources": {"client_tool_results": {"type": "none"}}}])
         defs[-1]["max_uses"] = 99   # each member gets a copy
         self.assertEqual(staff.WEB_TOOLS["web_fetch"]["max_uses"], staff.WEB_MAX_USES)
         rules = staff.system_blocks_for(member, self.org, self.root)[0]["text"]
         self.assertIn(staff.STAFF_RULES + "\n" + staff.WEB_RULES, rules)
         self.assertNotIn("web_search", [d["name"] for d in staff.tool_defs_for(self.review)])
         self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(self.review, self.org, self.root)[0]["text"])
+
+    def test_web_fetch_takes_no_url_from_tool_results(self):
+        """By default a URL in a client tool's result may be fetched, and such a result can quote what the model
+        wrote (a record it made, a refusal naming the input)."""
+        role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_fetch",))
+        defs = staff.tool_defs_for(dataclasses.replace(self.review, role=role))
+        (fetch,) = [d for d in defs if d["name"] == "web_fetch"]
+        self.assertEqual(fetch["url_sources"], {"client_tool_results": {"type": "none"}})
 
     def test_todays_prompts_are_byte_identical(self):
         def sha(text):
