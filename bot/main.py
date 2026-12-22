@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import (calendars, cards, catchup, drafts, flows, l1, person_settings, proactive, routines, team_memory,
-               thread_tasks, transcripts)
+from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
+               team_memory, thread_tasks, transcripts)
 from .actions import Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -134,6 +134,7 @@ class Secretary:
         self.chase = ExpenseChase(self)
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
+        self.recent = dm_context.RecentDMs(actions.state.path)   # the last DM ask exchanges, for follow-ups
         self.team: TeamDesk | None = None   # team mode (team_flow.py): set by build on the Discord core
 
     # ------------------------------------------------------------------ plumbing
@@ -596,10 +597,16 @@ class Secretary:
             return
         self._react(route)
         cfg = self.config()
-        ctx = self._ctx(route, person, flow)
+        text = self._handles(route.text)
+        # a DM ask remembers its last exchanges (dm_context.py); a channel's would show others what they did not write
+        remember = flow == "ask" and route.is_dm
+        ctx = self._ctx(route, person, flow,
+                        earlier=self.recent.block(person.handle, route.channel, cfg.tz) if remember else "")
         prompt = self._prompt(flow, who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
-                              text=self._handles(route.text), threshold=cards.won(cfg.approval.threshold))
+                              text=text, threshold=cards.won(cfg.approval.threshold))
         outcome = self.agent.run(prompt, ctx)
+        if remember:
+            self.recent.add(person.handle, route.channel, text, outcome.text, ctx.created + ctx.updated)
         self.finish(route, ctx, outcome)
 
     def flow_task(self, route: Route) -> None:

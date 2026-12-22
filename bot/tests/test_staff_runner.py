@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 import anthropic
 import httpx2 as httpx
 
-from bot import agent, meter, staff
+from bot import agent, meter, staff, team_memory, team_notes
 from bot.agent import AgentRunner, PendingQuestions
 from bot.config import Settings, load_app_config
 from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQueue
 from bot.people import People
-from bot.llm import serialize
+from bot.llm import MAX_BREAKPOINTS, count_breakpoints, serialize
 from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens
 from bot.staff_runner import SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
@@ -204,6 +204,25 @@ class StaffRunnerTests(unittest.TestCase):
         other = llm.calls[3]["messages"]
         self.assertEqual(len(other), 1)                       # another conversation starts empty
         self.assertNotIn("설정 봐 줘", json.dumps(other, ensure_ascii=False))
+
+    def test_every_request_stays_within_the_breakpoint_limit(self):
+        # team memory and team notes both present: the system prompt has its two breakpoints, the loop adds one
+        (self.root / team_memory.PATH).write_text(
+            team_memory.add_line("", team_memory.Entry("한빛정밀 건은 @jun이 담당", "@minji", "2026-12-08")),
+            encoding="utf-8")
+        notes = self.root / team_notes.path(OPS)
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        notes.write_text(team_notes.add_line("", team_memory.Entry("견적은 부가세 별도", LEAD, "2026-12-20"), OPS),
+                         encoding="utf-8")
+        first = reply(text("찾아볼게요"), tool_use("tu_1", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        llm = LLM((first, usage()), (reply(text("다 봤어요")), usage()), (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        runner.run(self.turn("설정 봐 줘"))
+        runner.run(self.turn("고마워요"))
+        self.assertEqual(len(llm.calls), 3)
+        for call in llm.calls:
+            self.assertEqual(sum("cache_control" in b for b in call["system"]), 2)
+            self.assertLessEqual(count_breakpoints(call["system"], call["messages"], call["tools"]), MAX_BREAKPOINTS)
 
     # ------------------------------------------------------------------ meter, events, side effects
 
