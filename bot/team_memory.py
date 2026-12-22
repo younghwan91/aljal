@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import cards
+from . import cards, textguard
 from .messenger import MENTION, Button, Card, Click
 from .statedb import StateDB
 
@@ -44,9 +44,12 @@ LINE = re.compile(r"^- (?P<text>\S.*?) \((?P<by>@[A-Za-z0-9_.-]+), (?P<date>\d{4
 ADD = re.compile(r"^기억\s*해\s*(?:줘|둬|주세요|두세요)?\s*[:：]\s*(?P<text>.*)$", re.S)
 FORGET = re.compile(r"^잊어\s*(?:줘|버려|주세요)?\s*[:：]\s*(?P<text>.*)$", re.S)
 LIST = re.compile(r"^(?:팀\s*)?기억\s*(?:목록|리스트)\s*(?:보여\s*줘)?\s*[?.!]*$")
-# policy.yaml secrets: card and resident registration numbers (12+ digits) and credentials never go in
-SECRET = re.compile(r"(?:\d[ -]?){12,}|비밀\s*번호|패스워드|password|passwd|api\s*[_-]?key|토큰|token|secret",
-                    re.I)
+# policy.yaml secrets, on top of textguard.holds_secret: long digit runs and the words that introduce a credential
+# (암호 and 비번 alone are also ordinary words: 암호화폐, a day off duty)
+SECRET = re.compile(r"(?:\d[ -]?){12,}|비밀\s*번호|패스워드|password|passwd|api\s*[_-]?(?:key|키)|토큰|token|secret"
+                    r"|(?:비번|암호)\s*(?:[:=：]|[은는]\s*\S*[A-Za-z0-9])|(?<![A-Za-z])(?:pw|pwd)\s*[:=]", re.I)
+# a tag or a comment opener would end the prompt block the note is quoted in, or hide the lines after it
+MARKUP = re.compile(r"<\s*/|<!|<[A-Za-z_][\w.-]*(?:\s[^<>]*)?/?>")
 HEADER = """# 팀 기억
 
 <!-- 에이전트가 매 실행마다 팀 지침으로 읽습니다. 봇에 `기억해: ...`라고 말하고 [저장]을 누르면 한 줄이 늘고,
@@ -97,13 +100,18 @@ def read(root: Path) -> list[Entry]:
 
 def clean(text: str) -> tuple[str, str]:
     """(note as it is saved, "") or ("", why not, in Korean) for the words after `기억해:`."""
-    text = " ".join((text or "").replace("<!--", "").replace("-->", "").split())
+    text = " ".join(textguard.visible(" ".join((text or "").split())).split())
+    while "<!--" in text or "-->" in text:   # again: taking one out can put another together
+        text = " ".join(text.replace("<!--", "").replace("-->", "").split())
     if not text:
         return "", "기억할 내용을 적어 주세요. 예: `기억해: 한빛정밀 건은 @jun이 담당`"
     if MENTION.search(text) or "(INV-PEOPLE에 없음)" in text:
         return "", "INV-PEOPLE에 없는 사람이 있어요. 등록하거나 이름으로 적어 주세요."
-    if SECRET.search(text):
+    plain = textguard.folded(text)
+    if textguard.holds_secret(text) or SECRET.search(textguard.TAX_INVOICE_NO.sub(" ", plain)):
         return "", "비밀번호·키·카드 번호·주민등록번호 같은 비밀정보는 기억하지 않아요 (policy.yaml: secrets)."
+    if MARKUP.search(plain):
+        return "", "`<...>` 모양의 태그는 빼고 적어 주세요."
     if len(text) > MAX_TEXT:
         return "", f"한 줄에 {MAX_TEXT}자까지 기억해요 (지금 {len(text)}자). 줄여서 다시 말해 주세요."
     if not LINE.match(Entry(text, "@x", "2000-01-01").line):

@@ -51,7 +51,7 @@ from .config import AppConfig, Settings
 from .llm import LLM, Usage, answer_text, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, thread_tasks
+from . import drafts, invoices, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -80,6 +80,8 @@ BOT_FIELDS = {"id", "type", "created_by", "reviewed_by", "decided_by", "decided_
               "approver", "blocked_reason", "expenses"}
 INT_FIELDS = {"amount", "vat", "approved_amount"}
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SECRET_REFUSAL = ("not saved: it holds what looks like a full card number, a resident registration number or a "
+                  "key (policy.yaml: secrets). Leave it out; card numbers: last 4 digits only.")
 WEEKDAYS = "월화수목금토일"
 THREAD_FLOWS = ("thread_tasks", "thread_tasks_fix")   # list tasks only; the person's click creates them
 SUMMARY_FLOWS = ("catchup",)                          # summarize only: no record, draft or setting is written
@@ -317,6 +319,23 @@ def _result(text: str, error: bool = False) -> dict:
     return out
 
 
+def _shown(value):
+    """A tool argument as it is stored: every string in it without invisible characters (textguard.py)."""
+    if isinstance(value, str):
+        return textguard.visible(value)
+    if isinstance(value, list):
+        return [_shown(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _shown(v) for k, v in value.items()}
+    return value
+
+
+def _holds_secret(*values) -> bool:
+    return any(_holds_secret(*v) if isinstance(v, list)
+               else _holds_secret(*v.values()) if isinstance(v, dict)
+               else v is not None and textguard.holds_secret(str(v)) for v in values)
+
+
 def _to_int(v):
     if isinstance(v, bool):
         raise ValueError(v)
@@ -341,6 +360,7 @@ class Toolbox:
         self.ctx = ctx
         self.questions = questions or PendingQuestions()
         self.ask_timeout = ask_timeout
+        self.unanswered = False   # a question in this run got no answer: no more are asked
 
     # ---------------------------------------------------------------- shared checks
 
@@ -404,6 +424,7 @@ class Toolbox:
         t = args.get("type", "")
         if t not in AGENT_STATUSES:
             return _result(f"type must be one of {sorted(AGENT_STATUSES)}", True)
+        args = _shown(args)
         title = str(args.get("title", "")).strip()
         owner = str(args.get("owner", "")).strip()
         date = str(args.get("date", "")).strip()
@@ -420,6 +441,8 @@ class Toolbox:
             return _result(f"you may create {t} only with status {' or '.join(AGENT_STATUSES[t])}; "
                            "people change the status with buttons", True)
         fields["status"] = status
+        if _holds_secret(title, args.get("body"), fields):
+            return _result(SECRET_REFUSAL, True)
         unknown = self._unknown_handles(owner, fields.get("requested_by"))
         if unknown:
             return _result(f"{', '.join(unknown)} is not in records/inventory/INV-PEOPLE.md; "
@@ -489,12 +512,15 @@ class Toolbox:
                            "only people change it, with buttons or by hand", True)
         if t == "approval" and "1차 승인" in body:
             return _result(f"{doc_id} is already partly approved; ask the requester to make a new request", True)
+        args = _shown(args)
         try:
             fields, ignored = self._clean_fields(dict(args.get("fields") or {}))
         except ValueError as e:
             return _result(f"amount, vat must be whole numbers of won, got {e}", True)
         if "status" in fields and fields["status"] not in AGENT_STATUSES[t]:
             return _result(f"{t} status can only be {' or '.join(AGENT_STATUSES[t])} from you", True)
+        if _holds_secret(args.get("body"), fields):
+            return _result(SECRET_REFUSAL, True)
         unknown = self._unknown_handles(fields.get("owner"), fields.get("requested_by"))
         if unknown:
             return _result(f"{', '.join(unknown)} is not in INV-PEOPLE", True)
@@ -650,10 +676,9 @@ class Toolbox:
         try:
             if (self.store.scripts / "index.py").exists():
                 self.store.run_script("index.py", timeout=120)
-            cmd = ["--sql", str(sql)] if sql else [str(query)]
-            if doc_type:
-                cmd += ["--type", str(doc_type)]
-            proc = self.store.run_script("search.py", *cmd, "--json", timeout=60)
+            cmd = ["--json"] + ([f"--type={doc_type}"] if doc_type else [])
+            cmd += [f"--sql={sql}"] if sql else ["--", str(query)]   # after `--`, nothing is read as an option
+            proc = self.store.run_script("search.py", *cmd, timeout=60)
         except (ScriptError, subprocess.TimeoutExpired) as e:
             return _result(f"search failed: {e}", True)
         if proc.returncode != 0:
@@ -674,9 +699,10 @@ class Toolbox:
             return _result("card_last4 is the last 4 digits only", True)
         if not (self.store.scripts / "suggest.py").exists():
             return _result("suggest is not installed in this repo; ask the person instead", True)
-        cmd = [merchant] if merchant else []
-        cmd += (["--card", card] if card else []) + (["--biz-no", biz_no] if biz_no else [])
-        cmd += ["--owner", owner] if owner else []
+        # `--option=value` and the merchant after `--`: a value such as `--root=/elsewhere` stays a value
+        cmd = ([f"--card={card}"] if card else []) + ([f"--biz-no={biz_no}"] if biz_no else [])
+        cmd += [f"--owner={owner}"] if owner else []
+        cmd += ["--", merchant] if merchant else []
         try:
             proc = self.store.run_script("suggest.py", *cmd, timeout=60)
         except (ScriptError, subprocess.TimeoutExpired) as e:
@@ -729,6 +755,9 @@ class Toolbox:
         question = str(args.get("question", "")).strip()
         if not question:
             return _result("question is empty", True)
+        if self.unanswered:
+            return _result("the last question got no answer: do not ask again in this run. Keep what you saved and "
+                           "tell the person what is still missing.", True)
         ctx = self.ctx
         fut = self.questions.ask(ctx.channel, ctx.thread, ctx.requester_user)
         ctx.say(f"<@{ctx.requester_user}> {question}")
@@ -737,6 +766,7 @@ class Toolbox:
         except asyncio.TimeoutError:
             answer = None
         if answer is None:
+            self.unanswered = True
             self.questions.cancel(ctx.channel, ctx.thread)
             return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
                            "saved and tell the person what is still missing.")
@@ -957,10 +987,14 @@ NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a to
 # web searches and page reads (server tools: `check` never sees them) one loop may run; the loop ends after the call
 # that reaches it, which may run up to its tools' max_uses more (staff.WEB_TOOLS)
 WEB_TURN_LIMIT = 20
+# characters of tool results one loop may add to its context; past it the loop ends (each later call would send them
+# all again, and one answer can ask for any number of 200 KB reads)
+TOOL_OUTPUT_LIMIT = 800_000
 STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
                 "refusal": "처리할 수 없는 요청이라서",
                 "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서",
-                "web_limit": f"이번 답에서 웹 검색과 페이지 읽기가 상한({WEB_TURN_LIMIT}번)에 닿아서"}
+                "web_limit": f"이번 답에서 웹 검색과 페이지 읽기가 상한({WEB_TURN_LIMIT}번)에 닿아서",
+                "output_limit": "이번 답에서 읽은 자료가 너무 많아서"}
 
 
 def skill_paths(prompt: str) -> list[str]:
@@ -1132,11 +1166,13 @@ class AgentRunner:
         this message's tool results are appended: the tool calls after it in the same message are not run and
         get a NOT_RUN error result, so the history stays valid and nothing changes after the stop. A call that
         brings this loop's web searches and page reads to WEB_TURN_LIMIT ends it the same way (`web_limit`), unless
-        its answer is finished. `usages` (optional) is filled as calls are made, so a caller sees them if the loop
+        its answer is finished. Tool results reaching TOOL_OUTPUT_LIMIT characters end it too (`output_limit`).
+        `usages` (optional) is filled as calls are made, so a caller sees them if the loop
         raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
         web = 0                 # web searches and page reads this loop's calls ran
+        read = 0                # characters of tool results this loop added
         start = len(messages)   # the answer is looked for in what this loop adds, never in older history
         container = None        # the code container the web tools' filtering opened; every later call reuses it
         for _ in range(self.settings.max_turns):
@@ -1188,6 +1224,9 @@ class AgentRunner:
                                 "is_error": is_error})
                 if check is not None:
                     verdict = check(block.name, block.input, out, is_error)
+                read += len(out)
+                if verdict is None and read >= TOOL_OUTPUT_LIMIT:
+                    verdict = "output_limit"
             if not results:  # tool_use without a tool call: an empty user turn would be refused by the API
                 stop = "tool_use"
                 break
