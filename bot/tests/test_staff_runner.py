@@ -208,6 +208,17 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(texts(llm.calls[0]["messages"][0]), ["[지금] 2026-12-21(월) 10:30",
                                                               "[@minji · 사람] 한빛정밀 미팅 준비해 줘"])
 
+    def test_the_records_a_turn_makes_are_noted_as_it_goes(self):
+        task = {"type": "task", "title": "견적서", "owner": "@jun", "date": "2026-12-21",
+                "fields": {"requested_by": "@minji", "due": "2026-12-30", "source": "discord"},
+                "body": "## 내용\n\n견적서를 보낸다\n\n## 완료 기준\n\n- 보냄\n"}
+        llm = LLM((reply(tool_use("c1", "create_record", task), stop="tool_use"), usage()),
+                  (reply(text("만들었어요")), usage()))
+        t = self.turn()
+        self.runner(llm).run(t)
+        self.assertEqual(self.queue.records_of(t.id), list(self.carded[0].created))
+        self.assertTrue(self.queue.records_of(t.id))
+
     def test_run_context(self):
         llm = LLM((reply(text("네")), usage()))
         t = self.turn()
@@ -477,7 +488,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(self.queue.get(t.id).side_effects, 1)
 
     def test_summary_cost_counts(self):
-        big = "가" * 30000
+        big = "가" * 11000
         self.memory.append(LEAD, "th1", "old0", [user("[@minji · 사람] 원래 요청"), asst("네")])
         for i in (1, 2, 3):
             self.memory.append(LEAD, "th1", f"old{i}", [user(f"[@minji · 사람] 질문{i} {big}"), asst(f"답{i}")])
@@ -534,7 +545,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertTrue(all(i > 50 for i, _ in self.memory.messages(LEAD, "th1")))
 
     def test_a_failed_or_empty_summary_sends_the_window_without_it(self):
-        big = "가" * 30000
+        big = "가" * 11000
         cases = {"raises": (RuntimeError("overloaded"), 0.0),
                  "empty": ((reply(text(" "), model=HAIKU), usage(model=HAIKU)), usage(model=HAIKU).cost_usd())}
         for name, (summary, summary_cost) in cases.items():
@@ -667,9 +678,9 @@ class StaffRunnerTests(unittest.TestCase):
         got = self.queue.get(t.id)
         self.assertEqual(got.status, "failed")
         self.assertAlmostEqual(got.cost_usd, usage().cost_usd())
-        self.assertEqual(self.posts, [(LEAD, t.id, agent.FAILED)])
         (ctx,) = self.carded                                  # the record made before the error gets its card
         self.assertEqual(ctx.created, ["APR-0001"])
+        self.assertEqual(self.posts, [(LEAD, t.id, agent.FAILED + agent.saved_note(ctx))])
         self.assertEqual([m["role"] for m in self.rows()], ["user", "assistant", "user"])   # so it is not redone
         self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
 

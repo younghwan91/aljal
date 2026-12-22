@@ -622,7 +622,7 @@ def endpoint(settings, web=None):
     """The Discord side of hub.run: the Gateway, so `serve` blocks (client.run) and the webhook server is not used."""
     import discord
 
-    from .hub import Endpoint
+    from .hub import Endpoint, StartError
 
     intents = discord.Intents.default()      # guilds, guild and DM messages, ...
     intents.message_content = True          # privileged: switch on "Message Content Intent" in the portal
@@ -653,7 +653,7 @@ def endpoint(settings, web=None):
                 started.set()
                 bot.scheduler.start()
                 log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
-                         settings.records_dir, settings.model, settings.git_push)
+                         settings.records_dir, settings.model_in_use, settings.git_push)
             if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
                 # on every on_ready: start does nothing once workers run, and tries again after a failed recovery;
                 # off the loop: it may post the "interrupted" notices, and Discord calls block
@@ -669,6 +669,14 @@ def endpoint(settings, web=None):
         async def on_interaction(interaction):
             await messenger.on_interaction(interaction, bot.actions)
 
-        client.run(settings.discord_bot_token, log_handler=None)
+        try:
+            client.run(settings.discord_bot_token, log_handler=None)
+        except discord.LoginFailure:
+            raise StartError("Discord refused DISCORD_BOT_TOKEN. Copy the token from the Developer Portal's "
+                             "Bot tab (Reset Token) into deploy/.env, then `docker compose up -d` again "
+                             "(docs/discord.md)") from None
+        except discord.PrivilegedIntentsRequired:
+            raise StartError("turn on Message Content Intent: Developer Portal > the app > Bot > Privileged "
+                             "Gateway Intents, then start again (docs/discord.md)") from None
 
     return Endpoint(messenger, serve)

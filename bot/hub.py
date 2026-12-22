@@ -280,6 +280,10 @@ class Endpoint:
     serve: Callable[[Inbox], Any]
 
 
+class StartError(Exception):
+    """A platform cannot connect because of its settings; the message says what to change."""
+
+
 def wire(routed: dict[str, Routed]) -> None:
     """Let every platform's messenger reach the others."""
     for name, r in routed.items():
@@ -290,6 +294,8 @@ def _fatal(name: str, serve: Callable[[], Any]) -> Callable[[], None]:
     def run():
         try:
             serve()
+        except StartError as e:
+            log.error("%s did not start: %s", name, e)
         except Exception:
             log.exception("%s stopped", name)
         else:

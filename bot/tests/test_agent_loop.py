@@ -346,7 +346,7 @@ class LoopTests(unittest.TestCase):
         with self.assertLogs("bot.agent", "ERROR"):
             out = self.runner(llm).run("p", ctx)
         self.assertFalse(out.ok)
-        self.assertEqual(out.text, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
+        self.assertEqual(out.text, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요." + agent.saved_note(ctx))
         self.assertEqual(out.created, ["EXP-20261214-01"])
 
     def test_timeout(self):

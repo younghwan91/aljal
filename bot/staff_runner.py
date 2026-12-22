@@ -23,15 +23,14 @@ import datetime as dt
 import logging
 import time
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
-
-import anthropic
 
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
-from .llm import Usage, serialize
+from .llm import Usage, serialize, spent
+from .repo_tools import fold
 from .staff import system_blocks_for, tool_defs_for
 from .staff_memory import StaffTurns, summarize, tag, window
 
@@ -82,13 +81,20 @@ def read_web(messages: list[dict]) -> bool:
         for m in messages)
 
 
-def deny_for(member: Staff, org: Org) -> tuple[str, ...]:
-    """The notes folders the member's read tools treat as missing: other teams', and its own when the role reads
-    no team notes."""
-    teams = [name for name in org.teams if name != member.team.name]
+def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:
+    """The notes folders the member's read tools treat as missing: every other folder under records/teams/, and its
+    own when the role reads no team notes. The org holds only the teams that run; a team turned off, renamed or
+    removed keeps its folder, so the folders on disk count too."""
+    teams_dir = PurePosixPath(team_notes.path(member.team.name)).parent.parent
+    try:
+        on_disk = sorted(p.name for p in (root / teams_dir).iterdir() if p.is_dir())
+    except OSError:
+        on_disk = []
+    own = fold(member.team.name)
+    teams = [name for name in dict.fromkeys([*org.teams, *on_disk]) if fold(name) != own]
     if member.role.team_notes == "none":
         teams.append(member.team.name)
-    return tuple(str(PurePosixPath(team_notes.path(name)).parent) for name in teams)
+    return tuple(str(teams_dir / name) for name in teams)
 
 
 @dataclass
@@ -129,8 +135,7 @@ class StaffRunner:
             status, phase = self._run(turn, state), "end"
         except Exception as e:
             log.exception("staff turn %s of %s failed", turn.id, turn.staff)
-            timed_out = isinstance(e, (agent._TimedOut, anthropic.APITimeoutError))
-            self._failed(turn, state, agent.TIMED_OUT if timed_out else agent.FAILED)
+            self._failed(turn, state, agent.failure_text(e) + agent.saved_note(state.ctx))
         cost = _cost(state.usages)
         try:
             self.queue.event(turn.id, "invoke_agent", phase)
@@ -160,7 +165,7 @@ class StaffRunner:
         ctx = RunContext(flow="staff", requester=turn.requester, requester_user=turn.requester_user,
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
                          staff=member.handle, team=member.team.name,
-                         allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org),
+                         allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org, root),
                          tags=tags, usages=state.usages,
                          web_read=self.web_reads.seen(member.handle, turn.conversation))
         state.ctx = ctx
@@ -170,10 +175,6 @@ class StaffRunner:
         if first_person:
             self.memory.pin(member.handle, turn.conversation, first_person)   # the first one ever is kept
         said = [*self._heard(member, turn, state), *said]
-        for s in turn.inputs:
-            if s.kind == "person":   # for the colleagues this thread may call in later
-                self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
-                                 heard=member.handle)
         messages = self._window(member, turn, said, now, tags, state)
         state.sent, state.first_added = messages, len(messages)
 
@@ -184,8 +185,8 @@ class StaffRunner:
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages)
         self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
+        self._remember_web(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)
-        self._remember_web(turn, state)
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
             self.queue.pause(turn.conversation, "failures")
         reply = agent.reply_text(res)
@@ -239,13 +240,15 @@ class StaffRunner:
                 text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
                                         older=[m for _, m in w.older], previous=summary[1] if summary else "",
                                         tags=tags)
-            except Exception:   # the turn goes on without the rows that no longer fit
+            except Exception as e:   # the turn goes on without the rows that no longer fit
+                if spent(e) is not None:
+                    state.usages.append(spent(e))
                 log.warning("turn %s: summarizing %s's older messages failed; sending the window without a summary "
                             "of them", turn.id, member.handle, exc_info=True)
                 return w.messages
             state.usages.append(usage)
             if not text:
-                log.warning("turn %s: the summary of %s's older messages came back empty; sending the window "
+                log.warning("turn %s: the summary of %s's older messages is empty or unfinished; sending the window "
                             "without a summary of them", turn.id, member.handle)
                 return w.messages
             summary = (max(i for i, _ in w.older), text)
@@ -268,6 +271,8 @@ class StaffRunner:
                 ctx.web_read = True
                 self.web_reads.mark(turn.staff, turn.conversation)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
+            if ctx.created or ctx.updated:
+                self.queue.made(turn.id, ctx.created + ctx.updated)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call
@@ -297,7 +302,8 @@ class StaffRunner:
         """The new user message and every message the loop added, as plain blocks, in one transaction. Messages with
         nothing left once serialized (thinking only) are skipped: the API refuses empty content. Tool calls of a last
         assistant message never got results (the loop raised, or the answer was cut off): they are left out, so the
-        history stays valid."""
+        history stays valid. What people said goes to the thread's lines here too: a turn a restart runs again has
+        stored nothing yet, so its colleagues are not told twice."""
         if state.saved or state.new is None:
             return
         state.saved = True
@@ -306,6 +312,10 @@ class StaffRunner:
             added[-1]["content"] = [b for b in added[-1]["content"] if b["type"] != "tool_use"]
         out = [state.new, *(m for m in added if m["content"])]
         self.memory.append(state.member.handle, turn.conversation, turn.id, out)
+        for s in turn.inputs:
+            if s.kind == "person":   # for the colleagues this thread may call in later
+                self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
+                                 heard=state.member.handle)
         if state.heard is not None:
             self.memory.heard_up_to(state.member.handle, turn.conversation, state.heard)
 
@@ -337,13 +347,13 @@ class StaffRunner:
         except Exception:
             log.exception("turn %s: could not mark it as answering", turn.id)
         try:
-            self._save(turn, state)
-        except Exception:
-            log.exception("turn %s: could not store its messages", turn.id)
-        try:
             self._remember_web(turn, state)
         except Exception:
             log.exception("turn %s: could not note its web use", turn.id)
+        try:
+            self._save(turn, state)
+        except Exception:
+            log.exception("turn %s: could not store its messages", turn.id)
         try:
             if state.member is not None:
                 self.post(state.member, turn, text)

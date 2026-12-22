@@ -469,7 +469,7 @@ def dedent(s: str) -> str:
 def expense_answer(**over) -> dict:
     """An L1 `Expense` answer: a readable card slip of 12,000 won at 카페, 회의비; `over` replaces fields."""
     answer = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
-              "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+              "amount": 12000, "currency": "KRW", "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
               "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
               "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
               "from_message": [], "approval": None, "purpose": "회의", "notes": []}

@@ -195,7 +195,11 @@ def remind(store: RecordStore, people: People, state: State, send: Callable[[str
         user = people.user_for(meta.get("owner"))
         if not user or held(meta.get("owner")):
             continue
-        send(user, ask_card(meta, rel, days))
+        try:
+            send(user, ask_card(meta, rel, days))
+        except Exception:  # one failed DM must not keep the others from theirs; a later run tries again
+            log.exception("reply question about %s failed", rel)
+            continue
         state.mark_sent(key)
         out.append(key)
     return out

@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import cards
-from .expense_chase import HANDLE
+from .expense_chase import HANDLE, MAX_DRAFTS, suggest_args
 from .messenger import FileRef
 from .router import Route, file_kind
 from .store import Change, ScriptError, table_rows
@@ -50,6 +50,9 @@ log = logging.getLogger(__name__)
 SAAS_PATH = Path("records") / "inventory" / "INV-SAAS.md"
 MAX_DOCUMENTS = 5            # PDFs per message, counting those inside mails
 MAX_SERVICES = 40            # services listed in the prompt
+MAX_PAGES = 30               # pages of one PDF sent to the model (an invoice has a few; each page costs tokens)
+ENCRYPTED = re.compile(rb"/Encrypt\s*(?:\d+\s+\d+\s+R|<<)")
+PAGE = re.compile(rb"/Type\s*/Page(?![A-Za-z])")   # not seen inside compressed object streams: a lower bound
 NOT_A_LIST = 3               # scripts/tax_invoices.py: the file is not a tax invoice list
 NTS_INVOICE_NO = re.compile(r"^\d{8}-?\d{8}-?[0-9A-Za-z]{8}$")
 SUFFIXES = re.compile(r"\b(inc|llc|ltd|limited|corp|corporation|co|company|gmbh|pte|plc)\b\.?")
@@ -216,6 +219,20 @@ def mail_note(headers: dict) -> str:
     return note + "."
 
 
+# --------------------------------------------------------------------------- what can be read at all
+
+def pdf_problem(data: bytes) -> str | None:
+    """Why this is not a PDF to spend a model call on (a Korean line), else None."""
+    if b"%PDF" not in data[:1024]:
+        return "PDF 파일이 아니에요 (빈 파일이거나 이름만 .pdf예요)"
+    if ENCRYPTED.search(data):
+        return "암호가 걸린 PDF예요. 암호를 풀어 다시 저장(인쇄)해서 보내 주세요"
+    pages = len(PAGE.findall(data))
+    if pages > MAX_PAGES:
+        return f"{pages}쪽짜리예요. {MAX_PAGES}쪽까지만 읽어요. 청구서·영수증 쪽만 저장해서 보내 주세요"
+    return None
+
+
 # --------------------------------------------------------------------------- answers
 
 def parse_numbered(answer: str | None, n: int, is_person) -> dict[int, str]:
@@ -267,34 +284,59 @@ class Invoices:
         cfg = sec.config()
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         done = 0
-        for f in docs:
+        for n, f in enumerate(docs):
+            if done >= MAX_DOCUMENTS:
+                sec.say(route, f"한 번에 PDF {MAX_DOCUMENTS}개까지만 읽어요. 나머지는 다시 보내 주세요: "
+                        + ", ".join(f"`{_clean(x.name, 80) or 'document'}`" for x in docs[n:n + 10]))
+                return
             try:
-                data = self.sec.fetch(f)
-            except (OSError, ValueError, PermissionError) as e:
-                log.warning("download failed: %s", e)
-                sec.say(route, f"파일을 받지 못했어요: {e}")
+                done = self._file(route, person, f, day, done)
+            except Exception:  # the other files are still read
+                log.exception("reading a document failed")
+                sec.say(route, f"`{_clean(f.name, 80) or 'document'}`을(를) 처리하다가 문제가 생겼어요. 잠시 뒤에 그 "
+                               "파일만 다시 보내 주세요.")
+
+    def _file(self, route: Route, person, f: FileRef, day: dt.date, done: int) -> int:
+        """One PDF, or the PDFs of one mail. Returns how many documents this message has read so far."""
+        sec = self.sec
+        try:
+            data = sec.fetch(f)
+        except (OSError, ValueError, PermissionError) as e:
+            log.warning("download failed: %s", e)
+            sec.say(route, f"파일을 받지 못했어요: {e}")
+            return done
+        if is_mail(f):
+            pdfs, headers = mail_pdfs(data, MAX_DOCUMENTS + 1)   # one more, to tell when some are left out
+            if not pdfs:
+                sec.say(route, f"메일(`{_clean(f.name, 80) or 'eml'}`)에 PDF 첨부가 없어요. 본문만 있는 청구서·영수증이면 "
+                               "PDF로 저장(인쇄)해서 보내 주세요.")
+                return done
+            note = mail_note(headers)
+        else:
+            pdfs, note = [(_clean(f.name, 80) or "document.pdf", data)], ""
+        for name, pdf in pdfs:
+            if done >= MAX_DOCUMENTS:
+                sec.say(route, f"한 번에 PDF {MAX_DOCUMENTS}개까지만 읽어요. `{name}`부터는 따로 보내 주세요.")
+                break
+            done += 1
+            if problem := pdf_problem(pdf):
+                sec.say(route, f"`{name}`은(는) 읽지 못했어요. {problem}.")
                 continue
-            if is_mail(f):
-                pdfs, headers = mail_pdfs(data)
-                if not pdfs:
-                    sec.say(route, f"메일(`{_clean(f.name, 80) or 'eml'}`)에 PDF 첨부가 없어요. 본문만 있는 청구서·영수증이면 "
-                                   "PDF로 저장(인쇄)해서 보내 주세요.")
-                    continue
-                note = mail_note(headers)
-            else:
-                pdfs, note = [(_clean(f.name, 80) or "document.pdf", data)], ""
-            for name, pdf in pdfs:
-                if done >= MAX_DOCUMENTS:
-                    sec.say(route, f"한 번에 PDF {MAX_DOCUMENTS}개까지만 읽어요. 나머지는 다시 보내 주세요.")
-                    return
-                done += 1
-                self.document(route, person, pdf, name, day, note)
+            self.document(route, person, pdf, name, day, note)
+        return done
 
     def document(self, route: Route, person, pdf: bytes, name: str, day: dt.date, note: str = "") -> None:
         """One PDF: duplicate check, keep the file, one agent run, then the owner's DM and card."""
+        sha = hashlib.sha256(pdf).hexdigest()
+        with self.sec.claim(sha) as mine:
+            if not mine:
+                self.sec.say(route, f"`{name}`과(와) 같은 파일을 지금 읽고 있어요. 같은 파일은 한 번만 기록해요.")
+                return
+            self._document(route, person, pdf, sha, name, day, note)
+
+    def _document(self, route: Route, person, pdf: bytes, sha: str, name: str, day: dt.date, note: str) -> None:
         from .agent import weekday   # agent.py imports this module for its duplicate check
         sec, store = self.sec, self.store
-        sha = hashlib.sha256(pdf).hexdigest()
         dup = sec.find_expense_by_sha(sha)
         if dup:
             sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요.")
@@ -303,14 +345,17 @@ class Invoices:
         cfg = sec.config()
         rel, _ = store.save_attachment(pdf, "pdf", "invoices", day)
         ctx = sec._ctx(route, person, "invoice", attachment=rel, sha256=sha, extra_paths=[rel])
-        prompt = sec._prompt("invoice", who=person.handle, today=ctx.today, weekday=weekday(ctx.today), name=name,
-                             mail=note, text=sec._handles(route.text) or "(없음)",
-                             threshold=cards.won(cfg.approval.threshold),
-                             services=services_prompt(store.root, self.people),
-                             approvals=l1.approvals_prompt(store, person.handle))
-        outcome = sec.l1_expense(ctx, prompt, lambda x: self.owner_for(route, person.handle, name, x))
-        if ctx.extra_paths:  # no record took the file
-            store.discard_attachment(rel)
+        said = sec._handles(route.text)
+        try:
+            prompt = sec._prompt("invoice", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
+                                 name=name, mail=note, text=said or "(없음)",
+                                 threshold=cards.won(cfg.approval.threshold),
+                                 services=services_prompt(store.root, self.people),
+                                 approvals=l1.approvals_prompt(store, person.handle))
+            outcome = sec.l1_expense(ctx, prompt, lambda x: self.owner_for(route, person.handle, name, x), said)
+        finally:
+            if ctx.extra_paths:  # no record took the file
+                store.discard_attachment(rel)
         for doc_id in dict.fromkeys(ctx.created):
             loaded = store.read(doc_id)
             doc = loaded[0] if loaded else {}
@@ -400,10 +445,11 @@ class Invoices:
                 linked = by_state["link"]
             else:
                 link_errors = res.errors
-        owners, found, left = self._owners(route, by_state["new"])
+        new, later = by_state["new"][:MAX_DRAFTS], len(by_state["new"][MAX_DRAFTS:])
+        owners, found, left = self._owners(route, new)
         made: dict[str, list[str]] = collections.defaultdict(list)
         failed = []
-        for r in by_state["new"]:
+        for r in new:
             owner = owners.get(r["row"])
             if not owner:
                 continue
@@ -420,7 +466,11 @@ class Invoices:
             for doc_id in ids:
                 if self.actions.send_card(doc_id).startswith("no_id:"):
                     unsent.append(doc_id)
-        self.sec.say(route, self._summary(result, by_state, linked, link_errors, made, left, failed, unsent))
+        summary = self._summary(result, by_state, linked, link_errors, made, left, failed, unsent)
+        if later:
+            summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 목록을 다시 보내면 이어서 "
+                        "처리해요.")
+        self.sec.say(route, summary)
 
     def _owners(self, route: Route, rows: list[dict]) -> tuple[dict, dict, list]:
         """({row: @owner}, {row: Service}, rows nobody owns). The INV-SAAS admin of the service, else the one
@@ -471,7 +521,7 @@ class Invoices:
     def _draft(self, r: dict, owner: str, uploader: str, service: Service | None) -> tuple[str | None, list[str]]:
         """(EXP id or None, errors) for one tax invoice of the list: what it says, guesses marked (확인 필요)."""
         supplier = r["supplier"] or "공급자 미상"
-        args = [supplier] + (["--biz-no", r["supplier_biz_no"]] if r.get("supplier_biz_no") else []) + ["--owner", owner]
+        args = suggest_args(supplier, owner, biz_no=r.get("supplier_biz_no"))
         found = self.sec.chase._script_json("suggest.py", *args) or {}
         category = (found.get("category") or {}).get("value")
         purpose = (found.get("purpose") or {}).get("value")

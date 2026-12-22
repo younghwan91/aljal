@@ -51,15 +51,18 @@ python3 scripts/index.py examples/records && python3 scripts/prep.py 한빛정�
 
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
 2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md), Teams는 [Teams 설정](docs/teams.md), 네이버웍스는 [네이버웍스 설정](docs/naverworks.md)을 따릅니다. 카카오워크는 알림과 승인 버튼만 받는 채널로 붙일 수 있습니다([카카오워크 설정](docs/kakaowork.md)).
-3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 `.env`를 채워 실행합니다.
+3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 커밋에 쓸 이름을 레포에 설정한 뒤 `.env`를 채워 실행합니다.
 
 ```bash
-git clone https://github.com/<회사>/<레포>.git && cd <레포>/deploy
-cp .env.example .env   # MESSENGER=slack|discord|telegram|kakaowork|teams|naverworks (여럿이면 slack,telegram), 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR
-docker compose up -d
+git clone https://github.com/<회사>/<레포>.git && cd <레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"   # --global 설정은 컨테이너에 없습니다
+cd deploy
+cp .env.example .env   # MESSENGER=slack|discord|telegram|kakaowork|teams|naverworks (여럿이면 slack,telegram), 토큰, ANTHROPIC_API_KEY, RECORDS_HOST_DIR=..
+docker compose up -d --build
+docker compose logs -f bot   # 설정이 틀렸으면 무엇을 고칠지 나옵니다
 ```
 
-그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID, Telegram ID, Teams ID나 NAVER WORKS ID를 적습니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
+`id -u`나 `id -g`가 1000이 아니면 `.env`의 `BOT_UID`, `BOT_GID`에 그 값을 적습니다. 그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID, Telegram ID, Teams ID나 NAVER WORKS ID를 적습니다. 명단이 아직 없으면 `python3 scripts/new.py people --title "구성원" --owner @<내 핸들> --by human`으로 만들어 표를 채우고 커밋합니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
 
 ## 팀과 직원
 
@@ -86,6 +89,12 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 | **Marketing** 마케팅 | 블로그, SNS, 뉴스레터, 릴리스 노트 | Casey · Lead, Mika · Marketer, Quinn · Reviewer |
 | **Sales** 영업 | 미팅 준비, 제안서, 후속 메일 | Leo · Lead, Ella · Account Manager |
 | **Support** 고객지원 | 문의 답장, 버그 제보 정리 | Zoe · Lead, Finn · Support Agent |
+
+<p align="center">
+  <img src="docs/assets/avatars/sheet.png" alt="직원 18명의 사진: 색 바탕의 얼굴 그림과 이름. 팀마다 바탕색이 같고, 노란 테두리를 두른 일곱 명(aljal, Taylor, Jordan, Owen, Casey, Leo, Zoe)이 팀장이다" width="675">
+</p>
+
+<p align="center"><sub>직원마다 사진이 있습니다. 바탕색이 팀이고 노란 테두리가 팀장입니다. <code>[[staff]]</code>에 <code>avatar</code> 주소를 넣으면 Discord 답글에 붙습니다(<a href="docs/discord.md#5-ai-팀으로-쓰기">넣는 법</a>).</sub></p>
 
 | 직무 | 하는 일 |
 |---|---|
@@ -154,7 +163,7 @@ aljal  drafts/EXT-20261203-01-mail.md에 초안을 썼습니다. 보내기는 �
 | **팀 기억** | "기억해: 한빛정밀 건은 @jun이 담당"을 [저장]하면 직원이 일할 때마다 참고합니다 | `records/memory.md` |
 | **아침 브리핑** | 평일 아침마다 각자의 마감, 승인 대기, 확인할 지출을 DM으로 보냅니다 | 읽기만 |
 | **반복 요청** | "매주 월요일 9시에 지난주 지출 합계 알려줘"를 등록하면 그 시각마다 기록에서 찾아 답합니다 | 읽기만 |
-| **놓친 거** | 채널에서 "놓친 거"라고 하면 마지막으로 말한 뒤의 대화 요약과 그사이 바뀐 기록을 DM으로 보냅니다 | 읽기만 |
+| **놓친 거** | 채널에서 "놓친 거"라고 하면 마지막으로 말한 뒤의 대화 요약, AI 직원이 한 일, 그사이 바뀐 기록을 DM으로 보냅니다 | 읽기만 |
 | **메일·문자 초안** | 고객 메일과 문자·알림톡 초안을 씁니다. 보내기는 사람이 합니다 | `drafts/` |
 | **입퇴사·서비스 목록** | 입퇴사 체크리스트와 회사가 쓰는 SaaS 목록을 챙깁니다 | `ONB-` `OFF-` `INV-` |
 

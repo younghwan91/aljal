@@ -46,6 +46,23 @@ def has_result(m):
     return any(b.get("type") == "tool_result" for b in m["content"])
 
 
+class EstimateTest(unittest.TestCase):
+    """Bounds measured with count_tokens on Haiku 5.5 (2026-12-23): the estimate must not run under the real count
+    for Korean, which packs more tokens per character, nor far over it for English."""
+
+    def test_korean_is_not_underestimated(self):
+        text = "품의 승인 전에는 구매를 진행하지 않습니다. 승인자는 금액과 구매처를 확인한 뒤 버튼으로 결정합니다. " * 60
+        got = sm.estimate_tokens([user(text)])   # real: 3,598 for 3,420 characters
+        self.assertGreaterEqual(got, 3500)
+        self.assertLess(got, 3598 * 1.3)
+
+    def test_english_is_not_far_over(self):
+        text = "The approver checks the amount and the vendor before pressing the button, and nothing is bought first. " * 60
+        got = sm.estimate_tokens([user(text)])   # real: 1,739 for 6,180 characters
+        self.assertGreaterEqual(got, 1739)
+        self.assertLess(got, 1739 * 1.3)
+
+
 class WindowTest(unittest.TestCase):
     def test_window_starts_at_a_turn_boundary(self):
         w = sm.window(rows(8), recent_turns=5, max_input_tokens=10**6, summary=None)
@@ -63,7 +80,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual([b["text"] for b in w.messages[0]["content"]], ["a", "b"])
 
     def test_old_tool_results_cleared_first(self):
-        r = rows(4, body="y" * 4000)
+        r = rows(4, body="나" * 1500)
         w = sm.window(r, recent_turns=100, max_input_tokens=6000, summary=None)
         self.assertEqual(w.older, [])
         results = [m for m in w.messages if has_result(m)]
@@ -72,7 +89,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(cleared, [True, True, True, False])
 
     def test_summary_when_still_over(self):
-        r = rows(10, body="y" * 4000)
+        r = rows(10, body="나" * 1800)
         w = sm.window(r, recent_turns=100, max_input_tokens=3000, summary=(0, "옛 요약"))
         self.assertTrue(w.older)
         ids = [i for i, _ in w.older]
@@ -207,11 +224,6 @@ class StoreTest(unittest.TestCase):
 class HelpersTest(unittest.TestCase):
     def test_tag(self):
         self.assertEqual(sm.tag("mkt1", "마케터", "안녕"), "[@mkt1 · 마케터] 안녕")
-
-    def test_estimate_tokens(self):
-        m = [user("가나")]
-        self.assertEqual(sm.estimate_tokens(m), len(json.dumps([m[0]["content"]], ensure_ascii=False)) // 2 + 1)
-
 
 class SummarizeTest(unittest.TestCase):
     def run_it(self, previous):
