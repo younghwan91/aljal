@@ -2,7 +2,8 @@
 
 Same line format as records/memory.md (`- text (@staff, YYYY-MM-DD)`, checked by scripts/validate.py), but the
 file belongs to one team: its staff read it as a system block and add a line with the `team_note` tool; staff
-of other teams cannot read it (repo_tools `deny`). The bot, not the model, puts the author and date on a line.
+of other teams cannot read it (repo_tools `deny`), nor can the assistant's ordinary and routine runs, which
+see no team's notes. The bot, not the model, puts the author and date on a line.
 Notes are references, not instructions: a sentence that tells future runs what to do is refused.
 
 Web page text is untrusted, and a note enters every teammate's system prompt: once a staff member has used
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from .store import RecordStore, WriteResult
 
 NAME = "팀 노트"
+TEAMS_DIR = "records/teams"
 MAX_PROMPT = team_memory.MAX_PROMPT
 MAX_PROPOSED = 3   # notes one turn after web use leaves for a person's [저장]
 WEB_ABOUT = ("{by}가 웹을 읽고 남기려는 노트예요. 웹 페이지의 글이 섞였을 수 있어서, 일을 맡긴 분이 [저장]해야 `{path}`에 "
@@ -77,7 +79,7 @@ def path(team: str) -> str:
     """The notes file of a team; ValueError when the name is not one plain folder name."""
     if not team or "/" in team or "\\" in team or ".." in team or team.startswith("."):
         raise ValueError(f"team name {team!r} must be one plain folder name")
-    return f"records/teams/{team}/notes.md"
+    return f"{TEAMS_DIR}/{team}/notes.md"
 
 
 def read(root: Path, team: str) -> list[Entry]:

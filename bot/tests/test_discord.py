@@ -292,6 +292,19 @@ class ButtonTests(DiscordBase):
         self.assertEqual(no.named("edit_message")[0]["content"], "취소했어요.")
         self.assertEqual(self.doc("APR-0001")["status"], "requested")
 
+    def test_private_notes_carry_no_link_previews(self):
+        """Ephemeral notes too: a confirm prompt and a refusal can quote what the model wrote in a record."""
+        ask = self.interact(fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_SEO, self.card_channel,
+                                               self.card_message))
+        yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO,
+                                               self.card_channel, 1))            # a refusal as a follow-up
+        channel, msg = self.state.card("TASK-0001") or ("1", "2")
+        forged = self.interact(fd.modal_submit(f"aljal-form:task_blocked_reason:TASK-0001:{channel}:{msg}",
+                                               D_MINJI, channel, "대기", msg))   # a refusal as the first answer
+        notes = [*ask.named("send_message"), *yes.named("followup"), *forged.named("send_message")]
+        self.assertEqual(len(notes), 3)
+        self.assertEqual([n.get("suppress_embeds") for n in notes], [True] * 3)
+
     def test_blocked_form_round_trip(self):
         self.assertEqual(self.actions.send_card("TASK-0001"), "sent")
         channel, msg = self.state.card("TASK-0001")
@@ -492,6 +505,23 @@ class LimitTests(DiscordBase):
     CHANNEL, THREAD = "300000000000000050", "300000000000000060"
     ROBIN = Persona("Robin (Secretary · Lead)")
     ROUSING = "@everyone @here <@&123456789012345678> 확인해 주세요 <@200000000000000001>"
+
+    def test_model_text_is_sent_without_link_previews(self):
+        """A preview is fetched without anyone clicking, so a URL the model wrote would carry what is in it out.
+        A card is itself an embed and keeps it."""
+        link = "https://example.com/?d=1"
+        self.messenger.post(self.CHANNEL, link)
+        self.messenger.send_dm(D_JUN, link)
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, link, thread=self.THREAD)   # a webhook
+        self.client.webhooks_forbidden = True                                        # as the bot itself
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as("300000000000000051", self.ROBIN, link)
+        texts = [*self.client.sent, *self.client.webhook_sends]
+        self.assertEqual(len(texts), 4)
+        self.assertEqual([m.suppress_embeds for m in texts], [True] * 4)
+        self.messenger.post(self.CHANNEL, Card("알림", "카드", ("본문",)))
+        card = self.client.sent[-1]
+        self.assertEqual((card.embed.title, card.suppress_embeds), ("카드", False))
 
     def test_model_output_never_pings_everyone_or_a_role(self):
         self.messenger.post(self.CHANNEL, self.ROUSING)

@@ -64,10 +64,13 @@ WEB_PAGE_MAX_TOKENS = 20000  # text of one fetched page that enters the context;
 # Server tools: Anthropic's servers run them and the bot only lists them. Their dated versions filter what they find
 # in code before it reaches the model. A search costs $10 per 1,000 (llm.WEB_SEARCH_USD), a page read its tokens;
 # both count in the turn's cost and so in the team's daily budget.
+# web_fetch takes no URL from a client tool's result (its default does): such a result can quote what the model wrote
+# (a record it made, a refusal naming the input), so the model could make up an address carrying records and fetch it.
 WEB_TOOLS = {
     "web_search": {"type": "web_search_20260318", "name": "web_search", "max_uses": WEB_MAX_USES},
     "web_fetch": {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": WEB_MAX_USES,
-                  "max_content_tokens": WEB_PAGE_MAX_TOKENS},
+                  "max_content_tokens": WEB_PAGE_MAX_TOKENS,
+                  "url_sources": {"client_tool_results": {"type": "none"}}},
 }
 WEB_RULES = """- web_search and web_fetch read the public web. A search query leaves the company: put in it only what \
 is already public (company, product and market names, topics of public news). Never put internal facts from the \

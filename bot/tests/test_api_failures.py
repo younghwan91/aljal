@@ -13,9 +13,11 @@ import anthropic
 
 from bot import agent, l1, meter, staff_memory
 from bot.agent import AgentRunner, PendingQuestions, RunContext
-from bot.config import Settings, load_app_config
+from bot.config import AppConfig, Settings, load_app_config
 from bot.llm import LLM, ONLY_MODEL_ENV, ConfigError, Usage, failure_kind, spent
+from bot.main import build
 from bot.people import People
+from bot.slack_adapter import SlackMessenger
 from bot.staff import WEB_TOOLS
 from bot.store import RecordStore
 from bot.tests import fakes
@@ -236,6 +238,73 @@ class AgentRunTests(Runs):
                                  lambda: load_app_config(self.root), PendingQuestions(), llm=LLM(server.client()))
             out = runner.run("p", self.ctx())
         self.assertIn("대화가 너무 길어서", out.text)
+
+
+class RejectedKeyTests(Runs):
+    """A key or account the API refuses stops every call, scheduled ones too, and only the person who asked saw
+    it: the admin is told."""
+
+    def test_the_admin_is_told_once_a_day_when_the_key_is_rejected(self):
+        slack = fakes.FakeSlack()
+        bot = build(Settings("xoxb-test", "xapp-test", self.root, model=SONNET), SlackMessenger(slack, "UBOT"))
+        admin = "DU0MINJI"   # aljal.toml's approver
+        today = mock.patch.object(AppConfig, "today", return_value=dt.date(2026, 12, 14))
+        bad_key = status(401, "authentication_error")
+        with FakeAPI(status(400, "invalid_request_error", "messages: at least one is required"), bad_key) as server:
+            client = server.client()
+            with mock.patch("anthropic.Anthropic", return_value=client), self.assertLogs("bot.agent", "ERROR"):
+                with today:
+                    self.assertEqual(bot.agent.run("p", self.ctx()).text, agent.REJECTED)
+                    self.assertEqual(slack.posts_to(admin), [])   # one request's own fault
+                    for _ in range(2):
+                        self.assertEqual(bot.agent.run("p", self.ctx()).text, agent.REJECTED)
+                (notice,) = slack.posts_to(admin)
+                self.assertIn("401", notice["text"])
+                self.assertIn("예약 실행", notice["text"])
+                with mock.patch.object(AppConfig, "today", return_value=dt.date(2026, 12, 15)):
+                    bot.agent.run("p", self.ctx("routine"))
+                self.assertEqual(len(slack.posts_to(admin)), 2)
+
+    def test_a_notice_that_was_not_delivered_is_tried_again(self):
+        slack = fakes.FakeSlack()
+        bot = build(Settings("xoxb-test", "xapp-test", self.root, model=SONNET), SlackMessenger(slack, "UBOT"))
+        with FakeAPI(status(401, "authentication_error")) as server:
+            client = server.client()
+            with mock.patch("anthropic.Anthropic", return_value=client), self.assertLogs("bot.agent", "ERROR"):
+                with mock.patch.object(slack, "chat_postMessage", side_effect=OSError("slack down")), \
+                        self.assertLogs("aljal", "ERROR"):
+                    bot.agent.run("p", self.ctx())
+                for _ in range(2):
+                    bot.agent.run("p", self.ctx())
+        self.assertEqual(len(slack.posts_to("DU0MINJI")), 1)
+
+    def test_which_rejections_are_about_the_key_or_the_account(self):
+        cases = [
+            (True, status(401, "authentication_error")),
+            (True, status(402, "billing_error")),
+            (True, status(403, "permission_error")),
+            (True, status(429, "rate_limit_error", error_code="enforced_spend_limit_reached")),
+            (True, status(400, "invalid_request_error", "You have reached your specified API usage limits.")),
+            (True, status(400, "invalid_request_error", "You have reached your specified workspace API usage "
+                                                        "limits.")),
+            (True, status(400, "invalid_request_error", "Your credit balance is too low to access the API.")),
+            (True, cut_off(api_.error_event("authentication_error"))),
+            (False, status(400, "invalid_request_error", "prompt is too long")),
+            (False, status(404, "not_found_error")),
+            (False, status(413, "request_too_large")),
+            (False, status(429, "rate_limit_error", headers=SOON)),
+            (False, status(529, "overloaded_error", headers=SOON)),
+            (False, cut_off(api_.drop)),
+        ]
+        for n, (want, reply) in enumerate(cases):
+            with self.subTest(n), FakeAPI(reply) as server:
+                told = []
+                llm = LLM(server.client())
+                llm.on_key_rejected = told.append
+                with self.assertRaises(anthropic.APIError) as caught:
+                    llm.call(model=SONNET, system=[{"type": "text", "text": "s"}],
+                             messages=[{"role": "user", "content": "q"}], tools=[])
+                self.assertEqual(told, [caught.exception] if want else [])
 
 
 class L1RunTests(Runs):

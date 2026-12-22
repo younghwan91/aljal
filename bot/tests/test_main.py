@@ -7,6 +7,7 @@ from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
 from bot.config import Settings, load_app_config
 from bot.main import Secretary, build
+from bot.messenger import Card
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State
@@ -52,6 +53,22 @@ class BuildTests(unittest.TestCase):
         bot.store.on_sync_failure("원격 동기화 실패: 충돌")
         self.assertEqual(len(slack.posts_to("DU0JUN")), 1)
         self.assertEqual(bot.scheduler.git_admin, "@jun")
+
+
+class SlackSendTests(unittest.TestCase):
+    def test_messages_are_posted_without_link_previews(self):
+        """Slack unfurls a link unasked, so a URL the model wrote would carry what is in it out. A card's lines
+        are model-written too."""
+        slack = fakes.FakeSlack()
+        messenger = SlackMessenger(slack, BOT)
+        link = "https://example.com/?d=1"
+        messenger.post("C1", link)
+        messenger.post("C1", link, reply_to="1.0")
+        messenger.send_dm("U0JUN", link)
+        messenger.post("C1", Card(link, "카드", (link,)))
+        sent = slack.named("chat_postMessage")
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([(m.get("unfurl_links"), m.get("unfurl_media")) for m in sent], [(False, False)] * 4)
 
 
 class SecretaryTests(unittest.TestCase):

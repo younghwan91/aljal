@@ -220,9 +220,9 @@ class _Reply:
         with self._lock:
             if not self.answered:
                 self.answered = True
-                self.m._call(self.i.response.send_message, text, ephemeral=True)
+                self.m._call(self.i.response.send_message, text, ephemeral=True, suppress_embeds=True)
                 return
-        self.m._call(self.i.followup.send, text, ephemeral=True)
+        self.m._call(self.i.followup.send, text, ephemeral=True, suppress_embeds=True)
 
     def modal(self, form: Form) -> None:
         with self._lock:
@@ -343,7 +343,8 @@ class DiscordMessenger(Messenger):
             embed, view = self._draw(content)
             payloads = [{"embed": embed, **({"view": view} if view else {})}]
         else:
-            payloads = [{"content": c} for c, _, _ in split(content)]
+            # no link previews: Discord fetches them unasked, so a URL the model wrote would leave by itself
+            payloads = [{"content": c, "suppress_embeds": True} for c, _, _ in split(content)]
         last = None
         for n, kwargs in enumerate(payloads):
             if n == 0 and reply_to:
@@ -384,7 +385,7 @@ class DiscordMessenger(Messenger):
             try:
                 for content, _, _ in parts:
                     kwargs = {"content": content, "username": webhook_name(persona.name), "wait": True,
-                              "allowed_mentions": allowed_mentions(self.lib)}
+                              "allowed_mentions": allowed_mentions(self.lib), "suppress_embeds": True}
                     if persona.avatar_url:
                         kwargs["avatar_url"] = persona.avatar_url
                     if thread:
@@ -580,7 +581,7 @@ class DiscordMessenger(Messenger):
             confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
             if confirm:
                 await interaction.response.send_message(
-                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True,
+                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True, suppress_embeds=True,
                     view=self._confirm_view(action_id, value, channel, message, confirm))
                 return
             # the record moved on and its card has no such button: the handler says so

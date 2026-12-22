@@ -213,7 +213,9 @@ class SlackMessenger(Messenger):
         if isinstance(content, Card):
             kwargs["blocks"] = blocks(content)
             content = content.text
-        resp = self.client.chat_postMessage(channel=channel, text=content, **kwargs)
+        # no link previews: Slack fetches them unasked, so a URL the model wrote would leave by itself
+        resp = self.client.chat_postMessage(channel=channel, text=content, unfurl_links=False, unfurl_media=False,
+                                            **kwargs)
         return Sent(channel, resp["ts"])
 
     def send_dm(self, user: str, content: str | Card) -> Sent:

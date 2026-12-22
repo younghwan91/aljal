@@ -17,10 +17,13 @@ import anthropic
 MODEL = "claude-sonnet-5-5"
 
 
-def status(code: int, kind: str, message: str = "nope", headers: dict | None = None):
+def status(code: int, kind: str, message: str = "nope", headers: dict | None = None, error_code: str = ""):
     """An error answer of the API: `{"type": "error", "error": {"type": kind, ...}}`."""
     def reply(handler):
-        body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+        error = {"type": kind, "message": message}
+        if error_code:
+            error["details"] = {"error_code": error_code}
+        body = json.dumps({"type": "error", "error": error}).encode()
         handler.send_response(code)
         handler.send_header("content-type", "application/json")
         handler.send_header("content-length", str(len(body)))

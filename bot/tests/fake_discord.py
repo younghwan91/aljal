@@ -138,11 +138,12 @@ class Channel:
     def __init__(self, client: "FakeClient", channel_id):
         self.client, self.id = client, int(channel_id)
 
-    async def send(self, content=None, *, embed=None, view=None, reference=None, allowed_mentions=None):
+    async def send(self, content=None, *, embed=None, view=None, reference=None, allowed_mentions=None,
+                   suppress_embeds=False):
         await asyncio.sleep(self.client.delay)   # the request takes a while: other tasks run meanwhile
         check_message(content, embed, view)
         msg = SimpleNamespace(id=next(_ids), channel=self.id, content=content, embed=embed, view=view,
-                              reference=reference, allowed=allowed_mentions)
+                              reference=reference, allowed=allowed_mentions, suppress_embeds=suppress_embeds)
         if pings_crowd(content, allowed_mentions or self.client.allowed_mentions):
             self.client.pings.append(msg)
         self.client.sent.append(msg)
@@ -264,7 +265,7 @@ class Webhook:
         self.token = "t"   # None for a webhook another application owns: it cannot be used
 
     async def send(self, content=None, *, username=None, avatar_url=OMITTED, thread=None, wait=False,
-                   allowed_mentions=None):
+                   allowed_mentions=None, suppress_embeds=False):
         await asyncio.sleep(self.client.delay)
         if self.token is None:
             raise ValueError("This webhook does not have a token associated with it")
@@ -281,7 +282,7 @@ class Webhook:
             raise NotFound(None, "webhook")
         msg = SimpleNamespace(id=next(_ids), channel=self.channel, content=content, username=username,
                               avatar_url=avatar_url,
-                              thread=thread, webhook=self)
+                              thread=thread, webhook=self, suppress_embeds=suppress_embeds)
         if pings_crowd(content, allowed_mentions):   # a webhook's state does not carry the client's allowed_mentions
             self.client.pings.append(msg)
         self.client.webhook_sends.append(msg)
@@ -370,9 +371,10 @@ class _Response:
     async def defer(self, **kw):
         self._answer("defer", **kw)
 
-    async def send_message(self, content=None, *, ephemeral=False, view=None):
+    async def send_message(self, content=None, *, ephemeral=False, view=None, suppress_embeds=False):
         check_message(content, None, view)
-        self._answer("send_message", content=content, ephemeral=ephemeral, view=view)
+        self._answer("send_message", content=content, ephemeral=ephemeral, view=view,
+                     suppress_embeds=suppress_embeds)
 
     async def send_modal(self, modal):
         self._answer("send_modal", modal=modal)
@@ -385,10 +387,11 @@ class _Followup:
     def __init__(self, interaction):
         self.i = interaction
 
-    async def send(self, content=None, *, ephemeral=False):
+    async def send(self, content=None, *, ephemeral=False, suppress_embeds=False):
         assert self.i.answered, "a follow-up needs an answered interaction"
         check_message(content)
-        self.i.calls.append(("followup", {"content": content, "ephemeral": ephemeral}))
+        self.i.calls.append(("followup", {"content": content, "ephemeral": ephemeral,
+                                          "suppress_embeds": suppress_embeds}))
 
 
 class FakeInteraction:
