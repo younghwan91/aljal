@@ -4,6 +4,7 @@ import io
 import os
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -36,6 +37,11 @@ def reply(*content, stop="end_turn", model=SONNET):
 
 def usage(inp=100, out=10, model=SONNET):
     return Usage(model, inp, out, 0, 0, 5)
+
+
+def web(searches=0, fetches=0):
+    """The usage of a call whose web tools searched and read pages this often."""
+    return Usage(SONNET, 100, 10, 0, 0, 5, web_searches=searches, web_fetches=fetches)
 
 
 def image_bytes(size=(20, 10), fmt="PNG", noise=False) -> bytes:
@@ -614,6 +620,58 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(ran), 1)
         (result,) = llm.calls[2]["messages"][-1]["content"]
         self.assertEqual((result["content"], result["is_error"]), (agent.ALREADY_RAN + "created TASK-0001", False))
+
+    # ------------------------------------------------------------------ the web limit of one loop
+
+    def web_loop(self, llm, call=lambda n, a: ("x", False)):
+        messages = [{"role": "user", "content": [{"type": "text", "text": "p"}]}]
+        return self.runner(llm).loop(system=[], tools=[], messages=messages, ctx=self.ctx(), model=SONNET, call=call,
+                                     deadline=time.monotonic() + 60)
+
+    def test_web_uses_reaching_the_turn_limit_end_the_loop(self):
+        self.assertEqual(agent.WEB_TURN_LIMIT, 20)
+        self.assertIn(f"상한({agent.WEB_TURN_LIMIT}번)", agent.STOP_REASONS["web_limit"])
+        paused = reply(text("찾는 중"), server("server_tool_use"), server("web_search_tool_result"), stop="pause_turn")
+        llm = FakeLLM(repeat=(paused, web(5, 2)))      # searches and page reads both count: 7, 14, 21
+        res = self.web_loop(llm)
+        self.assertEqual(res.stop, "web_limit")
+        self.assertEqual(len(llm.calls), 3)
+        self.assertEqual([m["role"] for m in res.messages], ["user", "assistant"])   # one paused answer
+        out = agent.reply_text(res)
+        self.assertTrue(out.startswith("찾는 중"), out)
+        self.assertTrue(out.endswith(f"(끝까지 처리하지 못했어요: {agent.STOP_REASONS['web_limit']})"), out)
+
+    def test_at_the_web_limit_the_tool_calls_of_the_answer_are_not_run(self):
+        calls = reply(text("정리할게요"), tool_use("a", "create_record", {"type": "task"}),
+                      tool_use("b", "glob", {"pattern": "*"}), stop="tool_use")
+        llm = FakeLLM((calls, web(searches=agent.WEB_TURN_LIMIT)), (reply(text("never")), usage()))
+        ran = []
+        res = self.web_loop(llm, call=lambda n, a: (ran.append(n), ("x", False))[1])
+        self.assertEqual(res.stop, "web_limit")
+        self.assertEqual(len(llm.calls), 1)
+        self.assertEqual(ran, [])                              # nothing changes after the stop
+        results = res.messages[-1]["content"]                  # every tool_use is answered: the history stays valid
+        self.assertEqual([(r["tool_use_id"], r["content"], r["is_error"]) for r in results],
+                         [("a", agent.NOT_RUN, True), ("b", agent.NOT_RUN, True)])
+
+    def test_below_the_web_limit_nothing_changes(self):
+        paused = reply(text("찾는 중"), server("server_tool_use"), stop="pause_turn")
+        call = reply(tool_use("g", "glob", {"pattern": "*"}), stop="tool_use")
+        # 19 uses before the last call: it runs; an answer that ends on the call past the limit is finished
+        llm = FakeLLM((paused, web(5, 5)), (call, web(5, 4)), (reply(text("다 찾았어요")), web(5)))
+        ran = []
+        res = self.web_loop(llm, call=lambda n, a: (ran.append(n), ("x", False))[1])
+        self.assertEqual(res.stop, "end_turn")
+        self.assertEqual(len(llm.calls), 3)
+        self.assertEqual(ran, ["glob"])
+        self.assertEqual(agent.reply_text(res), "다 찾았어요")
+
+    def test_the_policy_and_the_docs_name_the_web_limit(self):
+        repo = Path(__file__).resolve().parents[2]
+        said = f"웹 검색과 페이지 읽기가 합쳐 {agent.WEB_TURN_LIMIT}번에 닿으면"
+        policy = (repo / "policy.yaml").read_text(encoding="utf-8")
+        self.assertIn(said, policy[policy.index("id: web-research"):policy.index("id: internal-notify")])
+        self.assertIn(said, (repo / "docs" / "discord.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

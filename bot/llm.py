@@ -37,6 +37,7 @@ class Usage:
     ms: int
     first_ms: int | None = None   # to the first text or tool call of the answer (streamed calls with callbacks)
     web_searches: int = 0         # searches the web_search server tool ran in this call
+    web_fetches: int = 0          # pages the web_fetch server tool read in this call (their cost is in the tokens)
 
     def cost_usd(self) -> float | None:
         price = PRICES.get(self.model)
@@ -81,6 +82,7 @@ def usage_of(message, model: str, start: float, first: float | None = None) -> U
         ms=int((time.monotonic() - start) * 1000),
         first_ms=None if first is None else int((first - start) * 1000),
         web_searches=getattr(getattr(u, "server_tool_use", None), "web_search_requests", 0) or 0,
+        web_fetches=getattr(getattr(u, "server_tool_use", None), "web_fetch_requests", 0) or 0,
     )
 
 

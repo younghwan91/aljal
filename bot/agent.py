@@ -935,9 +935,13 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a tool call after `check` ended the turn
+# web searches and page reads (server tools: `check` never sees them) one loop may run; the loop ends after the call
+# that reaches it, which may run up to its tools' max_uses more (staff.WEB_TOOLS)
+WEB_TURN_LIMIT = 20
 STOP_REASONS = {"max_turns": "단계가 너무 많아서", "max_tokens": "답이 너무 길어서",
                 "refusal": "처리할 수 없는 요청이라서",
-                "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서"}
+                "loop": "같은 도구를 같은 값으로 세 번 불러서", "failures": "도구가 연속 세 번 실패해서",
+                "web_limit": f"이번 답에서 웹 검색과 페이지 읽기가 상한({WEB_TURN_LIMIT}번)에 닿아서"}
 
 
 def skill_paths(prompt: str) -> list[str]:
@@ -1107,10 +1111,13 @@ class AgentRunner:
         """The Messages API tool loop. `messages` is extended in place; `call(name, input)` runs one tool;
         `check(name, input, out, is_error)` (`input` as the model sent it) returning a reason ends the loop once
         this message's tool results are appended: the tool calls after it in the same message are not run and
-        get a NOT_RUN error result, so the history stays valid and nothing changes after the stop. `usages`
-        (optional) is filled as calls are made, so a caller sees them if the loop raises."""
+        get a NOT_RUN error result, so the history stays valid and nothing changes after the stop. A call that
+        brings this loop's web searches and page reads to WEB_TURN_LIMIT ends it the same way (`web_limit`), unless
+        its answer is finished. `usages` (optional) is filled as calls are made, so a caller sees them if the loop
+        raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
+        web = 0                 # web searches and page reads this loop's calls ran
         start = len(messages)   # the answer is looked for in what this loop adds, never in older history
         container = None        # the code container the web tools' filtering opened; every later call reuses it
         for _ in range(self.settings.max_turns):
@@ -1129,17 +1136,22 @@ class AgentRunner:
                                              container=container)
             container = getattr(getattr(message, "container", None), "id", None) or container
             usages.append(usage)
+            web += usage.web_searches + usage.web_fetches
+            capped = web >= WEB_TURN_LIMIT
             if messages[-1]["role"] == "assistant":   # the rest of a paused answer: one answer, one message
                 messages[-1] = {"role": "assistant", "content": [*messages[-1]["content"], *message.content]}
             else:
                 messages.append({"role": "assistant", "content": message.content})
             if message.stop_reason == "pause_turn":
+                if capped:
+                    stop = "web_limit"
+                    break
                 continue
             if message.stop_reason != "tool_use":
                 stop = message.stop_reason
                 break
             results = []
-            verdict = None
+            verdict = "web_limit" if capped else None
             for block in message.content:
                 if block.type != "tool_use":
                     continue
