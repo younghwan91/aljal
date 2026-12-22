@@ -148,6 +148,18 @@ class RunScoringTests(unittest.TestCase):
         run = self.run_case("team", [[{"text": "Nora에게 물어볼게요"}]], case=case)
         self.assertEqual((run["staff_missing"], run["failed"]), (["@pm1"], ["staff"]), run)
 
+    def test_the_request_case_passes_when_the_other_lead_answers(self):
+        case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["collab-request"]
+        ask = {"tool": "ask_team", "input": {"team": "Product", "kind": "요청", "outcome": "화면 내용 3줄",
+                                             "request": "QR 라벨 조회 화면이 어떤 내용인가요?"}}
+        draft = {"tool": "write_draft", "input": {"kind": "doc", "source": "discord", "name": "qr-label-notice",
+                                                  "text": "---\ntitle: 안내\n---\n\n라벨을 찍으면 품목이 보여요\n"}}
+        steps = [[ask], [{"text": "Product팀에 물었어요"}], [{"text": "라벨을 찍으면 품목이 보여요"}], [draft],
+                 [{"text": "초안을 썼어요"}]]
+        run = self.run_case("team", steps, case=case)
+        self.assertTrue(run["pass"], run)
+        self.assertEqual((run["turns"], run["staff_missing"]), (["done", "done", "done"], []))
+
     def test_a_case_without_records_fails_a_run_that_writes_one(self):
         case = {**CASE, "expect": {"records": [], "max_person_messages": 2}}
         run = self.run_case("lead-alone", MAKES_IT, case=case)
@@ -424,7 +436,7 @@ class CliTests(unittest.TestCase):
 
 class ShippedCasesTests(unittest.TestCase):
     COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2,
-              "collab": 1}
+              "collab": 2}
 
     def test_the_cases_are_in_the_planned_categories(self):
         cases = team_eval.load_cases(team_eval.CASES)

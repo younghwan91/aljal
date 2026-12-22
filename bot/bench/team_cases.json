@@ -312,5 +312,29 @@
         "@product-lead"
       ]
     }
+  },
+  {
+    "id": "collab-request",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "team"
+    ],
+    "teams_on": [
+      "Marketing",
+      "Product"
+    ],
+    "text": "@Casey Product팀에 한빛정밀 PoC에 넣을 QR 라벨 조회 화면이 어떤 내용인지 물어보고, 그 답으로 고객 안내 글 초안을 drafts/에 만들어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 2,
+      "files": [
+        "drafts/*"
+      ],
+      "staff": [
+        "@mkt-lead",
+        "@product-lead"
+      ]
+    }
   }
 ]
