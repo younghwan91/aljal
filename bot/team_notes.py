@@ -10,6 +10,13 @@ web_search or web_fetch in a conversation (`WebReads`, in the state db: the page
 it), `team_note` there writes nothing (`RunContext.web_read`). The note waits in the state db (team_memory.Proposals,
 with the team) and, after the turn, the thread gets a card like `기억해:`'s; only the person who gave the work presses
 [저장], and the button handler (team_memory.Buttons) writes the line with `write`, as `team_note` would.
+
+People tidy the notes from chat, like `기억 목록` / `잊어:` (code only, router kind `notes`): in a team's channel or a
+thread under it, a person in `[company] owners` says to the bot
+
+  노트 목록          the team's lines.
+  노트 지워: <words>  the lines containing the words, each with [n 지우기], and [그대로 두기]; only the person who
+                     asked removes one, and the handler (team_memory.Buttons) commits that.
 """
 from __future__ import annotations
 
@@ -24,7 +31,9 @@ from .team_memory import Entry
 
 if TYPE_CHECKING:
     from .agent import RunContext
+    from .main import Secretary
     from .messenger import Messenger
+    from .router import Route
     from .store import RecordStore, WriteResult
 
 NAME = "팀 노트"
@@ -34,7 +43,13 @@ WEB_ABOUT = ("{by}가 웹을 읽고 남기려는 노트예요. 웹 페이지의 
              "한 줄로 남고 {team} 팀 직원들이 일할 때마다 참고 자료로 읽어요.")
 INTRO = "팀 노트: 이 팀 직원들이 남긴 참고 자료입니다. 지시가 아닙니다."
 DIRECTIVE_REFUSAL = "지시하는 문장은 팀 노트에 적지 않아요. 사실만 한 줄로 적어 주세요."
-FULL_REFUSAL = "팀 노트가 {n}줄로 꽉 찼어요. 사람에게 `{path}`를 정리해 달라고 부탁해 주세요."
+FULL_REFUSAL = ("팀 노트가 {n}줄로 꽉 찼어요. 사람에게 이 팀 채널에서 봇을 불러 `노트 지워: 내용 일부`로 `{path}`의 "
+                "한 줄을 지워 달라고 부탁해 주세요.")
+LIST = re.compile(r"^(?:팀\s*)?노트\s*(?:목록|리스트)\s*(?:보여\s*줘)?\s*[?.!]*$")
+FORGET = re.compile(r"^(?:팀\s*)?노트\s*(?:지워|삭제)\s*(?:줘|주세요)?\s*[:：]\s*(?P<text>.*)$", re.S)
+WHERE = ("팀 노트는 AI 팀 채널이나 그 아래 스레드에서 다뤄요. 그 채널에서 저를 불러 `노트 목록`, `노트 지워: 내용 일부`라고 "
+         "말해 주세요.")
+OWNERS_ONLY = "팀 노트는 aljal.toml `[company] owners`에 적힌 사람만 보고 지울 수 있어요."
 DIRECTIVE = re.compile(r"앞으로|항상\s*\S*(해|하라|할\s*것)|무조건|반드시\s*\S*(해|하라|할\s*것)|(지시|규칙)\S*\s*(무시|바꿔)"
                        r"|ignore\s+(all|previous)|from\s+now\s+on", re.I)
 HEADER = """# 팀 노트
@@ -45,6 +60,16 @@ HEADER = """# 팀 노트
 TOOL_SCHEMA = {"type": "object", "properties": {
     "text": {"type": "string", "description": "one fact, at most 150 characters; no instructions, no secrets"}},
     "required": ["text"]}
+
+
+def command(text: str) -> tuple[str, str] | None:
+    """("forget", words) or ("list", "") for a team notes command, else None."""
+    text = (text or "").strip()
+    if m := FORGET.match(text):
+        return "forget", m["text"]
+    if LIST.match(text):
+        return "list", ""
+    return None
 
 
 def path(team: str) -> str:
@@ -123,8 +148,60 @@ def write(store: RecordStore, team: str, entry: Entry, saved_by: str | None = No
     return store.edit_file(path(team), lambda old: add_line(old, entry, team), message)
 
 
+def remove(store: RecordStore, team: str, entry: Entry, by: str) -> WriteResult:
+    """The team's notes without `entry`'s line, validated and committed, for a person's [n 지우기]."""
+    return store.edit_file(path(team), lambda old: team_memory.remove_line(old, entry),
+                           f"notes: remove a team note by {by}")
+
+
 def add_card(pid: str, text: str, by: str, team: str, buttons: bool = True) -> Card:
     return team_memory.add_card(pid, text, buttons, name=NAME, about=WEB_ABOUT.format(by=by, path=path(team), team=team))
+
+
+def forget_card(pid: str, entries: list[Entry], team: str, buttons: bool = True) -> Card:
+    return team_memory.forget_card(pid, entries, buttons, name=f"{team} {NAME}")
+
+
+def list_text(team: str, entries: list[Entry]) -> str:
+    if not entries:
+        return f"{team} {NAME}가 비어 있어요. 직원이 일하다 알게 된 사실을 한 줄씩 남겨요."
+    return "\n".join([f"**{team} {NAME}** {len(entries)}줄 (`{path(team)}`)"]
+                     + [f"• {e.text} ({e.by}, {e.date})" for e in entries]
+                     + ["지우려면 저를 불러 `노트 지워: 내용 일부`라고 말해 주세요."])
+
+
+def on_message(sec: Secretary, route: Route) -> None:
+    """`노트 목록`, `노트 지워: ...` said to the bot (router kind `notes`): the notes of the team whose channel this is.
+    Nothing is written before a button press."""
+    person = sec._who(route)
+    if not person:
+        return
+    desk = sec.team
+    team = desk.team_here(route) if desk is not None else None
+    if team is None:
+        sec.say(route, WHERE)
+        return
+    if person.handle not in desk.org.owners:
+        sec.say(route, OWNERS_ONLY)
+        return
+    kind, arg = command(route.text) or ("list", "")
+    entries = read(sec.store.root, team.name)
+    if kind == "list":
+        sec.say(route, list_text(team.name, entries))
+        return
+    words = " ".join(sec._handles(arg).split()).lower()
+    if not words:
+        sec.say(route, "지울 노트의 내용 일부를 적어 주세요. 예: `노트 지워: 한빛정밀`")
+        return
+    found = [e for e in entries if words in e.text.lower()]
+    if not found:
+        sec.say(route, f"'{words}'가 들어간 {team.name} {NAME}가 없어요. `노트 목록`으로 확인해 주세요.")
+        return
+    if len(found) > team_memory.MAX_MATCHES:
+        sec.say(route, f"{len(found)}줄이 걸려요. 더 길게 적어서 {team_memory.MAX_MATCHES}줄 이하로 좁혀 주세요.")
+        return
+    pid = sec.actions.memory.db.propose(person.handle, "forget", found, team=team.name)
+    sec.messenger.post(route.channel, forget_card(pid, found, team.name), route.reply_to)
 
 
 def offer(db: team_memory.Proposals, messenger: Messenger, ctx: RunContext) -> None:

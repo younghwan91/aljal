@@ -296,7 +296,7 @@ class Buttons:
             self.a.messenger.reply_private(click, "이 카드를 찾을 수 없어요 (오래된 카드일 수 있어요).")
             return "missing", None
         if not self.a.people.is_person(click.user, p.handle):
-            what = "팀 기억을 요청한 사람" if not p.team else "이 일을 맡긴 사람" if p.kind == "add" else "팀 노트를 요청한 사람"
+            what = "팀 기억을 요청한 사람" if not p.team else "이 일을 맡긴 사람" if p.kind == "add" else "노트 지우기를 요청한 사람"
             return self.a._deny(click, p.handle, what), None
         if p.state != "open":
             self.a.messenger.reply_private(click, "이미 처리한 카드예요.")
@@ -308,7 +308,7 @@ class Buttons:
             notes = _team_notes()
             if p.kind == "add":
                 return notes.add_card(p.id, p.entries[0].text, p.entries[0].by, p.team, buttons)
-            return forget_card(p.id, p.entries, buttons, name=notes.NAME)
+            return notes.forget_card(p.id, p.entries, p.team, buttons)
         return add_card(p.id, p.entries[0].text, buttons) if p.kind == "add" else forget_card(p.id, p.entries, buttons)
 
     def save(self, value: str, click: Click) -> str:
@@ -340,15 +340,18 @@ class Buttons:
         if not n.isdigit() or not 1 <= int(n) <= len(p.entries):
             return "invalid"
         entry = p.entries[int(n) - 1]
-        res = self.a.store.edit_file(PATH, lambda old: remove_line(old, entry),
-                                     f"memory: remove a team note by {p.handle}")
+        if p.team:
+            res = _team_notes().remove(self.a.store, p.team, entry, p.handle)
+        else:
+            res = self.a.store.edit_file(PATH, lambda old: remove_line(old, entry),
+                                         f"memory: remove a team note by {p.handle}")
         if not res.ok:
             self.a.messenger.reply_private(click, "지우지 못했어요: " + "; ".join(res.errors[:3]))
             return "stale" if res.errors == ["이미 지워진 줄이에요."] else "invalid"
         self.db.close(p.id, "removed")
         self.a._close_card(click.channel, click.message, self._card(p),
                            f"{n}번을 지웠어요 — {p.handle}, {self.a._stamp()}")
-        log.info("team memory: note removed by %s", p.handle)
+        log.info("team memory: note removed by %s%s", p.handle, f" ({p.team} notes)" if p.team else "")
         return "ok"
 
     def skip(self, value: str, click: Click) -> str:

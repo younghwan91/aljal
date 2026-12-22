@@ -449,6 +449,10 @@ class Secretary:
         """`기억해: ...`, `잊어: ...`, `기억 목록`: code only; a button press writes records/memory.md (team_memory.py)."""
         team_memory.on_message(self, route)
 
+    def flow_notes(self, route: Route) -> None:
+        """`노트 목록`, `노트 지워: ...` in a team's channel: code only; a button press writes the notes (team_notes.py)."""
+        team_notes.on_message(self, route)
+
     def flow_mywork(self, route: Route) -> None:
         """`내 할 일`: the person's view as a message here, and their home tab or pinned DM refreshed (mywork.py)."""
         person = self._who(route)
