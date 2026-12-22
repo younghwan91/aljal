@@ -5,7 +5,8 @@ The window keeps up to `recent_turns` messages raw. Past that it drops the oldes
 `recent_turns // 2` messages (from the turn boundary at or before that point), so a summary comes once every
 `recent_turns // 2` messages and the window's start holds still in between (the prompt cache keeps the prefix).
 When still too big it clears old tool results, and only then drops more turns. The dropped turns come back
-(`Window.older`) for the caller to summarize and store with `set_summary`.
+(`Window.older`) for the caller to summarize and store with `set_summary`, which deletes the rows the summary
+covers: only the summary and the rows after it are kept.
 """
 from __future__ import annotations
 
@@ -33,13 +34,18 @@ class StaffTurns(StateDB):
     )
 
     def append(self, staff: str, conversation: str, turn: str, messages: list[dict]) -> None:
-        """All of a turn's new messages in one transaction: all rows or none."""
+        """All of a turn's new messages in one transaction: all rows or none. Each id is above both the table's
+        and the conversation's summary: `set_summary` drops rows, and SQLite would hand out a dropped id again,
+        one the window then skips as summarized."""
         at = self._now()
         with self._db() as db:
             for m in messages:
                 db.execute(
-                    "INSERT INTO staff_turns (staff, conversation, turn, role, content, at) VALUES (?,?,?,?,?,?)",
-                    (staff, conversation, turn, m["role"], json.dumps(m["content"], ensure_ascii=False), at))
+                    "INSERT INTO staff_turns (id, staff, conversation, turn, role, content, at) VALUES ("
+                    "MAX(COALESCE((SELECT MAX(id) FROM staff_turns), 0), COALESCE((SELECT upto FROM staff_summaries "
+                    "WHERE staff=? AND conversation=?), 0)) + 1, ?,?,?,?,?,?)",
+                    (staff, conversation, staff, conversation, turn, m["role"],
+                     json.dumps(m["content"], ensure_ascii=False), at))
 
     def messages(self, staff: str, conversation: str) -> list[tuple[int, dict]]:
         with self._db() as db:
@@ -66,7 +72,12 @@ class StaffTurns(StateDB):
         return (row[0], row[1]) if row else None
 
     def set_summary(self, staff: str, conversation: str, upto: int, text: str) -> None:
+        """Stores the summary of the rows up to id `upto` and drops those rows, in one transaction: the window never
+        reads them again, and kept forever (raw tool results among them) they would grow the state db without
+        bound."""
         with self._db() as db:
+            db.execute("DELETE FROM staff_turns WHERE staff=? AND conversation=? AND id<=?",
+                       (staff, conversation, upto))
             db.execute("INSERT OR REPLACE INTO staff_summaries (staff, conversation, upto, text) VALUES (?,?,?,?)",
                        (staff, conversation, upto, text))
 

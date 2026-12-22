@@ -353,6 +353,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual([c["model"] for c in llm.calls], [HAIKU, SONNET])
         self.assertEqual(llm.calls[0]["tags"]["turn"], t.id)
         self.assertEqual(self.memory.summary(LEAD, "th1"), (6, "## 결정\n없음"))
+        self.assertEqual([i for i, _ in self.memory.messages(LEAD, "th1")][:2], [7, 8])   # summarized rows dropped
         sent = llm.calls[1]["messages"]
         self.assertEqual(texts(sent[0])[0], SUMMARY_HEAD + "## 결정\n없음")
         self.assertTrue(texts(sent[0])[1].startswith("[@minji · 사람] 질문3 "))
@@ -385,6 +386,17 @@ class StaffRunnerTests(unittest.TestCase):
             self.assertEqual(after[:len(before)], before)
             self.assertEqual(len(after), len(before) + 2)   # the stored answer and the new message
 
+    def test_a_summary_with_no_rows_left_still_sends_the_new_message(self):
+        """Every row a summary covers is dropped; when the turn after it stored nothing, the next one still goes."""
+        self.memory.set_summary(LEAD, "th1", 50, "## 결정\n없음")
+        llm = LLM((reply(text("이어서 할게요")), usage()))
+        self.runner(llm).run(self.turn("계속해 줘"))
+        (sent,) = [c["messages"] for c in llm.calls]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(texts(sent[0]), [SUMMARY_HEAD + "## 결정\n없음", "[지금] 2026-12-21(월) 10:30",
+                                          "[@minji · 사람] 계속해 줘"])
+        self.assertTrue(all(i > 50 for i, _ in self.memory.messages(LEAD, "th1")))
+
     def test_a_failed_or_empty_summary_sends_the_window_without_it(self):
         big = "가" * 30000
         cases = {"raises": (RuntimeError("overloaded"), 0.0),
@@ -406,6 +418,8 @@ class StaffRunnerTests(unittest.TestCase):
                 self.assertAlmostEqual(got.cost_usd, summary_cost + usage().cost_usd())
                 self.assertEqual(self.posts[-1], (LEAD, t.id, "이어서 할게요"))
                 self.assertIsNone(self.memory.summary(LEAD, conversation))
+                kept = self.rows(conversation)   # no summary stored: no row dropped
+                self.assertEqual((len(kept), kept[0]), (10, user("[@minji · 사람] 원래 요청")))
                 sent = llm.calls[-1]["messages"]
                 self.assertNotIn(SUMMARY_HEAD, json.dumps(sent, ensure_ascii=False))
                 self.assertTrue(texts(sent[0])[0].startswith("[@minji · 사람] 질문3 "))   # oldest rows dropped
