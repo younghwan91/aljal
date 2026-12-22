@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 
 from . import team_notes, textguard
 from .calendars import address_in
-from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, WORDS, Back
+from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
 from .messenger import Incoming, Sent
@@ -175,7 +175,7 @@ class TeamDesk:
     def _asks_discussion(self, route: Route, chair: Staff, leads: list, job: str) -> bool:
         """Whether the message asks two or more leads to talk something over. Not while a discussion of the job is
         open (the message then goes to a lead as usual), nor when the first named cannot conclude one."""
-        return (self.collab is not None and len(leads) > 1 and WORDS.search(route.text) is not None
+        return (self.collab is not None and len(leads) > 1 and asks_discussion(route.text)
                 and "conclude" in chair.tools and not self.collab.discussions.unfinished(job))
 
     def _discuss(self, route: Route, person: str, leads: list, named: list, job: str, line: str, back: Back) -> None:
@@ -311,6 +311,9 @@ class TeamDesk:
     def refuse(self, turn: Turn, text: str) -> None:
         """A notice about the turn, as the bot, in its thread (or as a reply to the message), mentioning the
         requester."""
-        reply_to = turn.conversation[len(REPLY):] if turn.conversation.startswith(REPLY) else None
-        self.sec.messenger.post(turn.thread or turn.channel,
-                                f"{self.sec.messenger.mention(turn.requester_user)} {text}", reply_to)
+        self.notice(turn.channel, turn.thread, turn.conversation, turn.requester_user, text)
+
+    def notice(self, channel: str, thread: str | None, conversation: str, user: str, text: str) -> None:
+        """A line as the bot where a person asked, mentioning them."""
+        reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
+        self.sec.messenger.post(thread or channel, f"{self.sec.messenger.mention(user)} {text}", reply_to)

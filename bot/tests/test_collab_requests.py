@@ -9,7 +9,9 @@ import time
 import unittest
 from unittest import mock
 
-from bot import team_notes
+import aiohttp
+
+from bot import collab, team_notes
 from bot.dispatcher import Said, Turn
 from bot.tests import fake_discord as fd
 from bot.tests.fakes import D_JUN, D_MINJI
@@ -701,11 +703,7 @@ class RequestRestartTests(RequestBase):
         self.assertIn("끊겨서", given)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-@mock.patch("bot.collab.POST_RETRY_WAIT", 0, create=True)
+@mock.patch("bot.collab.POST_RETRY_WAIT", 0)
 class UnwritableChannelTests(RequestBase):
     """A team channel the bot cannot post to (a wrong id, a missing permission): the hand-off ends and says so."""
 
@@ -713,15 +711,15 @@ class UnwritableChannelTests(RequestBase):
         super().setUp()
         self.build()
 
-    def refusing(self, channel: str, times: int = 1000) -> list:
-        """Posts to `channel` raise NotFound for the first `times` tries; the list gets one entry per try."""
+    def refusing(self, channel: str, times: int = 1000, error=None) -> list:
+        """Posts to `channel` raise `error` (NotFound) for the first `times` tries; the list gets one entry per try."""
         post, tries = self.messenger.post_as, []
 
         def post_as(where, *args, **kwargs):
             if str(where) == channel:
                 tries.append(where)
                 if len(tries) <= times:
-                    raise fd.NotFound(None, "Unknown Channel")
+                    raise error or fd.NotFound(None, "Unknown Channel")
             return post(where, *args, **kwargs)
         patcher = mock.patch.object(self.messenger, "post_as", post_as)
         patcher.start()
@@ -744,10 +742,10 @@ class UnwritableChannelTests(RequestBase):
             self.assertIn(part, given)
         self.collab.settle()
         self.collab.settle()
-        self.assertEqual((len(tries), len(self.rows())), (3, 2))
+        self.assertEqual((len(tries), len(self.rows())), (1, 2))     # a wrong id is not asked twice
 
-    def test_a_post_that_fails_once_is_tried_again(self):
-        self.refusing(PRODUCT_CHANNEL, times=1)
+    def test_a_post_that_loses_the_connection_once_is_tried_again(self):
+        self.refusing(PRODUCT_CHANNEL, times=1, error=ConnectionResetError())
         self.llm.add(CASEY, asks(), says("물었어요."), says("답이 왔어요."))
         self.llm.add(TAYLOR, says("1월 11일이에요."))
         with self.assertLogs("bot.collab", "WARNING"):
@@ -755,6 +753,27 @@ class UnwritableChannelTests(RequestBase):
             self.settle()
         self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask"), (TAYLOR, "request"), (CASEY, "result")])
         self.assertEqual(self.handoffs(), [("delivered", "완료")])
+
+    def test_only_a_lost_connection_is_tried_again(self):
+        """`retried` runs under the settle lock: a send that timed out has waited SEND_TIMEOUT already."""
+        def tries(error) -> int:
+            made = []
+
+            def post():
+                made.append(1)
+                raise error
+            with self.assertRaises(type(error)):
+                collab.retried(post)
+            return len(made)
+
+        for error in (fd.NotFound(None, "Unknown Channel"), fd.Forbidden(None, "Missing Permissions"),
+                      fd.HTTPException(None, "server error"), TimeoutError(), aiohttp.ServerTimeoutError(),
+                      RuntimeError("the Discord client is not connected yet")):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(tries(error), 1)
+        for error in (ConnectionResetError(), aiohttp.ClientConnectionError(), aiohttp.ServerDisconnectedError()):
+            with self.subTest(error=type(error).__name__), self.assertLogs("bot.collab", "WARNING"):
+                self.assertEqual(tries(error), 3)
 
     def test_an_assignment_that_cannot_be_started_is_failed_too(self):
         self.refusing(MKT_CHANNEL)
@@ -769,3 +788,7 @@ class UnwritableChannelTests(RequestBase):
             self.settle()
         self.assertEqual(self.handoffs(), [("delivered", "failed")])
         self.assertIn("채널 ID", "\n".join(said_in(self.llm.of(CASEY)[-1])))
+
+
+if __name__ == "__main__":
+    unittest.main()

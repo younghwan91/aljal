@@ -46,8 +46,21 @@ MAX_DISCUSS_TURNS = 12    # speaking turns, the closing one not included
 AGREED, ASK_PERSON, NO_AGREEMENT = "합의", "사람 결정 필요", "합의 못 함"
 OUTCOMES = (AGREED, ASK_PERSON, NO_AGREEMENT)
 OPEN, CLOSING, CLOSED = "open", "closing", "closed"
-# what asks leads to talk it over. 상의 only at the start of a word: 이상의, 영상의 and 대상의 hold it too
-WORDS = re.compile(r"의논|논의|협의|(?<![가-힣])상의|토론|discuss", re.I)
+# What asks leads to talk something over, as opposed to mentioning it (논의 결과, 의논한 것, 토론토): the word followed by
+# a request or a connective. A missed discussion is cheap, the first lead has `discuss`; a wrong one costs a round of
+# turns and the work asked for is not done. 상의 only at the start of a word: 이상의, 영상의 and 대상의 hold it too
+_REQUEST = (r"(?:해(?:서|라(?![가-힣])|요(?![가-힣])|(?![가-힣])"
+            r"(?!\s*(?:준|둔|놓은|온|본|줬|주신|주셨|주던|놨|뒀|왔|봤|보니|있던|오던)))"
+            r"|해\s*(?:주(?!신|셨|던)|줘|줄|봐|보(?!니|았)|볼|달라)"
+            r"|하고(?!\s*(?:있|계|난|나서|온|싶))|하여(?![가-힣])|하(?:세요|십시오|시죠)|합시다|하자(?![가-힣])(?!\s*보수)"
+            r"|부탁(?!한|했|받))")
+_ASKS = re.compile(r"(?:의논|논의|협의|(?<![가-힣])상의|토론)\s*(?:(?:좀\s*)?" + _REQUEST + r"|좀(?=\s*(?:[.,!?~\n]|$)))"
+                   r"|(?<![A-Za-z])discuss(?![A-Za-z])", re.I)
+# "…하지 말고", "…해 볼 필요 없어" right behind it, or "don't", "no need to" right before the English word
+_NEGATED_AFTER = re.compile(r"(?:\s|해|하|주|줄|줘|보|볼|서|드리|드릴|수|은|는|도)*?"
+                            r"(?:지(?:는|도)?\s*(?:말|마(?![가-힣])|마세요|마라|마요|않)|(?:필요|것)[가는은도]?\s*없|안\s*해도)")
+_NEGATED_BEFORE = re.compile(r"(?:\bdon['’]?t|\bdo not|\bnot|\bnever|\bwithout|\bno need to)\s+$", re.I)
+_URL = re.compile(r"[!-~]*(?:://|www\.|\.[A-Za-z]{2,}/)[!-~]*")
 
 LINE_CHARS = 500          # of each participant's last words under a conclusion
 QUESTION_CHARS = 300
@@ -56,8 +69,18 @@ CHAIR_REFUSED = "예산 때문에 진행자의 차례를 시작하지 못했어�
 NOT_CONCLUDED = "정한 차례 안에 진행자가 결론을 내지 않았어요."
 CLOSING_REASONS = {"failed": "진행자의 마지막 차례가 실패했어요.", "loop": "진행자의 마지막 차례가 실패했어요.",
                    "interrupted": "봇이 다시 시작되면서 진행자의 마지막 차례가 끊겼어요.", "refused_budget": CHAIR_REFUSED}
+DROPPED = "{why} 협의를 닫았어요. 결론은 올라오지 않아요."
+NO_CHAIR = "진행자({chair})가 aljal.toml에 없거나 팀이 꺼져서"
+NOT_AN_OWNER = "일을 맡긴 사람({requester})이 aljal.toml [company] owners에 없어서"
 UNWRITABLE_THREAD = ("협의 스레드에 글을 쓸 수 없어서 멈췄어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 "
                      "확인해 주세요.")
+
+
+def asks_discussion(text: str) -> bool:
+    """Whether a person's words ask for a discussion; what a URL holds does not count."""
+    text = _URL.sub(" ", text)
+    return any(not _NEGATED_AFTER.match(text, m.end()) and not _NEGATED_BEFORE.search(text[:m.start()])
+               for m in _ASKS.finditer(text))
 
 
 class Back(NamedTuple):
@@ -205,6 +228,8 @@ class Discussions(StateDB):
         """Put `member` right behind the lead who is speaking; "" or why not."""
         with self._lock:
             d = self.get(did)
+            if d.outcome:
+                return "the conclusion is already recorded, so nobody else can be brought. End your turn."
             if d.state != OPEN:
                 return "the discussion is closing: nobody else can be brought. Say it yourself and end your turn."
             if member.handle in d.speakers:
@@ -300,7 +325,8 @@ class Discussions(StateDB):
             chair = org.staff.get(d.chair)
             if chair is None or d.requester not in org.owners:
                 log.warning("discussion %s dropped: no chair or no owner to run it for", d.id)
-                self._drop(d)
+                self._drop(d, NO_CHAIR.format(chair=d.chair) if chair is None
+                           else NOT_AN_OWNER.format(requester=d.requester))
                 return
             tid, turn = self._next_turn(d)
             if turn is not None and turn.status not in TERMINAL:
@@ -380,10 +406,16 @@ class Discussions(StateDB):
 
     # ------------------------------------------------------------------ closing
 
-    def _drop(self, d: Discussion) -> None:
+    def _drop(self, d: Discussion, why: str) -> None:
+        """Nobody can conclude it, or there is nobody to run it for: close it and say so where the person asked."""
         with self._db() as db:
             db.execute("UPDATE discussions SET state = ? WHERE id = ?", (CLOSED, d.id))
             db.execute("UPDATE handoffs SET state = 'delivered', outcome = 'dropped' WHERE id = ?", (d.handoff,))
+        try:    # after the row is closed: it is said once
+            retried(lambda: self.collab.desk.notice(d.back_channel, d.back_thread, d.back, d.requester_user,
+                                                    DROPPED.format(why=why)))
+        except Exception:
+            log.exception("discussion %s: could not say that it was dropped", d.id)
 
     def _close(self, d: Discussion, org: Org, chair: Staff, outcome: str, text: str) -> None:
         """Close the row and hand the chair its result in one transaction, then post: a restart between the two

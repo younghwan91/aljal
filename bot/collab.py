@@ -56,7 +56,7 @@ NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널�
                    "다시 말씀해 주세요.")
 UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했어요. aljal.toml에 적은 그 팀의 채널 ID와 봇의 채널 "
               "권한을 확인해 주세요.")
-POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without
+POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without, when the connection is lost
 POST_RETRY_WAIT = 1.0   # seconds before the second try, doubled before the third
 QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
 NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
@@ -137,15 +137,24 @@ def _assignment(h: Handoff, member: Staff) -> str:
     return "\n".join(lines)
 
 
+def _lost_connection(error: Exception) -> bool:
+    import aiohttp   # discord.py's own dependency
+
+    # a timeout is an OSError too, and aiohttp's is a connection error
+    return isinstance(error, (ConnectionError, aiohttp.ClientConnectionError)) and not isinstance(error, TimeoutError)
+
+
 def retried(post: Callable):
-    """`post()`, tried POST_ATTEMPTS times before its error is raised. discord.py has already retried rate limits and
-    server errors, so this only rides out a dropped connection or a timeout; a wrong channel id or a missing
-    permission fails each time."""
+    """`post()`, tried again (POST_ATTEMPTS in all) only when the connection was lost. Any other error is raised at
+    once: a wrong channel id or a missing permission fails each time, discord.py has already retried rate limits and
+    server errors, and a send that timed out has held the caller, often under the settle lock, long enough.
+
+    A post can appear twice: the connection can be lost after Discord has accepted the message."""
     for attempt in range(POST_ATTEMPTS):
         try:
             return post()
-        except Exception:
-            if attempt == POST_ATTEMPTS - 1:
+        except Exception as e:
+            if attempt == POST_ATTEMPTS - 1 or not _lost_connection(e):
                 raise
             log.warning("a post failed; trying again", exc_info=True)
             time.sleep(POST_RETRY_WAIT * 2 ** attempt)

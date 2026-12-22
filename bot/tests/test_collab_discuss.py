@@ -4,10 +4,12 @@ turns in one thread of the leads channel, the chair concludes, and the conclusio
 The same company and fakes as test_collab_assign. Secretary (aljal), Marketing (Casey, Mika, Quinn) and Product
 (Taylor, Nora, ...) run; AllTeams turns Dev (Jordan, Alex, ...) and Infra on too.
 """
+import dataclasses
 import json
 from unittest import mock
 
 from bot import team_notes
+from bot.discussion import asks_discussion
 from bot.dispatcher import NOTICES, Turn
 from bot.staff_memory import StaffTurns
 from bot.staff_runner import NOT_HANDED
@@ -114,6 +116,46 @@ class DirectTests(DiscussBase):
         self.ask("@Casey @Taylor 3개 이상의 후보를 뽑아 주세요")
         self.settle()
         self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask")])
+
+    def test_words_that_only_mention_or_refuse_a_discussion_leave_the_work_to_the_first_lead(self):
+        said = ("@Casey @Taylor 지난번 논의 결과를 보고 품의를 만들어 주세요", "@Casey @Taylor 토론토 고객 메일 초안 써 주세요",
+                "@Casey @Taylor 서로 의논하지 말고 각자 알려 주세요",
+                "@Casey @Taylor https://github.com/aljal/aljal/discussions/3 확인해 주세요",
+                "@Casey @Taylor 논의한 내용 정리해 줘")
+        for words in said:
+            self.ask(words)
+            self.settle()
+        self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask")] * len(said))
+        self.assertIsNone(self.discussion())
+
+    def test_what_asks_for_a_discussion(self):
+        for words in ("상의해서 결론만 알려줘", "의논해 주세요", "의논해주세요", "논의 부탁해요", "discuss and give me the conclusion",
+                      "Please Discuss the launch date", "discuss해 주세요", ASKED, "둘이 토론해 봐", "협의하고 알려 주세요",
+                      "협의하여 정해 주세요", "협의합시다", "논의하자", "상의 좀 해 주세요", "의논 좀", "토론해라", "협의해. 결론도",
+                      "지난 논의 결과는 잊고 다시 논의해 주세요", "의논해서 메일은 보내지 말고 결론만 알려 줘",
+                      "https://x.io/discussions/3 보고 의논해 주세요"):
+            with self.subTest(words=words):
+                self.assertTrue(asks_discussion(words))
+        for words in ("지난번 논의 결과를 보고 품의를 만들어 주세요", "토론토 고객 메일 초안 써 주세요", "서로 의논하지 말고 각자 알려 주세요",
+                      "https://github.com/o/r/discussions/3 확인해 주세요", "example.com/discuss/3 정리", "drafts 말고 www.discuss.io",
+                      "논의한 내용 정리해 줘", "discussion notes 정리해 주세요", "3개 이상의 후보를 뽑아 주세요",
+                      "의논할 필요 없어요", "의논 좀 하지 마", "상의해 볼 필요 없어", "논의해 주지 마세요", "협의해야 할 필요는 없어요",
+                      "지난 협의 해지 건 확인", "협의 하자 보수 건 확인", "지난 논의 좀 정리해 줘", "의논해 주신 내용 정리해 줘",
+                      "논의해 둔 것 정리해 줘", "논의하고 있는 건 알려 줘", "don't discuss, just tell me",
+                      "no need to discuss this"):
+            with self.subTest(words=words):
+                self.assertFalse(asks_discussion(words))
+
+    def test_nobody_is_brought_after_the_conclusion(self):
+        self.llm.add(CASEY, says("마케팅 1"), concludes(), brings(MIKA), says("끝"))
+        self.llm.add(TAYLOR, says("개발 1"))
+        self.ask(ASKED)
+        self.settle()
+        out, is_error = result_of(self.llm.of(CASEY)[-1])
+        self.assertTrue(is_error)
+        self.assertIn("conclusion is already recorded", out)
+        self.assertEqual(self.discussion().speakers, [CASEY, TAYLOR])
+        self.assertNotIn("Mika", self.conclusions()[0][2])
 
     def test_one_named_lead_opens_no_discussion(self):
         self.ask("@Casey 이건 논의가 필요해요")
@@ -508,15 +550,15 @@ class UnwritableTests(DiscussBase):
         super().setUp()
         self.build()
 
-    def refusing(self, wanted, times: int = 1000) -> list:
-        """Webhook posts for which `wanted(channel, text, thread)` holds raise NotFound the first `times` times."""
+    def refusing(self, wanted, times: int = 1000, error=None) -> list:
+        """Webhook posts for which `wanted(channel, text, thread)` holds raise `error` (NotFound) `times` times."""
         post, tries = self.messenger.post_as, []
 
         def post_as(channel, persona, text_, thread=None):
             if wanted(str(channel), text_, thread):
                 tries.append(text_)
                 if len(tries) <= times:
-                    raise fd.NotFound(None, "Unknown Channel")
+                    raise error or fd.NotFound(None, "Unknown Channel")
             return post(channel, persona, text_, thread)
         patcher = mock.patch.object(self.messenger, "post_as", post_as)
         patcher.start()
@@ -525,17 +567,17 @@ class UnwritableTests(DiscussBase):
 
     def test_a_leads_channel_that_cannot_be_written_opens_nothing_and_the_person_is_told(self):
         tries = self.refusing(lambda channel, text_, thread: channel == LEADS)
-        with self.assertLogs("bot.team_flow", "ERROR"), self.assertLogs("bot.collab", "WARNING"):
+        with self.assertLogs("bot.team_flow", "ERROR"):
             self.ask(ASKED)
             self.settle()
-        self.assertEqual((self.rows(), self.discussion(), len(tries)), ([], None, 3))
+        self.assertEqual((self.rows(), self.discussion(), len(tries)), ([], None, 1))
         (notice,) = [n for n in self.notices() if "협의 스레드를 열지 못" in n]
         self.assertIn("채널 ID", notice)
 
     def test_a_leads_discussion_that_cannot_open_is_refused_and_leaves_no_hand_off(self):
         self.refusing(lambda channel, text_, thread: channel == LEADS and text_.startswith("협의를 열어요"))
         self.llm.add(CASEY, discusses(), says("열지 못했어요."))
-        with self.assertLogs("bot.collab_tools", "ERROR"), self.assertLogs("bot.collab", "WARNING"):
+        with self.assertLogs("bot.collab_tools", "ERROR"):
             self.ask("@Casey 출시일 맞춰 줘")
             self.settle()
         out, is_error = result_of(self.llm.of(CASEY)[1])
@@ -548,19 +590,19 @@ class UnwritableTests(DiscussBase):
         tries = self.refusing(lambda channel, text_, thread: text_ == "개발 1")
         self.llm.add(CASEY, says("마케팅 1"))
         self.llm.add(TAYLOR, says("개발 1"))
-        with self.assertLogs("bot.staff_runner", "WARNING"), self.assertLogs("bot.collab", "WARNING"):
+        with self.assertLogs("bot.staff_runner", "WARNING"):
             msg = self.ask(ASKED)
             self.settle()
         self.assertEqual([r[::2] for r in self.rows()], [(CASEY, "done"), (TAYLOR, "failed")])
-        self.assertEqual(len(tries), 3)
+        self.assertEqual(len(tries), 1)
         ((_, thread, conclusion),) = self.conclusions()
         self.assertEqual(thread, int(self.thread_of(msg)))
         for part in ("합의 못 함", "협의 스레드에 글을 쓸 수 없어서", "채널 ID"):
             self.assertIn(part, conclusion)
         self.assertEqual((self.discussion().state, len(self.dms())), ("closed", 1))
 
-    def test_a_speech_that_fails_once_is_posted_on_the_next_try(self):
-        self.refusing(lambda channel, text_, thread: text_ == "개발 1", times=1)
+    def test_a_speech_that_loses_the_connection_once_is_posted_on_the_next_try(self):
+        self.refusing(lambda channel, text_, thread: text_ == "개발 1", times=1, error=ConnectionResetError())
         self.llm.add(CASEY, says("마케팅 1"), concludes(), says("끝"))
         self.llm.add(TAYLOR, says("개발 1"))
         with self.assertLogs("bot.collab", "WARNING"):
@@ -573,7 +615,7 @@ class UnwritableTests(DiscussBase):
         self.refusing(lambda channel, text_, thread: text_.startswith(f"**{RESULT}"))
         self.llm.add(CASEY, says("마케팅 1"), concludes(), says("끝"))
         self.llm.add(TAYLOR, says("개발 1"))
-        with self.assertLogs("bot.discussion", "ERROR"), self.assertLogs("bot.collab", "WARNING"):
+        with self.assertLogs("bot.discussion", "ERROR"):
             self.ask(ASKED)
             self.settle()
         (dm,) = self.dms()
@@ -703,6 +745,39 @@ class RestartTests(DiscussBase):
         self.collab.settle()
         self.assertEqual(self.rows("id, status")[-1], ("D1-2.2", "queued"))
         self.assertEqual(self.queue.get("D1-2.2").staff, TAYLOR)
+
+
+class DroppedTests(DiscussBase):
+    """Nobody is left to conclude, or to run it for: the person was told a conclusion would come."""
+
+    def setUp(self):
+        super().setUp()
+        self.stopped()
+        msg = self.ask(ASKED)
+        self.job = int(self.thread_of(msg))
+        turn = self.queue.claim(set(), {})
+        self.queue.finish(turn.id, "done", 0.01)
+
+    def dropped_with(self, changes) -> str:
+        org = self.collab.org()
+        with mock.patch.object(self.collab, "org", lambda: dataclasses.replace(org, **changes(org))), \
+                self.assertLogs("bot.discussion", "WARNING"):
+            self.collab.settle()
+            self.collab.settle()
+        self.assertEqual((self.discussion().state, self.rows("id")), ("closed", [("D1-1",)]))
+        (notice,) = [m.content for m in self.client.sent if m.content and "협의를 닫았어요" in m.content]
+        (there,) = [m.content for m in self.client.posts_to(self.job) if m.content and "협의를 닫았어요" in m.content]
+        self.assertEqual(there, notice)
+        self.assertTrue(notice.startswith(f"<@{D_MINJI}> "), notice)
+        return notice
+
+    def test_a_chair_that_left_is_said_once_where_the_person_asked(self):
+        notice = self.dropped_with(lambda org: {"staff": {h: s for h, s in org.staff.items() if h != CASEY}})
+        self.assertIn("진행자(@mkt-lead)", notice)
+
+    def test_a_requester_who_is_no_longer_an_owner_is_told_too(self):
+        notice = self.dropped_with(lambda org: {"owners": tuple(o for o in org.owners if o != "@minji")})
+        self.assertIn("owners", notice)
 
 
 class StoredTests(DiscussBase):
