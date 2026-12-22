@@ -76,6 +76,13 @@ class RoleTests(unittest.TestCase):
         self.assertIn("assign", str(cm.exception))
         self.assertIn("lead", str(cm.exception))
 
+    def test_only_a_lead_brings_a_member_into_a_discussion(self):
+        root = self.role('title = "t"\nmodel = "m"\ntools = ["search", "bring"]\n')
+        with self.assertRaises(org.OrgError) as cm:
+            org.load_role(root, "writer")
+        self.assertIn("bring", str(cm.exception))
+        self.assertIn("lead", str(cm.exception))
+
     def test_unknown_key_and_bad_enum(self):
         base = 'title = "t"\nmodel = "m"\ntools = ["search"]\n'
         for extra in ('workspace = "docker"\n', 'colour = "red"\n'):
@@ -223,6 +230,25 @@ class OrgTests(unittest.TestCase):
         errs, warns = self.run_check(self.BASE + teams)
         self.assertEqual(errs, [])
         self.assertTrue(any("5" in w and "@minji" in w for w in warns), warns)
+
+    def test_a_lead_that_cannot_discuss_is_warned_about_only_with_another_team(self):
+        def company(teams, tools):
+            names = [f"T{i}" for i in range(teams)]
+            return {"owners": ["@minji"], "leads_channel": "1", "errors": [],
+                    "teams": [{"name": n, "lead": f"@{n}", "sponsor": "@minji", "channel": "2", "tools": [], "skills": [],
+                               "budget_usd_per_day": 5.0, "budget_usd_per_project": 10.0} for n in names],
+                    "staff": [{"handle": f"@{n}", "name": n, "role": "lead", "team": n, "avatar": ""} for n in names],
+                    "roles": {"lead": {"name": "lead", "title": "팀장", "tools": tools}}}
+
+        def warned(teams, tools):
+            errs, warns = org.check(company(teams, tools), {"@minji": "재직"})
+            self.assertEqual(errs, [])
+            return [w for w in warns if "discussion" in w]
+
+        self.assertEqual(len(warned(2, ["ask_team"])), 2)
+        self.assertEqual(len(warned(2, ["ask_team", "discuss"])), 2)   # it could open one and never close it
+        self.assertEqual(warned(2, ["ask_team", "discuss", "conclude"]), [])
+        self.assertEqual(warned(1, []), [])
 
     def test_too_many_tools_warning(self):
         o = {"owners": ["@minji"], "leads_channel": "1", "errors": [],
