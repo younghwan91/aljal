@@ -477,7 +477,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(self.queue.get(t.id).side_effects, 1)
 
     def test_summary_cost_counts(self):
-        big = "가" * 30000
+        big = "가" * 11000
         self.memory.append(LEAD, "th1", "old0", [user("[@minji · 사람] 원래 요청"), asst("네")])
         for i in (1, 2, 3):
             self.memory.append(LEAD, "th1", f"old{i}", [user(f"[@minji · 사람] 질문{i} {big}"), asst(f"답{i}")])
@@ -534,7 +534,7 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertTrue(all(i > 50 for i, _ in self.memory.messages(LEAD, "th1")))
 
     def test_a_failed_or_empty_summary_sends_the_window_without_it(self):
-        big = "가" * 30000
+        big = "가" * 11000
         cases = {"raises": (RuntimeError("overloaded"), 0.0),
                  "empty": ((reply(text(" "), model=HAIKU), usage(model=HAIKU)), usage(model=HAIKU).cost_usd())}
         for name, (summary, summary_cost) in cases.items():
