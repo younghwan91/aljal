@@ -1,5 +1,17 @@
 # Ledger
 
+## Goal (hardening round 2, user 2026-12-23): architecture, memory, context
+
+Verify what round 1 did not reach, ten iterations: (1) context window: real token counts, live summarizing, large
+inputs; (2) memory isolation: what each staff member, team and DM can read through every path; (3) memory
+lifecycle: remember/forget, team notes, DM context, restart survival, growth and pruning; (4) model API failures:
+429, 529, timeouts, max_tokens, refusals, malformed tool input; (5) kill the process mid-turn and mid-write, then
+restart; (6) scheduler and time: briefs, reminders, routines, budget day boundaries; (7) DM, catch-up and
+thread-to-tasks live; (8) deploy and first run; (9) the spec's unmet real-model eval, single vs lead-alone, on
+Haiku; (10) architecture review of all changes and a full live run, team communication included.
+Done criteria: each area has a reproduction or a passing live or automated check, every defect found is fixed with
+a test that failed before it, merged to develop with checks green, and this ledger says what stayed untested.
+
 ## Goal (hardening, user 2026-12-23)
 
 Stress and structure tests with a senior full-stack review, 10 iterations of find and fix, with live model
