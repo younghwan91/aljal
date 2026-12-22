@@ -26,6 +26,8 @@ hand-off too (`kind="discuss"`, `running` until the discussion closes), so the c
 
 Text that leaves a team goes through `scrub`: its team-note lines are not passed on.
 
+The job's project document (bot/projects.py) follows these rows: `settle` writes what it still has to get.
+
 A work thread is where a team works on one job: the job's own thread when that is in the team's channel, else a
 thread of its own there (bot/team_flow.py `work_thread`).
 """
@@ -126,7 +128,7 @@ def announcement(member: Staff, task: str, deliver: str, materials: str = "", bo
     return "\n".join(lines)
 
 
-def _assignment(h: Handoff, member: Staff) -> str:
+def _assignment(h: Handoff, member: Staff, note: str = "") -> str:
     lines = [f"할 일: {h.task}", f"결과 형식: {h.deliver}", f"자료: {h.materials or '없음'}",
              f"범위: {h.bounds or '없음'}",
              "팀장이 맡긴 일이에요. 답은 팀장에게 가요. 사람에게 묻지 말고, 모자라는 것은 답에 적어 주세요."]
@@ -134,7 +136,7 @@ def _assignment(h: Handoff, member: Staff) -> str:
         lines.append("웹 조사 차례예요. 회사 기록과 파일은 읽을 수 없어요. 웹과 위에 적힌 것만 쓰세요.")
     elif WEB_TOOL_NAMES & set(member.tools):
         lines.append("이번 차례에는 웹 도구가 없어요.")
-    return "\n".join(lines)
+    return "\n".join([*lines, *([note] if note else [])])
 
 
 def _lost_connection(error: Exception) -> bool:
@@ -164,12 +166,12 @@ def quoted(text: str) -> list[str]:
     return [f"> {line}" for line in text.splitlines()]
 
 
-def _request_input(h: Handoff, lead: Staff) -> str:
+def _request_input(h: Handoff, lead: Staff, note: str = "") -> str:
     """What the asked lead is told, under the asking person's own words."""
     return "\n".join([f"{lead.team.name}팀 팀장이 보낸 요청이에요. 당신 팀 몫만 하세요. 답은 요청한 팀장에게 가요.",
                       "못 하거나 정보가 모자라면 decline_request를 부르세요. 다른 팀에 다시 요청하지 마세요.",
-                      f"원하는 결과: {' '.join(h.deliver.split())}", f"기한: {h.materials or '없음'}", "요청:",
-                      *quoted(h.task)])
+                      f"원하는 결과: {' '.join(h.deliver.split())}", f"기한: {h.materials or '없음'}",
+                      *([note] if note else []), "요청:", *quoted(h.task)])
 
 
 def _plain(text: str) -> str:
@@ -215,7 +217,9 @@ class Collab(StateDB):
         self.desk = desk
         self.web_reads = team_notes.WebReads(path)
         self._lock = threading.Lock()   # one settle at a time
-        from .discussion import Discussions   # it imports this module
+        from .discussion import Discussions   # these two import this module
+        from .projects import Projects
+        self.projects = Projects(path, self)
         self.discussions = Discussions(path, self)
 
     # ------------------------------------------------------------------ hand-offs
@@ -236,6 +240,10 @@ class Collab(StateDB):
                  bounds, int(browse), int(web), state, outcome, under.id if under else 0)).lastrowid
             if discussion:   # in one transaction: the discussion never runs with a result nobody waits for
                 db.execute("UPDATE discussions SET handoff = ? WHERE id = ?", (hid, discussion))
+            if kind in ("assign", "request"):
+                self.projects.expect(db, f"H{hid}", turn.job_id)
+        if kind != "decision":
+            self._record(turn.job_id)   # now, so the turn can already use it (`agree`, `board_check`)
         return hid
 
     def answered(self, turn: Turn, text: str, outputs: list[str], web: bool) -> None:
@@ -414,12 +422,24 @@ class Collab(StateDB):
             quiet = [h.id for h in self._where("state IN ('new', 'running') AND kind = 'request'")
                      if self._turns(h) and not self._working(h)]
             self._hand_named()
+            self._record()
             self._start_new()
             self._collect()
             self._take_back_refused()
             self._close_requests(quiet)
             self.discussions.advance()   # before `_deliver`: one that closes now is delivered in this pass
+            self._record()
             self._deliver()
+
+    def _record(self, job: str = "") -> None:
+        """The project document follows the rows. It is a record of the work, not a gate: a failure here is logged
+        and tried again. For one job only what it has to get is written; kickoffs go out from `settle`."""
+        try:
+            self.projects.settle(job)
+            if not job:
+                self.projects.kickoffs()
+        except Exception:
+            log.exception("could not update the project records")
 
     def _requester(self, h: Handoff) -> str:
         turn = self.queue.get(h.from_turn)
@@ -503,12 +523,12 @@ class Collab(StateDB):
             conversation = thread or f"job:{h.job}:{member.team.name}"
             if asked:
                 inputs = self._original(turn)
-                said = _request_input(h, lead)
+                said = _request_input(h, lead, self.projects.note(h, member))
                 memory = "" if conversation == h.job else h.job   # the lead's history of the job, as its results' is
             else:
                 words = self._words(h.job, h.to_staff, turn.requester)
                 inputs = [Said(turn.requester, "person", "사람", line, message) for *_, message, line in words]
-                said = _assignment(h, member)
+                said = _assignment(h, member, "" if h.browse else self.projects.note(h, member))
                 memory = f"{WEB}{h.job}" if h.browse else ""
             inputs.append(Said(lead.handle, "staff", lead.label, said, web=h.web))
             self.queue.set_failures(member.handle, 0)
@@ -670,7 +690,9 @@ class Collab(StateDB):
             to = ["맡긴 일 결과예요. 맡긴 사람에게 알려 주세요."] if not h.request else [
                 "맡긴 일 결과예요. 다른 팀의 요청을 처리 중이에요. 지금 쓰는 이 답이 그 팀이 받는 답 전부예요.",
                 "그 팀은 이 스레드를 못 봐요. '위에 있어요'라고 하지 말고 내용을 답에 적어 주세요."]
+            lead = self.org().staff.get(h.from_staff)
+            note = self.projects.note(h, lead, result=True) if lead else ""
             lines = [*to, f"상태: {STATES.get(h.outcome, h.outcome)}", made, f"맡긴 일: {' '.join(h.task.split())}",
-                     "한 일:"]
+                     *([note] if note else []), "한 일:"]
         return Said(h.to_staff, "staff", member.label if member else h.to_staff,
                     "\n".join([*lines, *quoted(answer)]), web=h.web)

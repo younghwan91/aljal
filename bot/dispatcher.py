@@ -179,7 +179,9 @@ class TurnQueue(StateDB):
         "CREATE TABLE IF NOT EXISTS conversation_state (conversation TEXT PRIMARY KEY, "
         "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '')",
         "CREATE TABLE IF NOT EXISTS turns_answering (turn TEXT PRIMARY KEY)",
-        "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (turn, doc))",
+        # the records and drafts a turn wrote; `made`: it created them, it did not only change them
+        "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, "
+        "made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn, doc))",
     )
 
     def __init__(self, path):
@@ -190,6 +192,8 @@ class TurnQueue(StateDB):
                 if column not in have:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}")
             db.execute("CREATE INDEX IF NOT EXISTS turns_job ON turns (job)")
+            if "made" not in {row[1] for row in db.execute("PRAGMA table_info(turn_records)")}:
+                db.execute("ALTER TABLE turn_records ADD COLUMN made INTEGER NOT NULL DEFAULT 0")
 
     # ------------------------------------------------------------------ turns
 
@@ -255,11 +259,20 @@ class TurnQueue(StateDB):
         with self._db() as db:
             db.execute("UPDATE turns SET side_effects = side_effects + 1 WHERE id = ?", (turn,))
 
-    def made(self, turn: str, ids: list[str]) -> None:
-        """The records a running turn has made or changed so far: their cards go out after its answer, so a restart
-        that cuts the turn off needs them to send those cards itself."""
+    def made(self, turn: str, ids: list[str], *, new: set[str] | None = None) -> None:
+        """The records and drafts a running turn has made or changed so far (`new`: those it made): their cards go
+        out after its answer, so a restart that cuts the turn off needs them to send those cards itself."""
         with self._db() as db:
-            db.executemany("INSERT OR IGNORE INTO turn_records (turn, doc) VALUES (?, ?)", [(turn, i) for i in ids])
+            db.executemany("INSERT OR IGNORE INTO turn_records (turn, doc, made) VALUES (?, ?, ?)",
+                           [(turn, i, int(i in (new or ()))) for i in ids])
+
+    def made_in(self, job: str) -> list[str]:
+        """The records and drafts the job's turns made (not those they only changed), oldest first."""
+        with self._db() as db:
+            rows = db.execute("SELECT r.doc FROM turn_records r JOIN turns t ON t.id = r.turn WHERE r.made = 1 AND "
+                              "(t.job = ? OR (t.job = '' AND t.conversation = ?)) ORDER BY r.rowid",
+                              (job, job)).fetchall()
+        return list(dict.fromkeys(r[0] for r in rows))
 
     def records_of(self, turn: str) -> list[str]:
         with self._db() as db:

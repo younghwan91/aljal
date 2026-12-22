@@ -258,6 +258,20 @@ SETTING_IDS = (SETTING_SAVE, SETTING_SKIP, SETTING_RESET)
 ACTION_IDS += SETTING_IDS
 
 
+# --------------------------------------------------------------------------- decision
+
+def decision_card(doc: dict, body: str = "") -> Card:
+    """A decision that waits for a person (bot/projects.py). No buttons: a person decides it by hand."""
+    i = doc.get("id", "")
+    lines = [*_outside_lines(body), f"정하는 사람: {', '.join(doc.get('deciders') or []) or '-'}"]
+    for name, limit in (("배경", 400), ("선택지", 900)):
+        if part := section(body, name, limit):
+            lines.append(f"{name}: {part}")
+    lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
+                 "reviewed_by에 본인 핸들을 적어 주세요.")
+    return Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines))
+
+
 # --------------------------------------------------------------------------- approval
 
 def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",

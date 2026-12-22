@@ -208,7 +208,11 @@ class Discussions(StateDB):
         return [org.staff[h] for h in d.speakers if h != but and h in org.staff
                 and not any(status in had for _, status in self.collab.queue.turns_under(d.ref, h))]
 
-    def _lines(self, did: int) -> list[tuple[str, str, bool, bool]]:
+    def holds_web(self, d: Discussion) -> bool:
+        """Whether its question or anything said in it was written after reading the web."""
+        return d.web or any(web for _, _, web, _ in self.lines(d.id))
+
+    def lines(self, did: int) -> list[tuple[str, str, bool, bool]]:
         """(staff, text, web, ok) of every speaking turn, oldest first."""
         with self._db() as db:
             rows = db.execute("SELECT staff, text, web, ok FROM discussion_lines WHERE discussion = ? ORDER BY id",
@@ -296,6 +300,7 @@ class Discussions(StateDB):
                 (job, from_turn, requester, requester_user, chair.handle, org.leads_channel, thread, back.conversation,
                  back.channel, back.thread, question, needed, json.dumps([s.handle for s in speakers]), handoff,
                  int(web))).lastrowid
+            self.collab.projects.expect(db, f"D{did}", job)
         if not from_turn:
             where = f" <#{thread}>" if thread else ""
             try:
@@ -421,8 +426,7 @@ class Discussions(StateDB):
     def _close(self, d: Discussion, org: Org, chair: Staff, outcome: str, text: str) -> None:
         """Close the row and hand the chair its result in one transaction, then post: a restart between the two
         loses the post rather than sending it twice."""
-        lines = self._lines(d.id)
-        web = d.web or any(w for _, _, w, _ in lines)
+        lines, web = self.lines(d.id), self.holds_web(d)
         sponsor = chair.team.sponsor
         block = self._conclusion(d, org, lines, outcome, text, sponsor)
         with self._db() as db:

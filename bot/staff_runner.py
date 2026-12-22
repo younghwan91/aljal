@@ -248,8 +248,13 @@ class StaffRunner:
         state.ctx = ctx
         if turn.recall and self.web_reads.seen(member.handle, turn.recall):
             self._read_web(turn, ctx)
-        if self.collab is not None and member.is_lead:
+        block = ""
+        if self.collab is not None:
             ctx.collab = CollabTools(self.collab, member, turn, ctx, self._forwarded(member, turn, ctx))
+            if not turn.web_turn:   # a web turn is given no company records
+                block, web, ctx.decider = self.collab.projects.context(turn.job_id)
+                if web:
+                    self._read_web(turn, ctx)
         if any(s.web for s in turn.inputs):   # a colleague's web text comes with its words
             self._read_web(turn, ctx)
 
@@ -259,7 +264,7 @@ class StaffRunner:
             self.memory.pin(member.handle, turn.history, first_person)   # the first one ever is kept
         if not turn.web_turn:
             said = [*self._heard(member, turn, state), *said]
-        messages = self._window(member, turn, said, now, tags, state)
+        messages = self._window(member, turn, said, now, tags, state, block)
         state.sent, state.first_added = messages, len(messages)
         if turn.web_turn:
             self._url_sources(turn, tools, messages)
@@ -400,9 +405,10 @@ class StaffRunner:
         return self.collab.scrub(team, line)
 
     def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
-                state: _Run) -> list[dict]:
+                state: _Run, block: str = "") -> list[dict]:
         """The messages to send: the member's history of this conversation (summarized when it does not fit) and the
-        new user message as the last row. The original request goes first in it when the window lacks it. When the
+        new user message as the last row. The original request goes first in it when the window lacks it. `block`
+        (the job's project, bot/projects.py) is sent in it and left out of what is stored. When the
         summary call fails or comes back empty, the window goes as it is: the rows that do not fit are left out
         (oldest first) and the stored summary stays as it was."""
         role, conversation = member.role, turn.history
@@ -421,12 +427,13 @@ class StaffRunner:
             return window(rows + [(next_id, new)], recent_turns=role.recent_turns,
                           max_input_tokens=role.max_input_tokens, summary=summary)
 
-        new = {"role": "user", "content": [_text(time_line(now)), *map(_text, said)]}
+        extra = [_text(block)] if block else []
+        new = {"role": "user", "content": [*extra, _text(time_line(now)), *map(_text, said)]}
         w = fit(new, summary)
         if pinned and not _has_line(w.messages, pinned):   # the new message itself counts: said this turn
             new = {"role": "user", "content": [_text(PIN_HEAD + pinned), *new["content"]]}
             w = fit(new, summary)
-        state.new = new
+        state.new = {**new, "content": [b for b in new["content"] if b not in extra]}
         if w.older and not turn.recall:
             try:
                 text, usage = summarize(self.agent.llm, model=role.summary_model, schema=role.summary_schema,
@@ -463,7 +470,7 @@ class StaffRunner:
                 self._read_web(turn, ctx)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
             if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
-                self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts)
+                self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts, new={*ctx.created, *ctx.drafts})
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call

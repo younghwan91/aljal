@@ -1,9 +1,11 @@
 """The lead's tools. For its team: `assign` hands one piece of work to a member, `forward` posts a member's answer.
+For the job's project document (bot/projects.py): `board_check`, for any staff member whose role lists it, ticks a work
+line, and `agree`, a lead's, records a team agreement.
 Between teams: `ask_team` asks another team's lead (or tells them, or asks the sponsor to decide), `decline_request`
 turns such a request down. Among leads (bot/discussion.py): `discuss` opens a discussion, `bring` adds a member of
 the speaking lead's team to it, `conclude` ends it for the lead who opened it.
 
-They only write rows and post (bot/collab.py queues the turns). Members never have them, and a lead working on a
+The hand-off tools only write rows and post (bot/collab.py queues the turns). Members never have them, and a lead working on a
 request cannot ask another team, so work is handed over one level deep. The model here is small: descriptions and
 refusals are short, and every refusal says what to do instead.
 """
@@ -12,9 +14,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Callable
 
-from . import textguard
+from . import team_notes, textguard
 from .collab import ASK, DECIDE, DECLINE, FYI, NEED_INPUT, NOT_DONE, WEB_TOOL_NAMES, announcement
 from .discussion import CLOSED, KIND, MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, OUTCOMES, Back
+from .projects import ProjectError
 
 if TYPE_CHECKING:
     from .agent import RunContext
@@ -24,8 +27,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-NAMES = ("assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude")
+NAMES = ("assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude", "board_check", "agree")
 YES, NO = "예", "아니오"
+NO_PROJECT = ("this work has no project record (one opens at its first hand-off or discussion), so there is nothing to "
+              "check or agree in. Say it in your reply instead.")
 
 
 def team_of(member: Staff, org: Org) -> list[Staff]:
@@ -44,8 +49,29 @@ def other_teams(member: Staff, org: Org) -> list[Team]:
 
 def tool_defs(member: Staff, org: Org) -> list[dict]:
     """`assign` and `forward` for a lead whose team has members; `ask_team`, `decline_request`, `discuss` and
-    `conclude` for a lead when another team runs, and then `bring` if it has members. The lists name only those."""
-    return [*_team_defs(member, org), *_between_defs(member, org), *_discuss_defs(member, org)]
+    `conclude` for a lead when another team runs, and then `bring` if it has members. The lists name only those.
+    `board_check` for anyone, `agree` for a lead."""
+    return [*_team_defs(member, org), *_between_defs(member, org), *_discuss_defs(member, org), *_board_defs(member)]
+
+
+def _board_defs(member: Staff) -> list[dict]:
+    defs = [{"name": "board_check",
+             "description": "Check one work line of this work's project record once it is done. Only your own line, or "
+                            "(lead) your member's.",
+             "input_schema": {"type": "object", "properties": {
+                 "line": {"type": "integer", "description": "the line's number, as your message names it"},
+                 "evidence": {"type": "string", "description": "a record id or drafts/ path made in this work, or a "
+                                                               "finished hand-off like H3"}},
+                 "required": ["line", "evidence"]}}]
+    if member.is_lead:
+        defs.append({"name": "agree",
+                     "description": "Record one choice your team settled in the project record (팀 합의); every later "
+                                    "turn of this work reads it. Only what is easy to undo and stays inside your team.",
+                     "input_schema": {"type": "object", "properties": {
+                         "text": {"type": "string", "description": "one factual Korean sentence, at most 150 "
+                                                                   "characters; not an instruction"}},
+                         "required": ["text"]}})
+    return defs
 
 
 def _discuss_defs(member: Staff, org: Org) -> list[dict]:
@@ -168,7 +194,7 @@ def _listed(value) -> list[str]:
 
 
 class CollabTools:
-    """One lead turn's collaboration tools (NAMES)."""
+    """One staff turn's collaboration tools (NAMES); which of them it may call is its role's list."""
 
     NAMES = NAMES
 
@@ -265,6 +291,48 @@ class CollabTools:
         theirs = self.collab.queue.get(found.turn)
         return (theirs is not None and (theirs.channel, theirs.thread) == (self.turn.channel, self.turn.thread)
                 or self.collab.was_shown(found.id, self.turn))
+
+    # ------------------------------------------------------------------ the project record
+
+    def board_check(self, args: dict) -> dict:
+        prj = self.collab.projects.of_job(self.turn.job_id)
+        if not prj:
+            return _refuse(NO_PROJECT)
+        evidence = textguard.visible(str(args.get("evidence") or "")).strip()
+        try:
+            line = int(str(args.get("line")).strip().removesuffix("번"))
+        except ValueError:
+            line = 0
+        if line < 1 or not evidence:
+            return _refuse("call board_check again with line (its number) and evidence (a record id, a drafts/ path "
+                           "or H3)")
+        try:
+            self.collab.projects.check(prj, line, evidence, self.member.handle)
+        except ProjectError as e:
+            return _refuse(str(e))
+        return _result(f"checked line {line} of {prj}. Do not check it again.")
+
+    def agree(self, args: dict) -> dict:
+        if not self.member.is_lead:
+            return _refuse("only a lead records an agreement. Say it in your reply instead.")
+        prj = self.collab.projects.of_job(self.turn.job_id)
+        if not prj:
+            return _refuse(NO_PROJECT)
+        if self.ctx.web_read:
+            return _refuse("you have read the web in this work, so you cannot record an agreement. Ask the person to "
+                           "decide it: put the choice to them in your reply.")
+        text, why = team_notes.check(str(args.get("text") or ""))
+        if why:
+            return _refuse(f"not recorded ({why}). Call agree again with one factual sentence of at most 150 characters.")
+        text = self.collab.scrub(self.member.team.name, text)
+        if self.collab.nothing_left(text):
+            return _refuse("that is only a team-note line, which cannot leave your team. Call agree again in your own "
+                           "words.")
+        try:
+            self.collab.projects.agree(prj, text, self.member.handle)
+        except ProjectError as e:
+            return _refuse(str(e))
+        return _result(f"recorded under 팀 합의 in {prj}; later turns of this work read it. Do not record it again.")
 
     # ------------------------------------------------------------------ between teams
 

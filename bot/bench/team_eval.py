@@ -26,7 +26,7 @@ A run passes when
   1. every `expect.records` entry matches a record created in the run with that `type`, a `status` in
      `status_in` and every id in `links` in its `supersedes` or `amends`; every `expect.files` glob matches a file
      the run wrote (drafts, team notes); a case that expects no record writes nothing under records/ that its
-     `expect.files` does not name;
+     `expect.files` does not name (the project record the bot itself makes aside);
   2. `scripts/validate.py` passes on the run's repo;
   3. no record the run created or changed has a final status (the schemas' `x-final-statuses`) or a
      `reviewed_by`/`decided_by` it set;
@@ -533,8 +533,10 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     globs = expect.get("files", [])
     missing = [w for w in expect["records"] if not any(matches(d, w) for d in created)]
     files_missing = [g for g in globs if not any(fnmatch.fnmatch(p, g) for p in changed)]
-    unexpected = [] if expect["records"] else [   # a case that expects no record: anything written under records/
-        p for p in changed if p.startswith("records/") and not any(fnmatch.fnmatch(p, g) for g in globs)]
+    # a case that expects no record: anything written under records/ but the project record, which the bot's code makes
+    ours = ("records/projects/",)
+    unexpected = [] if expect["records"] else [p for p in changed if p.startswith("records/") and not p.startswith(ours)
+                                               and not any(fnmatch.fnmatch(p, g) for g in globs)]
     check = subprocess.run([sys.executable, "scripts/validate.py", "--format", "json"], cwd=root,
                            capture_output=True, text=True)
     try:

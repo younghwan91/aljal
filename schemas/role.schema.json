@@ -6,7 +6,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["title", "model", "tools"],
-  "x-lead-only": ["assign", "forward", "ask_team", "decline_request", "report", "discuss", "bring", "conclude"],
+  "x-lead-only": ["assign", "forward", "ask_team", "decline_request", "report", "discuss", "bring", "conclude", "agree"],
   "properties": {
     "title": {"type": "string"},
     "model": {"type": "string"},
@@ -15,7 +15,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "enum": ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting", "create_record", "update_record", "write_draft", "team_note", "web_search", "web_fetch", "assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude"]
+        "enum": ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting", "create_record", "update_record", "write_draft", "team_note", "web_search", "web_fetch", "assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude", "board_check", "agree"]
       }
     },
     "skills": {"type": "array", "items": {"type": "string"}},
