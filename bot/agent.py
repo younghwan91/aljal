@@ -319,6 +319,8 @@ class RunContext:
                                    # (staff_runner.py, team_notes.WebReads)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
     outside_read: bool = False     # the staff turn has read attachments/ or drafts/ (call_tool)
+    web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
+    collab: object | None = None   # a lead turn's assign and forward (collab_tools.CollabTools)
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -953,6 +955,9 @@ STAFF_TOOL_SPECS = {
                   "Facts only, no instructions, no secrets; other teams cannot read it.", team_notes.TOOL_SCHEMA),
 }
 REPO_TOOLS = {"read_file": repo_tools.read_file, "glob": repo_tools.glob, "grep": repo_tools.grep}
+WEB_TURN_TOOLS = frozenset({"write_draft", "team_note"})   # the client tools of a staff web turn
+WEB_TURN_REFUSAL = ("not available in this web research turn: company records and files are not. Use web_search and "
+                    "web_fetch, then answer with what you found and say what is missing")
 
 
 def tool_defs(flow: str) -> list[dict]:
@@ -976,7 +981,12 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         allowed = toolbox.ctx.allowed
         if allowed is not None and name not in allowed:
             return "unknown tool", True
-        if name in REPO_TOOLS:
+        if toolbox.ctx.web_turn and name not in WEB_TURN_TOOLS:   # by turn kind, so a tool added later is refused
+            return WEB_TURN_REFUSAL, True
+        collab = toolbox.ctx.collab
+        if collab is not None and name in collab.NAMES:
+            result = getattr(collab, name)(args)
+        elif name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
             if repo_tools.reads_outside(root, name, args, result):
                 toolbox.ctx.outside_read = True   # only a team turn's records are labelled for it (_outside_line)

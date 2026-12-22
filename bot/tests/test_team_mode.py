@@ -290,15 +290,13 @@ class TeamModeTests(TeamBase):
                          ([], [], [], []))
         self.assertEqual(self.turns(), [])
 
-    def test_naming_a_team_member_in_the_leads_channel_says_who_to_ask(self):
-        msg = self.leads("@Mika 소개 글 초안 써줘")
-        self.assertEqual(self.send(msg), "team")
-        (said,) = self.client.sent
-        self.assertEqual(said.content, "지금은 팀장에게만 일을 맡길 수 있어요. Mika 님은 Marketing 팀원이에요. "
-                                       "`@Casey 하실 말씀`처럼 팀장을 불러 주세요.")
-        self.assertEqual((said.channel, said.reference.message_id), (int(LEADS), msg.id))
-        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
-        self.assertEqual(self.llm.calls, [])
+    def test_naming_a_team_member_in_the_leads_channel_goes_to_their_lead(self):
+        self.llm.responses = [(reply(text("네")), usage()), (reply(text("초안이에요")), usage()),
+                              (reply(text("받았어요")), usage())]
+        self.assertEqual(self.send(self.leads("@Mika 소개 글 초안 써줘")), "team")
+        self.settle()
+        self.assertEqual([t[0] for t in self.turns()], ["@mkt-lead", "@mkt1", "@mkt-lead"])
+        self.assertEqual(self.turns()[1][3][0]["text"], "@Mika 소개 글 초안 써줘")
 
     def test_only_an_owner_is_told_about_a_named_member(self):
         self.assertIsNone(self.send(self.leads("@Mika 점심 뭐 먹어요", user=D_HANA)))

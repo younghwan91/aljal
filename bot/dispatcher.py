@@ -1,18 +1,20 @@
 """The AI team's turn queue: every staff turn passes through the bot's state db, not through Discord.
 
-A turn is one staff member answering one or more messages in one conversation (a thread). `Dispatcher.submit`
+A turn is one staff member answering one or more messages in one conversation (a thread). Every turn belongs to a
+job, the conversation the person asked in: the turns handed on from it run in other threads and count for it
+(bot/collab.py). `Dispatcher.submit`
 writes it to `turns` as `queued`; a pool of worker threads claims and runs them. The caps of the spec (§6) are
 code here, not prompt text:
 
 - one running turn per staff member, `TEAM_CONCURRENCY` per team (`TurnQueue.claim`);
-- `MAX_TURNS_WITHOUT_PERSON` staff-made turns per conversation until a person writes again; past that the
-  conversation is paused and later turns are refused without a second notice (`Dispatcher.submit`);
-- the team's daily budget, the company's (all teams together) and the conversation's budget, checked before a turn
+- `MAX_TURNS_WITHOUT_PERSON` staff-made turns per job until a person writes again; past that the job is paused and
+  later turns are refused without a second notice (`Dispatcher.submit`);
+- the team's daily budget, the company's (all teams together) and the job's budget, checked before a turn
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
-- queued messages become one turn only when the staff member, the conversation, the source and the requester are
-  the same: a turn runs under one person's name;
-- a paused conversation runs no staff turn (by the turn's `source`, whoever spoke its inputs) until a person writes
+- queued turns become one only when the staff member, the conversation, the history, the kind, the source and the
+  requester are the same and the kind is `ask` or `result`: a turn runs under one person's name;
+- a paused job runs no staff turn (by the turn's `source`, whoever spoke its inputs) until a person writes
   (`pause`, set by the runner after `MAX_CONSECUTIVE_FAILURES`); a person's turn always runs.
 
 The state db outlives restarts (§12): `recover` puts a turn that was running back in the queue when no tool with a
@@ -47,6 +49,8 @@ TURN_COST_DEFAULT = 0.12        # USD; the estimate of a turn with no price (a S
 EST_WINDOW = 20                 # finished turns of a staff member behind its cost estimate
 MAX_ATTEMPTS = 3                # a turn the bot died in this often is not run again
 CLAIM_RETRY = 5.0               # seconds before a worker tries again after a claim failed
+MERGEABLE = ("ask", "result")   # kinds whose queued turns may run as one (never an ask with a result)
+WEB = "web:"                    # the history key of a web turn starts with this: web:<job>
 
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
@@ -86,6 +90,7 @@ class Said:
     text: str
     message: str = ""         # the messenger's message id
     at: float | None = None   # when it was said (epoch seconds)
+    web: bool = False         # staff words written after reading the web: whoever reads them counts as having read it
 
 
 @dataclass
@@ -103,30 +108,49 @@ class Turn:
     status: str = "queued"
     side_effects: int = 0
     cost_usd: float | None = None
+    job: str = ""             # the root conversation; "" means `conversation` (rows from before jobs too)
+    kind: str = "ask"         # ask | assign | result | request | discuss
+    memory: str = ""          # the history key (staff history, pin, web reads); "" means `conversation`
+    ref: str = ""             # the hand-off or discussion this turn works on
+
+    @property
+    def job_id(self) -> str:
+        return self.job or self.conversation
+
+    @property
+    def history(self) -> str:
+        return self.memory or self.conversation
+
+    @property
+    def web_turn(self) -> bool:
+        """A turn with web tools and no company records, on a history of its own."""
+        return self.memory.startswith(WEB)
 
 
 COLUMNS = ("id, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status, "
-           "side_effects, cost_usd")
+           "side_effects, cost_usd, job, kind, memory, ref")
+ADDED = {"job": "''", "kind": "'ask'", "memory": "''", "ref": "''"}   # columns a state db from before lacks
 
 
 def _turn(row) -> Turn:
     (tid, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status,
-     side_effects, cost) = row
+     side_effects, cost, job, kind, memory, ref) = row
     return Turn(tid, staff, team, conversation, channel, thread, source, requester, requester_user,
-                [Said(**s) for s in json.loads(inputs)], status, side_effects, cost)
+                [Said(**s) for s in json.loads(inputs)], status, side_effects, cost, job, kind, memory, ref)
 
 
 def _inputs(inputs: list[Said]) -> str:
     return json.dumps([asdict(s) for s in inputs], ensure_ascii=False)
 
 
-def _one_turn(turn: Turn) -> tuple[str, str, str, str]:
-    """Queued turns that may run as one: what a turn may do follows its source and its requester."""
-    return turn.staff, turn.conversation, turn.source, turn.requester
+def _one_turn(turn: Turn) -> tuple[str, ...]:
+    """Queued turns that may run as one: what a turn may do follows its source, requester, kind and history."""
+    return turn.staff, turn.conversation, turn.history, turn.kind, turn.source, turn.requester
 
 
 class TurnQueue(StateDB):
-    """Turns, their events, and the per-staff and per-conversation counters the caps use."""
+    """Turns, their events, and the per-staff and per-job counters the caps use (`conversation_state` is keyed by
+    the job, which for a person's own thread is its conversation)."""
 
     TABLES = (
         "CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, staff TEXT NOT NULL, team TEXT NOT NULL, "
@@ -147,6 +171,15 @@ class TurnQueue(StateDB):
         "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (turn, doc))",
     )
 
+    def __init__(self, path):
+        super().__init__(path)
+        with self._db() as db:
+            have = {row[1] for row in db.execute("PRAGMA table_info(turns)")}
+            for column, default in ADDED.items():
+                if column not in have:
+                    db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}")
+            db.execute("CREATE INDEX IF NOT EXISTS turns_job ON turns (job)")
+
     # ------------------------------------------------------------------ turns
 
     def enqueue(self, turn: Turn) -> str:
@@ -158,10 +191,11 @@ class TurnQueue(StateDB):
         tid, now = turn.id or turn_id(), self._now()
         with self._db() as db:
             db.execute(f"INSERT INTO turns ({COLUMNS}, created_at, finished_at) VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (tid, turn.staff, turn.team, turn.conversation, turn.channel, turn.thread, turn.source,
                         turn.requester, turn.requester_user, _inputs(turn.inputs), turn.status, turn.side_effects,
-                        turn.cost_usd, now, now if turn.status in TERMINAL else None))
+                        turn.cost_usd, turn.job, turn.kind, turn.memory, turn.ref, now,
+                        now if turn.status in TERMINAL else None))
         return tid
 
     def get(self, turn: str) -> Turn | None:
@@ -171,9 +205,8 @@ class TurnQueue(StateDB):
 
     def claim(self, busy_staff: set[str], busy_teams: dict[str, int]) -> Turn | None:
         """The oldest queued turn whose staff member is free and whose team runs fewer than TEAM_CONCURRENCY, now
-        `running`, with the inputs of the later queued turns of the same staff member, conversation, source and
-        requester (those become `merged`). One `BEGIN IMMEDIATE` transaction, so two claimers never get the same
-        turn."""
+        `running`, with the inputs of the later queued turns it may run as one with (`_one_turn`, a MERGEABLE kind;
+        those become `merged`). One `BEGIN IMMEDIATE` transaction, so two claimers never get the same turn."""
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'queued' "
@@ -183,7 +216,8 @@ class TurnQueue(StateDB):
             if not free:
                 return None
             turn = rows[free[0]]
-            later = [t for t in rows[free[0] + 1:] if _one_turn(t) == _one_turn(turn)]
+            later = [t for t in rows[free[0] + 1:]
+                     if turn.kind in MERGEABLE and _one_turn(t) == _one_turn(turn)]
             inputs = [s for t in (turn, *later) for s in t.inputs]
             if all(s.at is not None for s in inputs):   # two messages' handlers can finish out of order
                 inputs.sort(key=lambda s: s.at)
@@ -267,6 +301,43 @@ class TurnQueue(StateDB):
                              (conversation,)).fetchone()
         return row[0] if row else None
 
+    def job_of(self, conversation: str) -> str:
+        """The job of the turns already in `conversation`; "" when none says."""
+        with self._db() as db:
+            row = db.execute("SELECT job FROM turns WHERE conversation = ? AND job <> '' ORDER BY rowid LIMIT 1",
+                             (conversation,)).fetchone()
+        return row[0] if row else ""
+
+    def first_in(self, conversation: str) -> Turn | None:
+        with self._db() as db:
+            row = db.execute(f"SELECT {COLUMNS} FROM turns WHERE conversation = ? ORDER BY rowid LIMIT 1",
+                             (conversation,)).fetchone()
+        return _turn(row) if row else None
+
+    def outcome_of(self, turn: str) -> str:
+        """The turn's status, or that of the turn it was merged into; "" when there is no such turn."""
+        with self._db() as db:
+            while row := db.execute("SELECT status, merged_into FROM turns WHERE id = ?", (turn,)).fetchone():
+                if row[0] != "merged" or not row[1]:
+                    return row[0]
+                turn = row[1]
+        return ""
+
+    def done_asks(self, job: str, staff: str) -> list[Turn]:
+        """The staff member's `ask` turns of the job that ended `done`, oldest first."""
+        with self._db() as db:
+            rows = db.execute(f"SELECT {COLUMNS} FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
+                              "AND staff = ? AND kind = 'ask' AND status = 'done' ORDER BY rowid",
+                              (job, job, staff)).fetchall()
+        return [_turn(r) for r in rows]
+
+    def person_lines(self, job: str) -> list[str]:
+        """What people said in the turns of the job."""
+        with self._db() as db:
+            rows = db.execute("SELECT inputs FROM turns WHERE job = ? OR (job = '' AND conversation = ?)",
+                              (job, job)).fetchall()
+        return [s["text"] for (inputs,) in rows for s in json.loads(inputs) if s["kind"] == "person"]
+
     def recent(self, channel: str, since: dt.datetime, limit: int) -> list[tuple[Turn, str]]:
         """The newest `limit` turns of a channel (or of one thread) asked or finished since `since`, oldest first,
         each with when. A merged turn is left out: its messages are in the turn that answered them."""
@@ -297,9 +368,9 @@ class TurnQueue(StateDB):
             return self._spent(where, tuple(utc))
         return self._spent("team = ? AND " + where, (team, *utc))
 
-    def spent_in(self, conversation: str) -> float:
-        """What the conversation's finished turns cost so far."""
-        return self._spent("conversation = ?", (conversation,))
+    def spent_in(self, job: str) -> float:
+        """What the job's finished turns cost so far, in every thread."""
+        return self._spent("(job = ? OR (job = '' AND conversation = ?))", (job, job))
 
     def est_turn_cost(self, staff: str) -> float:
         """The mean cost of the staff member's last EST_WINDOW finished turns (unpriced ones at TURN_COST_DEFAULT);
@@ -323,33 +394,33 @@ class TurnQueue(StateDB):
             db.execute("INSERT INTO staff_state (staff, failures) VALUES (?, ?) "
                        "ON CONFLICT(staff) DO UPDATE SET failures = excluded.failures", (staff, n))
 
-    def person_said(self, conversation: str) -> None:
+    def person_said(self, job: str) -> None:
         """A person wrote: the staff-turn count starts again and a pause ends."""
         with self._db() as db:
             db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, '') "
-                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = 0, paused = ''", (conversation,))
+                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = 0, paused = ''", (job,))
 
-    def count_staff_turn(self, conversation: str) -> int:
+    def count_staff_turn(self, job: str) -> int:
         """Count one more staff-made turn; returns the count since a person last wrote."""
         with self._db() as db:
             db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 1, '') "
-                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = staff_turns + 1", (conversation,))
+                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = staff_turns + 1", (job,))
             return db.execute("SELECT staff_turns FROM conversation_state WHERE conversation = ?",
-                              (conversation,)).fetchone()[0]
+                              (job,)).fetchone()[0]
 
-    def pause(self, conversation: str, reason: str) -> None:
-        """Run no more staff turns there until a person writes. `reason`: the NOTICES key that told the person."""
+    def pause(self, job: str, reason: str) -> None:
+        """Run no more staff turns of the job until a person writes. `reason`: the NOTICES key that told the person."""
         if not reason:
             raise ValueError("a pause needs a reason")
         with self._db() as db:
             db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, ?) "
-                       "ON CONFLICT(conversation) DO UPDATE SET paused = excluded.paused", (conversation, reason))
+                       "ON CONFLICT(conversation) DO UPDATE SET paused = excluded.paused", (job, reason))
 
-    def paused(self, conversation: str) -> str:
-        """The pause reason, "" when the conversation is not paused."""
+    def paused(self, job: str) -> str:
+        """The pause reason, "" when the job is not paused."""
         with self._db() as db:
             row = db.execute("SELECT paused FROM conversation_state WHERE conversation = ?",
-                             (conversation,)).fetchone()
+                             (job,)).fetchone()
         return row[0] if row else ""
 
 
@@ -365,6 +436,9 @@ class Dispatcher:
         self.refuse = refuse
         # the cards of what an interrupted turn had already saved; team_flow wires it
         self.recovered: Callable[[Turn, list[str]], None] = lambda turn, ids: None
+        # queues what follows from the turns that ended (bot/collab.py); called after each turn and at start
+        self.settle: Callable[[], None] = lambda: None
+        self._closing: set[str] = set()   # ids in `_running` whose turn has ended: they count against no budget
         self.tz = tz
         self.workers = workers
         self._cond = threading.Condition()
@@ -378,15 +452,14 @@ class Dispatcher:
         """Queue `turn`; its id, or None when it was refused (the person is told once)."""
         notice = ""
         with self._cond:
-            turn = replace(turn, id=turn.id or turn_id(), status="queued")
+            turn = replace(turn, id=turn.id or turn_id(), status="queued", job=turn.job_id)
             if turn.source == "person":
-                self.queue.person_said(turn.conversation)
+                self.queue.person_said(turn.job)
                 self.queue.set_failures(turn.staff, 0)   # a person answered: the staff member starts fresh
-            if turn.source == "staff" and self.queue.paused(turn.conversation):
+            if turn.source == "staff" and self.queue.paused(turn.job):
                 turn.status = "refused_cap"   # the pause already told the person
-            elif (turn.source == "staff"
-                  and self.queue.count_staff_turn(turn.conversation) > MAX_TURNS_WITHOUT_PERSON):
-                self.queue.pause(turn.conversation, "turn_cap")
+            elif turn.source == "staff" and self.queue.count_staff_turn(turn.job) > MAX_TURNS_WITHOUT_PERSON:
+                self.queue.pause(turn.job, "turn_cap")
                 turn.status, notice = "refused_cap", NOTICES["turn_cap"].format(n=MAX_TURNS_WITHOUT_PERSON)
             self.queue.enqueue(turn)
             self._cond.notify_all()
@@ -422,6 +495,7 @@ class Dispatcher:
                          len(interrupted))
             for turn in interrupted:
                 self._tell_interrupted(turn)
+            self._settle()
             for i in range(self.workers):
                 thread = threading.Thread(target=self._work, daemon=True, name=f"aljal-turn-{i}")
                 try:
@@ -470,26 +544,36 @@ class Dispatcher:
             turn, busy = claimed
             try:
                 self._handle(turn, busy)
+                with self._cond:
+                    self._closing.add(turn.id)
+                self._settle()   # before it leaves `_running`, so wait_idle sees what follows
             finally:
                 with self._cond:
                     self._running.pop(turn.id, None)
+                    self._closing.discard(turn.id)
                     self._cond.notify_all()
 
+    def _settle(self) -> None:
+        try:
+            self.settle()
+        except Exception:  # the next turn that ends tries again
+            log.exception("queueing what follows from a finished turn failed")
+
     def _claim(self) -> tuple[Turn, tuple[int, int, int]] | None:
-        """(turn, (running turns of its team, of its conversation, of all teams), each besides it) under the lock."""
-        busy_teams = Counter(t.team for t in self._running.values())
+        """(turn, (running turns of its team, of its job, of all teams), each besides it) under the lock."""
+        running = [t for t in self._running.values() if t.id not in self._closing]
+        busy_teams = Counter(t.team for t in running)
         turn = self.queue.claim({t.staff for t in self._running.values()}, dict(busy_teams))
         if turn is None:
             return None
-        in_conversation = sum(t.conversation == turn.conversation for t in self._running.values())
-        running = len(self._running)
+        in_job = sum(t.job_id == turn.job_id for t in running)
         self._running[turn.id] = turn
-        return turn, (busy_teams[turn.team], in_conversation, running)
+        return turn, (busy_teams[turn.team], in_job, len(running))
 
     def _handle(self, turn: Turn, busy: tuple[int, int, int]) -> None:
         started = False   # the runner tells the person about its own errors; before it, nobody else would
         try:
-            if turn.source == "staff" and self.queue.paused(turn.conversation):
+            if turn.source == "staff" and self.queue.paused(turn.job_id):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
             if notice := self._over_budget(turn, *busy):
@@ -516,9 +600,9 @@ class Dispatcher:
         except Exception:
             log.exception("closing turn %s failed", turn.id)
 
-    def _over_budget(self, turn: Turn, team_running: int, conversation_running: int, running: int) -> str:
+    def _over_budget(self, turn: Turn, team_running: int, job_running: int, running: int) -> str:
         """The refusal notice when what is left of a budget is below the estimated cost of this turn and of the other
-        turns running against it (the team's and the company's day budget, the conversation's budget); "" when the
+        turns running against it (the team's and the company's day budget, the job's budget); "" when the
         turn may start."""
         org = self.org()
         team = org.teams.get(turn.team)
@@ -533,8 +617,8 @@ class Dispatcher:
         spent = self.queue.spent_today(None, today, tz)
         if org.budget_usd_per_day - spent < est * (running + 1):
             return NOTICES["budget_company"].format(budget=org.budget_usd_per_day, spent=spent)
-        spent = self.queue.spent_in(turn.conversation)
-        if team.budget_usd_per_project - spent < est * (conversation_running + 1):
+        spent = self.queue.spent_in(turn.job_id)
+        if team.budget_usd_per_project - spent < est * (job_running + 1):
             return NOTICES["budget_conversation"].format(budget=team.budget_usd_per_project, spent=spent)
         return ""
 
