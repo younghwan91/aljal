@@ -14,6 +14,7 @@
     settings    `내 설정`: the person's own settings (person_settings.py)
     memory      `기억해: ...`, `잊어: ...`, `기억 목록`: team memory, code only (team_memory.py); checked before
                 the words of thread_tasks, approval and task
+    notes       `노트 목록`, `노트 지워: ...`: a team's notes, in its channel (team_notes.py); code only, like memory
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
@@ -31,7 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import routines, team_memory
+from . import routines, team_memory, team_notes
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 from .proactive import detect
@@ -144,6 +145,8 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         return route
     if team_memory.command(msg.text):
         route.kind = "memory"
+    elif team_notes.command(msg.text):
+        route.kind = "notes"
     elif msg.conversation and THREAD_WORDS.search(msg.text):
         route.kind = "thread_tasks"
     elif not msg.text:

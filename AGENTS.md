@@ -81,8 +81,8 @@ With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners
 team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). A team with `active = false` is checked
 but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
-status. `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool; never
-edit it by hand.
+status. `records/teams/<team>/notes.md` is one team's notes, written only through the `team_note` tool and the
+bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.
 Staff whose role lists `web_search` and `web_fetch` read the public web (policy `web-research`): a
 search query leaves the company, so it holds only public names and topics, never facts from the records.
 Once a staff member has used a web tool in a conversation, its `team_note` there writes nothing: the note becomes a

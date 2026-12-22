@@ -10,6 +10,9 @@ to a question the bot asked):
 - in a `[[team]] channel` or a thread under one: a lead is named, the thread belongs to a staff member, or an
   owner wrote it without addressing the bot (so `@봇 기억해 ...`, settings, routines and catch-up stay today's).
 
+`@봇 노트 목록` and `@봇 노트 지워: ...` (team_notes.py) are never claimed, not even in a staff member's thread: that is
+where a lead says its notes are full.
+
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
 pipeline and cards.
 
@@ -26,6 +29,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
+from . import team_notes
 from .calendars import address_in
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
@@ -35,7 +39,7 @@ from .router import Route
 if TYPE_CHECKING:
     from .dispatcher import Dispatcher, TurnQueue
     from .main import Secretary
-    from .staff import Org, Staff
+    from .staff import Org, Staff, Team
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +76,8 @@ class TeamDesk:
             return False
         if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
             return False
+        if msg.addressed and team_notes.command(msg.text):   # code only, for a person (team_notes.on_message)
+            return False
         parent = parent_of(msg.conversation)
         in_leads = bool(self.org.leads_channel) and self.org.leads_channel in (msg.channel, parent)
         if not in_leads and self.org.team_of(msg.channel, parent) is None:
@@ -79,6 +85,10 @@ class TeamDesk:
         if self.org.leads_in(msg.text) or (parent is not None and self.queue.owner_of(msg.channel) is not None):
             return True
         return not in_leads and not msg.addressed and self._is_owner(msg.user)
+
+    def team_here(self, route: Route) -> Team | None:
+        """The team whose channel `route` is in, or the channel of the thread it is in."""
+        return self.org.team_of(route.channel, parent_of(route.conversation))
 
     def _is_owner(self, user: str) -> bool:
         person = self.sec.people.by_user(user)

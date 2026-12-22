@@ -48,8 +48,23 @@ class TeamNotesTests(unittest.TestCase):
         self.assertEqual(team_notes.read(self.root, "Marketing"), [])
         self.assertTrue(self.box().team_note({"text": NOTE}).get("is_error"))   # duplicate
 
+    def test_commands(self):
+        self.assertEqual(team_notes.command("노트 목록"), ("list", ""))
+        self.assertEqual(team_notes.command("팀 노트 목록 보여줘?"), ("list", ""))
+        self.assertEqual(team_notes.command("노트 지워: 한빛정밀"), ("forget", "한빛정밀"))
+        self.assertEqual(team_notes.command("노트 지워줘：견적"), ("forget", "견적"))
+        self.assertEqual(team_notes.command("팀 노트 삭제: 견적"), ("forget", "견적"))
+        for other in ("노트", "노트 지워줘", "회의 노트 목록 정리해줘", "기억 목록", "잊어: 한빛정밀", "노트 목록에 뭐 있는지 요약해줘"):
+            with self.subTest(other):
+                self.assertIsNone(team_notes.command(other))
+
+    def test_help_names_the_commands(self):
+        from bot.main import HELP
+        self.assertIn("`노트 목록`", HELP)
+        self.assertIn("`노트 지워: 한빛정밀`", HELP)
+
     def test_full_notes_ask_for_a_person_to_tidy_them(self):
-        """`잊어:` is a person's command for records/memory.md: the full team notes never point staff at it."""
+        """`잊어:` is a person's command for records/memory.md: the full team notes point at `노트 지워:` instead."""
         f = self.notes_file()
         f.parent.mkdir(parents=True)
         f.write_text(team_notes.HEADER + "\n" + "".join(f"- 메모 {i} (@sec-lead, 2026-12-20)\n"
@@ -60,6 +75,7 @@ class TeamNotesTests(unittest.TestCase):
         self.assertIn(f"팀 노트가 {team_memory.MAX_ENTRIES}줄로 꽉 찼어요", text_of(r))
         self.assertIn("records/teams/Secretary/notes.md", text_of(r))
         self.assertIn("사람에게", text_of(r))
+        self.assertIn("`노트 지워: 내용 일부`", text_of(r))
         self.assertNotIn("잊어", text_of(r))
         self.assertEqual(f.read_text(encoding="utf-8"), before)
         r = self.box().team_note({"text": "메모 3"})      # a duplicate is still refused as one
