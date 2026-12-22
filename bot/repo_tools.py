@@ -132,14 +132,16 @@ def _glob_matcher(pattern: str):
     return match
 
 
+def fold(part: str) -> str:
+    """A path component as a case-insensitive, normalization-insensitive filesystem (macOS) compares it."""
+    return unicodedata.normalize("NFC", part).casefold()
+
+
 def _denied(rel: PurePosixPath | Path, deny: tuple[str, ...]) -> bool:
     """True when a repo-relative path is a denied prefix or inside one (compared by path components, ignoring case
     and Unicode composition: a filesystem that does (macOS) opens the same file by either spelling)."""
-    def fold(parts) -> tuple[str, ...]:
-        return tuple(unicodedata.normalize("NFC", p).casefold() for p in parts)
-
-    parts = fold(rel.parts)
-    return any(parts[:len(d)] == d for d in (fold(PurePosixPath(x).parts) for x in deny))
+    parts = tuple(map(fold, rel.parts))
+    return any(parts[:len(d)] == d for d in (tuple(map(fold, PurePosixPath(x).parts)) for x in deny))
 
 
 def resolve(root: Path, path: str, deny: tuple[str, ...] = ()) -> Path | None:

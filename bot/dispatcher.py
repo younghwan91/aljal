@@ -209,6 +209,7 @@ class TurnQueue(StateDB):
         with self._db() as db:
             db.execute("UPDATE turns SET status = ?, cost_usd = ?, finished_at = ? WHERE id = ?",
                        (status, cost_usd, self._now(), turn))
+            db.execute("DELETE FROM turns_answering WHERE turn = ?", (turn,))   # only `recover` reads it
 
     def recover(self) -> tuple[list[Turn], list[Turn]]:
         """After a restart: (running turns put back in the queue, running turns now `interrupted`). A turn goes back
@@ -228,6 +229,7 @@ class TurnQueue(StateDB):
                            [(t.id,) for t in requeued])
             db.executemany("UPDATE turns SET status = 'interrupted', finished_at = ? WHERE id = ?",
                            [(self._now(), t.id) for t in interrupted])
+            db.executemany("DELETE FROM turns_answering WHERE turn = ?", [(t.id,) for t in interrupted])
         return requeued, interrupted
 
     def active(self) -> int:
