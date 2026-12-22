@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PIN_HEAD = "[원래 요청] "
+HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 
 
@@ -101,6 +102,7 @@ class _Run:
     first_added: int = 0               # index in `sent` of the first message the loop added
     saved: bool = False
     carded: bool = False
+    heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
 
 
 class StaffRunner:
@@ -167,6 +169,11 @@ class StaffRunner:
         first_person = next((line for s, line in zip(turn.inputs, said) if s.kind == "person"), None)
         if first_person:
             self.memory.pin(member.handle, turn.conversation, first_person)   # the first one ever is kept
+        said = [*self._heard(member, turn, state), *said]
+        for s in turn.inputs:
+            if s.kind == "person":   # for the colleagues this thread may call in later
+                self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
+                                 heard=member.handle)
         messages = self._window(member, turn, said, now, tags, state)
         state.sent, state.first_added = messages, len(messages)
 
@@ -181,7 +188,10 @@ class StaffRunner:
         self._remember_web(turn, state)
         if res.stop == "failures":   # before anyone is told: a person's answer must end this pause, not precede it
             self.queue.pause(turn.conversation, "failures")
-        self.post(member, turn, agent.reply_text(res))
+        reply = agent.reply_text(res)
+        self.post(member, turn, reply)
+        self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),
+                         web=ctx.web_read)
         self._cards(member, turn, state)
         if res.stop == "failures":
             try:
@@ -189,6 +199,17 @@ class StaffRunner:
             except Exception:   # the reply went out and the pause is set; only the notice is lost
                 log.exception("turn %s: could not post the failures notice", turn.id)
         return STATUS_OF_STOP.get(res.stop, "failed")
+
+    def _heard(self, member: Staff, turn: Turn, state: _Run) -> list[str]:
+        """What others said in this thread since the member's last turn here, under its heading. Web text a colleague
+        read comes with its words, so the member counts as having read the web too."""
+        lines, state.heard = self.memory.unheard(member.handle, turn.conversation)
+        if not lines:
+            return []
+        if any(web for _, _, web in lines) and not state.ctx.web_read:
+            state.ctx.web_read = True
+            self.web_reads.mark(member.handle, turn.conversation)
+        return [HEARD_HEAD, *(line for _, line, _ in lines)]
 
     def _window(self, member: Staff, turn: Turn, said: list[str], now: dt.datetime, tags: dict,
                 state: _Run) -> list[dict]:
@@ -285,6 +306,8 @@ class StaffRunner:
             added[-1]["content"] = [b for b in added[-1]["content"] if b["type"] != "tool_use"]
         out = [state.new, *(m for m in added if m["content"])]
         self.memory.append(state.member.handle, turn.conversation, turn.id, out)
+        if state.heard is not None:
+            self.memory.heard_up_to(state.member.handle, turn.conversation, state.heard)
 
     def _remember_web(self, turn: Turn, state: _Run) -> None:
         """Mark the conversation when this turn used the web, also when no tool ran after the page (team_notes.py)."""
