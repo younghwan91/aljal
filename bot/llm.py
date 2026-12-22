@@ -5,6 +5,10 @@ Auth is `ANTHROPIC_API_KEY` from the environment (zero-argument client); it is n
 Every call is a streamed request. `stream` passes text deltas and tool-call starts to callbacks as they arrive
 (the agent's progress message); `call` is the same without callbacks. Both return (Message, Usage), and both
 hand the Usage to the meter (meter.py: one JSON line per call, the morning brief's "어제 AI 사용" line).
+
+A failed call raises an `anthropic.APIError` however it failed, also in the middle of the stream (`failure_kind`
+says what to tell the person), and `timeout` bounds the whole call, the SDK's retries included. What the API had
+counted before the failure is metered and travels on the exception (`spent`).
 """
 from __future__ import annotations
 
@@ -14,6 +18,9 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Callable, TypeVar
+
+import anthropic
+import httpx2
 
 log = logging.getLogger(__name__)
 
@@ -29,13 +36,21 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
 }
+# A request whose prompt (cache reads and writes included) is over this many tokens pays these prices instead.
+LONG_PRICES: dict[str, tuple[int, tuple[float, float, float]]] = {
+    "claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05)),
+}
+
+
+class ConfigError(ValueError):
+    """The bot's own model settings are wrong: no request was sent, and sending it again cannot help."""
 
 
 def only_model() -> str:
     """The model every request is forced to, or "" (not set). An unknown id raises: a typo must not spend money."""
     name = os.environ.get(ONLY_MODEL_ENV, "").strip()
     if name and name not in PRICES:
-        raise ValueError(f"{ONLY_MODEL_ENV}={name!r} is not one of: {', '.join(PRICES)}")
+        raise ConfigError(f"{ONLY_MODEL_ENV}={name!r} is not one of: {', '.join(PRICES)}")
     return name
 
 
@@ -52,13 +67,14 @@ class Usage:
     web_fetches: int = 0          # pages the web_fetch server tool read in this call (their cost is in the tokens)
 
     def cost_usd(self) -> float | None:
-        price = PRICES.get(self.model)
-        if price is None:  # a dated id such as claude-sonnet-5-5-20261001 is priced as its alias
-            price = next((PRICES[k] for k in sorted(PRICES, key=len, reverse=True)
-                          if self.model.startswith(k + "-")), None)
-        if price is None:
+        name = self.model
+        if name not in PRICES:  # a dated id such as claude-sonnet-5-5-20261001 is priced as its alias
+            name = next((k for k in sorted(PRICES, key=len, reverse=True) if name.startswith(k + "-")), None)
+        if name is None:
             return None
-        inp, out, read = price
+        inp, out, read = PRICES[name]
+        if name in LONG_PRICES and self.input_tokens + self.cache_read + self.cache_write > LONG_PRICES[name][0]:
+            inp, out, read = LONG_PRICES[name][1]
         return ((self.input_tokens * inp + self.output_tokens * out
                  + self.cache_read * read + self.cache_write * inp * 1.25) / 1e6
                 + self.web_searches * WEB_SEARCH_USD)
@@ -68,11 +84,116 @@ T = TypeVar("T")
 
 
 class OutputInvalid(Exception):
-    """An L1 answer that is not the JSON its schema asks for. `usage` is what the call cost all the same."""
+    """An L1 answer that is not the JSON its schema asks for. `usage` is what the call cost all the same, `stop`
+    the answer's stop reason."""
 
-    def __init__(self, reason: str, usage: Usage):
+    def __init__(self, reason: str, usage: Usage, stop: str | None = None):
         super().__init__(reason)
         self.usage = usage
+        self.stop = stop
+
+
+def spent(error: BaseException) -> Usage | None:
+    """What a failed call cost: the usage the API had reported before it failed, or None (it never began answering)."""
+    return getattr(error, "usage", None)
+
+
+_BUSY_TYPES = ("rate_limit_error", "overloaded_error")
+_REJECTED_STATUS = (400, 401, 402, 403, 404, 413)
+_REJECTED_TYPES = ("invalid_request_error", "authentication_error", "billing_error", "permission_error",
+                   "not_found_error", "request_too_large")
+
+
+def failure_kind(error: BaseException) -> str:
+    """What a failed call means for the person: "timeout", "busy" (rate limit, overload: later works), "rejected"
+    (a bad key, no credit, a spending cap, an unknown model, a request the API refuses: sending it again cannot
+    help) or "failed" (the rest). By error type, not class: an error inside a stream is a plain APIStatusError with
+    status 200."""
+    if isinstance(error, anthropic.APITimeoutError):
+        return "timeout"
+    if isinstance(error, ConfigError):
+        return "rejected"
+    if not isinstance(error, anthropic.APIStatusError):
+        return "failed"
+    status, kind = error.status_code, getattr(error, "type", None)
+    if getattr(error, "error_code", None) == "enforced_spend_limit_reached":   # a 429, but waiting does not help
+        return "rejected"
+    if kind in _BUSY_TYPES or status in (429, 529):
+        return "busy"
+    if kind == "timeout_error" or status == 504:
+        return "timeout"
+    if kind in _REJECTED_TYPES or status in _REJECTED_STATUS:
+        return "rejected"
+    return "failed"
+
+
+def _request() -> httpx2.Request:
+    """A stand-in for the request of an SDK error raised here."""
+    return httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+class _Expired(Exception):
+    """The call's time was up before a retry: not an SDK error, so the SDK does not retry it."""
+
+
+class _TimedStream(httpx2.SyncByteStream):
+    """A response body that stops at the deadline. The read timeout alone never does while pings keep arriving."""
+
+    def __init__(self, inner: httpx2.SyncByteStream, deadline: float):
+        self.inner, self.deadline = inner, deadline
+
+    def __iter__(self):
+        for chunk in self.inner:
+            if time.monotonic() > self.deadline:
+                raise httpx2.ReadTimeout("the answer ran past the call's time limit")
+            yield chunk
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+def _retry_after(headers) -> float | None:
+    for name, scale in (("retry-after-ms", 1000), ("retry-after", 1)):
+        try:
+            return float(headers[name]) / scale
+        except (KeyError, ValueError):
+            pass
+    return None
+
+
+def _within(deadline: float):
+    """SDK middleware (it runs once per attempt) that holds a call to `deadline`. The SDK's own `timeout` is per
+    attempt and per read, and it sleeps whatever retry-after says."""
+    def middleware(request, call_next):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise _Expired
+        response = call_next(request.copy(timeout=left))
+        http = response.http_response
+        if http.is_success:
+            http.stream = _TimedStream(http.stream, deadline)
+        elif (wait := _retry_after(http.headers)) is not None and time.monotonic() + wait >= deadline:
+            http.headers["x-should-retry"] = "false"   # the error itself now, not a sleep past the limit
+        return response
+    return middleware
+
+
+def _as_api_error(error: Exception) -> Exception:
+    """The SDK wraps a transport failure only until the answer starts: one in the middle of a stream comes out as
+    the HTTP library's own exception."""
+    if isinstance(error, (_Expired, httpx2.TimeoutException)):
+        return anthropic.APITimeoutError(request=_request())
+    if isinstance(error, httpx2.HTTPError):
+        return anthropic.APIConnectionError(request=_request())
+    return error
+
+
+def _without_declined(content: list) -> list:
+    """An answer a server-side fallback finished partway, without the declined model's thinking and tool calls:
+    they must not run or be sent back (its text stays: the fallback model continued it)."""
+    last = max((i for i, b in enumerate(content) if getattr(b, "type", "") == "fallback"), default=0)
+    return [b for i, b in enumerate(content)
+            if i >= last or getattr(b, "type", "") not in ("thinking", "redacted_thinking", "tool_use")]
 
 
 @functools.lru_cache(maxsize=32)
@@ -221,7 +342,6 @@ class LLM:
 
     def _get_client(self):
         if self._client is None:
-            import anthropic
             self._client = anthropic.Anthropic()
         return self._client
 
@@ -255,6 +375,8 @@ class LLM:
             kwargs["output_config"] = output_config
         if timeout is not None:
             kwargs["timeout"] = timeout
+            if hasattr(client, "with_middleware"):   # the SDK's client (test doubles have none)
+                client = client.with_middleware(_within(time.monotonic() + timeout))
         if container:
             kwargs["container"] = container
         if model.startswith("claude-haiku"):
@@ -264,23 +386,42 @@ class LLM:
             kwargs.update(betas=[FALLBACK_BETA], fallbacks="default")
         start = time.monotonic()
         first = None
-        with api.stream(**kwargs) as stream:
-            if on_text is not None or on_tool is not None:
-                for event in stream:
-                    if event.type == "text":
-                        first = first if first is not None else time.monotonic()
-                        _safe(on_text, event.text)
-                    elif (event.type == "content_block_start"
-                          and getattr(event.content_block, "type", "") in ("tool_use", "server_tool_use")):
-                        first = first if first is not None else time.monotonic()
-                        _safe(on_tool, event.content_block.name)
-            message = stream.get_final_message()
-        usage = usage_of(message, model, start, first)
+        stream = None
+        try:
+            with api.stream(**kwargs) as stream:
+                if on_text is not None or on_tool is not None:
+                    for event in stream:
+                        if event.type == "text":
+                            first = first if first is not None else time.monotonic()
+                            _safe(on_text, event.text)
+                        elif (event.type == "content_block_start"
+                              and getattr(event.content_block, "type", "") in ("tool_use", "server_tool_use")):
+                            first = first if first is not None else time.monotonic()
+                            _safe(on_tool, event.content_block.name)
+                message = stream.get_final_message()
+            if message.stop_reason is None:   # the body ended cleanly, without the end of the answer
+                raise anthropic.APIConnectionError(message="the stream ended before the answer did",
+                                                   request=_request())
+        except Exception as e:
+            error = _as_api_error(e)
+            try:
+                partial = stream.current_message_snapshot
+            except (AttributeError, AssertionError):   # it never began answering: nothing was counted
+                partial = None
+            if partial is not None:
+                error.usage = self._count(usage_of(partial, model, start, first), flow, tier, tags)
+            if error is e:
+                raise
+            raise error from e
+        message.content = _without_declined(message.content)
+        return message, self._count(usage_of(message, model, start, first), flow, tier, tags)
+
+    def _count(self, usage: Usage, flow: str, tier: str, tags: dict | None) -> Usage:
         log.info("llm model=%s in=%d out=%d cache_read=%d ms=%d", usage.model, usage.input_tokens,
                  usage.output_tokens, usage.cache_read, usage.ms)
         if self.meter is not None:
             self.meter.record(usage, flow=flow, tier=tier, **({"tags": tags} if tags else {}))
-        return message, usage
+        return usage
 
     def parse(self, *, model: str, system: list[dict], messages: list[dict], output: type[T],
               max_tokens: int = 8000, timeout: float | None = None, flow: str = "",
@@ -297,7 +438,7 @@ class LLM:
                                    tags=tags)
         stop = getattr(message, "stop_reason", None)
         if stop in ("refusal", "max_tokens"):
-            raise OutputInvalid(f"stop_reason {stop}", usage)
+            raise OutputInvalid(f"stop_reason {stop}", usage, stop)
         text = "".join(getattr(b, "text", "") for b in message.content if getattr(b, "type", "") == "text")
         try:
             return output.model_validate_json(text), usage

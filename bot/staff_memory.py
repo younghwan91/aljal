@@ -213,6 +213,7 @@ SUMMARY_MAX_TOKENS = 8000   # the summary model thinks by default: room for that
 SUMMARY_BLOCK_CHARS = 4000     # of one tool call's input or result in the summary request
 SUMMARY_INPUT_CHARS = 100_000  # of the conversation in the summary request; a longer one loses its middle
 SUMMARY_HEAD_CHARS = 20_000    # of those, how much comes from the start
+SUMMARY_TIMEOUT = 120.0     # seconds, retries included: the turn goes on without a summary, so it does not wait long
 SUMMARY_SYSTEM = (
     "너는 대화 기록을 요약하는 도구다. 아래 대화(와 이전 요약)를 읽고, 정확히 다음 제목들만 이 순서로 "
     "마크다운 `## 제목` 아래에 적는다: {headings}. 입력에 있는 사실만 쓰고 추측하지 않는다. "
@@ -239,7 +240,8 @@ def _render(m: dict) -> str:
 def summarize(llm, *, model: str, schema: tuple[str, ...], older: list[dict], previous: str, tags: dict):
     """One cheap call: the older messages (merged with the previous summary) as a summary under `schema`. The request
     is bounded here: one that outgrew the model's window would fail on every later turn, and the rows with it would
-    pile up for good."""
+    pile up for good. Returns (text, usage); "" for an answer that did not finish (cut off, declined): the rows a
+    stored summary covers are never sent again, so half a summary would lose the rest."""
     body = "\n\n".join(_render(m) for m in older)
     if len(body) > SUMMARY_INPUT_CHARS:
         tail = SUMMARY_INPUT_CHARS - SUMMARY_HEAD_CHARS
@@ -251,6 +253,7 @@ def summarize(llm, *, model: str, schema: tuple[str, ...], older: list[dict], pr
         prompt = f"대화:\n{body}\n\n위 대화를 요약해라."
     system = [{"type": "text", "text": SUMMARY_SYSTEM.format(headings=", ".join(schema))}]
     message, usage = llm.call(model=model, system=system, messages=[{"role": "user", "content": prompt}],
-                              tools=[], max_tokens=SUMMARY_MAX_TOKENS, tags={**tags, "span": tags.get("span", "chat")})
+                              tools=[], max_tokens=SUMMARY_MAX_TOKENS, timeout=SUMMARY_TIMEOUT,
+                              tags={**tags, "span": tags.get("span", "chat")})
     text = "".join(b.text for b in message.content if getattr(b, "type", "") == "text").strip()
-    return text, usage
+    return (text if getattr(message, "stop_reason", "end_turn") == "end_turn" else ""), usage
