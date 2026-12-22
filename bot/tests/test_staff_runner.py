@@ -189,6 +189,28 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertIn(agent.STOP_REASONS["refusal"], self.posts[-1][2])
         self.assertEqual([m["role"] for m in self.rows()], ["user"])
 
+    def test_a_turn_stops_at_its_cost_limit(self):
+        dear = usage(inp=0, out=40_000)                       # $0.40 a call
+        looks = lambda i: reply(tool_use(f"c{i}", "read_file", {"path": "aljal.toml", "offset": i}), stop="tool_use")
+        paused = reply(text("찾는 중"), server("server_tool_use"), stop="pause_turn")   # a call without tools counts
+        for name, answers in (("tools", [looks(1), looks(2), looks(3)]), ("no tools", [paused, paused, paused])):
+            with self.subTest(name):
+                llm = LLM(*[(a, dear) for a in answers], repeat=(reply(text("never")), usage()))
+                t = self.turn(conversation=name)
+                self.runner(llm).run(t)
+                self.assertEqual(len(llm.calls), 3)            # nothing is called once past $1
+                got = self.queue.get(t.id)
+                self.assertEqual(got.status, "failed")
+                self.assertAlmostEqual(got.cost_usd, 1.2)
+                self.assertIn(agent.STOP_REASONS["cost_limit"], self.posts[-1][2])
+        results = self.rows("tools")[-1]["content"]
+        self.assertEqual([(b["tool_use_id"], b["content"], b["is_error"]) for b in results],
+                         [("c3", agent.NOT_RUN, True)])         # the call that passed the limit runs no tool
+        done = LLM((reply(text("다 했어요")), usage(inp=0, out=200_000)))   # a finished answer stays finished
+        t = self.turn(conversation="done")
+        self.runner(done).run(t)
+        self.assertEqual((self.queue.get(t.id).status, self.posts[-1][2]), ("done", "다 했어요"))
+
     def test_turn_runs_in_the_staff_context(self):
         self.memory.pin(LEAD, "th1", "[@minji · 사람] 한빛정밀 건 전부 맡아 줘")
         llm = LLM((reply(text("준비할게요")), usage()))

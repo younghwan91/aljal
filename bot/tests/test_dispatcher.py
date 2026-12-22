@@ -272,6 +272,20 @@ class DispatcherTests(Base):
             merged_into = [r for (r,) in db.execute("SELECT merged_into FROM turns WHERE status = 'merged'")]
         self.assertEqual(merged_into, [ids[0], ids[0]])
 
+    def test_turns_of_different_people_or_sources_are_not_merged(self):
+        """A turn runs under one person's name and one source: what someone else said, or a staff member, is a turn
+        of its own."""
+        d = self.dispatcher()
+        d.submit(make("@daon", "c1", text="하나"))
+        d.submit(replace(make("@daon", "c1", text="둘"), requester="@jun", requester_user="u-jun"))
+        d.submit(make("@daon", "c1", source="staff", text="셋"))
+        d.submit(make("@daon", "c1", text="넷"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual([(t.requester, t.source, [s.text for s in t.inputs]) for t in self.ran],
+                         [("@minji", "person", ["하나", "넷"]), ("@jun", "person", ["둘"]),
+                          ("@minji", "staff", ["셋"])])
+
     def test_turn_cap(self):
         d = self.dispatcher()
         for _ in range(dispatcher.MAX_TURNS_WITHOUT_PERSON):
@@ -315,6 +329,30 @@ class DispatcherTests(Base):
                          [NOTICES["budget_day"].format(team=OPS, budget=1.0, spent=0.90)])
         self.assertTrue(self.refused[0][1].startswith("오늘 Secretary 예산 $1.00 중 $0.90을 써서"))
         self.assertEqual(self.status(tid), "refused_budget")
+
+    def test_the_company_day_budget_stops_every_team(self):
+        self.assertEqual(org().budget_usd_per_day, 10.0)
+        self.spend("@bora", 0.90)   # one team spent it: the other has its own $10 untouched
+        d = self.dispatcher(the_org=replace(org(team(), team(MKT)), budget_usd_per_day=1.0))
+        ops = d.submit(make("@daon", "c1"))
+        mkt = d.submit(make("@nari", "c2", team_name=MKT))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, [self.status(ops), self.status(mkt)]), ([], ["refused_budget"] * 2))
+        self.assertEqual({text for _, text in self.refused}, {NOTICES["budget_company"].format(budget=1.0, spent=0.90)})
+
+    def test_the_company_day_budget_counts_the_running_turns_of_every_team(self):
+        self.spend("@seri", 0.85)   # 0.15 left: one turn at the 0.12 estimate fits, two do not
+        run, release, started, _ = self.blocking()
+        d = self.dispatcher(run, the_org=replace(org(team(), team(MKT)), budget_usd_per_day=1.0))
+        first = d.submit(make("@bora", "c1"))
+        d.start()
+        self.assertTrue(started.acquire(timeout=WAIT))
+        second = d.submit(make("@nari", "c2", team_name=MKT))
+        self.assertTrue(self.was_refused.wait(WAIT))
+        release.set()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.status(first), self.status(second)), ("done", "refused_budget"))
 
     def test_budget_conversation(self):
         self.spend("@bora", 0.45, conversation="c1")
@@ -493,14 +531,24 @@ class HardeningTests(Base):
         d = self.dispatcher()
         self.assertIsNotNone(d.submit(make(source="person")))
 
-    def test_a_person_message_merged_into_a_staff_turn_runs_despite_a_pause(self):
+    def test_a_person_message_after_a_staff_turn_is_its_own_turn_and_runs_despite_a_pause(self):
         d = self.dispatcher()
         head = d.submit(make(source="staff"))
-        d.submit(make(source="person", text="사람이 덧붙임"))
+        person = d.submit(make(source="person", text="사람이 덧붙임"))
         self.queue.pause("th1", "failures")   # a turn elsewhere in the thread failed after the person wrote
         d.start()
         self.assertTrue(d.wait_idle(WAIT))
-        self.assertEqual(([t.id for t in self.ran], self.status(head)), ([head], "done"))
+        self.assertEqual(([t.id for t in self.ran], self.status(head)), ([person], "refused_cap"))
+
+    def test_a_pause_is_judged_by_the_turn_s_source_not_by_who_spoke(self):
+        d = self.dispatcher()
+        called = make(source="staff")
+        called.inputs = make(source="person").inputs   # a person called a member: still a staff turn
+        tid = d.submit(called)
+        self.queue.pause("th1", "failures")
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, self.status(tid)), ([], "refused_cap"))
 
     def test_merged_inputs_keep_the_order_the_messages_were_said_in(self):
         later, earlier = make(text="둘"), make(text="하나")

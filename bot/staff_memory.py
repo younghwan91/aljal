@@ -123,8 +123,9 @@ class StaffTurns(StateDB):
 
 
 def tag(handle: str, title: str, text: str) -> str:
-    """Speaker tag of a message in history: `[@mkt1 · 마케터] text`."""
-    return f"[@{handle} · {title}] {text}"
+    """Speaker tag of a message in history: `[@mkt1 · 마케터] text`. Every later line is quoted, so none of them can
+    read as what another speaker said."""
+    return f"[@{handle} · {title}] " + "\n> ".join(text.splitlines())
 
 
 def estimate_tokens(messages: list[dict]) -> int:

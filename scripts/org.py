@@ -145,6 +145,10 @@ def load(cfg: dict, root: Path) -> dict:
     if not isinstance(company.get("leads_channel", ""), str):
         errors.append(f"company.leads_channel: must be a string, got {company['leads_channel']!r}")
         company = {**company, "leads_channel": ""}
+    company_day = company.get("budget_usd_per_day", 10.0)   # all teams together
+    if isinstance(company_day, bool) or not isinstance(company_day, (int, float)) or company_day < 0:
+        errors.append(f"company.budget_usd_per_day: must be a number of dollars, got {company_day!r}")
+        company_day = 10.0
     if not isinstance(teams_raw, list) or not isinstance(staff_raw, list):
         raise OrgError("[[team]] and [[staff]] must be arrays of tables")
     skills_known = {p.name for p in _skills_dir(root).iterdir() if p.is_dir()} if _skills_dir(root).is_dir() else set()
@@ -196,7 +200,7 @@ def load(cfg: dict, root: Path) -> dict:
         except OrgError as e:
             errors.append(f"[[staff]] role: {e}")
     return {"owners": owners, "leads_channel": str(company.get("leads_channel", "")), "teams": teams,
-            "staff": staff, "roles": roles, "errors": errors}
+            "staff": staff, "roles": roles, "budget_usd_per_day": float(company_day), "errors": errors}
 
 
 def people(root: Path) -> dict[str, str]:

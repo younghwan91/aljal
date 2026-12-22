@@ -7,11 +7,13 @@ code here, not prompt text:
 - one running turn per staff member, `TEAM_CONCURRENCY` per team (`TurnQueue.claim`);
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per conversation until a person writes again; past that the
   conversation is paused and later turns are refused without a second notice (`Dispatcher.submit`);
-- the team's daily budget and the conversation's budget, checked before a turn starts against the estimated cost
-  of this turn and of the other turns running against that budget: the team's for the day, the conversation's for
-  the conversation (the budget is only known between requests, so it can be overshot by one turn each);
-- a paused conversation runs no staff turn until a person writes (`pause`, set by the runner after
-  `MAX_CONSECUTIVE_FAILURES`); a turn with a person's message in it always runs.
+- the team's daily budget, the company's (all teams together) and the conversation's budget, checked before a turn
+  starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
+  only known between requests, so it can be overshot by one turn each);
+- queued messages become one turn only when the staff member, the conversation, the source and the requester are
+  the same: a turn runs under one person's name;
+- a paused conversation runs no staff turn (by the turn's `source`, whoever spoke its inputs) until a person writes
+  (`pause`, set by the runner after `MAX_CONSECUTIVE_FAILURES`); a person's turn always runs.
 
 The state db outlives restarts (§12): `recover` puts a turn that was running back in the queue when no tool with a
 side effect had run and its answer had not started going out (`mark_answering`), and marks it `interrupted` (the
@@ -49,6 +51,8 @@ CLAIM_RETRY = 5.0               # seconds before a worker tries again after a cl
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
                    "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올려 주세요."),
+    "budget_company": ("오늘 AI 팀 전체 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
+                       "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올려 주세요."),
     "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                             "계속하려면 새로 맡겨 주세요."),
     "turn_cap": "사람 메시지 없이 {n}번 이어져서 멈췄어요. 계속하려면 이 스레드에 한마디 남겨 주세요.",
@@ -116,6 +120,11 @@ def _inputs(inputs: list[Said]) -> str:
     return json.dumps([asdict(s) for s in inputs], ensure_ascii=False)
 
 
+def _one_turn(turn: Turn) -> tuple[str, str, str, str]:
+    """Queued turns that may run as one: what a turn may do follows its source and its requester."""
+    return turn.staff, turn.conversation, turn.source, turn.requester
+
+
 class TurnQueue(StateDB):
     """Turns, their events, and the per-staff and per-conversation counters the caps use."""
 
@@ -162,8 +171,9 @@ class TurnQueue(StateDB):
 
     def claim(self, busy_staff: set[str], busy_teams: dict[str, int]) -> Turn | None:
         """The oldest queued turn whose staff member is free and whose team runs fewer than TEAM_CONCURRENCY, now
-        `running`, with the inputs of the later queued turns of the same staff member and conversation (those
-        become `merged`). One `BEGIN IMMEDIATE` transaction, so two claimers never get the same turn."""
+        `running`, with the inputs of the later queued turns of the same staff member, conversation, source and
+        requester (those become `merged`). One `BEGIN IMMEDIATE` transaction, so two claimers never get the same
+        turn."""
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'queued' "
@@ -173,7 +183,7 @@ class TurnQueue(StateDB):
             if not free:
                 return None
             turn = rows[free[0]]
-            later = [t for t in rows[free[0] + 1:] if (t.staff, t.conversation) == (turn.staff, turn.conversation)]
+            later = [t for t in rows[free[0] + 1:] if _one_turn(t) == _one_turn(turn)]
             inputs = [s for t in (turn, *later) for s in t.inputs]
             if all(s.at is not None for s in inputs):   # two messages' handlers can finish out of order
                 inputs.sort(key=lambda s: s.at)
@@ -277,12 +287,15 @@ class TurnQueue(StateDB):
                              (TURN_COST_DEFAULT, *args)).fetchone()
         return float(row[0] or 0.0)
 
-    def spent_today(self, team: str, day: dt.date, tz: dt.tzinfo) -> float:
-        """What `team`'s turns finished on `day` (in `tz`) cost."""
+    def spent_today(self, team: str | None, day: dt.date, tz: dt.tzinfo) -> float:
+        """What `team`'s turns (every team's when None) finished on `day` (in `tz`) cost."""
         start = dt.datetime.combine(day, dt.time(), tzinfo=tz)
         end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), tzinfo=tz)
         utc = [t.astimezone(dt.timezone.utc).isoformat(timespec="seconds") for t in (start, end)]
-        return self._spent("team = ? AND finished_at >= ? AND finished_at < ?", (team, *utc))
+        where = "finished_at >= ? AND finished_at < ?"
+        if team is None:
+            return self._spent(where, tuple(utc))
+        return self._spent("team = ? AND " + where, (team, *utc))
 
     def spent_in(self, conversation: str) -> float:
         """What the conversation's finished turns cost so far."""
@@ -462,21 +475,21 @@ class Dispatcher:
                     self._running.pop(turn.id, None)
                     self._cond.notify_all()
 
-    def _claim(self) -> tuple[Turn, tuple[int, int]] | None:
-        """(turn, (running turns of its team, running turns of its conversation), both besides it) under the lock."""
+    def _claim(self) -> tuple[Turn, tuple[int, int, int]] | None:
+        """(turn, (running turns of its team, of its conversation, of all teams), each besides it) under the lock."""
         busy_teams = Counter(t.team for t in self._running.values())
         turn = self.queue.claim({t.staff for t in self._running.values()}, dict(busy_teams))
         if turn is None:
             return None
         in_conversation = sum(t.conversation == turn.conversation for t in self._running.values())
+        running = len(self._running)
         self._running[turn.id] = turn
-        return turn, (busy_teams[turn.team], in_conversation)
+        return turn, (busy_teams[turn.team], in_conversation, running)
 
-    def _handle(self, turn: Turn, busy: tuple[int, int]) -> None:
+    def _handle(self, turn: Turn, busy: tuple[int, int, int]) -> None:
         started = False   # the runner tells the person about its own errors; before it, nobody else would
         try:
-            if (turn.source == "staff" and all(s.kind != "person" for s in turn.inputs)
-                    and self.queue.paused(turn.conversation)):
+            if turn.source == "staff" and self.queue.paused(turn.conversation):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
             if notice := self._over_budget(turn, *busy):
@@ -503,18 +516,23 @@ class Dispatcher:
         except Exception:
             log.exception("closing turn %s failed", turn.id)
 
-    def _over_budget(self, turn: Turn, team_running: int, conversation_running: int) -> str:
+    def _over_budget(self, turn: Turn, team_running: int, conversation_running: int, running: int) -> str:
         """The refusal notice when what is left of a budget is below the estimated cost of this turn and of the other
-        turns running against it (the team's for the day budget, the conversation's for its budget); "" when the
+        turns running against it (the team's and the company's day budget, the conversation's budget); "" when the
         turn may start."""
-        team = self.org().teams.get(turn.team)
+        org = self.org()
+        team = org.teams.get(turn.team)
         if team is None:   # the team left aljal.toml: the runner finds no staff member and fails the turn
             return ""
         est = self.queue.est_turn_cost(turn.staff)
         tz = self.tz()
-        spent = self.queue.spent_today(team.name, dt.datetime.now(tz).date(), tz)
+        today = dt.datetime.now(tz).date()
+        spent = self.queue.spent_today(team.name, today, tz)
         if team.budget_usd_per_day - spent < est * (team_running + 1):
             return NOTICES["budget_day"].format(team=team.name, budget=team.budget_usd_per_day, spent=spent)
+        spent = self.queue.spent_today(None, today, tz)
+        if org.budget_usd_per_day - spent < est * (running + 1):
+            return NOTICES["budget_company"].format(budget=org.budget_usd_per_day, spent=spent)
         spent = self.queue.spent_in(turn.conversation)
         if team.budget_usd_per_project - spent < est * (conversation_running + 1):
             return NOTICES["budget_conversation"].format(budget=team.budget_usd_per_project, spent=spent)

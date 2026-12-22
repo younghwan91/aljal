@@ -63,6 +63,19 @@ TASK_STATUS = {"proposed": "수락 대기", "open": "진행 전", "doing": "진�
                "done": "완료", "dropped": "취소"}
 
 
+# the body line of a record made after material from outside the company (the web, attachments/, drafts/) was read
+# (agent.py): its card shows it, so the person who decides knows
+OUTSIDE_LINE = "바깥 자료를 읽고 만든 초안"
+
+
+def outside(body: str) -> bool:
+    return any(line.strip() == OUTSIDE_LINE for line in (body or "").splitlines())
+
+
+def _outside_lines(body: str) -> list[str]:
+    return [OUTSIDE_LINE] if outside(body) else []
+
+
 def record_of(value: str) -> str:
     """What a button or form value is about: "EXP-…|<event>" and "APR-0001~<stamp>" both name one record,
     and every button of it queues on that lock."""
@@ -150,6 +163,7 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
     vat = f" (부가세 {won(doc['vat'])})" if doc.get("vat") not in (None, "") else ""
     title = f"**영수증을 이렇게 적었어요** `{i}`"
     lines = [
+        *_outside_lines(body),
         f"가맹점: **{doc.get('merchant', '-')}**   금액: **{won(doc.get('amount'))}**{vat}",
         f"결제일: {doc.get('date', '-')}   결제: {pay}   증빙: {EVIDENCE.get(doc.get('evidence'), doc.get('evidence') or '-')}",
         f"계정: {doc.get('category', '-')}" + (f"   품의: `{doc['approval']}`" if doc.get("approval") else ""),
@@ -200,6 +214,7 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
     card = f"법인카드 ({doc['card_last4']})" if doc.get("card_last4") else PAYMENT.get(doc.get("payment_method"), "-")
     title = f"**영수증이 없는 카드 결제예요** `{i}`"
     lines = [
+        *_outside_lines(body),
         f"가맹점: **{doc.get('merchant', '-')}**   금액: **{won(doc.get('amount'))}**",
         f"결제일: {doc.get('date', '-')}   결제: {card}",
         f"계정: {doc.get('category', '-')}",
@@ -251,6 +266,7 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
     i = doc.get("id", "")
     title = f"**품의 승인 요청** `{i}` {doc.get('title', '')}"
     lines = [
+        *_outside_lines(body),
         f"요청: {doc.get('owner', '-')}   금액: **{won(doc.get('amount'))}**   결제: "
         f"{PAYMENT.get(doc.get('payment_method'), doc.get('payment_method') or '-')}",
     ]
@@ -309,6 +325,7 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
         due = f"{due} ({doc['due_text']})"
     title = f"**{header}** `{i}` {doc.get('title', '')}"
     lines = [
+        *_outside_lines(body),
         f"담당: {doc.get('owner', '-')}   요청: {doc.get('requested_by', '-')}   기한: **{due}**   "
         f"상태: {TASK_STATUS.get(status, status)}",
     ]
