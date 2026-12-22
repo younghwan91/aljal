@@ -1,8 +1,11 @@
 """A staff member's short-term memory: its own conversation history per (staff, conversation) and the
 context window that fits it into a request.
 
-The window keeps the last `recent_turns` messages raw, clears old tool results when still too big, and only
-then hands the oldest turns back (`Window.older`) for the caller to summarize and store with `set_summary`.
+The window keeps up to `recent_turns` messages raw. Past that it drops the oldest turns down to the newest
+`recent_turns // 2` messages (from the turn boundary at or before that point), so a summary comes once every
+`recent_turns // 2` messages and the window's start holds still in between (the prompt cache keeps the prefix).
+When still too big it clears old tool results, and only then drops more turns. The dropped turns come back
+(`Window.older`) for the caller to summarize and store with `set_summary`.
 """
 from __future__ import annotations
 
@@ -126,9 +129,13 @@ def window(rows: list[tuple[int, dict]], *, recent_turns: int, max_input_tokens:
             older_ids.update(ids)
         items = items[start:]
 
-    start = max(0, len(items) - recent_turns)
-    while start > 0 and not _is_boundary(items[start][1]):
-        start -= 1
+    start = 0
+    if len(items) > recent_turns:
+        # Cut in steps, down to about half: the summary and the first message (where the cached prefix starts)
+        # then stay put for the next `recent_turns // 2` messages instead of changing on every turn.
+        start = len(items) - max(1, recent_turns // 2)
+        while start > 0 and not _is_boundary(items[start][1]):
+            start -= 1
     cut(start)
 
     def build() -> list[dict]:

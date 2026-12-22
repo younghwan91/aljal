@@ -32,7 +32,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "recent_turns": {"type": "integer", "minimum": 1},
+        "recent_turns": {"type": "integer", "minimum": 1, "description": "Most messages of a conversation sent raw. Past it the oldest turns are summarized and about recent_turns // 2 newest messages stay, so the summary comes once every recent_turns // 2 messages."},
         "max_input_tokens": {"type": "integer", "minimum": 1000},
         "summary_model": {"type": "string"},
         "summary_schema": {"type": "array", "items": {"type": "string"}}

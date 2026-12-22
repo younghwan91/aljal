@@ -342,6 +342,30 @@ class StaffRunnerTests(unittest.TestCase):
                                            "[@minji · 사람] 계속해 줘"])
         self.assertAlmostEqual(self.queue.get(t.id).cost_usd, usage(model=HAIKU).cost_usd() + usage().cost_usd())
 
+    def test_summary_comes_in_steps_and_each_turn_extends_the_last_one(self):
+        """Past `recent_turns` one summary call, then the next turns go without one, each sending the previous
+        turn's messages unchanged as its prefix (what the prompt cache reuses)."""
+        self.assertEqual(self.ops.role.recent_turns, 20)
+        self.memory.append(LEAD, "th1", "old0", [user("[@minji · 사람] 원래 요청"), asst("네")])
+        for i in range(1, 10):
+            self.memory.append(LEAD, "th1", f"old{i}", [user(f"[@minji · 사람] 질문{i}"), asst(f"답{i}")])
+        self.memory.pin(LEAD, "th1", "[@minji · 사람] 원래 요청")
+        summary = reply(text("## 결정\n없음"), model=HAIKU)
+        llm = LLM((summary, usage(model=HAIKU)), *((reply(text(f"답변{k}")), usage()) for k in range(4)))
+        runner = self.runner(llm)
+        for k in range(4):
+            runner.run(self.turn(f"다음{k}"))
+        self.assertEqual([c["model"] for c in llm.calls], [HAIKU] + [SONNET] * 4)
+
+        def plain(messages):   # without the loop's cache breakpoint, which moves to the newest message
+            return [{**m, "content": [{k: v for k, v in b.items() if k != "cache_control"} for b in m["content"]]}
+                    for m in messages]
+        sent = [plain(c["messages"]) for c in llm.calls[1:]]
+        self.assertEqual(texts(sent[0][0])[:2], [SUMMARY_HEAD + "## 결정\n없음", "[@minji · 사람] 질문5"])
+        for before, after in zip(sent, sent[1:]):
+            self.assertEqual(after[:len(before)], before)
+            self.assertEqual(len(after), len(before) + 2)   # the stored answer and the new message
+
     def test_a_failed_or_empty_summary_sends_the_window_without_it(self):
         big = "가" * 30000
         cases = {"raises": (RuntimeError("overloaded"), 0.0),

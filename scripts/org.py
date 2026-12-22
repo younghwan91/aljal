@@ -27,7 +27,7 @@ ROLE_DEFAULTS: dict = {
     "workspace": "none",
     "memory": {"team_notes": "read_write", "company_read": True},
     "context": {
-        "recent_turns": 20,
+        "recent_turns": 20,        # most messages sent raw; past it, older turns are summarized down to the newest 10
         "max_input_tokens": 40000,
         "summary_model": "claude-haiku-5-5",
         "summary_schema": ["결정", "바뀐 파일", "남은 일", "막힌 것", "근거 ID·경로"],
