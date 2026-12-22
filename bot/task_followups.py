@@ -141,7 +141,7 @@ def requester_buttons(doc: dict) -> tuple[Button, ...]:
         return ()
     i = doc.get("id", "")
     return (
-        Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, i, "primary"),
+        Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, cards.stamped(i, cards.task_fingerprint(doc)), "primary"),
         Button("담당 변경", cards.TASK_REASSIGN, i),
         Button("취소", cards.TASK_DROP, i, "danger",
                Confirm("이 업무를 취소할까요?", f"`{i}` {doc.get('title', '')}을(를) 취소로 닫고 담당자에게 알려요.",
@@ -231,6 +231,8 @@ class TaskFollowups:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.task_fingerprint(doc)):
+            return self.a._outdated(click, cards.task_card(doc, body))
         today = self._today()
         new_due = max(due_of(doc, today), today) + dt.timedelta(days=1)
         return self._owner_moved_due(doc, body, new_due, click, "하루 미루기", "postponed")
@@ -365,6 +367,8 @@ class TaskFollowups:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.task_fingerprint(doc)):
+            return self.a._outdated(click, requester_card(doc, body, _why(doc), self._today()))
         requester, today = doc["requested_by"], self._today()
         new_due = max(due_of(doc, today), today) + dt.timedelta(days=EXTEND_DAYS)
         res = self._move_due(doc, body, new_due, requester, f"{EXTEND_DAYS}일 연장", "extended")

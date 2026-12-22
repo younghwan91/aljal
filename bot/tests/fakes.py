@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import datetime as dt
+import re
 import shutil
 import subprocess
 import tempfile
@@ -447,6 +448,11 @@ def wait_until(cond, timeout: float = 10.0, step: float = 0.005) -> bool:
             return True
         time.sleep(step)
     raise AssertionError("condition not met within %.0fs" % timeout)
+
+
+def unstamped(value: str) -> str:
+    """A button id or value without the fingerprint of what its card showed (cards.stamped)."""
+    return re.sub(r"~[0-9a-f]{8}", "", value)
 
 
 def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):

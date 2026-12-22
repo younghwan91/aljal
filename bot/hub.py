@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 FORM_TTL = 900          # seconds a form asked in a message waits for its answer
 MAX_PENDING_FORMS = 500
 CANCEL_WORDS = ("취소", "cancel")
+ASK_AGAIN = ("invalid", "busy")   # outcomes a new answer can change; any other refusal ends the form
 ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": "telegram_adapter",
             "kakaowork": "kakaowork_adapter", "teams": "teams_adapter", "naverworks": "naverworks_adapter"}
 
@@ -242,18 +243,19 @@ class Inbox:
             forms.drop(msg.user, msg.channel)
             own.post(msg.channel, "취소했어요.", reply_to)
             return "form"
-        rejected = []
-
-        def reject(text: str) -> None:
-            rejected.append(text)
-            own.post(msg.channel, f"{text}\n다시 적어 주세요. 그만두려면 `취소`라고 보내 주세요.", reply_to)
+        rejected: list[str] = []
         sub = Submission(form=form.kind, user=msg.user, text=msg.text, meta=dict(form.meta),
-                         accept=lambda: forms.drop(msg.user, msg.channel), reject=reject)
+                         accept=lambda: forms.drop(msg.user, msg.channel), reject=rejected.append)
+        outcome = None
         try:
-            self.bot.actions.on_form(sub)
+            outcome = self.bot.actions.on_form(sub)
         finally:
-            if not rejected:
+            again = bool(rejected) and outcome in ASK_AGAIN
+            if not again:
                 forms.drop(msg.user, msg.channel)
+            for text in rejected:
+                own.post(msg.channel, f"{text}\n다시 적어 주세요. 그만두려면 `취소`라고 보내 주세요." if again else text,
+                         reply_to)
         return "form"
 
     def click(self, click: Click) -> str:

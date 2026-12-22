@@ -468,7 +468,7 @@ class DiscordInvoiceTests(unittest.TestCase):
         msg = fd.message(D_JUN, "", attachments=[fd.attachment("청구서.pdf", "application/pdf")])
         self.assertEqual(self.sec.on_message(self.messenger.incoming(msg)), "invoice")
         posts = [p for p in self.client.posts_to(fd.dm_of(D_SEO)) if p.view]
-        self.assertEqual([b.custom_id for b in posts[0].view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in posts[0].view.children],
                          ["aljal:expense_confirm:EXP-20261209-01", "aljal:expense_fix:EXP-20261209-01"])
         channel, message = self.actions.state.card("EXP-20261209-01")
         # the uploader cannot confirm the admin's expense; the admin can
@@ -488,7 +488,7 @@ class DiscordInvoiceTests(unittest.TestCase):
         wiki = next(e for e in self.store.all_of("expense") if e.get("service") == "위키온")
         self.assertEqual((wiki["owner"], wiki["evidence"]), ("@seoyeon", "tax_invoice"))
         posts = [p for p in self.client.posts_to(fd.dm_of(D_SEO)) if p.view]
-        self.assertEqual([b.custom_id for b in posts[0].view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in posts[0].view.children],
                          [f"aljal:expense_confirm:{wiki['id']}", f"aljal:expense_fix:{wiki['id']}"])
         self.assertFalse((self.root / "cards").exists())
 

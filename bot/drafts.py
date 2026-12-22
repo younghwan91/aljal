@@ -18,6 +18,7 @@ A mail draft's `status` then follows that person's buttons (bot/mail_followup.py
 """
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import logging
 import re
@@ -39,12 +40,16 @@ SECRETS = (re.compile(r"(?<!\d)(?:\d{4}[- ]?){3}\d{4}(?!\d)"), re.compile(r"(?<!
 
 def prepare(text: str, source: str, kind: str, owner: str = "") -> tuple[str, list[str]]:
     """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent."""
-    text = (text or "").strip() + "\n"
+    text = "\n".join((text or "").strip().splitlines()) + "\n"   # a lone \r must not become a line on disk
     try:
         meta, body = parse(text)
     except (ValueError, StopIteration):
         return "", ["start the text with the frontmatter block the skill shows (--- … ---), then the body"]
     errors = [f"{k} is required in the frontmatter" for k in REQUIRED[kind] if not meta.get(k)]
+    head = text.split("\n---", 1)[0]
+    keys = collections.Counter(re.findall(r"^([A-Za-z_][A-Za-z0-9_-]*):", head, re.M))
+    # a second `status:` or `owner:` line would win over the one set below
+    errors += [f"{k} appears twice in the frontmatter" for k, n in keys.items() if n > 1]
     if not body.strip():
         errors.append("the draft has no body")
     if any(p.search(text) for p in SECRETS):

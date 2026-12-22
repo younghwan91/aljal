@@ -77,7 +77,7 @@ class ApprovalTests(KakaoWorkBase):
         self.assertIn("APR-0001", fk.texts(msg))
         self.assertEqual([b["text"] for b in fk.buttons(msg)], ["승인", "반려"])
         for b in fk.buttons(msg):   # values are ids only (their length limit is not documented)
-            self.assertEqual(json.loads(b["action"]["value"])["v"], "APR-0001")
+            self.assertEqual(fakes.unstamped(json.loads(b["action"]["value"])["v"]), "APR-0001")
             self.assertLess(len(b["action"]["value"]), 64)
 
     def test_confirm_via_modal_approves_and_closes_the_card(self):
