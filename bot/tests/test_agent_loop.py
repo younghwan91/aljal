@@ -109,6 +109,28 @@ class LoopTests(unittest.TestCase):
         return RunContext(flow=flow, requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
                           today=dt.date(2026, 12, 14), **kw)
 
+    def test_a_refused_answer_is_neither_shown_nor_kept(self):
+        """What was written before the API refused is not the answer: only the reason is said, and the messages
+        (which staff history stores) do not hold it."""
+        partial = "절반만 쓴 답"
+        refused = (reply(text(partial), stop="refusal"), usage())
+        looked = (reply(text("찾아볼게요"), tool_use("tu_1", "search", {"query": "노트북"}), stop="tool_use"), usage())
+        paused = (reply(text("찾는 중"), server("server_tool_use"), stop="pause_turn"), usage())
+        reason = f"(끝까지 처리하지 못했어요: {agent.STOP_REASONS['refusal']})"
+        for name, script, roles in (("at once", [refused], ["user"]),
+                                    ("after a tool", [looked, refused], ["user", "assistant", "user"]),
+                                    ("after a pause", [paused, refused], ["user"])):
+            with self.subTest(name):
+                messages = [first_message("p", self.ctx(), self.root)]
+                res = self.runner(FakeLLM(*script)).loop(
+                    system=[], tools=[], messages=messages, ctx=self.ctx(), model=SONNET,
+                    call=lambda n, a: ("[]", False), deadline=time.monotonic() + 30)
+                self.assertEqual((res.stop, res.text), ("refusal", ""))
+                self.assertEqual([m["role"] for m in messages], roles)
+                self.assertNotIn(partial, str(messages))
+                out = self.runner(FakeLLM(*script)).run("p", self.ctx())
+                self.assertEqual((out.ok, out.text), (False, reason))
+
     def test_tool_use_then_end_turn(self):
         first = reply(text("찾아볼게요"), tool_use("tu_1", "search", {"query": "노트북"}), stop="tool_use")
         llm = FakeLLM((first, usage()), (reply(text("끝났어요")), usage()))
@@ -334,7 +356,7 @@ class LoopTests(unittest.TestCase):
             llm = FakeLLM((reply(text("일부만"), stop=reason), usage()))
             out = self.runner(llm).run("p", self.ctx())
             self.assertFalse(out.ok)
-            self.assertIn("일부만", out.text)
+            self.assertEqual("일부만" in out.text, reason != "refusal")   # a refused answer is dropped
             self.assertIn(f"끝까지 처리하지 못했어요: {agent.STOP_REASONS[reason]}", out.text)
         llm = FakeLLM((reply(text("일부만"), stop="stop_sequence"), usage()))
         self.assertIn("끝까지 처리하지 못했어요: stop_sequence", self.runner(llm).run("p", self.ctx()).text)

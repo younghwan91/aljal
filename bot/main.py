@@ -879,13 +879,17 @@ class Bot:
 
 
 TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
+KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예약 실행 포함)이 처리되지 않고 있어요. "
+                "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
+_key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
+_key_told_lock = threading.Lock()
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
 ADMIN_TRIES = 120
 
 
 def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> None:
-    """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, or the team
-    settings have errors."""
+    """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, the team
+    settings have errors, or the API refused the key."""
     person = people.by_handle(handle)
     user = people.address(person) if person else None
     if not user:
@@ -915,6 +919,20 @@ def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: st
 
     if not send():
         threading.Thread(target=retry, daemon=True, name="aljal-admin-notice").start()
+
+
+def _key_notice(settings: Settings, people: People, messenger: Messenger,
+                config: Callable[[], AppConfig]) -> Callable[[BaseException], None]:
+    """What the LLM calls when the API refuses the key or the account: one DM to the admin a day."""
+    def tell(error: BaseException) -> None:
+        cfg = config()
+        with _key_told_lock:
+            if _key_told.get(settings.records_dir) == cfg.today():
+                return
+            _key_told[settings.records_dir] = cfg.today()
+        _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver,
+                         f"{KEY_REJECTED}\n(HTTP {error.status_code} {error.type})")
+    return tell
 
 
 def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: AgentRunner,
@@ -957,6 +975,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     state = State(settings.state_db)
     questions = PendingQuestions()
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
+    llm.on_key_rejected = _key_notice(settings, people, messenger, config)
     runner = AgentRunner(settings, store, people, config, questions, llm=llm)
     agent = GatedAgent(runner, settings.agent_concurrency)
     actions = Actions(store, people, messenger, state, config)

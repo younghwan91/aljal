@@ -127,6 +127,24 @@ def failure_kind(error: BaseException) -> str:
     return "failed"
 
 
+# 400s about the account, not the request: a spend limit the organization set (documented) and no credit left.
+# Neither has an error code, so the message's start is all there is to go by.
+_ACCOUNT_400 = ("You have reached your specified", "Your credit balance is too low")
+
+
+def key_rejected(error: BaseException) -> bool:
+    """Whether the API refused the key or the account (authentication, billing, permission, spend limit): every
+    call fails until an admin acts. A request the API refuses for what is in it is not one."""
+    if not isinstance(error, anthropic.APIStatusError):
+        return False
+    if getattr(error, "error_code", None) == "enforced_spend_limit_reached":
+        return True
+    if getattr(error, "type", None) in ("authentication_error", "billing_error", "permission_error") \
+            or error.status_code in (401, 402, 403):
+        return True
+    return error.status_code == 400 and str(getattr(error, "api_message", None) or "").startswith(_ACCOUNT_400)
+
+
 def _request() -> httpx2.Request:
     """A stand-in for the request of an SDK error raised here."""
     return httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -339,6 +357,8 @@ class LLM:
     def __init__(self, client=None, meter=None):
         self._client = client
         self.meter = meter   # meter.Meter, or None: no usage log
+        # called with each failed call that is `key_rejected` (main.build sets it: a DM to the admin)
+        self.on_key_rejected: Callable[[BaseException], None] | None = None
 
     def _get_client(self):
         if self._client is None:
@@ -410,6 +430,11 @@ class LLM:
                 partial = None
             if partial is not None:
                 error.usage = self._count(usage_of(partial, model, start, first), flow, tier, tags)
+            if self.on_key_rejected is not None and key_rejected(error):
+                try:
+                    self.on_key_rejected(error)
+                except Exception:   # the caller still gets the API's own error
+                    log.exception("could not report the rejected API key")
             if error is e:
                 raise
             raise error from e

@@ -1235,6 +1235,11 @@ class AgentRunner:
             usages.append(usage)
             web += usage.web_searches + usage.web_fetches
             capped = web >= WEB_TURN_LIMIT
+            if message.stop_reason == "refusal":   # what a refused answer had written is dropped, paused part too
+                if messages[-1]["role"] == "assistant":
+                    messages.pop()
+                stop = "refusal"
+                break
             if messages[-1]["role"] == "assistant":   # the rest of a paused answer: one answer, one message
                 messages[-1] = {"role": "assistant", "content": [*messages[-1]["content"], *message.content]}
             else:
@@ -1277,7 +1282,8 @@ class AgentRunner:
                 stop = verdict
                 break
         text = ""
-        for m in reversed(messages[start:]):  # the last text the model wrote, even beside a tool call before an empty end
+        # the last text the model wrote, even beside a tool call before an empty end; after a refusal only the reason
+        for m in reversed(messages[start:] if stop != "refusal" else []):
             if m["role"] == "assistant" and (text := answer_text(m["content"])):
                 break
         return LoopResult(messages, usages, stop, text)

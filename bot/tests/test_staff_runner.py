@@ -178,6 +178,17 @@ class StaffRunnerTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ the staff member's own context
 
+    def test_a_refused_answer_is_not_stored_or_heard(self):
+        partial = "절반만 쓴 답"
+        llm = LLM((reply(text(partial), stop="refusal"), usage()))
+        turn = self.turn()
+        self.runner(llm).run(turn)
+        heard, _ = self.memory.unheard("@mkt-lead", "th1")
+        for where, got in (("posted", self.posts), ("history", self.rows()), ("thread", heard)):
+            self.assertNotIn(partial, str(got), where)
+        self.assertIn(agent.STOP_REASONS["refusal"], self.posts[-1][2])
+        self.assertEqual([m["role"] for m in self.rows()], ["user"])
+
     def test_turn_runs_in_the_staff_context(self):
         self.memory.pin(LEAD, "th1", "[@minji · 사람] 한빛정밀 건 전부 맡아 줘")
         llm = LLM((reply(text("준비할게요")), usage()))
