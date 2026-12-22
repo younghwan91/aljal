@@ -180,8 +180,9 @@ class StaffRunner:
         (oldest first) and the stored summary stays as it was."""
         role, conversation = member.role, turn.conversation
         rows = self.memory.messages(member.handle, conversation)
-        next_id = rows[-1][0] + 1 if rows else 1
         summary = self.memory.summary(member.handle, conversation)
+        # above the summary too: the rows it covers are dropped, and none may be left when the last turn stored none
+        next_id = max(rows[-1][0] if rows else 0, summary[0] if summary else 0) + 1
         pinned = self.memory.pinned(member.handle, conversation)
 
         def fit(new: dict, summary):
