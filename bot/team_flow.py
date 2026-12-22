@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 OWNERS_ONLY = "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요."
+LEADS_ONLY = "지금은 팀장에게만 일을 맡길 수 있어요. {name} 님은 {team} 팀원이에요. `@{lead} 하실 말씀`처럼 팀장을 불러 주세요."
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -84,7 +85,10 @@ class TeamDesk:
             return False
         if self.org.leads_in(msg.text) or (parent is not None and self.queue.owner_of(msg.channel) is not None):
             return True
-        return not in_leads and not msg.addressed and self._is_owner(msg.user)
+        if msg.addressed or not self._is_owner(msg.user):
+            return False
+        # in the leads channel a member's name is claimed too, to say who to ask instead of saying nothing
+        return not in_leads or bool(self.org.members_in(msg.text))
 
     def team_here(self, route: Route) -> Team | None:
         """The team whose channel `route` is in, or the channel of the thread it is in."""
@@ -108,6 +112,11 @@ class TeamDesk:
             return
         parent = parent_of(route.conversation)
         member = self._target(route, parent)
+        if member is None and (named := self.org.members_in(route.text)):
+            team = named[0].team
+            self.sec.say(route, LEADS_ONLY.format(name=named[0].name, team=team.name,
+                                                  lead=self.org.staff[team.lead].name))
+            return
         if member is None:
             log.warning("no staff member for message %s in %s", route.id, route.channel)
             return

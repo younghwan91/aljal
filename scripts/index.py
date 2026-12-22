@@ -36,7 +36,7 @@ import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / ".aljal" / "index.db"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -67,7 +67,9 @@ CREATE VIEW tasks AS SELECT id, title, date, owner, status,
 CREATE VIEW approvals AS SELECT id, title, date, owner, status,
     json_extract(frontmatter, '$.approver') AS approver,
     json_extract(frontmatter, '$.amount') AS amount,
-    coalesce(json_extract(frontmatter, '$.approved_amount'), json_extract(frontmatter, '$.amount')) AS approved_amount,
+    CASE WHEN status IN ('approved', 'purchased') THEN
+        coalesce(json_extract(frontmatter, '$.approved_amount'), json_extract(frontmatter, '$.amount'))
+    END AS approved_amount,
     json_extract(frontmatter, '$.vendor') AS vendor,
     json_extract(frontmatter, '$.payment_method') AS payment_method,
     json_extract(frontmatter, '$.needed_by') AS needed_by,

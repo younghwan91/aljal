@@ -247,6 +247,20 @@ class TeamModeTests(TeamBase):
                          ([], [], [], []))
         self.assertEqual(self.turns(), [])
 
+    def test_naming_a_team_member_in_the_leads_channel_says_who_to_ask(self):
+        msg = self.leads("@Mika 소개 글 초안 써줘")
+        self.assertEqual(self.send(msg), "team")
+        (said,) = self.client.sent
+        self.assertEqual(said.content, "지금은 팀장에게만 일을 맡길 수 있어요. Mika 님은 Marketing 팀원이에요. "
+                                       "`@Casey 하실 말씀`처럼 팀장을 불러 주세요.")
+        self.assertEqual((said.channel, said.reference.message_id), (int(LEADS), msg.id))
+        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+        self.assertEqual(self.llm.calls, [])
+
+    def test_only_an_owner_is_told_about_a_named_member(self):
+        self.assertIsNone(self.send(self.leads("@Mika 점심 뭐 먹어요", user=D_HANA)))
+        self.assertEqual(self.client.sent, [])
+
     def test_receipt_in_team_channel_uses_todays_flow(self):
         photo = fd.message(D_JUN, f"<@{BOT}> 회의 커피", channel=OPS_CHANNEL, guild=True, mentions=[BOT],
                            attachments=[fd.attachment("r.png", "image/png")])

@@ -49,6 +49,8 @@ class IndexTests(Base):
         apr = self.con.execute("SELECT amount, approved_amount, decided_by, expenses FROM approvals "
                                "WHERE id = 'APR-0001'").fetchone()
         self.assertEqual(tuple(apr), (3780000, 3780000, "@minji", '["EXP-20261205-01"]'))
+        undecided = self.con.execute("SELECT amount, approved_amount FROM approvals WHERE id = 'APR-0002'").fetchone()
+        self.assertEqual(tuple(undecided), (1100000, None))   # requested: nobody approved any money yet
         exp = self.con.execute("SELECT amount, merchant, match_state FROM expenses WHERE id = 'EXP-20261211-01'").fetchone()
         self.assertEqual(tuple(exp), (18700, "카카오모빌리티", "unmatched"))
 
