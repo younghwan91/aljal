@@ -90,7 +90,7 @@ def read(path: Path) -> Iterator[dict]:
     path = Path(path)
     for p in (_rotated(path), path):
         try:
-            f = open(p, encoding="utf-8")
+            f = open(p, encoding="utf-8", errors="replace")   # a crash can cut a line inside a character
         except FileNotFoundError:
             continue
         with f:

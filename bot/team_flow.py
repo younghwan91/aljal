@@ -116,11 +116,11 @@ class TeamDesk:
         else:
             channel, thread = route.channel, self._open_thread(route)
             conversation = thread or f"{REPLY}{route.id}"
-        self.sec._react(route)
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
             inputs=[Said(person.handle, "person", "사람", self.sec._handles(route.text), route.id, route.time)]))
+        self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
 
     def _first_notice(self, route: Route) -> bool:
         """True the first time this person is turned away in this conversation (a thread, or a channel's top
