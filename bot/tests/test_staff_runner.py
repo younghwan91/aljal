@@ -402,6 +402,22 @@ class StaffRunnerTests(unittest.TestCase):
         (post,) = self.posts
         self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 같은 도구를 같은 값으로 세 번 불러서)"), post[2])
 
+    def test_a_turn_stops_at_the_web_limit(self):
+        paused = reply(text("찾아볼게요."), server("server_tool_use"), server("web_search_tool_result"),
+                       stop="pause_turn")
+        searched = dataclasses.replace(usage(), web_searches=agent.WEB_TURN_LIMIT // 2)
+        llm = LLM((paused, searched), (paused, searched), (reply(text("never")), usage()))
+        t = self.turn()
+        self.runner(llm).run(t)
+        self.assertEqual(len(llm.calls), 2)
+        got = self.queue.get(t.id)
+        self.assertEqual(got.status, "failed")                  # the turn did not finish
+        self.assertAlmostEqual(got.cost_usd, 2 * searched.cost_usd())
+        (post,) = self.posts
+        self.assertEqual(post[2], f"찾아볼게요.\n찾아볼게요.\n(끝까지 처리하지 못했어요: {agent.STOP_REASONS['web_limit']})")
+        (stored,) = [m for m in self.rows() if m["role"] == "assistant"]
+        self.assertEqual({b["type"] for b in stored["content"]}, {"text"})   # the web blocks are not stored
+
     # ------------------------------------------------------------------ cards, summary, errors
 
     def test_cards_for_created_records(self):

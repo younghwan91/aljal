@@ -189,11 +189,15 @@ class WebToolTests(unittest.TestCase):
         message = _message()
         message.usage.server_tool_use = SimpleNamespace(web_search_requests=2, web_fetch_requests=1)
         _, usage = _call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")
-        self.assertEqual(usage.web_searches, 2)
-        for none in (None, SimpleNamespace(web_search_requests=None)):
+        self.assertEqual((usage.web_searches, usage.web_fetches), (2, 1))
+        for none in (None, SimpleNamespace(web_search_requests=None, web_fetch_requests=None)):
             message.usage.server_tool_use = none
-            self.assertEqual(_call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")[1].web_searches, 0)
-        self.assertEqual(_call(LLM(client=FakeClient()), "claude-sonnet-5-5")[1].web_searches, 0)
+            got = _call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")[1]
+            self.assertEqual((got.web_searches, got.web_fetches), (0, 0))
+        got = _call(LLM(client=FakeClient()), "claude-sonnet-5-5")[1]
+        self.assertEqual((got.web_searches, got.web_fetches), (0, 0))
+        fetched = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5, web_fetches=4)
+        self.assertEqual(fetched.cost_usd(), Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5).cost_usd())   # tokens only
 
     def test_the_container_is_sent_only_when_there_is_one(self):
         client = FakeClient()
