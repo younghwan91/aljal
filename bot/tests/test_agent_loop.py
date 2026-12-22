@@ -545,6 +545,46 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(r["content"], agent.NOT_RUN)
         self.assertEqual(agent.NOT_RUN, "차례를 끝내서 실행하지 않았어요")
 
+    def test_writes_once_runs_a_succeeded_write_only_once(self):
+        ran = []
+        answers = {"create_record": [("boom", True), ("created TASK-0001", False), ("never", False)],
+                   "search": [("[]", False), ("[]", False)], "update_record": [("", False), ("never", False)]}
+
+        def call(name, raw):
+            ran.append(name)
+            return answers[name].pop(0)
+        once = agent.writes_once(call)
+        task = {"type": "task", "title": "x"}
+        self.assertEqual(once("create_record", task), ("boom", True))                  # a failure is not kept
+        self.assertEqual(once("create_record", task), ("created TASK-0001", False))    # so it runs again
+        self.assertEqual(once("create_record", {"title": "x", "type": "task"}),
+                         (agent.ALREADY_RAN + "created TASK-0001", False))
+        self.assertEqual(once("create_record", {"type": "task", "title": "y"})[0], "never")   # other input runs
+        self.assertEqual(once("search", {"query": "a"}), ("[]", False))                  # read tools always run
+        self.assertEqual(once("search", {"query": "a"}), ("[]", False))
+        self.assertEqual(once("update_record", {"id": "TASK-0001"}), ("", False))
+        self.assertEqual(once("update_record", {"id": "TASK-0001"}), (agent.ALREADY_RAN + "(no output)", False))
+        self.assertEqual(ran, ["create_record"] * 3 + ["search"] * 2 + ["update_record"])
+        self.assertTrue(agent.ALREADY_RAN.startswith("not run again: the same call already succeeded in this turn"))
+        self.assertEqual(agent.SIDE_EFFECT_FREE,
+                         frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS) | {"list_open_items"})
+
+    def test_the_dm_run_does_not_make_the_same_record_twice(self):
+        ran = []
+
+        def create_record(toolbox, args):
+            ran.append(args)
+            return {"content": [{"type": "text", "text": "created TASK-0001"}]}
+        task = {"type": "task", "title": "자료 정리", "owner": "@jun", "date": "2026-12-14", "body": "## 할 일"}
+        call = reply(tool_use("a", "create_record", task), stop="tool_use")
+        llm = FakeLLM((call, usage()), (call, usage()), (reply(text("만들었어요")), usage()))
+        with mock.patch.object(agent.Toolbox, "create_record", create_record):
+            out = self.runner(llm).run("업무 만들어 줘", self.ctx())
+        self.assertTrue(out.ok)
+        self.assertEqual(len(ran), 1)
+        (result,) = llm.calls[2]["messages"][-1]["content"]
+        self.assertEqual((result["content"], result["is_error"]), (agent.ALREADY_RAN + "created TASK-0001", False))
+
 
 if __name__ == "__main__":
     unittest.main()

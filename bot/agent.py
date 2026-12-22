@@ -886,6 +886,35 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         return f"tool error: {e}", True
 
 
+# tools that change nothing: any number of identical calls is harmless (every other tool is a write)
+SIDE_EFFECT_FREE = frozenset(READ_TOOLS) | frozenset(REPO_TOOLS) | {"list_open_items"}
+ALREADY_RAN = "not run again: the same call already succeeded in this turn; its result was:\n"
+
+
+def call_key(name: str, raw) -> tuple[str, str]:
+    """A tool call as compared for repeats: the name and the input as canonical JSON (key order does not count)."""
+    return name, json.dumps(raw, sort_keys=True, default=str)
+
+
+def writes_once(call: Callable[[str, object], tuple[str, bool]]) -> Callable[[str, object], tuple[str, bool]]:
+    """`call` for one loop, where a write that succeeded is not run again with the same input: the repeat gets the
+    earlier output back (ALREADY_RAN first) as a success, so a model that calls create_record twice leaves one
+    record. A call that failed may run again; read tools always run."""
+    done: dict[tuple[str, str], str] = {}
+
+    def run(name: str, raw) -> tuple[str, bool]:
+        if name in SIDE_EFFECT_FREE:
+            return call(name, raw)
+        key = call_key(name, raw)
+        if key in done:
+            return ALREADY_RAN + (done[key] or "(no output)"), False
+        out, is_error = call(name, raw)
+        if not is_error:
+            done[key] = out
+        return out, is_error
+    return run
+
+
 # --------------------------------------------------------------------------- the run
 
 SKILL_PATH = re.compile(r"skills/[a-z0-9][a-z0-9-]*/SKILL\.md")
@@ -1061,8 +1090,8 @@ class AgentRunner:
         toolbox = self.toolbox(ctx)
         messages = [first_message(prompt, ctx, root)]
         res = self.loop(system=system, tools=tools, messages=messages, ctx=ctx, model=model,
-                        call=lambda n, a: call_tool(toolbox, root, n, a), deadline=deadline, usages=usages,
-                        toolbox=toolbox, tags=None)
+                        call=writes_once(lambda n, a: call_tool(toolbox, root, n, a)), deadline=deadline,
+                        usages=usages, toolbox=toolbox, tags=None)
         cost = _total_cost(usages)
         log.info("agent %s: %s turns=%d cost=%s", ctx.flow, res.stop, len(usages), cost)
         return AgentOutcome(res.stop == "end_turn", reply_text(res), ctx.created, ctx.updated, cost)
