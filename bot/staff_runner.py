@@ -11,13 +11,14 @@ when it is no longer in the window, the time, then what was said, one tagged lin
 Caps enforced here, in code: the same tool with the same input REPEAT_LIMIT times ends the turn (`loop`);
 MAX_CONSECUTIVE_FAILURES failed tool calls in a row of one member (counted across turns in the queue, reset by a
 success or a person's message) end the turn and pause the conversation until a person writes. A tool that can
-change something is marked in the queue before it runs, so a restart never runs that turn again.
+change something is marked in the queue before it runs, so a restart never runs that turn again; a repeat of the
+last write that succeeded, with no other write in between, gets the earlier result back without running
+(`agent.writes_once`).
 """
 from __future__ import annotations
 
 import collections
 import datetime as dt
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -27,7 +28,7 @@ from typing import TYPE_CHECKING, Callable
 import anthropic
 
 from . import agent, team_notes
-from .agent import AgentRunner, RunContext
+from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, Turn, TurnQueue
 from .llm import Usage, serialize
 from .staff import system_blocks_for, tool_defs_for
@@ -38,7 +39,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-SIDE_EFFECT_FREE = frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS) | {"list_open_items"}
 PIN_HEAD = "[원래 요청] "
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 
@@ -156,7 +156,8 @@ class StaffRunner:
 
         toolbox = self.agent.toolbox(ctx)
         res = self.agent.loop(system=system_blocks_for(member, org, root), tools=tools, messages=messages, ctx=ctx,
-                              model=role.model, call=self._call(turn, ctx, toolbox), check=self._check(member),
+                              model=role.model, call=agent.writes_once(self._call(turn, ctx, toolbox)),
+                              check=self._check(member),
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages)
         self._save(turn, state)
@@ -237,7 +238,7 @@ class StaffRunner:
             if count != failures:
                 self.queue.set_failures(member.handle, count)
                 failures = count
-            key = (name, json.dumps(raw, sort_keys=True, default=str))
+            key = agent.call_key(name, raw)
             seen[key] += 1
             if seen[key] >= REPEAT_LIMIT:
                 return "loop"

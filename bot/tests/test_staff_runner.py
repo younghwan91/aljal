@@ -324,6 +324,84 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(self.queue.get(t.id).status, "done")
         self.assertEqual(self.queue.failures(LEAD), 0)
 
+    # ------------------------------------------------------------------ a write runs once per turn
+
+    TASK = {"type": "task", "title": "자료 정리", "owner": "@minji", "date": "2026-12-21", "body": "## 할 일\n\n정리"}
+
+    def creates(self, *fails: bool):
+        """A stand-in for Toolbox.create_record that fails or succeeds call by call, and the inputs it ran with."""
+        ran, plan = [], list(fails)
+
+        def create_record(toolbox, args):
+            ran.append(args)
+            if plan and plan.pop(0):
+                raise RuntimeError("disk full")
+            return {"content": [{"type": "text", "text": f"created TASK-000{len(ran)}"}]}
+        return ran, mock.patch.object(agent.Toolbox, "create_record", create_record)
+
+    def test_a_write_that_succeeded_is_not_run_again_in_the_turn(self):
+        swapped = dict(reversed(self.TASK.items()))   # the same input in another key order
+        first = reply(tool_use("a", "create_record", self.TASK), stop="tool_use")
+        again = reply(text("한 번 더"), tool_use("b", "create_record", swapped), stop="tool_use")
+        llm = LLM((first, usage()), (again, usage()), (reply(text("만들었어요")), usage()))
+        ran, patch = self.creates()
+        t = self.turn()
+        with patch:
+            self.runner(llm).run(t)
+        self.assertEqual(len(ran), 1)
+        (result,) = llm.calls[2]["messages"][-1]["content"]
+        self.assertEqual(result["tool_use_id"], "b")
+        self.assertFalse(result["is_error"])
+        self.assertEqual(result["content"], agent.ALREADY_RAN + "created TASK-0001")
+        self.assertEqual(self.queue.get(t.id).status, "done")
+        self.assertEqual(self.queue.get(t.id).side_effects, 1)
+        self.assertEqual(self.events(t.id), [("invoke_agent", "start", ""),
+                                             ("execute_tool", "start", "create_record"),
+                                             ("execute_tool", "end", "create_record"),
+                                             ("invoke_agent", "end", "")])   # the repeat ran nothing
+        self.assertEqual(self.posts, [(LEAD, t.id, "만들었어요")])
+
+    def test_a_write_that_failed_runs_again(self):
+        call = reply(tool_use("a", "create_record", self.TASK), stop="tool_use")
+        llm = LLM((call, usage()), (call, usage()), (reply(text("만들었어요")), usage()))
+        ran, patch = self.creates(True)
+        t = self.turn()
+        with patch, self.assertLogs("bot.agent", "ERROR"):
+            self.runner(llm).run(t)
+        self.assertEqual(len(ran), 2)
+        (result,) = llm.calls[2]["messages"][-1]["content"]
+        self.assertEqual((result["content"], result["is_error"]), ("created TASK-0002", False))
+        self.assertEqual(self.queue.get(t.id).status, "done")
+
+    def test_a_write_runs_again_after_another_write(self):
+        ran = []
+
+        def update_record(toolbox, args):
+            ran.append(args["fields"]["status"])
+            return {"content": [{"type": "text", "text": f"updated to {ran[-1]}"}]}
+        x = {"id": "TASK-0001", "fields": {"status": "x"}}
+        y = {"id": "TASK-0001", "fields": {"status": "y"}}
+        llm = LLM(*[(reply(tool_use(f"u{i}", "update_record", a), stop="tool_use"), usage())
+                    for i, a in enumerate((x, y, x))], (reply(text("바꿨어요")), usage()))
+        t = self.turn()
+        with mock.patch.object(agent.Toolbox, "update_record", update_record):
+            self.runner(llm).run(t)
+        self.assertEqual(ran, ["x", "y", "x"])                  # X -> Y -> X ends at X
+        self.assertEqual(self.queue.get(t.id).status, "done")
+
+    def test_the_same_write_three_times_still_ends_the_turn(self):
+        call = reply(tool_use("a", "create_record", self.TASK), stop="tool_use")
+        llm = LLM((call, usage()), (call, usage()), (call, usage()), (reply(text("never")), usage()))
+        ran, patch = self.creates()
+        t = self.turn()
+        with patch:
+            self.runner(llm).run(t)
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(len(llm.calls), 3)
+        self.assertEqual(self.queue.get(t.id).status, "loop")
+        (post,) = self.posts
+        self.assertTrue(post[2].endswith("(끝까지 처리하지 못했어요: 같은 도구를 같은 값으로 세 번 불러서)"), post[2])
+
     # ------------------------------------------------------------------ cards, summary, errors
 
     def test_cards_for_created_records(self):
