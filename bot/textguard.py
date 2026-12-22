@@ -72,3 +72,24 @@ def holds_secret(text: str) -> bool:
             if not m[0].isdigit() or _luhn(m[0]):
                 return True
     return any(p.search(plain) for p in SECRETS)
+
+
+def _masked_card(m: re.Match) -> str:
+    if m[0].isdigit() and not _luhn(m[0]):
+        return m[0]
+    return "****-" + re.sub(r"\D", "", m[0])[-4:]
+
+
+def redact(text: str) -> str:
+    """`visible(text)` with everything `holds_secret` finds cut out, for text that is kept all the same (a file a
+    person sent): a card number to its last 4 digits, anything else hidden."""
+    shown = visible(text)
+    if not holds_secret(shown):
+        return shown
+    parts = re.split(f"({TAX_INVOICE_NO.pattern})", folded(shown))   # odd parts: 승인번호, left as they are
+    for i in range(0, len(parts), 2):
+        for pattern in CARDS:
+            parts[i] = pattern.sub(_masked_card, parts[i])
+        for pattern in SECRETS:
+            parts[i] = pattern.sub("(가림)", parts[i])
+    return "".join(parts)
