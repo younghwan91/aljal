@@ -49,6 +49,8 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("date", "invoice_no", "amount", "supplier")
 LINK_DAYS, NEAR_DAYS = 31, 3
 NOT_A_LIST = 3
+MAX_XML_BYTES = 30 * 1024 * 1024   # one unpacked part of an .xlsx: a small file can unpack to gigabytes
+MAX_ROWS, MAX_COLS = 100_000, 1_000   # a cell may claim any position; the rows before it are filled in
 XLSX_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
@@ -104,6 +106,8 @@ def read_xlsx(raw: bytes) -> list[list[str]]:
     try:
         z = zipfile.ZipFile(io.BytesIO(raw))
         names = set(z.namelist())
+        if any(i.file_size > MAX_XML_BYTES for i in z.infolist() if i.filename.endswith((".xml", ".rels"))):
+            raise TaxFileError("the .xlsx unpacks to more than a tax invoice list holds; save it as CSV")
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
             for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", XLSX_NS):
@@ -124,6 +128,8 @@ def read_xlsx(raw: bytes) -> list[list[str]]:
         cells: dict[int, str] = {}
         for i, c in enumerate(r.findall("m:c", XLSX_NS)):
             col = _col_index(c.get("r", "")) if c.get("r") else i
+            if col >= MAX_COLS:
+                continue
             kind = c.get("t")
             v = c.find("m:v", XLSX_NS)
             if kind == "inlineStr":
@@ -138,6 +144,8 @@ def read_xlsx(raw: bytes) -> list[list[str]]:
                 text = _number(v.text)
             cells[col] = text
         number = int(r.get("r")) if (r.get("r") or "").isdigit() else len(rows) + 1
+        if number > MAX_ROWS:
+            raise TaxFileError(f"the .xlsx has more than {MAX_ROWS:,} rows; split the list")
         while len(rows) < number - 1:      # rows the sheet skips are empty rows
             rows.append([])
         rows.append([cells.get(i, "") for i in range(max(cells) + 1)] if cells else [])

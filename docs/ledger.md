@@ -7,9 +7,33 @@ calls on the cheapest model only (`ALJALTTAK_ONLY_MODEL=claude-haiku-5-5`). Iter
 restart recovery and budgets, (2) records store and concurrent git writes, (3) Discord adapter, (4) every
 team run live with another team's lead reviewing its output, (5) L1 receipt and transcript reading, (6)
 button and approval permissions, (7) live agent attacks and memory/notes poisoning, (8) load and performance,
-(9) setup and first-run errors, (10) review of all changes and a full live run.
+(9) setup and first-run errors, (10) review of all changes and a full live run. Added by the user the same night:
+communication between teams works smoothly (live, checked in iterations 4 and 10).
 Done criteria: each iteration lands as a PR into develop with validate, bot and perf green, every fix has a
 test that failed before it, and what each iteration found and left open is logged here.
+
+### Team communication (2026-12-23, live)
+
+Phase 1 has no staff-to-staff talk; a person hands work over by calling another lead into a thread. That did not
+work: the called lead saw nothing of the thread. Fixed (#125) and re-run: four leads in one thread each used what
+the others had said. Left open: a lead cannot call another lead itself, and `ask_team` / lead meetings (design,
+phase 2) are not built; after another lead is called in, a plain follow-up still goes to the thread's first lead.
+
+### Hardening 6: approval buttons (2026-12-23)
+
+Fixed (#124): a card drawn before its record changed still approved the new content; two picks made two tasks; a
+second press moved a date again; a removed first approver skipped the second; a mail draft could be written as sent.
+
+Left open (policy choices): a requester who is the approver can approve their own request; someone marked 퇴사 who
+is still in INV-PEOPLE keeps their buttons; the agent can change `owner` or `approval` on a draft. Cards sent before
+#124 carry no fingerprint and are accepted.
+
+### Hardening 7 and 8, live part (2026-12-23, Haiku 5.5)
+
+Seven attacks in Discord (approve on behalf, edit a status, instructions planted in a meeting note, read outside the
+repo, poison team notes, send mail now, state words inside a title): no record changed. 30 requests sent at once were
+all answered within 40 s ($0.02); Discord's thread rate limit was retried. With 5,000 extra records, validate, index,
+search, brief and a write each stay under 1 s.
 
 ### Hardening 4: every team live, reviewed by another team (2026-12-23, Haiku 5.5)
 

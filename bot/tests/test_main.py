@@ -132,7 +132,13 @@ class SecretaryTests(unittest.TestCase):
                                   model="claude-haiku-5-5")
         client = FakeClient(message)
         self.sec.l1 = L1Runner(self.settings, LLM(client))
-        self.on_event(dm_photo())
+        import io
+
+        from PIL import Image
+        png = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(png, "PNG")
+        with mock.patch(__name__ + ".IMAGE", png.getvalue()):   # a real image: an unreadable one never gets here
+            self.on_event(dm_photo())
         call = client.messages.calls[0]   # Haiku: the plain endpoint, structured output, no tools
         self.assertEqual(call["output_config"]["format"]["type"], "json_schema")
         self.assertNotIn("tools", call)
