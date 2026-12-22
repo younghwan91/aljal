@@ -162,37 +162,45 @@ def prompt_block(root: Path) -> str:
 @dataclass(frozen=True)
 class Proposal:
     id: str
-    handle: str
+    handle: str               # the one person who may press its buttons
     kind: str                 # add, forget
-    entries: list[Entry]      # add: the one note (by and date filled on save); forget: the matching lines
+    entries: list[Entry]      # add: the one note (date filled on save); forget: the matching lines
     state: str                # open, saved, removed, skipped
+    team: str = ""            # "": records/memory.md; a team's name: that team's notes (team_notes.py)
 
 
 class Proposals(StateDB):
-    """Open `기억해:` / `잊어:` cards in the bot's state db. The notes themselves are only in records/memory.md."""
+    """Open `기억해:` / `잊어:` cards, and team notes waiting for a person (team_notes.py), in the bot's state db.
+    The notes themselves are only in the records repo."""
 
     TABLES = (
         "CREATE TABLE IF NOT EXISTS memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
         "handle TEXT NOT NULL, kind TEXT NOT NULL, entries TEXT NOT NULL, state TEXT NOT NULL, "
-        "at TEXT NOT NULL)",
+        "at TEXT NOT NULL, team TEXT NOT NULL DEFAULT '')",
     )
 
-    def propose(self, handle: str, kind: str, entries: list[Entry]) -> str:
+    def __init__(self, path: Path):
+        super().__init__(path)
+        with self._db() as db:   # a state db from before team notes had cards: their rows are records/memory.md's
+            if "team" not in {row[1] for row in db.execute("PRAGMA table_info(memory_proposals)")}:
+                db.execute("ALTER TABLE memory_proposals ADD COLUMN team TEXT NOT NULL DEFAULT ''")
+
+    def propose(self, handle: str, kind: str, entries: list[Entry], team: str = "") -> str:
         data = json.dumps([[e.text, e.by, e.date] for e in entries], ensure_ascii=False)
         with self._db() as db:
-            cur = db.execute("INSERT INTO memory_proposals (handle, kind, entries, state, at) VALUES (?, ?, ?, 'open', ?)",
-                             (handle, kind, data, self._now()))
+            cur = db.execute("INSERT INTO memory_proposals (handle, kind, entries, state, at, team) "
+                             "VALUES (?, ?, ?, 'open', ?, ?)", (handle, kind, data, self._now(), team))
         return str(cur.lastrowid)
 
     def get(self, pid: str) -> Proposal | None:
         if not str(pid).isdigit():
             return None
         with self._db() as db:
-            row = db.execute("SELECT id, handle, kind, entries, state FROM memory_proposals WHERE id = ?",
+            row = db.execute("SELECT id, handle, kind, entries, state, team FROM memory_proposals WHERE id = ?",
                              (int(pid),)).fetchone()
         if not row:
             return None
-        return Proposal(str(row[0]), row[1], row[2], [Entry(*e) for e in json.loads(row[3])], row[4])
+        return Proposal(str(row[0]), row[1], row[2], [Entry(*e) for e in json.loads(row[3])], row[4], row[5])
 
     def close(self, pid: str, state: str) -> None:
         with self._db() as db:
@@ -201,18 +209,19 @@ class Proposals(StateDB):
 
 # --------------------------------------------------------------------------- cards
 
-def add_card(pid: str, text: str, buttons: bool = True) -> Card:
+def add_card(pid: str, text: str, buttons: bool = True, name: str = "팀 기억", about: str = ABOUT) -> Card:
+    """[저장] [취소] for one line of `name` (팀 기억; 팀 노트 in team_notes.py)."""
     row = (Button("저장", cards.MEMORY_SAVE, pid, "primary"), Button("취소", cards.MEMORY_SKIP, pid)) if buttons else ()
-    return Card(f"팀 기억에 저장할까요? {text}", "**팀 기억에 저장할까요?**", (f"> {text}", ABOUT), row)
+    return Card(f"{name}에 저장할까요? {text}", f"**{name}에 저장할까요?**", (f"> {text}", about), row)
 
 
-def forget_card(pid: str, entries: list[Entry], buttons: bool = True) -> Card:
+def forget_card(pid: str, entries: list[Entry], buttons: bool = True, name: str = "팀 기억") -> Card:
     lines = tuple(f"{i}. {e.text} ({e.by}, {e.date})" for i, e in enumerate(entries, 1))
     row: tuple[Button, ...] = ()
     if buttons:
         row = tuple(Button(f"{i} 지우기", cards.MEMORY_FORGET, f"{pid}{SEP}{i}", "danger")
                     for i in range(1, len(entries) + 1)) + (Button("그대로 두기", cards.MEMORY_KEEP, pid),)
-    return Card("팀 기억에서 지울까요?", "**팀 기억에서 지울까요?**", lines, row)
+    return Card(f"{name}에서 지울까요?", f"**{name}에서 지울까요?**", lines, row)
 
 
 def list_text(entries: list[Entry]) -> str:
@@ -262,8 +271,16 @@ def on_message(sec, route) -> None:
 
 # --------------------------------------------------------------------------- the buttons
 
+def _team_notes():
+    """bot/team_notes.py, which builds on this module: imported when a team's card is pressed, not at the top."""
+    from . import team_notes
+    return team_notes
+
+
 class Buttons:
-    """[저장] [취소] and [n 지우기] [그대로 두기]: only the person who asked; the file is written here, in code."""
+    """[저장] [취소] and [n 지우기] [그대로 두기]: only the person who asked; the file is written here, in code.
+    A proposal with a `team` is that team's notes (team_notes.py): a staff member's note from a turn that read the
+    web, which only the person who gave the work saves."""
 
     def __init__(self, actions: "Actions"):
         self.a = actions
@@ -279,28 +296,40 @@ class Buttons:
             self.a.messenger.reply_private(click, "이 카드를 찾을 수 없어요 (오래된 카드일 수 있어요).")
             return "missing", None
         if not self.a.people.is_person(click.user, p.handle):
-            return self.a._deny(click, p.handle, "팀 기억을 요청한 사람"), None
+            what = "팀 기억을 요청한 사람" if not p.team else "이 일을 맡긴 사람" if p.kind == "add" else "팀 노트를 요청한 사람"
+            return self.a._deny(click, p.handle, what), None
         if p.state != "open":
             self.a.messenger.reply_private(click, "이미 처리한 카드예요.")
             return "stale", None
         return None, p
 
     def _card(self, p: Proposal, buttons: bool = False) -> Card:
+        if p.team:
+            notes = _team_notes()
+            if p.kind == "add":
+                return notes.add_card(p.id, p.entries[0].text, p.entries[0].by, p.team, buttons)
+            return forget_card(p.id, p.entries, buttons, name=notes.NAME)
         return add_card(p.id, p.entries[0].text, buttons) if p.kind == "add" else forget_card(p.id, p.entries, buttons)
 
     def save(self, value: str, click: Click) -> str:
         outcome, p = self._open(value, "add", click)
         if outcome:
             return outcome
-        entry = Entry(p.entries[0].text, p.handle, self.a._today())
-        res = self.a.store.edit_file(PATH, lambda old: add_line(old, entry), f"memory: add a team note by {p.handle}")
+        if p.team:   # the line as the staff's team_note writes it: its author, today's date, the same refusals
+            entry = Entry(p.entries[0].text, p.entries[0].by, self.a._today())
+            res = _team_notes().write(self.a.store, p.team, entry, saved_by=p.handle)
+            where = ""
+        else:
+            entry = Entry(p.entries[0].text, p.handle, self.a._today())
+            res = self.a.store.edit_file(PATH, lambda old: add_line(old, entry), f"memory: add a team note by {p.handle}")
+            where = ". `기억 목록`으로 볼 수 있어요"
         if not res.ok:
             self.a.messenger.reply_private(click, "저장하지 못했어요: " + "; ".join(res.errors[:3]))
             return "invalid"
         self.db.close(p.id, "saved")
         self.a._close_card(click.channel, click.message, self._card(p),
-                           f"저장했어요 — {p.handle}, {self.a._stamp()}. `기억 목록`으로 볼 수 있어요")
-        log.info("team memory: note added by %s", p.handle)
+                           f"저장했어요 — {p.handle}, {self.a._stamp()}{where}")
+        log.info("team memory: note by %s saved by %s%s", entry.by, p.handle, f" ({p.team} notes)" if p.team else "")
         return "ok"
 
     def forget(self, value: str, click: Click) -> str:

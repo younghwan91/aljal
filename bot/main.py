@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
-               team_memory, thread_tasks, transcripts)
+               team_memory, team_notes, thread_tasks, transcripts)
 from .actions import Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
@@ -287,6 +287,7 @@ class Secretary:
     def _offer(self, ctx: RunContext) -> None:
         self.offer_open_items(ctx)
         self.offer_settings(ctx)
+        self.offer_notes(ctx)
         self.offer_drafts(ctx, self.reply_drafts(ctx))
 
     def offer_open_items(self, ctx: RunContext) -> None:
@@ -304,6 +305,14 @@ class Secretary:
                                   self.config().brief.time)
         except Exception:  # the answer went out; only the card is lost
             log.exception("settings card for %s failed", ctx.requester)
+
+    def offer_notes(self, ctx: RunContext) -> None:
+        """A [저장] [취소] card in the thread for each team note a staff turn left after reading the web
+        (team_notes.py); only the person who gave the work saves it."""
+        try:
+            team_notes.offer(self.actions.memory.db, self.messenger, ctx)
+        except Exception:  # the answer went out; only the cards are lost
+            log.exception("team note cards of %s failed", ctx.staff)
 
     def reply_drafts(self, ctx: RunContext) -> set[str]:
         """For every external meeting the agent recorded: a reply mail draft (never sent), and a DM card saying

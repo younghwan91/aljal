@@ -538,6 +538,42 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertNotIn("encrypted_content", json.dumps(rows, ensure_ascii=False))
         self.assertEqual(self.posts, [(LEAD, t.id, "찾아볼게요.\n1조 원입니다.\n\n출처\n- A <https://a.example>")])
 
+    def test_team_note_knows_whether_this_turn_read_the_web(self):
+        """`ctx.web_read` at each team_note call: False before a web tool ran in this turn (a paused answer counts),
+        True after it, and False again in the next turn, whose history keeps no web blocks."""
+        seen = []
+
+        def team_note(toolbox, args):
+            seen.append((args["text"], toolbox.ctx.web_read))
+            return {"content": [{"type": "text", "text": "ok"}]}
+        before = reply(tool_use("n1", "team_note", {"text": "먼저"}), stop="tool_use")
+        paused = reply(text("찾아볼게요."), server("server_tool_use"), stop="pause_turn")
+        after = reply(server("web_search_tool_result"), cited("1조 원입니다.", ("https://a.example", "A")),
+                      tool_use("n2", "team_note", {"text": "나중"}), stop="tool_use")
+        later = reply(tool_use("n3", "team_note", {"text": "다음 차례"}), stop="tool_use")
+        llm = LLM((before, usage()), (paused, usage()), (after, usage()), (reply(text("네")), usage()),
+                  (later, usage()), (reply(text("네")), usage()))
+        runner = self.runner(llm)
+        with mock.patch.object(agent.Toolbox, "team_note", team_note):
+            runner.run(self.turn("시장 규모 찾아 줘"))
+            runner.run(self.turn("고마워요"))
+        self.assertEqual(seen, [("먼저", False), ("나중", True), ("다음 차례", False)])
+
+    def test_a_note_after_reading_the_web_goes_to_the_cards_unwritten(self):
+        searched = reply(server("server_tool_use"), server("web_search_tool_result"),
+                         cited("1조 원입니다.", ("https://a.example", "A")),
+                         tool_use("n1", "team_note", {"text": "협업툴 시장은 1조 원 규모 (A 보고서)"}), stop="tool_use")
+        llm = LLM((searched, usage()), (reply(text("노트는 확인을 받아야 저장돼요")), usage()))
+        t = self.turn("시장 규모 찾아 줘")
+        self.runner(llm).run(t)
+        self.assertFalse((self.root / "records" / "teams" / OPS / "notes.md").exists())
+        (ctx,) = self.carded
+        self.assertEqual(ctx.notes, ["협업툴 시장은 1조 원 규모 (A 보고서)"])
+        result = llm.calls[1]["messages"][-1]["content"][0]
+        self.assertFalse(result["is_error"])
+        self.assertIn("not saved yet", result["content"])
+        self.assertEqual(self.queue.get(t.id).status, "done")
+
     def test_unanswered_tool_calls_are_not_stored(self):
         cut = reply(text("정리하다가"), tool_use("x", "write_draft", {"kind": "mail"}), stop="max_tokens")
         llm = LLM((cut, usage()), (reply(text("네")), usage()))

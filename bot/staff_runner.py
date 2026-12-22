@@ -67,6 +67,14 @@ def _cost(usages: list[Usage]) -> float | None:
     return agent._total_cost(usages) if usages else 0.0
 
 
+def read_web(messages: list[dict]) -> bool:
+    """Whether an answer in `messages` ran a server tool (web_search, web_fetch, or the code their filtering runs):
+    text from outside the company is in the turn's context."""
+    return any(m["role"] == "assistant" and any(
+        (b.get("type") if isinstance(b, dict) else getattr(b, "type", None)) == "server_tool_use" for b in m["content"])
+        for m in messages)
+
+
 def deny_for(member: Staff, org: Org) -> tuple[str, ...]:
     """The notes folders the member's read tools treat as missing: other teams', and its own when the role reads
     no team notes."""
@@ -156,7 +164,7 @@ class StaffRunner:
 
         toolbox = self.agent.toolbox(ctx)
         res = self.agent.loop(system=system_blocks_for(member, org, root), tools=tools, messages=messages, ctx=ctx,
-                              model=role.model, call=agent.writes_once(self._call(turn, ctx, toolbox)),
+                              model=role.model, call=agent.writes_once(self._call(turn, ctx, toolbox, state)),
                               check=self._check(member),
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages)
@@ -214,7 +222,8 @@ class StaffRunner:
             w = fit(new, summary)
         return w.messages
 
-    def _call(self, turn: Turn, ctx: RunContext, toolbox: agent.Toolbox) -> Callable[[str, object], tuple[str, bool]]:
+    def _call(self, turn: Turn, ctx: RunContext, toolbox: agent.Toolbox,
+              state: _Run) -> Callable[[str, object], tuple[str, bool]]:
         root = self.agent.settings.records_dir
 
         def call(name: str, raw) -> tuple[str, bool]:
@@ -223,6 +232,8 @@ class StaffRunner:
                 self.queue.mark_side_effect(turn.id)   # before it runs: a restart must not run this turn again
             label = name if known else "unknown"       # never model-made text in an event
             self.queue.event(turn.id, "execute_tool", "start", label)
+            # the loop extends `state.sent` in place: what this turn has answered so far, the current answer included
+            ctx.web_read = ctx.web_read or read_web(state.sent[state.first_added:])
             out, is_error = agent.call_tool(toolbox, root, name, raw)
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
