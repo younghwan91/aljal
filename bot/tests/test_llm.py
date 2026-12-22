@@ -1,10 +1,11 @@
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 from bot import llm as llm_module
 from bot.tests.test_agent_loop import cited, server, text
-from bot.llm import (LLM, Usage, answer_text, cited_sources, count_breakpoints, serialize, sources_text,
+from bot.llm import (ONLY_MODEL_ENV, LLM, Usage, answer_text, cited_sources, count_breakpoints, serialize, sources_text,
                      system_blocks, with_rolling_breakpoint)
 
 
@@ -50,6 +51,22 @@ class FakeClient:
 def _call(llm, model):
     return llm.call(model=model, system=[{"type": "text", "text": "s"}],
                     messages=[{"role": "user", "content": "hi"}], tools=[])
+
+
+class OnlyModelTest(unittest.TestCase):
+    def test_every_request_is_forced_to_the_one_model(self):
+        client = FakeClient()
+        with mock.patch.dict(os.environ, {ONLY_MODEL_ENV: "claude-haiku-5-5"}):
+            _call(LLM(client), "claude-opus-5-5")
+        self.assertEqual([c["model"] for c in client.messages.calls], ["claude-haiku-5-5"])
+        self.assertEqual(client.beta.messages.calls, [])
+
+    def test_an_unknown_forced_model_sends_nothing(self):
+        client = FakeClient()
+        with mock.patch.dict(os.environ, {ONLY_MODEL_ENV: "claude-haiku"}):
+            with self.assertRaises(ValueError):
+                _call(LLM(client), "claude-sonnet-5-5")
+        self.assertEqual((client.messages.calls, client.beta.messages.calls), ([], []))
 
 
 class SystemBlocksTest(unittest.TestCase):
