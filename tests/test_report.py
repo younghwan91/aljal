@@ -155,6 +155,13 @@ class ReviewTests(unittest.TestCase):
                  "created_by": "agent", "reviewed_by": ""}
         self.assertEqual(ids(run(docs=[doc(draft)])["review"]), ["APR-0003"])
 
+    def test_a_project_is_a_draft_to_review_only_in_review(self):
+        for status, listed in (("active", []), ("review", ["PRJ-0002"]), ("done", [])):
+            with self.subTest(status):
+                project = {"type": "project", "id": "PRJ-0002", "title": "x", "owner": "@jun", "status": status,
+                           "created_by": "agent", "reviewed_by": ""}
+                self.assertEqual(ids(run(docs=[doc(project)])["review"]), listed)
+
 
 class RegisterTests(unittest.TestCase):
     def test_renewal_cell_with_note_is_parsed(self):

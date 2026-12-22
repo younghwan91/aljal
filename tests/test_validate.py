@@ -835,5 +835,72 @@ class ValidatorTests(Base):
                          {bad: ["file is not UTF-8"], mem: ["file is not UTF-8"]})
 
 
+GOOD_PROJECT = """---
+type: project
+id: PRJ-0001
+title: "소개 글"
+date: 2026-12-08
+owner: "@minji"
+status: active
+created_by: agent
+reviewed_by: ""
+team: "Marketing"
+lead: "@mkt-lead"
+appetite_usd: "10"
+---
+
+# 소개 글
+
+## 요청
+> 소개 글 부탁해요
+## 목표
+g
+## 완료 기준
+d
+## 팀 합의
+## 작업
+- [ ] 초안 (@mkt1)
+- [ ] 검토 (@mkt-review, ~2026-12-11) <!-- H2 -->
+- [x] 조사 (@mkt1) — drafts/research-doc.md <!-- H3 -->
+## 결정
+## 의견
+## 보고
+"""
+
+
+class ProjectTests(Base):
+    def test_project_template_and_example_validate(self):
+        example = ROOT / "examples" / "records" / "projects" / "PRJ-0001.md"
+        self.assertTrue(example.is_file())
+        schemas = validate.load_schemas()
+        self.assertEqual(schemas["project"].final_statuses, ["done", "dropped"])
+        self.assertEqual(validate.run([str(ROOT / "templates" / "project.md")]), {})
+        self.assertEqual(validate.run([str(ROOT / "examples" / "records")]), {})
+        self.write("records/projects/PRJ-0001.md", GOOD_PROJECT)
+        self.assertEqual(self.errors(), {})
+
+    def test_new_project_from_the_template(self):
+        doc_id, path = new.create("project", title="소개 글", owner="@minji", date="2026-12-08",
+                                  root=self.root / "records")
+        self.assertEqual(doc_id, "PRJ-0001")
+        self.assertEqual(path.parent.name, "projects")
+
+    def test_a_work_line_has_an_owner_an_optional_date_and_evidence_once_checked(self):
+        for bad in ("- [ ] 초안", "- [ ] 초안 (@mkt1, ~12/11)", "- [x] 초안 (@mkt1)", "- [ ] 초안 (@mkt1) — 근거"):
+            with self.subTest(bad=bad):
+                self.write("records/projects/PRJ-0001.md", GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", bad))
+                (errs,) = self.errors().values()
+                self.assertIn("작업", errs[0])
+
+    def test_agent_project_cannot_reach_done_without_reviewed_by(self):
+        for status in ("done", "dropped"):
+            with self.subTest(status=status):
+                text = GOOD_PROJECT.replace("status: active", f"status: {status}")
+                self.write("records/projects/PRJ-0001.md", text)
+                (errs,) = self.errors().values()
+                self.assertIn("reviewed_by", errs[0])
+                self.write("records/projects/PRJ-0001.md", text.replace('reviewed_by: ""', 'reviewed_by: "@minji"'))
+                self.assertEqual(self.errors(), {})
+
 if __name__ == "__main__":
     unittest.main()

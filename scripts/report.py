@@ -205,6 +205,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
                 and (typ not in OWN_SECTION or (typ == "approval" and status == "draft"))
+                and (typ != "project" or status == "review")   # an active project is work going on, not a draft
                 and mine(data.get("owner"))):
             out["review"].append({"doc": doc_id, "type": typ, "title": data.get("title"),
                                   "owner": data.get("owner"), "status": status})
