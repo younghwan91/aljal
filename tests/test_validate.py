@@ -728,6 +728,12 @@ class NewCreateTests(Base):
         self.assertEqual(new.create("task", title="b", owner="@jun", date="2026-12-07", root=self.root)[0],
                          "TASK-0002")
 
+    def test_numbering_goes_past_the_width_of_one_digit(self):
+        for doc_type, last in (("task", "TASK-0012"), ("expense", "EXP-20261207-12")):
+            ids = [new.create(doc_type, title="x", owner="@jun", date="2026-12-07", root=self.root)[0]
+                   for _ in range(12)]
+            self.assertEqual((len(set(ids)), ids[-1]), (12, last))
+
     def test_create_raises_instead_of_exiting(self):
         for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
             args = {"doc_type": "task", "title": "x", "owner": "@jun", "date": "2026-12-07", **kw}

@@ -43,9 +43,7 @@ def next_id(schema: dict, folder: Path, date: dt.date, handle: str) -> str:
     if "{seq" not in fmt:
         return fmt.format(**fields)
     # find the highest existing sequence number for the same prefix
-    probe = fmt.format(**fields, seq=0)
-    width = len(re.search(r"\{seq:0(\d+)d\}", fmt).group(1)) if "{seq:0" in fmt else 1
-    prefix = probe[: len(probe) - width]
+    prefix = fmt.split("{seq")[0].format(**fields)
     used = []
     if folder.exists():
         for f in folder.glob(f"{prefix}*.md"):
