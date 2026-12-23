@@ -21,9 +21,11 @@ a member answered gets that answer added by code (unless the lead declined). A r
 dropped when the turn that collects them is queued. `결정 필요` is only a row (`kind="decision"`): it gets no turn, and
 keeps which lead a person writing in its thread reaches.
 
-A person ends what waits in a job with [멈춤] on a cap card, or by setting its project to `dropped` (`drop_waiting`):
-hand-offs and requests whose result nobody has read are `dropped`, open discussions closed, queued staff turns refused.
-Nothing of it runs later; the person's next message is new work.
+A person ends what waits in a job with [멈춤] on a cap card or by typing a stop word in one of its threads (`end_job`;
+`stop` is the word's, bot/team_flow.py), or by setting its project to `dropped` (`drop_waiting`):
+hand-offs and requests whose result nobody has read are `dropped`, open discussions closed, queued staff turns refused;
+[멈춤] and the stop word also refuse the person turns that wait. Nothing of it runs later; the person's next message is
+new work. A stop can land while `settle` runs, so `settle` writes a hand-off or discussion only as it was when read.
 
 A discussion (bot/discussion.py) has its own rows and turns; `settle` moves it on. One opened with `discuss` has a
 hand-off too (`kind="discuss"`, `running` until the discussion closes), so the chair gets the conclusion as a result.
@@ -247,14 +249,23 @@ class Collab(StateDB):
     # ------------------------------------------------------------------ hand-offs
 
     def hand_off(self, turn: Turn, to: Staff, *, kind: str = "assign", task: str, deliver: str, materials: str = "",
-                 bounds: str = "", browse: bool = False, web: bool = False, discussion: int = 0) -> int:
-        """A `new` hand-off from `turn`'s staff member to `to`; its turn is queued once `turn` has ended. A
+                 bounds: str = "", browse: bool = False, web: bool = False, discussion: int = 0,
+                 words: tuple[int, ...] = ()) -> int:
+        """A `new` hand-off (`words`: the ids of the person's words code makes it from) from `turn`'s staff member to `to`; its turn is queued once `turn` has ended. A
         `decision` gets no turn and no result, and the hand-off of `discussion` none either: it is `done` when the
         discussion closes."""
         under = self.request_of(turn)
         state, outcome = {"request": ("new", ACCEPTED), "decision": ("delivered", ""),
                           "discuss": ("running", "")}.get(kind, ("new", ""))
         with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # a person stopped the work after the tool had checked: kept as dropped, so it never runs
+            stopped = db.execute("SELECT 1 FROM stopped_turns WHERE turn = ?", (turn.id,)).fetchone() is not None
+            stopped = stopped or bool(words) and db.execute(   # only a stop gives words away beside `settle`
+                f"SELECT 1 FROM job_words WHERE given = 1 AND id IN ({', '.join('?' * len(words))})",
+                words).fetchone() is not None
+            if stopped:
+                state, outcome = "delivered", "dropped"
             hid = db.execute(
                 "INSERT INTO handoffs (job, kind, from_turn, from_staff, to_staff, back, task, deliver, materials, "
                 "bounds, browse, web, state, outcome, request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -262,7 +273,10 @@ class Collab(StateDB):
                  bounds, int(browse), int(web), state, outcome, under.id if under else 0)).lastrowid
             if discussion:   # in one transaction: the discussion never runs with a result nobody waits for
                 db.execute("UPDATE discussions SET handoff = ? WHERE id = ?", (hid, discussion))
-            if kind in ("assign", "request"):
+                if stopped:
+                    db.execute("UPDATE discussions SET state = 'closed', outcome = ?, text = ? WHERE id = ?",
+                               (NO_AGREEMENT, ENDED_BY_PERSON, discussion))
+            if kind in ("assign", "request") and not stopped:
                 self.projects.expect(db, f"H{hid}", turn.job_id)
         if kind != "decision":
             self._record(turn.job_id)   # now, so the turn can already use it (`agree`, `board_check`)
@@ -341,10 +355,17 @@ class Collab(StateDB):
             rows = db.execute(f"SELECT {COLUMNS} FROM handoffs WHERE {where} ORDER BY id", args).fetchall()
         return [_handoff(r) for r in rows]
 
-    def _update(self, hid: int, **fields) -> None:
+    def _update(self, hid: int, *, was: dict | None = None, **fields) -> bool:
+        """Set `fields`, only while the row still holds `was` (what it held when read: a person's stop, which takes no
+        settle lock, may have dropped it since); whether it was written."""
+        was = was or {}
         with self._db() as db:
-            db.execute(f"UPDATE handoffs SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
-                       (*fields.values(), hid))
+            return db.execute(f"UPDATE handoffs SET {', '.join(f'{k} = ?' for k in fields)} WHERE "
+                              f"{' AND '.join(f'{k} = ?' for k in ('id', *was))}",
+                              (*fields.values(), hid, *was.values())).rowcount == 1
+
+    def _still(self, h: Handoff, **was) -> bool:
+        return bool(self._where(f"{' AND '.join(f'{k} = ?' for k in ('id', *was))}", (h.id, *was.values())))
 
     def made_by(self, turn_id: str) -> list[Handoff]:
         return self._where("from_turn = ?", (turn_id,))
@@ -476,16 +497,55 @@ class Collab(StateDB):
 
     # ------------------------------------------------------------------ what a person ended
 
-    def drop_waiting(self, db, job: str) -> None:
+    def stop(self, job: str) -> tuple[bool, bool]:
+        """A person's stop word: [멈춤] without a card. (whether there was anything to stop, whether a turn of the job
+        still runs: it ends on its own and hands out nothing). Applied at once, as `settle` can hold its lock through
+        slow posts while workers claim what waits, and again once that `settle` is through, for what it queued. Not
+        again once the person has written meanwhile: that is new work."""
+        said = self.queue.times_said(job)
+        ended, running = self._stop_now(job, said)
+        with self._lock:   # holding nothing else here, and no lock at all above
+            more, still = self._stop_now(job, said)
+        return ended or more, running or still
+
+    def _stop_now(self, job: str, said: int) -> tuple[bool, bool]:
+        found = [False, False]
+
+        def once(db) -> bool:
+            row = db.execute("SELECT person_said, paused FROM conversation_state WHERE conversation = ?",
+                             (job,)).fetchone() or (0, "")
+            if row[0] != said:
+                return False
+            found[1] = db.execute("SELECT 1 FROM turns WHERE status = 'running' AND (job = ? OR (job = '' AND "
+                                  "conversation = ?))", (job, job)).fetchone() is not None
+            capped = row[1] in ("turn_cap", "job_budget")
+            found[0] = bool(self.end_job(db, job)) or capped or found[1]
+            return found[0]
+        self.queue.stop_job(job, once=once)
+        return found[0], found[1]
+
+    def end_job(self, db, job: str) -> int:
+        """What [멈춤] and the stop word end, in `db`'s transaction: `drop_waiting`, the person turns that wait, and
+        what was still to be posted. How many turns and pieces of work it ended. Takes no lock: the button's handler
+        holds a document's, which `settle` takes under its own."""
+        ended = db.execute("UPDATE turns SET status = 'refused_cap', finished_at = ? WHERE status = 'queued' AND "
+                           "source = 'person' AND (job = ? OR (job = '' AND conversation = ?))",
+                           (self._now(), job, job)).rowcount + self.drop_waiting(db, job)
+        self.reports.stopped(db, job)
+        self.projects.no_kickoff(db, job)
+        return ended
+
+    def drop_waiting(self, db, job: str) -> int:
         """End what waits in `job`, in `db`'s transaction so a restart cannot leave half of it: every hand-off and
         request whose result nobody has read, every open discussion, the words kept for a member and the queued staff
-        turns. A turn that runs now ends on its own and hands out nothing more."""
+        turns. A turn that runs now ends on its own and hands out nothing more. How many of these it ended."""
         of_job = "(job = ? OR (job = '' AND conversation = ?))"
         now = self._now()
         db.execute(f"INSERT OR IGNORE INTO stopped_turns SELECT id FROM turns WHERE status = 'running' AND {of_job}",
                    (job, job))
         rows = db.execute("SELECT id, state, result FROM handoffs WHERE job = ? AND (state <> 'delivered' OR "
                           "result <> '')", (job,)).fetchall()
+        ended = 0
         for hid, state, result in rows:
             if state == "delivered":
                 status, turn = "", result   # the lead's turn with it, or the one that turn was merged into
@@ -500,11 +560,13 @@ class Collab(StateDB):
             db.execute("UPDATE handoffs SET state = 'delivered', outcome = 'dropped', result = '' WHERE id = ?",
                        (hid,))
             db.execute("UPDATE project_work SET closed = 0 WHERE key = ?", (f"H{hid}",))   # its work line is closed
-        db.execute("UPDATE discussions SET state = 'closed', outcome = ?, text = ? WHERE job = ? AND state <> 'closed'",
-                   (NO_AGREEMENT, ENDED_BY_PERSON, job))
-        db.execute("UPDATE job_words SET given = 1 WHERE job = ?", (job,))
-        db.execute(f"UPDATE turns SET status = 'refused_cap', finished_at = ? WHERE status = 'queued' AND "
-                   f"source = 'staff' AND {of_job}", (now, job, job))
+            ended += 1
+        ended += db.execute("UPDATE discussions SET state = 'closed', outcome = ?, text = ? WHERE job = ? AND "
+                            "state <> 'closed'", (NO_AGREEMENT, ENDED_BY_PERSON, job)).rowcount
+        ended += db.execute("UPDATE job_words SET given = 1 WHERE job = ? AND given = 0", (job,)).rowcount
+        ended += db.execute(f"UPDATE turns SET status = 'refused_cap', finished_at = ? WHERE status = 'queued' AND "
+                            f"source = 'staff' AND {of_job}", (now, job, job)).rowcount
+        return ended
 
     def sweep(self, job: str = "") -> None:
         """A project a person set to `dropped` counts as [멈춤]: end what waits in `job` (or in any job), once for
@@ -598,7 +660,8 @@ class Collab(StateDB):
                 channel, thread = self.desk.work_thread(job, member.team, title=task)
                 self.desk.post_to(lead, channel, thread, announcement(member, task, NAMED_DELIVER))
                 self.hand_off(turn, member, task=task, deliver=NAMED_DELIVER,
-                              web=self.outside_reads.seen(lead.handle, turn.history))
+                              web=self.outside_reads.seen(lead.handle, turn.history),
+                              words=tuple(word for word, _, _ in words))
             except Exception:   # the others still go on
                 log.exception("job %s: could not hand %s the words for them", job, staff)
                 self._given([word for word, _, _ in words])   # first: the notice goes out at most once
@@ -621,7 +684,7 @@ class Collab(StateDB):
         lead, member = org.staff.get(h.from_staff), org.staff.get(h.to_staff)
         if turn is None or lead is None or turn.requester not in org.owners:
             log.warning("hand-off %s dropped: no lead or no owner to run it for", h.id)
-            self._update(h.id, state="delivered", outcome="dropped")
+            self._update(h.id, was={"state": "new"}, state="delivered", outcome="dropped")
             return
         if self.queue.paused(h.job):
             return
@@ -629,7 +692,8 @@ class Collab(StateDB):
         queued = self.queue.get(tid)
         if queued is None:
             if member is None:
-                self._update(h.id, state="done", outcome="failed" if h.kind == "assign" else NOT_DONE)
+                self._update(h.id, was={"state": "new"}, state="done",
+                             outcome="failed" if h.kind == "assign" else NOT_DONE)
                 return
             asked = h.kind == "request"
             try:
@@ -637,7 +701,7 @@ class Collab(StateDB):
                                                                         title=h.deliver if asked else h.task))
             except Exception:   # it ends here: the lead gets this as the result and tells the person
                 log.warning("hand-off %s: cannot post in team %s's channel", h.id, member.team.name, exc_info=True)
-                self._update(h.id, state="done", outcome=NOT_DONE if asked else "failed",
+                self._update(h.id, was={"state": "new"}, state="done", outcome=NOT_DONE if asked else "failed",
                              answer=UNWRITABLE.format(team=member.team.name))
                 return
             conversation = thread or f"job:{h.job}:{member.team.name}"
@@ -651,6 +715,8 @@ class Collab(StateDB):
                 said = _assignment(h, member, "" if h.browse else self.projects.note(h, member))
                 memory = f"{WEB}{h.job}" if h.browse else ""
             inputs.append(Said(lead.handle, "staff", lead.label, said, web=h.web))
+            if not self._still(h, state="new"):   # stopped while the thread was posted
+                return
             self.queue.set_failures(member.handle, 0)
             self.dispatcher.submit(Turn(
                 id=tid, staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
@@ -663,7 +729,7 @@ class Collab(StateDB):
         self._given([w[0] for w in self._words(h.job, h.to_staff, turn.requester) if w[4] in messages])
         with self._db() as db:   # the turn may run already: what it recorded on the row stays
             db.execute("UPDATE handoffs SET state = 'running', turn = ?, "
-                       "outcome = CASE outcome WHEN ? THEN ? ELSE outcome END WHERE id = ?",
+                       "outcome = CASE outcome WHEN ? THEN ? ELSE outcome END WHERE id = ? AND state = 'new'",
                        (tid, ACCEPTED, WORKING, h.id))
 
     def _original(self, turn: Turn) -> list[Said]:
@@ -710,8 +776,9 @@ class Collab(StateDB):
         outputs = list(dict.fromkeys([*h.outputs, *(o for c in made for o in c.outputs or
                                                      self.queue.records_of(c.turn))]))
         # first: the answer is posted at most once
-        self._update(h.id, state="done", outcome=outcome, answer=answer,
-                     outputs=json.dumps(outputs, ensure_ascii=False), web=int(any(x.web for x in (h, *made))))
+        if not self._update(h.id, was={"state": "running"}, state="done", outcome=outcome, answer=answer,
+                            outputs=json.dumps(outputs, ensure_ascii=False), web=int(any(x.web for x in (h, *made)))):
+            return
         if member is None:
             return
         head = f"{outcome}: {h.reason}\n\n" if h.reason else ""
@@ -734,17 +801,18 @@ class Collab(StateDB):
         for h in self._where("state = 'running'"):
             status = self.queue.outcome_of(h.turn)
             if status in TERMINAL and h.kind == "assign":
-                self._update(h.id, state="done", outcome=status)
+                self._update(h.id, was={"state": "running"}, state="done", outcome=status)
 
     def _take_back_refused(self) -> None:
         """A result turn refused by a cap or a budget, or cut off by a restart: its hand-offs are `done` again and
         the job waits for a person, so they are not given again before."""
         for h in self._where("state = 'delivered' AND result IN (SELECT id FROM turns WHERE status IN "
                              "('merged', 'refused_budget', 'refused_cap', 'interrupted'))"):
-            if (outcome := self.queue.outcome_of(h.result)) in NOT_GIVEN:
+            read = {"state": "delivered", "result": h.result}
+            if (outcome := self.queue.outcome_of(h.result)) in NOT_GIVEN and self._still(h, **read):
                 if not self.queue.paused(h.job):
                     self.queue.pause(h.job, "result_refused" if outcome in REFUSED else "interrupted")
-                self._update(h.id, state="done", result="")
+                self._update(h.id, was=read, state="done", result="")
 
     def _deliver(self) -> None:
         groups: dict[tuple[str, str, str, str, int], list[Handoff]] = {}
@@ -775,15 +843,18 @@ class Collab(StateDB):
         if self.queue.get(tid) is None:
             if request:   # the reply so far was written before these results: a turn that dies must not send it
                 self._update(request, answer="")
-            if self.dispatcher.submit(Turn(
-                    id=tid, staff=lead.handle, team=lead.team.name, conversation=back, channel=turn.channel,
-                    thread=turn.thread, source="staff", requester=requester, requester_user=turn.requester_user,
-                    inputs=[self._result_input(h) for h in group], job=job, kind="result",
-                    memory="" if job == back else job,
-                    ref=f"{REQUEST_REF}{request}" if request else ",".join(str(h.id) for h in group))) is None:
+            result = Turn(
+                id=tid, staff=lead.handle, team=lead.team.name, conversation=back, channel=turn.channel,
+                thread=turn.thread, source="staff", requester=requester, requester_user=turn.requester_user,
+                inputs=[self._result_input(h) for h in group], job=job, kind="result",
+                memory="" if job == back else job,
+                ref=f"{REQUEST_REF}{request}" if request else ",".join(str(h.id) for h in group))
+            if not all(self._still(h, state="done") for h in group):
+                return   # stopped while the turn was put together
+            if self.dispatcher.submit(result) is None:
                 return   # refused: the cap told the person, and the job is paused
         for h in group:
-            self._update(h.id, state="delivered", result=tid)
+            self._update(h.id, was={"state": "done"}, state="delivered", result=tid)
 
     def _result_input(self, h: Handoff) -> Said:
         """One member's result, or another team's answer, built by code: how it ended, what was made, and the final

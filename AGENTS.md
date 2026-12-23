@@ -94,10 +94,16 @@ do not write it yourself. In what a person reads there, a staff handle shows as 
 records keep the handle. A person's or a staff member's later lines appear quoted with `> ` under their tag. A turn
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
 A person's [멈춤] on a cap card, or setting a project to `dropped`, ends what waits in that job (hand-offs and requests
-whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. Once a
+whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. [멈춤]
+also drops the job's queued person turns. Once a
 job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
 budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
 `board_check` another team's line whose hand-off finished, with its `H<id>`.
+An owner's message that is only a stop word (`멈춰`, `멈춰줘`, `멈춰 줘`, `멈춰 주세요`, `멈춤`; staff mentions before it and punctuation
+after it allowed) does the same as [멈춤] for the job of the thread it is written in, by code with no model call. A turn
+already running is not cut off: its answer may still
+arrive, but nothing follows from it. Where no job can be told (the bare channel), the bot says to write it in the job's
+thread and starts no work. A sentence that only holds the word is ordinary work.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The

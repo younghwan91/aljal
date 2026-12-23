@@ -287,9 +287,10 @@ class Discussions(StateDB):
                 self._update(d.id, outcome=NO_AGREEMENT, text=UNWRITABLE_THREAD)
 
     def _update(self, did: int, **fields) -> None:
+        """Nothing is written in a closed one: a person's stop can close it between a read and the write."""
         with self._db() as db:
-            db.execute(f"UPDATE discussions SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
-                       (*fields.values(), did))
+            db.execute(f"UPDATE discussions SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND state <> ?",
+                       (*fields.values(), did, CLOSED))
 
     # ------------------------------------------------------------------ opening
 
@@ -445,8 +446,9 @@ class Discussions(StateDB):
         sponsor = chair.team.sponsor
         block = self._conclusion(d, org, lines, outcome, text, sponsor, web)
         with self._db() as db:
-            db.execute("UPDATE discussions SET state = ?, outcome = ?, text = ? WHERE id = ?",
-                       (CLOSED, outcome, text, d.id))
+            if not db.execute("UPDATE discussions SET state = ?, outcome = ?, text = ? WHERE id = ? AND state <> ?",
+                              (CLOSED, outcome, text, d.id, CLOSED)).rowcount:
+                return   # a person stopped the work meanwhile: nothing is posted
             db.execute("UPDATE handoffs SET state = 'done', outcome = 'done', answer = ?, web = MAX(web, ?) "
                        "WHERE id = ? AND state = 'running'", (block, int(web), d.handoff))
         # for whoever is called into the person's thread later; a chair that gets it as a result has it already
