@@ -4,11 +4,14 @@ only an owner's button sets `done`, and a cap ends in a card the person answers.
 The same company and fakes as test_projects. The example company ships PRJ-0001, so a new project is PRJ-0002.
 """
 import re
+import threading
+import time
 import unittest
 from unittest import mock
 
 from bot import cards, dispatcher, team_notes
 from bot.dispatcher import Turn
+from bot.projects import work_lines
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_MINJI, D_SEO
@@ -101,17 +104,45 @@ class RefusalTests(ReportBase):
         super().setUp()
         self.build()
 
-    def test_report_is_refused_with_an_unread_result(self):
-        def held_back(kw):
-            self.collab._update(1, state="done")   # finished, and the lead has not been given it
-            return reports()
+    def wait_for(self, what) -> None:
+        deadline = time.monotonic() + 10
+        while not what():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
 
-        self.finished(report=held_back)
-        self.assertEqual(len(self.refusals()), 1)
+    def read_too_late(self, report, *before):
+        """The person writes while Mika works, and Mika finishes during the lead's turn on that message: the result
+        turn is queued, not read, when that turn calls `before` and `report`. The result turn reports again."""
+        working = threading.Event()
+        self.llm.add(MIKA, working, says("초안이에요."))
+
+        def mika_finishes(kw):
+            working.set()
+            self.llm._lock.release()   # Staffed calls this under its lock, which Mika's answer needs
+            try:
+                self.wait_for(lambda: self.collab._where("state = 'delivered' AND result <> ''"))
+            finally:
+                self.llm._lock.acquire()
+            return before[0] if before else report
+
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), mika_finishes, *([*before[1:], report] if before else []),
+                     says("결과가 오면 볼게요."), report, says("보고 올릴게요."))
+        msg = self.ask(ASK)
+        self.wait_for(lambda: [r for r in self.rows("kind, status") if r == ("ask", "done")])
+        self.write_in(self.job(msg), "그리고 언제 끝나요?")
+        self.settle()
+        self.assertEqual(len(self.refusals()), 1, self.refusals())
         self.assertIn("Mika", self.refusals()[0])
         self.assertIn("end your turn", self.refusals()[0])
-        self.assertEqual(self.report_posts(), [])
-        self.assertEqual(self.status(), ("active", ""))
+        self.assertEqual(len(self.report_posts()), 1)   # the one the result turn made
+        return msg
+
+    def test_report_is_refused_with_an_unread_result(self):
+        self.read_too_late(reports(), checks(1, "H1"))
+        self.assertEqual(self.status(), ("review", ""))
+
+    def test_a_decision_report_is_refused_with_an_unread_result(self):
+        self.read_too_late(reports(**DECIDE))
 
     def test_report_is_refused_while_a_hand_off_is_open(self):
         self.llm.add(CASEY, assigns(MIKA), reports(), says("맡겼어요."), says("끝"))
@@ -382,6 +413,27 @@ class ButtonTests(ReportBase):
         self.assertIn("하나 더", self.client.edits[-1].embed.description)
         self.assertIn("다시 보고", self.told(click))
 
+    def test_the_card_of_a_done_report_lists_the_closed_lines(self):
+        self.llm.add(MIKA, says("초안이에요."), RuntimeError("boom"))
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), checks(1, "H1"), assigns(MIKA, "표지 문구", "a2"),
+                     says("하나 더 맡겼어요."), reports(), says("보고 올릴게요."))
+        with self.assertLogs(level="WARNING"):
+            msg = self.ask(ASK)
+            self.settle()
+        (closed,) = [x for x in work_lines(self.doc()[1]) if x.box == "-"]
+        text = self.card(msg).embed.description
+        for part in ("작업 줄 1/1 체크", "닫은 작업 줄 (1)", "표지 문구", closed.why):
+            self.assertIn(part, text)
+
+    def test_changes_are_asked_for_when_the_card_cannot_be_edited(self):
+        msg = self.finished()
+        card = self.card(msg)
+        with mock.patch.object(self.messenger, "update", side_effect=RuntimeError("no permission")):
+            with self.assertLogs(level="WARNING"):
+                self.press(card, "수정 요청")
+        self.assertEqual(self.status(), ("active", ""))
+        self.assertIn("무엇을 고칠지", " ".join(m.content or "" for m in self.client.posts_to(self.thread(msg))))
+
     def test_changes_reopen_the_work_and_ask_in_the_thread(self):
         msg = self.finished()
         self.press(self.card(msg), "수정 요청")
@@ -483,7 +535,7 @@ class DeliveryTests(ReportBase):
 
 
 class CapTests(ReportBase):
-    """Two staff turns are allowed, so the third (the lead's second result turn) hits the cap."""
+    """Two staff turns are allowed, so the third (Mika's second hand-off) hits the cap."""
 
     def setUp(self):
         super().setUp()
@@ -543,6 +595,41 @@ class CapTests(ReportBase):
         self.press(card, "멈춤")
         self.assertIn("이미", self.told(again))
         self.assertEqual(self.queue.limits(job), (2, 10.0, False))
+
+    def test_continue_goes_on_when_its_card_cannot_be_edited(self):
+        msg = self.capped()
+        self.llm.add(CASEY, says("표지 문구도 나왔어요."))
+        with mock.patch.object(self.messenger, "update", side_effect=RuntimeError("no permission")):
+            with self.assertLogs(level="WARNING"):
+                self.press(self.card(msg), "계속")
+        self.settle()
+        self.assertEqual(self.queue.limits(self.job(msg)), (2, 10.0, False))
+        self.assertEqual(self.waiting(), [])
+
+    def test_continue_gives_as_many_turns_as_it_says(self):
+        msg = self.capped()   # both allowed turns ran and the third was refused
+        self.llm.add(CASEY, assigns(MIKA, "뒷면 문구", "a3"), says("또 맡겼어요."))
+        before = len(self.llm.of(MIKA))
+        self.press(self.card(msg), "계속")
+        self.settle()
+        self.assertEqual(len(self.llm.of(MIKA)), before + 1)   # the second of the two new turns
+
+    def test_a_long_cap_card_keeps_its_buttons_explained_and_both_lists(self):
+        with mock.patch.object(type(self.collab.reports), "settle", side_effect=RuntimeError("died")):
+            with self.assertLogs("bot.collab", "ERROR"):
+                msg = self.capped()
+        prj = self.doc()[0]["id"]
+        for n in range(30):
+            self.collab.projects.add_line(prj, f"{n} " + "긴 작업 설명 " * 40, MIKA, key=f"T{n}")
+        body = re.sub(r"- \[ \] (.*?) <!--", r"- [x] \1 — H1 <!--", self.doc()[1], count=15)
+        res = self.bot.secretary.store.update(prj, {}, body=body, message="test: check lines")
+        self.assertTrue(res.ok, res.errors)
+        self.build()
+        self.settle()
+        text = self.card(msg).embed.description
+        for part in ("[계속]", "[멈춤]", "끝낸 작업 줄 (", "남은 작업 줄 ("):
+            self.assertIn(part, text)
+        self.assertTrue(text.rstrip().endswith("줄"), text[-80:])   # "• 외 N줄": nothing was cut off
 
     def test_stop_runs_nothing_more(self):
         msg = self.capped()
@@ -615,6 +702,21 @@ class BudgetCapTests(ReportBase):
         self.build()
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."))
         self.llm.add(MIKA, says("끝", usage(inp=1_000_000)))
+
+    def test_a_budget_cap_hit_again_after_its_card_was_replaced_gets_a_new_one(self):
+        msg = self.ask(ASK)
+        self.settle()
+        job = self.job(msg)
+        self.queue.pause(job, "turn_cap")   # a turn cap card replaces the budget one
+        self.resettle()
+        _, turns = self.cards_in(self.thread(msg))
+        self.press(turns, "멈춤")
+        self.write_in(job, "어떻게 됐어?")   # refused by the budget again
+        self.settle()
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 3)
+        third = self.cards_in(self.thread(msg))[-1]
+        self.assertEqual(self.labels(third), ["계속", "멈춤"])
+        self.assertIn("예산", third.embed.description)
 
     def test_the_job_budget_ends_in_one_cap_card(self):
         msg = self.ask(ASK)

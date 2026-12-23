@@ -524,6 +524,12 @@ class TurnQueue(StateDB):
             return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
                               "AND source = 'person' AND status = 'queued'", (job, job)).fetchone() is not None
 
+    def uncount_staff_turn(self, job: str) -> None:
+        """A counted turn that a cap refused never ran: a [계속] gives all the turns it says."""
+        with self._db() as db:
+            db.execute("UPDATE conversation_state SET staff_turns = staff_turns - 1 "
+                       "WHERE conversation = ? AND staff_turns > 0", (job,))
+
     def count_staff_turn(self, job: str) -> int:
         """Count one more staff-made turn; returns the count since a person last wrote."""
         with self._db() as db:
@@ -586,6 +592,7 @@ class Dispatcher:
                 turn.status = "refused_cap"   # the pause already told the person
             elif turn.source == "staff" and (self.queue.count_staff_turn(turn.job)
                                              > (limit := MAX_TURNS_WITHOUT_PERSON + self.queue.limits(turn.job)[0])):
+                self.queue.uncount_staff_turn(turn.job)
                 self.queue.pause(turn.job, "turn_cap")
                 turn.status, notice = "refused_cap", NOTICES["turn_cap"].format(n=limit)
             self.queue.enqueue(turn)
@@ -760,6 +767,7 @@ class Dispatcher:
         try:
             card = self.capped(turn)
             if card and turn.source == "staff":
+                self.queue.uncount_staff_turn(turn.job_id)
                 self.queue.pause(turn.job_id, "job_budget")
         except Exception:   # the person is told all the same
             log.exception("turn %s: could not keep the cap report", turn.id)

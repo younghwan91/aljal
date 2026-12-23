@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import cards, textguard
 from . import dispatcher as limits
-from .collab import ANSWERED, STATES, retried
+from .collab import ANSWERED, NOT_GIVEN, STATES, retried
 from .discussion import KIND as DISCUSS
 from .projects import FINAL, ProjectError, work_lines
 from .statedb import StateDB
@@ -51,8 +51,9 @@ CELLS = (("kind", "종류: 완료 또는 결정 필요"), ("status", "상태 신
 ASKS = (("question", "사람에게 묻는 것"), ("options", "선택지 2개 이상, a list"), ("recommend", "추천"),
         ("reversible", "되돌릴 수 있는지: 예 또는 아니오"), ("needed_by", "언제까지: YYYY-MM-DD"))
 CELL_CHARS = 600
-LINE_CHARS = 200            # a work line's text on a card
-CARD_LINES = 12             # work lines listed per heading on a card
+LINE_CHARS = 200            # a report's words on its 보고 line
+CARD_TEXT = 80              # a work line's text on a card: the lists must fit Discord's 4,096 characters
+CARD_LINES = 10             # work lines listed per heading on a card
 MAX_OPTIONS = 5
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 BY_CAP = (STATES["refused_cap"], STATES["refused_budget"])   # why a line was closed: the cap kept it from starting
@@ -217,7 +218,10 @@ class Reports(StateDB):
 
     def _waiting(self, job: str) -> str:
         """Why the lead cannot report yet: something it has not been given the end of; "" when nothing."""
-        open_ = self.collab._where("job = ? AND state IN ('new', 'running', 'done')", (job,))
+        unread = ("queued", *NOT_GIVEN)   # a result is `delivered` once its turn is queued, not once it is read
+        open_ = [h for h in self.collab._where("job = ? AND (state IN ('new', 'running', 'done') OR "
+                                               "(state = 'delivered' AND result <> ''))", (job,))
+                 if h.state != "delivered" or self.collab.queue.outcome_of(h.result) in unread]
         staff = self.collab.org().staff
         names = dict.fromkeys(staff[h.to_staff].name if h.to_staff in staff else h.to_staff
                               for h in open_ if h.kind in ("assign", "request"))
@@ -323,7 +327,7 @@ class Reports(StateDB):
                 if last.answer == "" and last.state == "unsure" and persons > last.persons:
                     self._update(last.id, state="new", persons=persons)   # asked again: its card may be lost
                     return True
-                if not (last.answer == "stopped" and persons > last.persons):
+                if last.answer != "superseded" and not (last.answer == "stopped" and persons > last.persons):
                     return True
             with self._db() as db:
                 db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND kind = ? AND answer = ''",
@@ -415,13 +419,15 @@ class Reports(StateDB):
         lines = work_lines(body)
         counted = [x for x in lines if x.box != "-"]
         out = [f"작업 줄 {sum(x.box == 'x' for x in counted)}/{len(counted)} 체크"]
-        return [*out, *self._listed("남은 작업 줄", [x for x in lines if x.box == " "])]
+        return [*out, *self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
+                *self._listed("닫은 작업 줄", [x for x in lines if x.box == "-"], why=True)]
 
     @staticmethod
-    def _listed(head: str, lines: list) -> list[str]:
+    def _listed(head: str, lines: list, why: bool = False) -> list[str]:
         if not lines:
             return []
-        shown = [f"• {x.text[:LINE_CHARS]} ({x.who})" for x in lines[:CARD_LINES]]
+        shown = [f"• {x.text if len(x.text) <= CARD_TEXT else x.text[:CARD_TEXT].rstrip() + ' …'} ({x.who})"
+                 + (f" — {x.why}" if why else "") for x in lines[:CARD_LINES]]
         more = [f"• 외 {len(lines) - CARD_LINES}줄"] if len(lines) > CARD_LINES else []
         return [f"{head} ({len(lines)})", *shown, *more]
 
@@ -431,10 +437,10 @@ class Reports(StateDB):
         done = [x for x in work_lines(body) if x.box == "x"]
         left = self._left(row, body)
         lines = [f"종류: {CAP}", f"상태 신호: 막힘 — {self._facts(row, doc, body)}", f"막힌 것: {self._reason(row, doc)}",
-                 *(self._listed("끝낸 작업 줄", done) or ["끝낸 작업 줄 (0)"]),
-                 *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"]),
                  f"계속할까요? [계속]은 차례 {limits.MAX_TURNS_WITHOUT_PERSON}번과 ${more:.2f}을 더해요. [멈춤]이나 답이 "
-                 "없으면 멈춘 채로 둬요."]
+                 "없으면 멈춘 채로 둬요.",   # above the lists: what a long card loses is its end
+                 *(self._listed("끝낸 작업 줄", done) or ["끝낸 작업 줄 (0)"]),
+                 *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"])]
         return cards.cap_card(doc, body, lines, row.id)
 
     def _text(self, row: Row, doc: dict, body: str) -> str:
@@ -578,8 +584,13 @@ class Buttons:
         self.actions.messenger.reply_private(click, text)
         return outcome
 
-    def _close(self, click: Click, card: Card, note: str) -> None:
-        self.actions._close_card(click.channel, click.message, card, note)
+    def _close(self, click: Click, card: Callable[[], Card], note: str) -> None:
+        """Comes after the write, which the card only shows: a failed edit is logged and the press still counts, so
+        `after` runs and what waited goes on."""
+        try:
+            self.actions._close_card(click.channel, click.message, card(), note)
+        except Exception:
+            log.warning("button on %s: could not update its card", click.value, exc_info=True)
 
     def _card(self, doc: dict, body: str) -> Card:
         return cards.report_card(doc, body, self.collab.reports.lines(body))
@@ -595,7 +606,7 @@ class Buttons:
         if doc.get("status") in FINAL:
             return self.actions._stale(click, doc), None
         if doc.get("status") != "review":   # changes were asked, or there is new work: the report no longer stands
-            self._close(click, self._card(doc, body), "지난 보고예요. 팀장이 다시 보고하면 승인할 수 있어요.")
+            self._close(click, lambda: self._card(doc, body), "지난 보고예요. 팀장이 다시 보고하면 승인할 수 있어요.")
             return self._say(click, f"`{prj}`는 지금 {doc.get('status')} 상태예요. 팀장이 다시 보고하면 눌러 주세요.",
                              "stale"), None
         if cards.changed(click.value, cards.project_fingerprint(doc, body)):
@@ -613,7 +624,7 @@ class Buttons:
                                         message=f"records: {prj} approved by {handle}")
         if not res.ok:
             return self.actions._invalid(click, res.errors)
-        self._close(click, self._card(doc, body), f"승인됨 — {handle}, {self.actions._stamp()}")
+        self._close(click, lambda: self._card(doc, body), f"승인됨 — {handle}, {self.actions._stamp()}")
         return "ok"
 
     def changes(self, prj: str, click: Click) -> str:
@@ -625,7 +636,7 @@ class Buttons:
                                         message=f"records: {prj} sent back by {handle}")
         if not res.ok:
             return self.actions._invalid(click, res.errors)
-        self._close(click, self._card(doc, body),
+        self._close(click, lambda: self._card(doc, body),
                     f"수정 요청 — {handle}, {self.actions._stamp()}. 무엇을 고칠지 이 스레드에 적어 주세요.")
         try:
             channel, thread, conversation = self.collab.reports.home(self.collab.projects.job_of(prj), doc)
@@ -668,7 +679,7 @@ class Buttons:
                                  once=self.collab.reports.claim(row.id, "continued"))
         if self.collab.reports.get(row.id).answer != "continued":
             return self._answered(row.id, click)
-        self._close(click, self.collab.reports._cap_card(row, doc, body),
+        self._close(click, lambda: self.collab.reports._cap_card(row, doc, body),
                     f"계속 — {handle}, {self.actions._stamp()}. 이어지는 일이 없으면 이 스레드에 말씀해 주세요.")
         return "ok"
 
@@ -680,6 +691,6 @@ class Buttons:
         self.collab.queue.stop_job(row.job, once=self.collab.reports.claim(row.id, "stopped"))
         if self.collab.reports.get(row.id).answer != "stopped":
             return self._answered(row.id, click)
-        self._close(click, self.collab.reports._cap_card(row, doc, body),
+        self._close(click, lambda: self.collab.reports._cap_card(row, doc, body),
                     f"멈춤 — {handle}, {self.actions._stamp()}")
         return "ok"
