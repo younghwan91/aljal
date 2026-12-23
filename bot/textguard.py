@@ -54,6 +54,13 @@ def visible(text: str) -> str:
     return unicodedata.normalize("NFC", "".join(ch for i, ch in enumerate(text) if _kept(text, i)))
 
 
+def unmarked(text: str) -> str:
+    """`text` without HTML comment marks, which no record may hold."""
+    while "<!--" in text or "-->" in text:   # again: taking one out can put another together
+        text = text.replace("<!--", "").replace("-->", "")
+    return text
+
+
 def folded(text: str) -> str:
     """The form to match patterns against: `visible`, with compatibility characters as their plain ones."""
     return unicodedata.normalize("NFKC", visible(text))

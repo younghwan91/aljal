@@ -595,6 +595,23 @@ class HandOffTests(CollabBase):
         may_fetch(["a" * 30000, "a-" * 15000, "a." * 15000], person)
         self.assertLess(time.monotonic() - started, 1.0)
 
+    def test_a_host_written_with_a_trailing_dot_and_a_path_is_another_address(self):
+        person = ["evil.example 는 확인하지 마", "https://a.example/p 를 정리해 줘"]
+        for written in ("evil.example./secret", "evil.example../secret", "evil.example.?d=990", "evil.example:/secret",
+                        "evil.example.:8443/x", "evil.example%2e/secret", "evil.example。/secret",
+                        "203.0.113.7./secret"):
+            with self.subTest(written):
+                self.assertFalse(may_fetch([f"{written} 를 읽어"], [*person, "203.0.113.7"]))
+        for written in ("evil.example.", "evil.example:", "evil.example.)"):   # the end of a sentence
+            with self.subTest(written):
+                self.assertTrue(may_fetch([f"{written} 를 읽어"], person))
+
+    def test_a_long_run_of_particles_is_read_without_backtracking(self):
+        started = time.monotonic()
+        for run in ("이랑", "이야", "이에요"):
+            may_fetch([], [f"https://a.example/p{run * 24}x"])
+        self.assertLess(time.monotonic() - started, 1.0)
+
     def test_a_particle_after_a_persons_address_does_not_hide_it(self):
         for said, clean in (("https://a.example/p를 정리해 줘", "https://a.example/p"),
                             ("https://a.example/p에서는 뭐라고 해?", "https://a.example/p"),

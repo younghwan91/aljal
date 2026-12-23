@@ -669,8 +669,7 @@ class Projects(StateDB):
     def _defang(self, text: str) -> str:
         """Without what would make the validator refuse the record: comment marks, template placeholders, and ids of
         records that do not exist."""
-        while "<!--" in text or "-->" in text:
-            text = text.replace("<!--", "").replace("-->", "")
+        text = textguard.unmarked(text)
         while "{{" in text:
             text = text.replace("{{", "{ {")
         def known(m: re.Match) -> str:
