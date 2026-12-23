@@ -442,7 +442,7 @@ class Projects(StateDB):
         if h.state not in ("done", "delivered"):
             return None   # its outcome is not known yet
         self._finish(prj, key, h.kind, h.outcome)
-        return self._close(key)
+        return self._close(key, outcome=h.outcome)
 
     def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str, str | None], None]) -> None:
         d = self.collab.discussions.get(int(key[1:]))
@@ -653,9 +653,12 @@ class Projects(StateDB):
         with self._db() as db:
             db.execute("UPDATE project_work SET written = 1 WHERE key = ?", (key,))
 
-    def _close(self, key: str) -> None:
+    def _close(self, key: str, *, outcome: str | None = None) -> None:
+        """With `outcome`, only while the hand-off of `key` still has it: a person's stop may have dropped it since it
+        was read, and its line is then still to be closed."""
         with self._db() as db:
-            db.execute("UPDATE project_work SET closed = 1 WHERE key = ?", (key,))
+            db.execute("UPDATE project_work SET closed = 1 WHERE key = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM "
+                       "handoffs WHERE id = ? AND outcome = ?))", (key, outcome, key[1:], outcome))
 
     def _closed(self, prj: str) -> bool:
         """Whether a person closed it (`done`, `dropped`): more work in its job gets a new project."""

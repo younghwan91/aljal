@@ -348,6 +348,14 @@ class StaleWriteTests(StopBase):
         self.assert_dropped(job, TAYLOR)
         self.assertEqual(self.posts()[before:], [])
 
+    def test_a_work_line_being_settled(self):
+        job = self.member_done()
+        self.collab._collect()
+        with self.stop_during(self.collab.projects, "_finish", job):
+            self.collab.projects.settle(job)
+        self.collab.projects.settle(job)   # what the next turn's end would do
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 접음")
+
     def test_words_being_handed_to_a_named_member(self):
         self.llm.add(CASEY, says("네."))
         msg = self.ask("@Casey @Mika 소개 글 부탁해요")
