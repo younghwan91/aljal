@@ -284,7 +284,7 @@ class StaffTests(unittest.TestCase):
         names = [d["name"] for d in staff.tool_defs_for(self.ops, self.org)]
         self.assertEqual(names, ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting",
                                  "team_note", "ask_team", "decline_request", "discuss",
-                                 "conclude"])   # no members: no assign and no bring
+                                 "conclude", "board_check", "agree"])   # no members: no assign and no bring
         self.assertEqual(self.ops.tools[-1], "prep_meeting")
         rev = [d["name"] for d in staff.tool_defs_for(self.review, self.org)]
         self.assertEqual(rev, ["read_file", "glob", "grep", "search"])

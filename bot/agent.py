@@ -322,6 +322,7 @@ class RunContext:
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
     discuss_turn: bool = False     # a speaking turn of a discussion: it writes nothing (call_tool)
+    decider: str = ""              # the owner of the job's project: who decides a decision a staff member records
 
 
 def _clip(out: str, limit: int = 12000) -> dict:
@@ -415,6 +416,15 @@ class Toolbox:
         if res.ok:  # the files went in with this record's commit (or there is no git to commit to)
             self.ctx.extra_paths.clear()
 
+    def _deciders(self) -> list[str]:
+        """A decision a staff member records has one decider: the owner of the job's project (spec §5)."""
+        return [self.ctx.decider or self.ctx.requester]
+
+    def _project_refusal(self) -> dict:
+        how = ("Do not create or edit it: use board_check(line, evidence) to check a work line, or, as a lead, "
+               "agree(text) to add a team agreement" if self.ctx.staff else "Change it by hand, not from here")
+        return _result(f"the project record is made and written by the AI team's bot. {how}", True)
+
     # ---------------------------------------------------------------- create_record
 
     def _read_only(self) -> dict | None:
@@ -460,6 +470,8 @@ class Toolbox:
         if refused := self._listing_only():
             return refused
         t = args.get("type", "")
+        if t == "project":
+            return self._project_refusal()
         if refused := self._outside_request(t):
             return refused
         if t not in AGENT_STATUSES:
@@ -489,6 +501,8 @@ class Toolbox:
         fields["status"] = status
         if self._staff_made() and (t == "task" or "requested_by" in fields):
             fields["requested_by"] = self.ctx.requester
+        if t == "decision" and self.ctx.staff:
+            fields["deciders"] = self._deciders()
         if _holds_secret(title, args.get("body"), fields):
             return _result(SECRET_REFUSAL, True)
         unknown = self._unknown_handles(owner, fields.get("requested_by"))
@@ -557,6 +571,8 @@ class Toolbox:
             return _result(f"{doc_id} does not exist", True)
         doc, body = loaded
         t = doc.get("type")
+        if t == "project":
+            return self._project_refusal()
         if refused := self._outside_request(t, doc_id):
             return refused
         if t not in AGENT_STATUSES or doc.get("created_by") != "agent" or doc.get("status") not in AGENT_STATUSES[t]:
@@ -575,6 +591,8 @@ class Toolbox:
             return _result(SECRET_REFUSAL, True)
         if self._staff_made() and "requested_by" in fields:
             fields["requested_by"] = self.ctx.requester
+        if t == "decision" and self.ctx.staff and "deciders" in fields:
+            fields["deciders"] = self._deciders()
         if t == "approval" and self.ctx.staff:
             if "owner" in fields:
                 del fields["owner"]

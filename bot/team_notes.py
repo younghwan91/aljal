@@ -89,6 +89,11 @@ def read(root: Path, team: str) -> list[Entry]:
         return []
 
 
+def unfit(text: str) -> bool:
+    """Whether `text` reads as an order to later runs or holds a secret: what `check` refuses, at any length."""
+    return bool(DIRECTIVE.search(textguard.folded(text))) or team_memory.holds_secret(text)
+
+
 def check(text: str) -> tuple[str, str]:
     """(note as it is saved, "") or ("", why not, in Korean)."""
     text, why = team_memory.clean(text)

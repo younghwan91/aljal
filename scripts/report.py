@@ -155,8 +155,9 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 add_task({"doc": doc_id, "what": data.get("title"), "owner": data.get("owner"),
                           "due": str(data.get("due")), "status": status,
                           "blocked_reason": data.get("blocked_reason")})
-        elif not (typ == "meeting" and data.get("tasks")):
-            # documents without TASK documents: their unchecked action lines are the tasks
+        elif typ != "project" and not (typ == "meeting" and data.get("tasks")):
+            # documents without TASK documents: their unchecked action lines are the tasks (a project's work lines
+            # are the AI staff's, not a person's to do)
             for line in validate._strip_html_comments(body).split("\n"):
                 m = ACTION.match(line.strip())
                 if m and mine(m["who"]):
@@ -205,6 +206,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
                 and (typ not in OWN_SECTION or (typ == "approval" and status == "draft"))
+                and (typ != "project" or status == "review")   # an active project is work going on, not a draft
                 and mine(data.get("owner"))):
             out["review"].append({"doc": doc_id, "type": typ, "title": data.get("title"),
                                   "owner": data.get("owner"), "status": status})

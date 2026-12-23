@@ -87,8 +87,9 @@ class Staffed(LLM):
 
 
 def said_in(call: dict) -> list[str]:
-    """The text blocks of the newest user message of a call."""
-    return [b["text"] for b in call["messages"][-1]["content"] if b.get("type") == "text"]
+    """The text blocks of the newest user message of a call, without the job's project block (test_projects)."""
+    return [b["text"] for b in call["messages"][-1]["content"]
+            if b.get("type") == "text" and not b["text"].startswith("[프로젝트 ")]
 
 
 def everything(call: dict) -> str:
@@ -168,7 +169,8 @@ class HandOffTests(CollabBase):
         self.assertEqual({r[0] for r in self.rows("job")}, {job})
         (work,) = [t for t in self.client.threads if t.parent == int(MKT_CHANNEL)]
         self.assertEqual(self.rows("conversation")[1], (str(work.id),))
-        announced = [c for who, thread, c in self.posts() if who == CASEY_AS and thread == work.id]
+        announced = [c for who, thread, c in self.posts()
+                     if who == CASEY_AS and thread == work.id and "시작해요" not in c]   # the project's kickoff
         self.assertEqual(len(announced), 1)
         self.assertIn("APR-0001 (purchased) 소개 글", announced[0])
         self.assertIn(MIKA_AS, [who for who, thread, _ in self.posts() if thread == work.id])

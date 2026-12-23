@@ -1,5 +1,5 @@
 title = "Support Agent"
 model = "claude-sonnet-5-5"
 effort = "low"
-tools = ["search", "read_file", "glob", "grep", "write_draft", "team_note"]
+tools = ["search", "read_file", "glob", "grep", "write_draft", "team_note", "board_check"]
 skills = ["ask-records", "mail-draft"]

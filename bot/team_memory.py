@@ -98,6 +98,11 @@ def read(root: Path) -> list[Entry]:
         return []
 
 
+def holds_secret(text: str) -> bool:
+    """A secret by the guard's patterns, or by the stricter ones for what every run reads (SECRET)."""
+    return textguard.holds_secret(text) or bool(SECRET.search(textguard.TAX_INVOICE_NO.sub(" ", textguard.folded(text))))
+
+
 def clean(text: str) -> tuple[str, str]:
     """(note as it is saved, "") or ("", why not, in Korean) for the words after `기억해:`."""
     text = " ".join(textguard.visible(" ".join((text or "").split())).split())
@@ -108,7 +113,7 @@ def clean(text: str) -> tuple[str, str]:
     if MENTION.search(text) or "(INV-PEOPLE에 없음)" in text:
         return "", "INV-PEOPLE에 없는 사람이 있어요. 등록하거나 이름으로 적어 주세요."
     plain = textguard.folded(text)
-    if textguard.holds_secret(text) or SECRET.search(textguard.TAX_INVOICE_NO.sub(" ", plain)):
+    if holds_secret(text):
         return "", "비밀번호·키·카드 번호·주민등록번호 같은 비밀정보는 기억하지 않아요 (policy.yaml: secrets)."
     if MARKUP.search(plain):
         return "", "`<...>` 모양의 태그는 빼고 적어 주세요."

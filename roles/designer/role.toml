@@ -1,4 +1,4 @@
 title = "Designer"
 model = "claude-sonnet-5-5"
 effort = "medium"
-tools = ["search", "read_file", "glob", "grep", "write_draft", "team_note"]
+tools = ["search", "read_file", "glob", "grep", "write_draft", "team_note", "board_check"]
