@@ -471,7 +471,7 @@ class DirectTests(DiscussBase):
             self.assertNotIn("web_search_tool_result", everything(call))    # as text: no server tool in this turn
             self.assertFalse({"web_search", "web_fetch"} & set(tools_of(call)))
         for handle in (MIKA, TAYLOR, CASEY):                                # who heard Mika has read the web too
-            self.assertTrue(self.collab.web_reads.seen(handle, self.speaking()[self.order().index(handle)].history),
+            self.assertTrue(self.collab.outside_reads.seen(handle, self.speaking()[self.order().index(handle)].history),
                             handle)
 
     def test_a_discussion_never_writes_into_a_web_history(self):

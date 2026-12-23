@@ -135,8 +135,8 @@ writes: the person's words, goal, done criteria, one work line per hand-off and 
 request's line with `H<id>`. Each
 turn of the job except a web turn is sent its 요청, 목표, 완료 기준 and 팀 합의 as they are then. A staff member checks
 its own work line (a lead, its team's) with `board_check`, giving a record or draft made in this job or a finished
-`H<id>`; a lead adds one line to 팀 합의 with `agree` (not after reading the web): only what is easy to undo and stays
-inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
+`H<id>`; a lead adds one line to 팀 합의 with `agree` (not after outside text, below): only what is easy to undo and
+stays inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
 decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
 own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
@@ -154,9 +154,12 @@ Staff whose role lists `web_search` and `web_fetch` read the public web only in 
 (policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
 tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
-the bot writes the queries used under the reply. Once a staff member has used a web tool in a conversation, its
-`team_note` there writes nothing: the note becomes a [저장] [취소] card in the thread, and only the person who gave
-the work saves it.
+the bot writes the queries used under the reply.
+Web pages and files under `attachments/` or `drafts/` are outside text. Once a staff member has used a web tool or
+read such a file (`read_file`, `grep`) in a conversation, its `team_note` there writes nothing: the note becomes a
+[저장] [취소] card in the thread, and only the person who gave the work saves it. The mark goes with the words: whoever
+is given them (an assignment, a member's result, a request and its answer, a discussion, a thread line, a project
+block that holds them) has read outside text too.
 
 ## How to write a document
 

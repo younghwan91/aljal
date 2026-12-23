@@ -295,7 +295,7 @@ class CollabTools:
         self.collab.desk.post_to(self.member, channel, thread,
                                  announcement(member, task, deliver, materials, bounds, browse))
         self.collab.hand_off(self.turn, member, task=task, deliver=deliver, materials=materials, bounds=bounds,
-                             browse=browse, web=self.ctx.web_read)
+                             browse=browse, web=self.ctx.outside_read)
         return _result(f"queued: {member.name} starts after your turn ends. You do NOT have the result yet; it comes "
                        "to you as a message. Do not guess it and do not assign again: end your turn now with one "
                        "short line to the person.")
@@ -360,9 +360,9 @@ class CollabTools:
         prj = self.collab.projects.of_job(self.turn.job_id)
         if not prj:
             return _refuse(NO_PROJECT)
-        if self.ctx.web_read:
-            return _refuse("you have read the web in this work, so you cannot record an agreement. Ask the person to "
-                           "decide it: put the choice to them in your reply.")
+        if self.ctx.outside_read:
+            return _refuse("you have read the web or a file under attachments/ or drafts/ in this work, so you cannot "
+                           "record an agreement. Ask the person to decide it: put the choice to them in your reply.")
         text, why = team_notes.check(str(args.get("text") or ""))
         if why:
             return _refuse(f"not recorded ({why}). Call agree again with one factual sentence of at most 150 characters.")
@@ -380,7 +380,7 @@ class CollabTools:
         if not self.member.is_lead:
             return _refuse("only the lead of the work reports it. Say it in your reply instead.")
         try:
-            prj = self.collab.reports.file(self.turn, self.member, args, self.ctx.web_read)
+            prj = self.collab.reports.file(self.turn, self.member, args, self.ctx.outside_read)
         except ProjectError as e:
             return _refuse(str(e))
         buttons = " with [승인] [수정 요청]" if str(args.get("kind") or "").strip() == DONE else ""
@@ -426,7 +426,7 @@ class CollabTools:
             lines.insert(1, f"{self.collab.desk.mention(sponsor)} 결정이 필요해요.")
             thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
             hid = self.collab.hand_off(self.turn, lead, kind="decision", task=request, deliver=outcome,
-                                       materials=due, web=self.ctx.web_read)
+                                       materials=due, web=self.ctx.outside_read)
             self.collab.asked(hid, thread or "")
             self.collab.team_asked(self.turn.job_id, mine, team.name, kind)
             self.collab.person_asked(self.turn.job_id, "sponsor", sponsor)
@@ -436,7 +436,7 @@ class CollabTools:
             return refused
         thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
         hid = self.collab.hand_off(self.turn, lead, kind="request", task=request, deliver=outcome, materials=due,
-                                   web=self.ctx.web_read)
+                                   web=self.ctx.outside_read)
         self.collab.asked(hid, thread or "")
         self.collab.team_asked(self.turn.job_id, mine, team.name, kind)
         return _result(f"queued: {lead.name} (team {team.name}) starts after your turn ends. You do NOT have the "
@@ -517,13 +517,13 @@ class CollabTools:
             did = discussions.open_discussion(
                 self.turn.job_id, self.member, leads, members, question, needed,
                 Back(self.turn.conversation, self.turn.channel, self.turn.thread), None, self.turn.id,
-                self.turn.requester, self.turn.requester_user, web=self.ctx.web_read)
+                self.turn.requester, self.turn.requester_user, web=self.ctx.outside_read)
         except Exception:
             log.exception("turn %s: could not open a discussion", self.turn.id)
             return _refuse("the leads channel cannot be written to, so no discussion opened. Do not call discuss "
                            "again: tell the person to check the leads_channel id in aljal.toml and the bot's channel "
                            "permission.")
-        self.collab.hand_off(self.turn, self.member, kind=KIND, task=question, deliver=needed, web=self.ctx.web_read,
+        self.collab.hand_off(self.turn, self.member, kind=KIND, task=question, deliver=needed, web=self.ctx.outside_read,
                              discussion=did)
         names = ", ".join(s.name for s in (*leads, *members))
         return _result(f"queued: the discussion with {names} starts after your turn ends; you speak first. You do NOT "

@@ -102,7 +102,7 @@ class Handoff:
     materials: str
     bounds: str
     browse: bool          # run as a web turn
-    web: bool             # written after reading the web (the outside-text mark)
+    web: bool             # written after outside text: the web or a file (the outside-text mark)
     state: str            # new | running | done | delivered
     turn: str             # the member's turn
     outcome: str          # its status
@@ -235,7 +235,7 @@ class Collab(StateDB):
         self.dispatcher = dispatcher
         self.org = org
         self.desk = desk
-        self.web_reads = team_notes.WebReads(path)
+        self.outside_reads = team_notes.OutsideReads(path)
         self._lock = threading.Lock()   # one settle at a time
         from .discussion import Discussions   # these three import this module
         from .projects import Projects
@@ -595,7 +595,7 @@ class Collab(StateDB):
                 channel, thread = self.desk.work_thread(job, member.team, title=task)
                 self.desk.post_to(lead, channel, thread, announcement(member, task, NAMED_DELIVER))
                 self.hand_off(turn, member, task=task, deliver=NAMED_DELIVER,
-                              web=self.web_reads.seen(lead.handle, turn.history))
+                              web=self.outside_reads.seen(lead.handle, turn.history))
             except Exception:   # the others still go on
                 log.exception("job %s: could not hand %s the words for them", job, staff)
                 self._given([word for word, _, _ in words])   # first: the notice goes out at most once

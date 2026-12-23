@@ -105,7 +105,7 @@ class Said:
     text: str
     message: str = ""         # the messenger's message id
     at: float | None = None   # when it was said (epoch seconds)
-    web: bool = False         # staff words written after reading the web: whoever reads them counts as having read it
+    web: bool = False         # staff words written after outside text (the web, a file): their reader has read it too
 
 
 @dataclass
@@ -125,7 +125,7 @@ class Turn:
     cost_usd: float | None = None
     job: str = ""             # the root conversation; "" means `conversation` (rows from before jobs too)
     kind: str = "ask"         # ask | assign | result | request | discuss
-    memory: str = ""          # the history key (staff history, pin, web reads); "" means `conversation`
+    memory: str = ""          # the history key (staff history, pin, outside reads); "" means `conversation`
     ref: str = ""             # the hand-off or discussion this turn works on; R<id>: another team's request
 
     @property

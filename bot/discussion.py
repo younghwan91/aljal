@@ -119,7 +119,7 @@ class Discussion:
     outcome: str            # set by `conclude`, or by code
     text: str
     handoff: int | None     # the chair's hand-off that gets the conclusion as a result (opened with `discuss`)
-    web: bool               # the question was written after reading the web
+    web: bool               # the question was written after outside text (the web or a file)
 
     @property
     def conversation(self) -> str:
@@ -222,7 +222,7 @@ class Discussions(StateDB):
                 and not any(status in had for _, status in self.collab.queue.turns_under(d.ref, h))]
 
     def holds_web(self, d: Discussion) -> bool:
-        """Whether its question or anything said in it was written after reading the web."""
+        """Whether its question or anything said in it was written after outside text (the web or a file)."""
         return d.web or any(web for _, _, web, _ in self.lines(d.id))
 
     def lines(self, did: int) -> list[tuple[str, str, bool, bool]]:

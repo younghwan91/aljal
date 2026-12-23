@@ -8,7 +8,7 @@ items (triage.py), the person themselves for their own settings (person_settings
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
 [일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
 (routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the person who
-gave a staff turn the work for a team note that turn wrote after reading the web (team_notes.py), the author of
+gave a staff turn the work for a team note that turn wrote after outside text (team_notes.py), the author of
 a channel message or a person it mentions for its "기록할까요?" card (proactive.py), an owner in aljal.toml for an AI
 team's report and cap cards (reports.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes

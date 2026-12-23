@@ -536,7 +536,7 @@ class BlockTests(ProjectBase):
         self.write_in(self.job(msg), "개발팀에도 물어봐 주세요")
         self.settle()
         asked = next(turn for turn, staff in self.rows("id, staff") if staff == TAYLOR)
-        self.assertTrue(self.collab.web_reads.seen(TAYLOR, self.collab.queue.get(asked).history))
+        self.assertTrue(self.collab.outside_reads.seen(TAYLOR, self.collab.queue.get(asked).history))
         self.check_clean()
 
     def test_no_team_note_line_reaches_the_project_file(self):

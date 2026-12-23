@@ -169,12 +169,12 @@ class StaffRunnerTests(unittest.TestCase):
     def test_a_colleague_s_web_use_follows_its_words(self):
         llm = LLM((reply(text("네")), usage()), (reply(text("네")), usage()))
         runner = self.runner(llm)
-        runner.web_reads.mark(LEAD, "th1")
+        runner.outside_reads.mark(LEAD, "th1")
         runner.run(self.turn("찾아 줘"))
-        self.assertFalse(runner.web_reads.seen("@mkt-lead", "th1"))
+        self.assertFalse(runner.outside_reads.seen("@mkt-lead", "th1"))
         runner.run(self.turn("이어서 해 줘", staff_="@mkt-lead"))
-        self.assertTrue(runner.web_reads.seen("@mkt-lead", "th1"))
-        self.assertTrue(self.carded[1].web_read)
+        self.assertTrue(runner.outside_reads.seen("@mkt-lead", "th1"))
+        self.assertTrue(self.carded[1].outside_read)
 
     # ------------------------------------------------------------------ the staff member's own context
 
@@ -626,14 +626,14 @@ class StaffRunnerTests(unittest.TestCase):
 
     @staticmethod
     def seeing(seen: list):
-        """A stand-in for Toolbox.team_note that records (text, ctx.web_read) of each call."""
+        """A stand-in for Toolbox.team_note that records (text, ctx.outside_read) of each call."""
         def team_note(toolbox, args):
-            seen.append((args["text"], toolbox.ctx.web_read))
+            seen.append((args["text"], toolbox.ctx.outside_read))
             return {"content": [{"type": "text", "text": "ok"}]}
         return mock.patch.object(agent.Toolbox, "team_note", team_note)
 
     def test_team_note_knows_whether_the_conversation_read_the_web(self):
-        """`ctx.web_read` at each team_note call: False before the member used a web tool in this conversation (a
+        """`ctx.outside_read` at each team_note call: False before the member used a web tool in this conversation (a
         paused answer counts), True after it, in this turn and every later one there; another conversation starts
         afresh."""
         seen = []
