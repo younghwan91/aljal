@@ -62,6 +62,8 @@ FAILED = ("{prj} 보고를 올리지 못했어요. records/projects/{prj}.md를 
           "주세요.")
 CUT_OFF = ("{prj} 보고를 올리는 중에 봇이 다시 시작됐어요. 보고나 버튼 카드가 보이지 않으면 이 스레드에 한마디 남겨 "
            "주세요.")
+STOPPED = ("a person stopped this work while you were answering, so it is not reported. Do not call report again: end "
+           "your turn.")
 GREW = "{prj} 완료 보고는 그 사이에 할 일이 더 생겨서 올리지 않았어요."
 
 
@@ -159,7 +161,7 @@ class Reports(StateDB):
 
     @staticmethod
     def stopped(db, job: str) -> None:
-        """A person's stop word, in its transaction: an open cap card counts as answered with [멈춤], and a report
+        """A person's stop, in its transaction: an open cap card counts as answered with [멈춤], and a report
         not posted yet is not posted."""
         db.execute("UPDATE reports SET answer = 'stopped' WHERE job = ? AND kind = ? AND answer = ''", (job, CAP))
         db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND state = 'new' AND answer = ''", (job,))
@@ -199,8 +201,7 @@ class Reports(StateDB):
             raise ProjectError(f"only {lead.name if lead else doc.get('lead')}, who leads this work, reports it. Say "
                                "it in your reply instead.")
         if self.collab.queue.stopped(turn.id):
-            raise ProjectError("a person stopped this work while you were answering, so it is not reported. Do not call "
-                               "report again: end your turn.")
+            raise ProjectError(STOPPED)
         if self.filed_in(turn.id):
             raise ProjectError("you already reported this work in this turn. Do not report again: end your turn.")
         with self.collab._lock:   # `settle` queues a result turn before it marks what that turn got
@@ -220,6 +221,10 @@ class Reports(StateDB):
         if kind == DONE:
             self._finished(job, member, body, cells)
         with self._db() as db:   # an earlier report that never went out is replaced by this one
+            db.execute("BEGIN IMMEDIATE")
+            # again, with the insert: the checks above take long enough for a person to stop the work meanwhile
+            if db.execute("SELECT 1 FROM stopped_turns WHERE turn = ?", (turn.id,)).fetchone():
+                raise ProjectError(STOPPED)
             db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND kind <> ? AND state = 'new' AND "
                        "answer = ''", (job, CAP))
             db.execute("INSERT INTO reports (job, prj, kind, turn, cells, web) VALUES (?, ?, ?, ?, ?, ?)",
@@ -760,7 +765,7 @@ class Buttons:
         def once(db) -> bool:   # with the press, in one transaction: nothing held is left to run
             if not claim(db):
                 return False
-            self.collab.drop_waiting(db, row.job)
+            self.collab.end_job(db, row.job)
             return True
         self.collab.queue.stop_job(row.job, once=once)
         if self.collab.reports.get(row.id).answer != "stopped":

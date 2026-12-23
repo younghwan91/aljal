@@ -10,8 +10,8 @@ code here, not prompt text:
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per job until a person writes again; past that the job is paused and
   later turns are refused without a second notice (`Dispatcher.submit`);
 - a person's [계속] on a cap card raises that job's turn and budget limits (`job_limits`, `TurnQueue.extend`), and
-  [멈춤] keeps it paused and ends what waits in it (`stop_job`, `Collab.drop_waiting`); bot/reports.py makes the card.
-  A person's stop word does the same without a card (`Collab.stop`); a turn it found running is not run again;
+  [멈춤] keeps it paused and ends what waits in it (`stop_job`, `Collab.end_job`); bot/reports.py makes the card.
+  A person's stop word does the same without a card (`Collab.stop`); a turn either found running is not run again;
 - the team's daily budget, the company's (all teams together) and the job's budget, checked before a turn
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
