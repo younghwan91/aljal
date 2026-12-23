@@ -271,10 +271,20 @@ class TeamDesk:
         user = self.sec.people.user_for(handle)
         return self.sec.messenger.mention(user) if user else handle
 
+    def named(self, text: str) -> str:
+        """`text` with each staff member's handle written as their name, for a person to read. Records, memory and
+        routing keep the handle."""
+        names = {s.handle.casefold(): s.name for s in (*self.org.staff.values(), *self.org.off_staff)}
+        if not names:
+            return text
+        handles = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+        return re.sub(rf"(?<![A-Za-z0-9_.@-])(?:{handles})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+                      lambda m: names[m[0].casefold()], text, flags=re.I)
+
     def dm(self, handle: str, text: str) -> None:
-        """A direct message to a person, with each record id's status as in a staff post."""
+        """A direct message to a person, with staff names and each record id's status as in a staff post."""
         if user := self.sec.people.user_for(handle):
-            self.sec.messenger.send_dm(user, self._with_statuses(text))
+            self.sec.messenger.send_dm(user, self._with_statuses(self.named(text)))
         else:
             log.warning("no messenger account for %s: no DM sent", handle)
 
@@ -286,7 +296,7 @@ class TeamDesk:
 
     def post_to(self, member: Staff, channel: str, thread: str | None, text: str) -> Sent:
         """The one place staff text is posted."""
-        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(text), thread)
+        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(self.named(text)), thread)
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording

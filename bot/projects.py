@@ -530,7 +530,8 @@ class Projects(StateDB):
         sec = self.collab.desk.sec
         owner = loaded[0].get("owner")
         if user := sec.people.user_for(owner):
-            sec.messenger.send_dm(user, cards.decision_card(*loaded, thread=thread))
+            doc, body = loaded
+            sec.messenger.send_dm(user, cards.decision_card(doc, self.collab.desk.named(body), thread=thread))
             self.collab.person_asked(job, "sponsor", owner)   # a decision only a person can make
         else:
             log.warning("no messenger account for %s: the card of %s was not sent", owner, dec)

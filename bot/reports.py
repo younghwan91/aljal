@@ -443,12 +443,13 @@ class Reports(StateDB):
         return max(self.collab.queue.spent_in(row.job) - limit, 0.0) + team.budget_usd_per_project
 
     def lines(self, body: str) -> list[str]:
-        """The work lines on a report's card."""
+        """The work lines on a report's card, with staff names."""
         lines = work_lines(body)
         counted = [x for x in lines if x.box != "-"]
         out = [f"작업 줄 {sum(x.box == 'x' for x in counted)}/{len(counted)} 체크"]
-        return [*out, *self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
+        out += [*self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
                 *self._listed("닫은 작업 줄", [x for x in lines if x.box == "-"], why=True)]
+        return [self.collab.desk.named(x) for x in out]
 
     @staticmethod
     def _listed(head: str, lines: list, why: bool = False) -> list[str]:
@@ -470,7 +471,7 @@ class Reports(StateDB):
                  # above the lists: what a long card loses is its end
                  *(self._listed("끝낸 작업 줄", done) or ["끝낸 작업 줄 (0)"]),
                  *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"])]
-        return cards.cap_card(doc, body, lines, row.id)
+        return cards.cap_card(doc, body, [self.collab.desk.named(x) for x in lines], row.id)
 
     def _text(self, row: Row, doc: dict, body: str, where: str = "이 스레드") -> str:
         """The seven cells as the person reads them, mentioning them once; `where`: where to answer a 결정 필요."""

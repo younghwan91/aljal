@@ -612,6 +612,9 @@ class CapTests(ReportBase):
         text = card.embed.title + card.embed.description
         for part in ("PRJ-0002", "상한 도달", "끝낸 작업 줄 (1)", "소개 글 초안", "남은 작업 줄 (1)", "표지 문구", "2/2"):
             self.assertIn(part, text)
+        self.assertIn("표지 문구 (Mika)", text)            # a person reads the name,
+        self.assertNotIn("@mkt1", text)
+        self.assertIn("(@mkt1)", self.section("작업"))       # the record keeps the handle
         (dm,) = self.dms()
         self.assertIn("PRJ-0002", dm.content)
         self.assertIn(f"<#{self.thread(msg)}>", dm.content)

@@ -647,6 +647,13 @@ class HandOffTests(CollabBase):
             with self.subTest(written):
                 self.assertTrue(may_fetch([f"{written} 를 읽어"], person))
 
+    def test_a_colleagues_handle_is_read_as_their_name(self):
+        self.llm.add(CASEY, says("@product-lead 님과 `@mkt1`, @dev-lead 에게 물을게요. help@mkt1.example"))
+        msg = self.ask("@Casey 일정 알려 줘")
+        self.settle()
+        (posted,) = [c for who, t, c in self.posts() if who == CASEY_AS and t == int(self.thread_of(msg))]
+        self.assertIn("Taylor 님과 `Mika`, Jordan 에게 물을게요. help@mkt1.example", posted)
+
     def test_a_long_run_of_particles_is_read_without_backtracking(self):
         started = time.monotonic()
         for run in ("이랑", "이야", "이에요"):
