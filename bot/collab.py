@@ -71,6 +71,9 @@ NO_ANSWER = {"failed": "일하다 실패해서 답이 없어요.", "loop": "같�
              "refused_budget": "예산 때문에 시작하지 못했어요.",
              "refused_cap": "작업이 멈춰 있어서 시작하지 않았어요."}
 NAMED_DELIVER = "요청에 대한 답"   # the result format of a hand-off code makes from a person's words
+# what a lead's result turn is told to do with a result: finish first what the person asked for, then tell them
+FINISH_THEN_TELL = ("처음 부탁에 남은 일(초안 등)이 있으면 지금{how} 하고 모르는 부분은 (확인 필요)로 남기세요. 되묻기 전에 "
+                    "먼저 하고, 그다음에 맡긴 사람에게 알려 주세요.")
 ASK, FYI, DECIDE = "요청", "알림", "결정 필요"             # the kinds of `ask_team`
 DECLINE, NEED_INPUT = "거절", "입력 필요"                 # what `decline_request` records
 ACCEPTED, WORKING, ANSWERED, NOT_DONE = "접수", "진행", "완료", "실패"   # a request's other outcomes
@@ -716,23 +719,24 @@ class Collab(StateDB):
             return Said("@봇", "code", "협의", "\n".join([
                 "협의가 끝났어요. 결론은 봇이 이 스레드에 이미 그대로 올렸어요. 되풀이하지 말고, 이어서 할 일이 있으면 하고 "
                 "없으면 한 줄로 끝내세요.", *quoted(answer)]), web=h.web)
+        lead = self.org().staff.get(h.from_staff)
+        finish = FINISH_THEN_TELL.format(how=" write_draft로" if lead and "write_draft" in lead.tools else "")
         outputs = h.outputs or tuple(self.queue.records_of(h.turn))
         made = f"산출물: {', '.join(outputs) or '없음'}"
         if h.kind == "request":
             turn = self.queue.get(h.turn)
             team = member.team.name if member else turn.team if turn else h.to_staff
-            lines = ["다른 팀에 요청한 일의 답이에요. 맡긴 사람에게 알려 주세요.", f"요청한 팀: {team}",
-                     f"상태: {h.outcome}"]
+            then = "맡긴 사람에게 알려 주세요." if h.outcome in (DECLINE, NEED_INPUT) else finish
+            lines = [f"다른 팀에 요청한 일의 답이에요. {then}", f"요청한 팀: {team}", f"상태: {h.outcome}"]
             if h.outcome in (DECLINE, NEED_INPUT):
                 lines += [f"이유: {' '.join(h.reason.split())}",
                           "이 팀에 다시 요청하지 말고 사람에게 알려 주세요." if h.outcome == DECLINE else
                           "무엇이 필요한지 사람에게 물어보세요. 사람이 답한 뒤에는 이 팀에 다시 요청할 수 있어요."]
             lines += [made, f"원한 결과: {' '.join(h.deliver.split())}", "답:"]
         else:
-            to = ["맡긴 일 결과예요. 맡긴 사람에게 알려 주세요."] if not h.request else [
+            to = [f"맡긴 일 결과예요. {finish}"] if not h.request else [
                 "맡긴 일 결과예요. 다른 팀의 요청을 처리 중이에요. 지금 쓰는 이 답이 그 팀이 받는 답 전부예요.",
                 "그 팀은 이 스레드를 못 봐요. '위에 있어요'라고 하지 말고 내용을 답에 적어 주세요."]
-            lead = self.org().staff.get(h.from_staff)
             note = self.projects.note(h, lead, result=True) if lead else ""
             lines = [*to, f"상태: {STATES.get(h.outcome, h.outcome)}", made, f"맡긴 일: {' '.join(h.task.split())}",
                      *([note] if note else []), "한 일:"]

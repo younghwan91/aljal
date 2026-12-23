@@ -96,7 +96,8 @@ class AskTeamTests(RequestBase):
 
         self.assertEqual(self.in_thread(room), [(TAYLOR_AS, "1월 11일에 시작해요.")])
         answer = "\n".join(said_in(self.llm.of(CASEY)[-1]))
-        for part in ("요청한 일의 답", "상태: 완료", "1월 11일에 시작해요."):
+        for part in ("요청한 일의 답", "상태: 완료", "1월 11일에 시작해요.", "처음 부탁에 남은 일(초안 등)이 있으면 지금",
+                     "write_draft", "(확인 필요)"):
             self.assertIn(part, answer)
         self.assertEqual(self.posts()[-1][:2], (CASEY_AS, int(job)))
         first = next(c for who, t, c in self.posts() if who == CASEY_AS and t == int(job))

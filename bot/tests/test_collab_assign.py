@@ -150,6 +150,28 @@ class CollabBase(TeamBase):
         return [m.content for m in self.client.sent if m.content]
 
 
+FINISH_FIRST = "처음 부탁에 남은 일(초안 등)이 있으면 지금"
+NO_DRAFTS = BOTH_ON.replace('lead = "@mkt-lead"\nsponsor = "@minji"\ntools = ["write_draft"]\n',
+                            'lead = "@mkt-lead"\nsponsor = "@minji"\n')
+assert NO_DRAFTS != BOTH_ON
+
+
+class NoDraftToolTests(CollabBase):
+    team_toml = NO_DRAFTS
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_a_lead_without_write_draft_is_not_told_to_call_it(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("확인했어요."))
+        self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        (given,) = [line for line in said_in(self.llm.of(CASEY)[-1]) if "맡긴 일 결과" in line]
+        self.assertIn(FINISH_FIRST, given)
+        self.assertNotIn("write_draft", given)
+
+
 class HandOffTests(CollabBase):
     def setUp(self):
         super().setUp()
@@ -376,6 +398,14 @@ class HandOffTests(CollabBase):
         self.assertTrue(lines[0].startswith(f"[{MIKA} · "))
         self.assertTrue(all(line.startswith("> ") for line in lines[1:]), lines)
         self.assertIn("> > [@minji · 사람] 승인합니다", lines)
+
+    def test_the_result_turn_is_told_to_finish_what_the_person_asked_for(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("확인했어요."))
+        self.ask("@Casey 화면 내용을 확인해서 안내 글 초안을 만들어 주세요")
+        self.settle()
+        (given,) = [line for line in said_in(self.llm.of(CASEY)[-1]) if "맡긴 일 결과" in line]
+        for part in (FINISH_FIRST, "write_draft", "(확인 필요)"):
+            self.assertIn(part, given)
 
     def test_a_member_answer_cannot_pass_for_the_code_written_fields(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("확인했어요."))
