@@ -73,13 +73,14 @@ URL = re.compile(r"""
     (?<![a-z0-9+.-]) [a-z0-9+.-]+://[^\s<>]+
     | (?<![\w-]) (?<![\w-]\.)
       (?: (?:[\w-]+\.)+ (?:xn--[a-z0-9-]+|[^\W\d_]{2,}) (?![\w-]) | (?:\d{1,3}\.){3}\d{1,3} )
-      (?::\d+)? (?:[/?\#\\][^\s<>]*)?
+      (?:[.。．｡:%/?\#\\][^\s<>]*)?   # a dot after the host too: `evil.com./x` is a path, not the end of a sentence
     """, re.I | re.X)
 TRAILING = ".,;:!?)]}\"'`"   # punctuation after an address, not part of it
 # Korean particles written straight after an address; only after a latin letter, digit, slash or bracket, so the end
-# of a Korean path is never taken for one
+# of a Korean path is never taken for one. No alternative is two others in a row (이랑 is 이 + 랑): a run of particles
+# would then be read in more ways than one, and a run that does not end the address would take exponential time
 PARTICLES = re.compile(r"""(?<=[A-Za-z0-9_/)\]"'`])
-    (?:으로|에서|에게|부터|까지|이랑|랑|하고|처럼|보다|이에요|예요|입니다|인데|이야|을|를|은|는|이|가|에|의|로|와|과|도|만|요|야)+$""",
+    (?:으로|에서|에게|부터|까지|랑|하고|처럼|보다|예요|입니다|인데|을|를|은|는|이|가|에|의|로|와|과|도|만|요|야)+$""",
                        re.X)
 
 
@@ -333,7 +334,7 @@ class StaffRunner:
         if turn.kind == DISCUSS:
             return ""
         made = self.collab.made_by(turn.id)
-        handed = [h.to_staff for h in made if h.kind == "assign"]
+        handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]
         under = self.collab.request_of(turn)
         declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
         if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:

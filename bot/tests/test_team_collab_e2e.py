@@ -533,7 +533,7 @@ class CapTests(CompanyBase):
         self.assertEqual(self.queue.staff_turns(job), MAX_TURNS_WITHOUT_PERSON)
         self.assertEqual(len(self.made_in(job)), 1 + MAX_TURNS_WITHOUT_PERSON + 1)   # the last one refused
         self.assertEqual(self.made_in(job)[-1][2], "refused_cap")
-        self.assertEqual(self.notices().count(f"<@{D_MINJI}> " + NOTICES["turn_cap"].format(
+        self.assertEqual(self.notices().count(f"<@{D_MINJI}> " + NOTICES["turn_cap_card"].format(
             n=MAX_TURNS_WITHOUT_PERSON)), 1, self.notices()[-5:])
         (card,) = self.cards_in(int(job))
         self.assertEqual(self.labels(card), ["계속", "멈춤"])

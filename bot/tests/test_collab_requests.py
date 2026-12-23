@@ -96,12 +96,43 @@ class AskTeamTests(RequestBase):
 
         self.assertEqual(self.in_thread(room), [(TAYLOR_AS, "1월 11일에 시작해요.")])
         answer = "\n".join(said_in(self.llm.of(CASEY)[-1]))
-        for part in ("요청한 일의 답", "상태: 완료", "1월 11일에 시작해요."):
+        for part in ("요청한 일의 답", "상태: 완료", "1월 11일에 시작해요.", "처음 부탁에 남은 일(초안 등)이 있으면 지금",
+                     "write_draft", "(확인 필요)"):
             self.assertIn(part, answer)
         self.assertEqual(self.posts()[-1][:2], (CASEY_AS, int(job)))
         first = next(c for who, t, c in self.posts() if who == CASEY_AS and t == int(job))
         self.assertIn("요청한 팀: Product", first)
         self.assertNotIn("팀원: Taylor", first)
+
+    def test_requests_whose_turn_the_budget_refused_do_not_bar_the_team(self):
+        for n in (1, 2, 3):
+            self.llm.add(CASEY, asks(id_=f"q{n}"), says("물었어요."), says("확인"))
+        msg = self.ask("@Casey 출시 일정 확인해 줘")
+        self.settle()
+        for words in ("@Casey 다시 물어봐 줘", "@Casey 한 번 더 물어봐 줘"):
+            with self.collab._db() as db:   # as the team's budget would have left it
+                db.execute("UPDATE turns SET status = 'refused_budget' WHERE kind = 'request'")
+                db.execute("UPDATE handoffs SET outcome = '실패' WHERE kind = 'request'")
+            self.send(fd.message(D_MINJI, words, channel=self.thread_of(msg), guild=True, thread_of=LEADS))
+            self.settle()
+        self.assertEqual(len(self.llm.of(TAYLOR)), 3)
+
+    def test_an_interrupted_request_does_not_ask_the_person_to_say_it_again(self):
+        self.llm.add(CASEY, asks(), says("물었어요."))
+        self.stopped()
+        self.ask("@Casey 출시 일정 확인해 줘")
+        lead = self.queue.claim(set(), {})
+        self.collab.hand_off(lead, self.org.staff[TAYLOR], kind="request", task="일정", deliver="3줄")
+        self.queue.finish(lead.id, "done", 0.01)
+        self.collab.settle()
+        turn = self.queue.claim(set(), {})
+        self.queue.mark_side_effect(turn.id)
+        with self.assertLogs("bot.dispatcher", "INFO"):
+            self.build()
+            self.settle()
+        notices = "\n".join(self.notices())
+        self.assertIn("팀장이 이어서", notices)
+        self.assertNotIn("다시 말씀해", notices)
 
     def test_ask_team_result_says_the_answer_is_not_available_yet(self):
         self.llm.add(CASEY, asks(), says("물었어요."))
@@ -226,6 +257,21 @@ class AskTeamTests(RequestBase):
         out, is_error = result_of(self.llm.of(CASEY)[1])
         self.assertTrue(is_error)
         self.assertIn("not working on", out)
+
+    def test_a_message_does_not_answer_what_its_own_turn_asks(self):
+        dispatcher = self.bot.secretary.team.dispatcher
+        submit = dispatcher.submit
+
+        def fast_worker(turn):   # the turn asks the person something before `submit` returns
+            submit(turn)
+            self.collab.person_asked(turn.job, "sponsor", "@minji")
+
+        self.llm.add(CASEY, says("네."))
+        with mock.patch.object(dispatcher, "submit", fast_worker):
+            self.ask("@Casey 광고비는 누가 내는지 정해 줘")
+        self.settle()
+        with self.collab._db() as db:
+            self.assertEqual(db.execute("SELECT answered_at FROM person_asks").fetchall(), [("",)])
 
     def test_fyi_and_needs_decision_start_no_turn(self):
         self.llm.add(CASEY, asks(kind="알림", request="금요일에 블로그를 올려요"), says("알렸어요."),

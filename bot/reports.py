@@ -285,6 +285,8 @@ class Reports(StateDB):
                 if x.who == member.handle or (who is not None and who.team.name == member.team.name):
                     evidence = x.mark if x.mark in done else "a record id or drafts/ path made in this work"
                     how.append(f"line {n} ({x.who}): board_check(line={n}, evidence={evidence})")
+                elif x.mark in done:   # another team's, finished: the lead of the work may check it with that number
+                    how.append(f"line {n} ({x.who}): board_check(line={n}, evidence={x.mark})")
                 else:
                     how.append(f"line {n} ({x.who}): not yours to check, put it to the person with kind=결정 필요")
             raise ProjectError(f"not finished: {len(unchecked)} work line(s) are not checked. {'; '.join(how)}. Check "
@@ -305,7 +307,11 @@ class Reports(StateDB):
 
     def capped(self, turn: Turn) -> bool:
         """The job budget refused this turn: keep the cap's report when the job has a project."""
-        return self._cap(turn.job_id, "job_budget")
+        return self._cap(turn.job_id, "job_budget", turn.team)
+
+    def cards_turn_cap(self, turn: Turn) -> bool:
+        """Whether the turn cap this turn hit gets a card: the job has a project a person has not closed."""
+        return bool(self._live(turn.job_id))
 
     def _live(self, job: str) -> str:
         """The job's project a person has not closed, else ""."""
@@ -313,7 +319,7 @@ class Reports(StateDB):
         loaded = self.store.read(prj) if prj else None
         return prj if loaded and loaded[0].get("status") not in FINAL else ""
 
-    def _cap(self, job: str, reason: str) -> bool:
+    def _cap(self, job: str, reason: str, team: str = "") -> bool:
         """A row for this cap of the job, once. False when there is no project to report from."""
         if not (prj := self._live(job)):
             return False
@@ -321,8 +327,13 @@ class Reports(StateDB):
         turns, usd, _ = queue.limits(job)
         persons = queue.times_said(job)
         key = f"turns:{persons}:{turns}" if reason == "turn_cap" else f"usd:{usd:g}"
+        cells = {}
+        if reason == "job_budget":   # which budget refused: teams of one job can have different ones
+            named = self.collab.org().teams.get(team)
+            if named is not None:
+                cells = {"team": named.name, "limit": named.budget_usd_per_project + usd}
         with self._lock:
-            found = self._rows("job = ? AND capkey = ?", (job, key))
+            found = self._rows("job = ? AND prj = ? AND capkey = ?", (job, prj, key))
             if last := found[-1] if found else None:
                 if last.answer == "" and last.state == "unsure" and persons > last.persons:
                     self._update(last.id, state="new", persons=persons)   # asked again: its card may be lost
@@ -332,8 +343,10 @@ class Reports(StateDB):
             with self._db() as db:
                 db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND kind = ? AND answer = ''",
                            (job, CAP))
-                db.execute("INSERT INTO reports (job, prj, kind, capkey, persons, web) VALUES (?, ?, ?, ?, ?, ?)",
-                           (job, prj, CAP, key, persons, int(self.collab.projects.web(job))))
+                db.execute("INSERT INTO reports (job, prj, kind, cells, capkey, persons, web) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (job, prj, CAP, json.dumps(cells, ensure_ascii=False), key, persons,
+                            int(self.collab.projects.web(job))))
         return True
 
     # ------------------------------------------------------------------ posting
@@ -341,7 +354,7 @@ class Reports(StateDB):
     def settle(self) -> None:
         for job, reason in self.collab.queue.paused_jobs("turn_cap", "job_budget"):
             try:
-                self._cap(job, reason)
+                self._cap(job, reason, self.collab.queue.capped_by(job) if reason == "job_budget" else "")
             except Exception:
                 log.exception("job %s: could not keep its cap report", job)
         for row in self._rows("state IN ('new', 'sending') AND answer = ''"):
@@ -391,7 +404,7 @@ class Reports(StateDB):
 
     def _facts(self, row: Row, doc: dict, body: str) -> str:
         """What code adds to 상태 신호."""
-        queue, team = self.collab.queue, self.collab.org().teams.get(doc.get("team"))
+        queue, team = self.collab.queue, self._team(row, doc)
         turns, usd, _ = queue.limits(row.job)
         budget = (team.budget_usd_per_project if team else float(doc.get("appetite_usd") or 0)) + usd
         limit = limits.MAX_TURNS_WITHOUT_PERSON + turns
@@ -410,17 +423,33 @@ class Reports(StateDB):
         if row.capkey.startswith("turns:"):
             turns = limits.MAX_TURNS_WITHOUT_PERSON + int(row.capkey.rsplit(":", 1)[1])
             return f"사람 메시지 없이 직원 차례가 {turns}번 이어졌어요."
+        if "limit" in row.cells:
+            return f"이 일의 {row.cells['team']}팀 예산 ${row.cells['limit']:.2f}을 다 썼어요."
         team = self.collab.org().teams.get(doc.get("team"))
         budget = (team.budget_usd_per_project if team else 0) + float(row.capkey.removeprefix("usd:"))
         return f"이 일의 예산 ${budget:.2f}을 다 썼어요."
 
+    def _team(self, row: Row, doc: dict):
+        """The team whose budget a report speaks of: the one that refused for a budget cap, else the project's."""
+        return self.collab.org().teams.get(row.cells.get("team") or doc.get("team"))
+
+    def more_usd(self, row: Row, doc: dict) -> float:
+        """What [계속] adds to the job's budget: the team's job budget again, on top of what is already spent past the
+        limit, so what was refused fits."""
+        team = self._team(row, doc)
+        if team is None:
+            return 0.0
+        limit = team.budget_usd_per_project + self.collab.queue.limits(row.job)[1]
+        return max(self.collab.queue.spent_in(row.job) - limit, 0.0) + team.budget_usd_per_project
+
     def lines(self, body: str) -> list[str]:
-        """The work lines on a report's card."""
+        """The work lines on a report's card, with staff names."""
         lines = work_lines(body)
         counted = [x for x in lines if x.box != "-"]
         out = [f"작업 줄 {sum(x.box == 'x' for x in counted)}/{len(counted)} 체크"]
-        return [*out, *self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
+        out += [*self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
                 *self._listed("닫은 작업 줄", [x for x in lines if x.box == "-"], why=True)]
+        return [self.collab.desk.named(x) for x in out]
 
     @staticmethod
     def _listed(head: str, lines: list, why: bool = False) -> list[str]:
@@ -431,20 +460,21 @@ class Reports(StateDB):
         more = [f"• 외 {len(lines) - CARD_LINES}줄"] if len(lines) > CARD_LINES else []
         return [f"{head} ({len(lines)})", *shown, *more]
 
-    def _cap_card(self, row: Row, doc: dict, body: str) -> Card:
-        team = self.collab.org().teams.get(doc.get("team"))
-        more = team.budget_usd_per_project if team else 0
+    def _cap_card(self, row: Row, doc: dict, body: str, more: float | None = None) -> Card:
+        """`more`: what [계속] added, for the card a press closes (the limits have moved since)."""
+        more = self.more_usd(row, doc) if more is None else more
         done = [x for x in work_lines(body) if x.box == "x"]
         left = self._left(row, body)
         lines = [f"종류: {CAP}", f"상태 신호: 막힘 — {self._facts(row, doc, body)}", f"막힌 것: {self._reason(row, doc)}",
-                 f"계속할까요? [계속]은 차례 {limits.MAX_TURNS_WITHOUT_PERSON}번과 ${more:.2f}을 더해요. [멈춤]이나 답이 "
-                 "없으면 멈춘 채로 둬요.",   # above the lists: what a long card loses is its end
+                 f"계속할까요? [계속]은 차례 {limits.MAX_TURNS_WITHOUT_PERSON}번과 ${more:.2f}을 더해요. [멈춤]은 "
+                 "기다리던 일을 접어요(새 메시지를 쓰면 새 일로 시작해요). 답이 없으면 멈춘 채로 둬요.",
+                 # above the lists: what a long card loses is its end
                  *(self._listed("끝낸 작업 줄", done) or ["끝낸 작업 줄 (0)"]),
                  *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"])]
-        return cards.cap_card(doc, body, lines, row.id)
+        return cards.cap_card(doc, body, [self.collab.desk.named(x) for x in lines], row.id)
 
-    def _text(self, row: Row, doc: dict, body: str) -> str:
-        """The seven cells as the person reads them, mentioning them once."""
+    def _text(self, row: Row, doc: dict, body: str, where: str = "이 스레드") -> str:
+        """The seven cells as the person reads them, mentioning them once; `where`: where to answer a 결정 필요."""
         c = row.cells
         lines = [f"{self.collab.desk.mention(doc.get('owner'))} **{row.prj} 보고 · {row.kind}**",
                  f"- 상태 신호: {c['status']} — {self._facts(row, doc, body)}", f"- 한 일·산출물: {c['done']}",
@@ -453,7 +483,7 @@ class Reports(StateDB):
         if row.kind == DECIDE:
             options = "  ".join(f"{n}) {x}" for n, x in enumerate(c["options"], 1))
             lines += [f"  선택지: {options}", f"  추천: {c['recommend']}", f"  되돌릴 수 있나: {c['reversible']}",
-                      f"  언제까지: {c['needed_by']}", "이 스레드에 답해 주세요."]
+                      f"  언제까지: {c['needed_by']}", f"{where}에 답해 주세요."]
         return "\n".join(lines)
 
     def home(self, job: str, doc: dict) -> tuple[str, str | None, str]:
@@ -471,6 +501,7 @@ class Reports(StateDB):
         owner = doc.get("owner")
         channel, thread, conversation = self.home(row.job, doc)
         self._update(row.id, state="sending")
+        link = f"<#{thread or channel}>"   # a DM is not the thread: it says where to answer
         text, card = "", None
         if row.kind == CAP:
             card = self._cap_card(row, doc, body)
@@ -499,7 +530,8 @@ class Reports(StateDB):
                 if carded := self._dm(owner, card):
                     dmed = True
                     sent.append("card")
-        if not said and self._dm(owner, text):   # the only copy of the cells the person gets
+        dm_text = self._text(row, doc, body, link) if text else ""
+        if not said and self._dm(owner, dm_text):   # the only copy of the cells the person gets
             said = dmed = True
             sent.append("text")
         if not (said and carded):
@@ -513,7 +545,7 @@ class Reports(StateDB):
                               f"골라 주세요.{where}"):
                 sent.append("dm")
         elif row.kind == DECIDE and not dmed:
-            if self._dm(owner, text):
+            if self._dm(owner, dm_text):
                 sent.append("text")
         self._asked(row, owner, sent or ["post"])   # neither a card nor a DM: the post that mentions them
         self._link(row, doc, lead, channel, thread)
@@ -580,7 +612,7 @@ class Buttons:
 
     def after(self, action_id: str, value: str, outcome: str) -> None:
         """Outside the project's lock (`settle` takes it itself): a press that acted answers what was asked, and after
-        [계속], what waited goes on."""
+        [계속], what waited goes on; after [멈춤], the work lines of what was dropped are closed."""
         if outcome != "ok" or action_id not in self.clicks():
             return
         prj = cards.record_of(value)
@@ -590,7 +622,7 @@ class Buttons:
                 self.collab.person_answered(job, kind=kind)
         except Exception:
             log.warning("%s: could not keep the answer for the counts", prj, exc_info=True)
-        if action_id == cards.JOB_CONTINUE:
+        if action_id in (cards.JOB_CONTINUE, cards.JOB_STOP):
             self.collab.settle()
 
     # ------------------------------------------------------------------ checks
@@ -696,14 +728,15 @@ class Buttons:
         if outcome:
             return outcome
         row, doc, body, handle = found
-        team = self.collab.org().teams.get(doc.get("team"))
-        if team is None:
-            return self._say(click, f"{doc.get('team')}팀이 꺼져 있어요. aljal.toml을 확인해 주세요.", "invalid")
-        self.collab.queue.extend(row.job, limits.MAX_TURNS_WITHOUT_PERSON, team.budget_usd_per_project,
+        if self.collab.reports._team(row, doc) is None:
+            name = row.cells.get("team") or doc.get("team")
+            return self._say(click, f"{name}팀이 꺼져 있어요. aljal.toml을 확인해 주세요.", "invalid")
+        more = self.collab.reports.more_usd(row, doc)
+        self.collab.queue.extend(row.job, limits.MAX_TURNS_WITHOUT_PERSON, more,
                                  once=self.collab.reports.claim(row.id, "continued"))
         if self.collab.reports.get(row.id).answer != "continued":
             return self._answered(row.id, click)
-        self._close(click, lambda: self.collab.reports._cap_card(row, doc, body),
+        self._close(click, lambda: self.collab.reports._cap_card(row, doc, body, more),
                     f"계속 — {handle}, {self.actions._stamp()}. 이어지는 일이 없으면 이 스레드에 말씀해 주세요.")
         return "ok"
 
@@ -712,9 +745,16 @@ class Buttons:
         if outcome:
             return outcome
         row, doc, body, handle = found
-        self.collab.queue.stop_job(row.job, once=self.collab.reports.claim(row.id, "stopped"))
+        claim = self.collab.reports.claim(row.id, "stopped")
+
+        def once(db) -> bool:   # with the press, in one transaction: nothing held is left to run
+            if not claim(db):
+                return False
+            self.collab.drop_waiting(db, row.job)
+            return True
+        self.collab.queue.stop_job(row.job, once=once)
         if self.collab.reports.get(row.id).answer != "stopped":
             return self._answered(row.id, click)
         self._close(click, lambda: self.collab.reports._cap_card(row, doc, body),
-                    f"멈춤 — {handle}, {self.actions._stamp()}")
+                    f"멈춤 — {handle}, {self.actions._stamp()}. 기다리던 일은 접었어요. 새 메시지를 쓰면 새 일로 시작해요.")
         return "ok"

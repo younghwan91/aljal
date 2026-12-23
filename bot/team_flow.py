@@ -148,6 +148,8 @@ class TeamDesk:
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles(route.text)
+        if self.collab:   # before this message's work starts: what a dropped project held is not revived by it
+            self.collab.sweep(job)
         if self._asks_discussion(route, member, leads, job):   # code opens it: none of what follows applies
             self._discuss(route, person.handle, leads, named, job, line, Back(conversation, channel, thread))
             return
@@ -159,13 +161,13 @@ class TeamDesk:
         if others := [*other_leads, *(m for m in named if m.team != member.team)]:
             who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
             inputs.append(Said("@봇", "code", "안내", OTHERS_NAMED.format(who=who), at=route.time))
+        if self.collab:   # before the turn is queued: what that turn asks of the person is not answered by this
+            self.collab.person_answered(job, person.handle)
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
             inputs=inputs, job=job,
             memory="" if job == conversation else job))   # in another thread of the job: the job's history
-        if self.collab:
-            self.collab.person_answered(job, person.handle)
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
         for other in other_leads:
             try:
@@ -269,10 +271,20 @@ class TeamDesk:
         user = self.sec.people.user_for(handle)
         return self.sec.messenger.mention(user) if user else handle
 
+    def named(self, text: str) -> str:
+        """`text` with each staff member's handle written as their name, for a person to read. Records, memory and
+        routing keep the handle."""
+        names = {s.handle.casefold(): s.name for s in (*self.org.staff.values(), *self.org.off_staff)}
+        if not names:
+            return text
+        handles = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+        return re.sub(rf"(?<![A-Za-z0-9_.@-])(?:{handles})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+                      lambda m: names[m[0].casefold()], text, flags=re.I)
+
     def dm(self, handle: str, text: str) -> None:
-        """A direct message to a person, with each record id's status as in a staff post."""
+        """A direct message to a person, with staff names and each record id's status as in a staff post."""
         if user := self.sec.people.user_for(handle):
-            self.sec.messenger.send_dm(user, self._with_statuses(text))
+            self.sec.messenger.send_dm(user, self._with_statuses(self.named(text)))
         else:
             log.warning("no messenger account for %s: no DM sent", handle)
 
@@ -284,11 +296,12 @@ class TeamDesk:
 
     def post_to(self, member: Staff, channel: str, thread: str | None, text: str) -> Sent:
         """The one place staff text is posted."""
-        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(text), thread)
+        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(self.named(text)), thread)
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
-        of a staff member passes a record off as approved or done."""
+        of a staff member passes a record off as approved or done. Where the text already writes that status right
+        after the id, with or without parentheses, it is not written twice."""
         def mark(m: re.Match) -> str:
             shown = m[0].rstrip(".")   # an id that ends in a name takes a sentence's full stop with it
             try:
@@ -297,6 +310,9 @@ class TeamDesk:
             except Exception:   # a record broken by hand must not lose the answer
                 log.warning("could not read the status of %s", shown, exc_info=True)
                 status = "상태 확인 필요"
+            already = rf"[ \t]*(?:\([ \t]*{re.escape(status)}[ \t]*\)|{re.escape(status)}(?![A-Za-z0-9_-]))"
+            if re.compile(already, re.I).match(m.string, m.end()):
+                return m[0]
             return f"{shown} ({status}){m[0][len(shown):]}"
         return self._ids.sub(mark, textguard.visible(text))
 

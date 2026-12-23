@@ -27,7 +27,7 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
-from .collab import quoted, retried
+from .collab import NO_AGREEMENT, quoted, retried
 from .dispatcher import TERMINAL, Said, Turn
 from .staff_memory import StaffTurns, tag
 from .statedb import StateDB
@@ -43,7 +43,7 @@ MAX_DISCUSS_LEADS = 4     # the chair included
 MAX_DISCUSS_GUESTS = 3    # members, all teams together
 MAX_DISCUSS_ROUNDS = 3
 MAX_DISCUSS_TURNS = 12    # speaking turns, the closing one not included
-AGREED, ASK_PERSON, NO_AGREEMENT = "합의", "사람 결정 필요", "합의 못 함"
+AGREED, ASK_PERSON = "합의", "사람 결정 필요"
 OUTCOMES = (AGREED, ASK_PERSON, NO_AGREEMENT)
 OPEN, CLOSING, CLOSED = "open", "closing", "closed"
 # What asks leads to talk something over, as opposed to mentioning it (논의 결과, 의논한 것, 토론토): the word, with or
@@ -51,21 +51,26 @@ OPEN, CLOSING, CLOSED = "open", "closing", "closed"
 # wrong one costs a round of turns and the work asked for is not done. 상의 only at the start of a word: 이상의, 영상의
 # and 대상의 hold it too
 _REQUEST = (r"(?:해(?:서|라(?![가-힣])|요(?![가-힣])|(?![가-힣])"
-            r"(?!\s*(?:준|둔|놓은|온|본|줬|주신|주셨|주던|놨|뒀|왔|봤|보니|있던|오던)))"
-            r"|해\s*(?:주(?!신|셨|던)|줘|줄|봐|보(?!니|았)|볼|달라)"
-            r"|하고(?!\s*(?:있|계|난|나서|온|싶))|하여(?![가-힣])|하(?:세요|십시오|시죠)|합시다|하자(?![가-힣])(?!\s*보수)"
+            r"(?!\s*(?:준|둔|놓은|놓고|온|본|줬|주신|주셨|주던|주셔서|주었|주기로|주시던|드린|드렸|드리던|놨|뒀|왔|봤|보니"
+            r"|있던|오던)))"
+            r"|해\s*(?:주(?!신|셨|던|셔서|었|기로|시던)|줘|줄|봐|보(?!니|았)|볼|달라)"
+            r"|하고(?!\s*(?:있|계|난|나서|온|싶))|하여(?![가-힣])|하(?:세요|십시오|시죠)|합시다"
+            r"|하자(?![가-힣])(?!\s*(?:보수|접수|처리|신고|담보|책임|보증|발생|내역|건(?![가-힣])))"
             r"|부탁(?!한|했|받))")
 _ASKS = re.compile(r"(?:의논|논의|협의|(?<![가-힣])상의|토론)[을를]?\s*(?:(?:좀\s*)?" + _REQUEST + r"|좀(?=\s*(?:[.,!?~\n]|$)))"
                    r"|(?<![A-Za-z])discuss(?![A-Za-z])", re.I)
-# "…하지 말고", "…해 볼 필요 없어" right behind it, or "don't", "no need to" right before the English word
-_NEGATED_AFTER = re.compile(r"(?:\s|해|하|주|줄|줘|보|볼|서|드리|드릴|수|은|는|도)*?"
+# "…하지 말고", "…해 볼 필요 없어" right behind it (or behind what would follow from it: "상의해서 결정하지 말고"), or
+# "don't", "no need to" right before the English word
+_NEGATED_AFTER = re.compile(r"(?:(?<=해서|하여)\s*(?:결정|처리|진행|판단|정)(?=[하지]))?"
+                            r"(?:\s|해|하|주|줄|줘|보|볼|서|드리|드릴|수|은|는|도)*?"
                             r"(?:지(?:는|도)?\s*(?:말|마(?![가-힣])|마세요|마라|마요|않)|(?:필요|것)[가는은도]?\s*없|안\s*해도)")
 _NEGATED_BEFORE = re.compile(r"(?:\bdon['’]?t|\bdo not|\bnot|\bnever|\bwithout|\bno need to)\s+$", re.I)
 _URL = re.compile(r"[!-~]*(?:://|www\.|\.[A-Za-z]{2,}/)[!-~]*")
 
-LINE_CHARS = 500          # of each participant's last words under a conclusion
-QUESTION_CHARS = 300
+LINE_CHARS = 120          # of each participant's last words under a conclusion and in its decision
+QUESTION_CHARS = 80       # of the question, said again under the conclusion
 NOT_SPOKEN = "(말하지 못했어요)"
+SPEAK_ON = "이어서 진행하려면 이 스레드에 말해 주세요."   # under a conclusion nothing follows by itself
 CHAIR_REFUSED = "예산 때문에 진행자의 차례를 시작하지 못했어요."
 NOT_CONCLUDED = "정한 차례 안에 진행자가 결론을 내지 않았어요."
 CLOSING_REASONS = {"failed": "진행자의 마지막 차례가 실패했어요.", "loop": "진행자의 마지막 차례가 실패했어요.",
@@ -137,7 +142,15 @@ def _discussion(row) -> Discussion:
 
 def _short(text: str, limit: int) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit] + " …"
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def last_words(d: Discussion, lines: list) -> dict[str, str]:
+    """Each participant's last words, cut short. The turn the chair concluded in is left out: its words repeat the
+    conclusion."""
+    if d.outcome and d.text != UNWRITABLE_THREAD and lines and lines[-1][0] == d.chair:
+        lines = lines[:-1]
+    return {staff: _short(words, LINE_CHARS) for staff, words, _, ok in lines if ok}
 
 
 def _label(member: Staff) -> str:
@@ -438,12 +451,15 @@ class Discussions(StateDB):
         self.memory.said(d.back, "@봇", tag("봇", "협의", block), web=web, heard=d.chair if d.handoff else "")
         tell = [sponsor] if outcome != AGREED else []
         posted, told = True, False
+        said = block if d.from_turn else f"{block}\n{SPEAK_ON}"    # a tool-opened one goes on in the chair's turn
         try:
-            retried(lambda: self.collab.desk.post_to(chair, d.back_channel, d.back_thread, block))
+            retried(lambda: self.collab.desk.post_to(chair, d.back_channel, d.back_thread, said))
         except Exception:
             log.exception("discussion %s: could not post the conclusion where it was asked for", d.id)
             tell = list(dict.fromkeys([d.requester, *tell]))
             posted = False
+        if posted and outcome == ASK_PERSON and sponsor == d.requester:
+            tell, told = [], True   # the decision's card is what reaches them, and counts (projects._send_card)
         for handle in tell:
             try:
                 self.collab.desk.dm(handle, block)
@@ -462,9 +478,9 @@ class Discussions(StateDB):
         if outcome != AGREED:
             out.append(f"{self.collab.desk.mention(sponsor)} 사람이 정해야 해요. 확인해 주세요.")
         out += ["", f"질문: {_short(d.question, QUESTION_CHARS)}", "참여자 마지막 발언:"]
-        last = {staff: words for staff, words, _, ok in lines if ok}
-        out += [f"- {_label(org.staff[h])}: {_short(last[h], LINE_CHARS) if h in last else NOT_SPOKEN}"
-                for h in d.speakers if h in org.staff]
+        last = last_words(d, lines)
+        out += [f"- {_label(org.staff[h])}: {last.get(h, NOT_SPOKEN)}" for h in d.speakers
+                if h in org.staff and (h in last or h != d.chair or not d.outcome)]
         if d.thread:
             out.append(f"협의 스레드: <#{d.thread}>")
         return "\n".join(out)

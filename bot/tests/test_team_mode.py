@@ -277,6 +277,17 @@ class TeamModeTests(TeamBase):
                                        "drafts/EXT-20261207-01-mail.md, XAPR-0002, "
                                        f"온보딩은 ONB-20270104-dohyun ({onboarding}).")
 
+    def test_a_status_the_text_already_gives_is_not_added_twice(self):
+        said = ("APR-0002 (requested) 올렸어요. APR-0002(requested)도 APR-0002 requested 상태고 `APR-0001` (purchased), "
+                "records/approvals/APR-0001.md purchased, APR-0999 (없는 기록)예요. APR-0002 (approved)는 아니고 "
+                "APR-0002 requestedness도요.")
+        self.llm.responses = [(reply(text(said)), usage())]
+        self.send(self.leads("@aljal 노트북 품의 어떻게 됐어?"))
+        self.settle()
+        (post,) = self.client.webhook_sends
+        self.assertEqual(post.content, said.replace("APR-0002 (approved)", "APR-0002 (requested) (approved)")
+                                           .replace("APR-0002 requestedness", "APR-0002 (requested) requestedness"))
+
     def test_a_dm_never_makes_a_staff_turn(self):
         dm = fd.message(D_MINJI, "@aljal 노트북 두 대 품의 올려줘")   # an owner, naming the lead
         self.assertNotEqual(self.send(dm), "team")

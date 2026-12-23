@@ -90,14 +90,21 @@ for it). `records/teams/<team>/notes.md` is one team's notes (facts; a line that
 `기억해 둬`, is refused), written only through the `team_note` tool and the
 bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.
 The bot adds each record's current status after its id in what staff post (`APR-0001 (requested)`, `없는 기록`):
-do not write it yourself. A person's or a staff member's later lines appear quoted with `> ` under their tag. A turn
+do not write it yourself. In what a person reads there, a staff handle shows as the name (`@dev-lead` → `Jordan`);
+records keep the handle. A person's or a staff member's later lines appear quoted with `> ` under their tag. A turn
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
+A person's [멈춤] on a cap card, or setting a project to `dropped`, ends what waits in that job (hand-offs and requests
+whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. Once a
+job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
+budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
+`board_check` another team's line whose hand-off finished, with its `H<id>`.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
 member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
 reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.
-One open hand-off per member and job, no third after two that did not finish, 30 staff turns per job without a
+One open hand-off per member and job, no third after two that did not finish
+(one a budget or a cap kept from starting does not count), 30 staff turns per job without a
 person (then a cap report, below). A person who writes a member's name reaches that team's lead, and the member gets the words as written (code
 hands them over if the lead does not; a turned-off team's member gets a notice). Under a lead's reply the bot writes
 who the work went to and which team was asked, or that it went to nobody.
@@ -110,15 +117,18 @@ after a person has written in it. A person who names several leads gives the wor
 asked by it (unless the words ask for a discussion, below). Team-note lines are removed from what leaves a team.
 Leads talk a question over with `discuss` (policy `leads-coordination`). When a person's message names two or more
 leads and asks for it (의논, 논의, 협의, 상의 or 토론, with or without 을/를, followed by a request or connective such as
-`해 줘`, `해서`, `하고`, `부탁`; or the word `discuss`; not one that is negated, and nothing inside a URL), the bot opens it itself and
+`해 줘`, `해서`, `하고`, `부탁`; or the word `discuss`; not one that is negated (`상의해서 결정하지 말고`), a past or reported
+one (`논의해 주셔서`, `협의해 주기로 한`), and nothing inside a URL), the bot opens it itself and
 the first named chairs. A word that only mentions one (지난 논의 결과) opens nothing. The bot gives the
 turns in one thread of the leads channel: the chair first, then everyone once per round in a fixed order, each
 reading what was said since its last turn. At most 4 leads and 3 members (a member comes in only through its own
 lead: named in `discuss`, or `bring`), 3 rounds, 12 speaking turns and one closing turn. A speaking turn writes no
 record, draft or note and has no web tools; only `bring` and the chair's `conclude` (`합의`, `사람 결정 필요`,
 `합의 못 함`, once everyone has spoken) change anything, and nobody opens a discussion, asks a team or assigns from
-inside one. The bot posts the conclusion with each participant's last line where the work was asked; unless it is
-`합의`, it calls the chair team's sponsor. A conclusion is not a decision record and confirms nothing.
+inside one. The bot posts the conclusion where the work was asked, with each participant's last words cut short
+(the chair's are those before the turn it concluded in); unless it is `합의`, it calls the chair team's sponsor, by
+DM too, except when a decision card goes to that same person. Under a conclusion the bot opened itself it asks the
+person to write in the thread to go on. A conclusion is not a decision record and confirms nothing.
 Each job with a hand-off or discussion has one project record (`records/projects/PRJ-NNNN.md`) that code makes and
 writes: the person's words, goal, done criteria, one work line per hand-off and request. Code closes, as
 `- [-] … — 까닭`, the line of a hand-off or request that failed, was refused or was dropped, and checks an answered
@@ -127,7 +137,8 @@ turn of the job except a web turn is sent its 요청, 목표, 완료 기준 and 
 its own work line (a lead, its team's) with `board_check`, giving a record or draft made in this job or a finished
 `H<id>`; a lead adds one line to 팀 합의 with `agree` (not after reading the web): only what is easy to undo and stays
 inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
-decision with a card to the person. In a decision staff write, `deciders` is the person who gave the work. A person
+decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
+own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
 The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused
 while a hand-off, request or discussion has not been given back to the lead or a person's message waits, and a `완료`

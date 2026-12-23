@@ -102,7 +102,9 @@ def read(root: Path, team: str) -> list[Entry]:
 
 
 def unfit(text: str) -> bool:
-    """Whether `text` reads as an order to later runs or holds a secret: what `check` refuses, at any length."""
+    """Whether `text` reads as an order to later runs or holds a secret: what `check` refuses, at any length. It is
+    read as a record will hold it: the comment marks taken out before writing must not hide an order until then."""
+    text = textguard.unmarked(textguard.visible(text))
     return bool(DIRECTIVE.search(textguard.folded(text))) or team_memory.holds_secret(text)
 
 

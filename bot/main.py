@@ -975,6 +975,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     desk.collab = collab
     dispatcher.settle = collab.settle
     dispatcher.capped = collab.reports.capped
+    dispatcher.cards_turn_cap = collab.reports.cards_turn_cap
     secretary.actions.reports = Buttons(secretary.actions, collab)
     runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse,
                          collab=collab)

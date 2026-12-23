@@ -3,6 +3,8 @@
 Code makes and writes it; `create_record` and `update_record` refuse the type. Staff only check a work line
 (`board_check`) and leads add a line to 팀 합의 (`agree`, both in bot/collab_tools.py).
 
+- Once a person closed it (`done`, `dropped`), the job's next hand-off or discussion opens a new one, and the closed
+  one's block is no longer sent.
 - It opens at the job's first hand-off or discussion: the person's words, the first task or question as the goal, what
   was asked back as the done criteria, the team's job budget as the appetite.
 - Every hand-off and request to another team adds a work line. No dead line stays open: code closes (`[-]`) the line
@@ -30,7 +32,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import cards, team_notes, textguard
 from .collab import ANSWERED, DECLINE, NEED_INPUT, NOT_DONE, STATES, quoted
-from .discussion import AGREED, ASK_PERSON, CLOSED
+from .discussion import AGREED, ASK_PERSON, CLOSED, last_words
 from .dispatcher import TERMINAL
 from .statedb import StateDB
 
@@ -45,7 +47,9 @@ log = logging.getLogger(__name__)
 NEEDS = ("schemas/project.schema.json", "templates/project.md")   # what an older records repo lacks
 FINAL = ("done", "dropped")
 TITLE_CHARS = 60
-LINE_CHARS = 200            # a work line, and each last word under a decision's options
+_ADDRESSED = re.compile(r"^(?:\s*(?:<@[!&]?\d+>|@[^\s@]+)(?:\s*(?:님|씨)(?![가-힣]))?[\s,]*)+")   # "@Casey @Taylor, …"
+_SENTENCE_END = re.compile(r"(?<=[^\d\s][.!?。])\s+")     # not the period of "1. " or "2027. 1. 11"
+LINE_CHARS = 200            # a work line
 TEXT_CHARS = 300            # goal, done criteria, one agreement
 REQUEST_CHARS = 1500        # the person's words
 BLOCK_AGREEMENTS = 20       # the newest lines of 팀 합의 a turn is sent
@@ -126,6 +130,15 @@ def _settled(body: str, index: int, box: str, why: str) -> str:
     return "\n".join(rows)
 
 
+def title_of(text: str, fallback: str) -> str:
+    """A record title from what was asked: its first sentence, without the names it was addressed to."""
+    first = _SENTENCE_END.split(_ADDRESSED.sub("", text).strip(), maxsplit=1)[0].lstrip("#>-` ").rstrip(" .。")
+    if len(first) > TITLE_CHARS:
+        head, space, _ = first[:TITLE_CHARS + 1].rpartition(" ")
+        first = (head.rstrip() if space and len(head) > TITLE_CHARS // 2 else first[:TITLE_CHARS]) + "…"
+    return first or fallback
+
+
 class Projects(StateDB):
     TABLES = (
         "CREATE TABLE IF NOT EXISTS job_projects (job TEXT PRIMARY KEY, prj TEXT NOT NULL, "
@@ -134,6 +147,8 @@ class Projects(StateDB):
         "CREATE TABLE IF NOT EXISTS project_work (key TEXT PRIMARY KEY, job TEXT NOT NULL, "
         "written INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX IF NOT EXISTS project_work_open ON project_work (closed)",
+        # the job's earlier projects, which a person closed; job_projects holds the latest
+        "CREATE TABLE IF NOT EXISTS earlier_projects (prj TEXT PRIMARY KEY, job TEXT NOT NULL)",
     )
 
     def __init__(self, path, collab: Collab):
@@ -162,7 +177,8 @@ class Projects(StateDB):
 
     def job_of(self, prj: str) -> str:
         with self._db() as db:
-            row = db.execute("SELECT job FROM job_projects WHERE prj = ?", (prj,)).fetchone()
+            row = db.execute("SELECT job FROM job_projects WHERE prj = ? UNION ALL "
+                             "SELECT job FROM earlier_projects WHERE prj = ?", (prj, prj)).fetchone()
         return row[0] if row else ""
 
     def web(self, job: str) -> bool:
@@ -173,11 +189,11 @@ class Projects(StateDB):
 
     def context(self, job: str) -> tuple[str, bool, str]:
         """For a turn of the job: (the block it is sent, whether that block holds web text, the project's owner);
-        ("", False, "") when there is no project or it cannot be read."""
+        ("", False, "") when there is no project, a person closed it, or it cannot be read."""
         try:
             prj = self.of_job(job)
             loaded = self.store.read(prj) if prj else None
-            if not loaded:
+            if not loaded or loaded[0].get("status") in FINAL:
                 return "", False, ""
             return self.block(prj), self.web(job), str(loaded[0].get("owner") or "")
         except Exception:   # a file broken by hand must not fail the turn
@@ -231,15 +247,18 @@ class Projects(StateDB):
 
     def open(self, job: str, team: str, lead: str, owner: str, request: str, goal: str, done_when: str, *,
              web: bool, from_turn: str = "") -> str:
-        """The job's project, made now if it has none; "" when it cannot be written."""
+        """The job's project, made now if it has none a person has not closed; "" when it cannot be written."""
         with self._lock:
-            if prj := self.of_job(job) or self._recover(job, from_turn):
+            prj = self.of_job(job)
+            if prj and not self._closed(prj):
+                return prj
+            if prj := self._recover(job, from_turn):
                 return prj
             goal, done_when = (self._clean(self.collab.scrub(team, t), TEXT_CHARS).lstrip("#>-` ")
                                for t in (goal, done_when))
             words = textguard.redact(request)[:REQUEST_CHARS]
             said = quoted("\n".join(self._defang(x) for x in words.splitlines() if x.strip()))
-            title = goal[:TITLE_CHARS].rstrip() or "AI 팀에 맡긴 일"
+            title = title_of(goal, "AI 팀에 맡긴 일")
             body = "\n".join([f"# {title}", "", "## 요청", "", *said, f"<!-- aljal job={job} -->", "", "## 목표", "",
                               goal or "(확인 필요)", "", "## 완료 기준", "", done_when or "(확인 필요)", "", "## 팀 합의", "",
                               "## 작업", "", "## 결정", "", "## 의견", "", "## 보고", ""])
@@ -277,8 +296,11 @@ class Projects(StateDB):
 
     def check(self, prj: str, line: int, evidence: str, by: str) -> None:
         """Tick work line `line` with its evidence, for its assignee or a lead of the assignee's team. Evidence is a
-        record or draft a turn of this job made, or a finished hand-off `H<id>`."""
+        record or draft a turn of this job made, or a finished hand-off `H<id>`. The project's lead may also tick
+        another team's line whose own hand-off finished, with that hand-off's number."""
         org, job = self.collab.org(), self.job_of(prj)
+        loaded = self.store.read(prj)
+        lead = loaded[0].get("lead") if loaded else None
         member = org.staff.get(by)
 
         def tick(body: str) -> str:
@@ -290,10 +312,12 @@ class Projects(StateDB):
                                       "No line is open: just answer with what you did."))
             item = lines[line - 1]
             assignee = org.staff.get(item.who)
-            if member is None or not (by == item.who or (member.is_lead and assignee is not None
-                                                         and assignee.team.name == member.team.name)):
-                raise ProjectError(f"line {line} is {item.who}'s: only they or their team's lead check it. Say what "
-                                   "you did in your reply instead.")
+            theirs = member is not None and (by == item.who or (member.is_lead and assignee is not None
+                                                               and assignee.team.name == member.team.name))
+            finished = by == lead and item.mark in self._done(job)
+            if not (theirs or (finished and self._ref(evidence).upper() == item.mark)):
+                raise ProjectError(f"line {line} is {item.who}'s: only they or their team's lead check it" + (
+                    f", or you with evidence={item.mark}." if finished else ". Say what you did in your reply instead."))
             if item.box == "x":
                 raise ProjectError(f"line {line} is already checked. Do not check it again.")
             if item.box == "-":
@@ -326,7 +350,7 @@ class Projects(StateDB):
 
     def settle(self, job: str = "") -> None:
         """Write what the open rows (of `job`, or all) still have to write."""
-        cards_due: list[tuple[str, str]] = []   # (job, decision)
+        cards_due: list[tuple[str, str, str | None]] = []   # (job, decision, discussion thread)
         with self._lock:
             with self._db() as db:
                 rows = db.execute("SELECT key, job, written FROM project_work WHERE closed = 0 AND (? = '' OR job = ?) "
@@ -336,12 +360,13 @@ class Projects(StateDB):
                     if key.startswith("H"):
                         self._hand_off(key, of, bool(written))
                     else:
-                        self._discussion(key, of, lambda dec, of=of: cards_due.append((of, dec)))
+                        self._discussion(key, of, bool(written),
+                                         lambda dec, thread, of=of: cards_due.append((of, dec, thread)))
                 except Exception:   # the others still go on; this one is tried again
                     log.exception("job %s: could not write %s in its project", of, key)
-        for of, dec in cards_due:
+        for of, dec, thread in cards_due:
             try:
-                self._send_card(of, dec)
+                self._send_card(of, dec, thread)
             except Exception:
                 log.exception("could not send the card of %s", dec)
 
@@ -395,7 +420,8 @@ class Projects(StateDB):
             return self._close(key)
         h = found[0]
         prj = self.of_job(job)
-        if prj is None:
+        # work not written anywhere yet is new: a project of its own when a person closed the last one
+        if h.outcome != "dropped" and (prj is None or (not written and self._closed(prj))):
             prj = self._open_for_hand_off(h)
         if prj is None or (prj and self._final(prj)):   # nobody to own it, or a person closed it
             return self._close(key)
@@ -413,15 +439,17 @@ class Projects(StateDB):
         self._finish(prj, key, h.kind, h.outcome)
         return self._close(key)
 
-    def _discussion(self, key: str, job: str, send_card: Callable[[str], None]) -> None:
+    def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str, str | None], None]) -> None:
         d = self.collab.discussions.get(int(key[1:]))
         if d is None:
             return self._close(key)
         prj = None
         if self.available():
             prj = self.of_job(job)
-            if prj is None:
+            if prj is None or (not written and self._closed(prj)):
                 prj = self._open_for_discussion(d)
+            if prj and not written:
+                self._wrote(key)
         if d.state != CLOSED:
             return None
         web = self.collab.discussions.holds_web(d)
@@ -443,7 +471,7 @@ class Projects(StateDB):
                     except ProjectError:   # the person still gets the decision and its card
                         log.warning("could not list %s in %s", dec, prj, exc_info=True)
                 self._close(key)   # first: the card is sent at most once
-                return send_card(dec)
+                return send_card(dec, d.thread)
         return self._close(key)
 
     def _open_for_hand_off(self, h: Handoff) -> str | None:
@@ -463,15 +491,17 @@ class Projects(StateDB):
         turn = self.collab.queue.get(d.from_turn) if d.from_turn else None
         words = self._words(d.job, d.requester, turn)
         if not d.from_turn:   # opened from the person's message itself
-            words = "\n".join(dict.fromkeys(x for x in (words, d.question) if x))
+            earlier = "" if self.of_job(d.job) else words   # after a closed project, the message is all of the new one
+            words = "\n".join(dict.fromkeys(x for x in (earlier, d.question) if x))
         return self.open(d.job, chair.team.name, chair.handle, d.requester, words, d.question, d.needed or "협의 결론",
                          web=d.web, from_turn=d.from_turn)
 
     def _words(self, job: str, requester: str, turn: Turn | None) -> str:
-        """The person's words: the first they said in the job, and what they said in the turn that opens it."""
-        first = self.collab.queue.first_said(job, requester)
-        said = [first.text] if first else []
-        said += [s.text for s in turn.inputs if s.kind == "person"] if turn else []
+        """The person's words: the first they said in the job, and what they said in the turn that opens it. When a
+        person closed the job's last project, only what that turn holds (else the latest they said)."""
+        earlier = [s.text for s in self.collab.queue.said_by(job, requester)]
+        own = [s.text for s in turn.inputs if s.kind == "person"] if turn else []
+        said = [*earlier[:1], *own] if self.of_job(job) is None else own or earlier[-1:]
         return "\n".join(dict.fromkeys(said))
 
     def _decision(self, d: Discussion, web: bool) -> str | None:
@@ -484,13 +514,13 @@ class Projects(StateDB):
         if found := self._holding("decisions", "DEC-*.md", marker):
             return found
         question = self._clean(d.question, TEXT_CHARS)
-        title = question[:TITLE_CHARS].lstrip("#>-` ").rstrip() or "협의에서 올라온 결정"
-        last = {staff: words for staff, words, _, ok in self.collab.discussions.lines(d.id) if ok}
+        title = title_of(question, "협의에서 올라온 결정")
+        last = last_words(d, self.collab.discussions.lines(d.id))
         options = []
         for n, handle in enumerate((h for h in d.speakers if h in last and h in org.staff), 1):
             who = org.staff[handle]
             options += [f"### {n}. {who.name}({who.team.name})의 마지막 말", "",
-                        *quoted(self._clean(last[handle], LINE_CHARS)), ""]
+                        *quoted(self._clean(last[handle], TEXT_CHARS)), ""]
         body = "\n".join([f"# {title}", "", "## 배경", "", *quoted(question), "", "협의 결론은 사람 결정 필요예요.", "",
                           *quoted(self._clean(d.text, TEXT_CHARS)), marker, "", "## 선택지", "",
                           *(options or ["(참여자의 말이 없어요)", ""]), "## 결정", "",
@@ -504,14 +534,15 @@ class Projects(StateDB):
             return ""
         return res.id
 
-    def _send_card(self, job: str, dec: str) -> None:
+    def _send_card(self, job: str, dec: str, thread: str | None) -> None:
         loaded = self.store.read(dec)
         if not loaded:
             return
         sec = self.collab.desk.sec
         owner = loaded[0].get("owner")
         if user := sec.people.user_for(owner):
-            sec.messenger.send_dm(user, cards.decision_card(*loaded))
+            doc, body = loaded
+            sec.messenger.send_dm(user, cards.decision_card(doc, self.collab.desk.named(body), thread=thread))
             self.collab.person_asked(job, "sponsor", owner)   # a decision only a person can make
         else:
             log.warning("no messenger account for %s: the card of %s was not sent", owner, dec)
@@ -589,22 +620,25 @@ class Projects(StateDB):
 
     def _remember(self, job: str, prj: str, web: bool, from_turn: str) -> None:
         with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO earlier_projects (prj, job) SELECT prj, job FROM job_projects WHERE "
+                       "job = ? AND prj <> ?", (job, prj))
+            db.execute("DELETE FROM job_projects WHERE job = ? AND prj <> ?", (job, prj))
             db.execute("INSERT OR IGNORE INTO job_projects (job, prj, web, from_turn) VALUES (?, ?, ?, ?)",
                        (job, prj, int(web), from_turn))
 
     def _recover(self, job: str, from_turn: str) -> str:
         """The job's project when it was written and the row was not (a restart in between)."""
-        prj = self._holding("projects", "PRJ-*.md", f"<!-- aljal job={job} -->")
+        prj = self._holding("projects", "PRJ-*.md", f"<!-- aljal job={job} -->", lambda p: not self._closed(p))
         if prj:
             loaded = self.store.read(prj)
             self._remember(job, prj, bool(loaded) and cards.outside(loaded[1]), from_turn)
         return prj
 
-    def _holding(self, folder: str, pattern: str, marker: str) -> str:
-        """The id of the record under records/`folder` whose file holds `marker`, else ""."""
+    def _holding(self, folder: str, pattern: str, marker: str, wanted: Callable[[str], bool] = bool) -> str:
+        """The id of the record under records/`folder` whose file holds `marker` (and is `wanted`), else ""."""
         for path in sorted((self.store.records / folder).glob(pattern)):
             try:
-                if marker in path.read_text(encoding="utf-8"):
+                if marker in path.read_text(encoding="utf-8") and wanted(path.stem):
                     return path.stem
             except (OSError, UnicodeDecodeError):
                 continue
@@ -617,6 +651,11 @@ class Projects(StateDB):
     def _close(self, key: str) -> None:
         with self._db() as db:
             db.execute("UPDATE project_work SET closed = 1 WHERE key = ?", (key,))
+
+    def _closed(self, prj: str) -> bool:
+        """Whether a person closed it (`done`, `dropped`): more work in its job gets a new project."""
+        loaded = self.store.read(prj)
+        return bool(loaded) and loaded[0].get("status") in FINAL
 
     def _final(self, prj: str) -> bool:
         """Whether nothing more is written in it: a person closed it, or removed the file."""
@@ -645,10 +684,7 @@ class Projects(StateDB):
 
     def _evidence(self, job: str, text: str) -> str:
         """`text` as the evidence of a check, or why not and what would be accepted."""
-        ref = re.sub(r"\s*\([^()]*\)$", "", text.strip().strip("`")).strip("` ")
-        found = self.collab._where("job = ? AND kind IN ('assign', 'request') AND state IN ('done', 'delivered')",
-                                   (job,))
-        done = [f"H{h.id}" for h in found if h.outcome in ("done", ANSWERED)]
+        ref, done = self._ref(text), self._done(job)
         made = self.collab.queue.made_in(job)
         if ref.upper() in done:
             return ref.upper()
@@ -661,6 +697,17 @@ class Projects(StateDB):
             + (f"Call board_check again with one of: {accepted}." if accepted else
                "Nothing in this work can be used yet: leave the line open and say in your reply what you did."))
 
+    @staticmethod
+    def _ref(text: str) -> str:
+        """The id or path in an `evidence` argument, without the status or quotes around it."""
+        return re.sub(r"\s*\([^()]*\)$", "", text.strip().strip("`")).strip("` ")
+
+    def _done(self, job: str) -> list[str]:
+        """`H<id>` of the job's hand-offs and requests that finished."""
+        found = self.collab._where("job = ? AND kind IN ('assign', 'request') AND state IN ('done', 'delivered')",
+                                   (job,))
+        return [f"H{h.id}" for h in found if h.outcome in ("done", ANSWERED)]
+
     def _clean(self, text: str, limit: int) -> str:
         """`text` as one line a record can hold: no secrets, at most `limit` characters."""
         text = " ".join(textguard.redact(text or "").split())
@@ -669,8 +716,7 @@ class Projects(StateDB):
     def _defang(self, text: str) -> str:
         """Without what would make the validator refuse the record: comment marks, template placeholders, and ids of
         records that do not exist."""
-        while "<!--" in text or "-->" in text:
-            text = text.replace("<!--", "").replace("-->", "")
+        text = textguard.unmarked(text)
         while "{{" in text:
             text = text.replace("{{", "{ {")
         def known(m: re.Match) -> str:

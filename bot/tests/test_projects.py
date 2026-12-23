@@ -100,6 +100,25 @@ class OpenTests(ProjectBase):
         self.assertEqual(self.rows(), [(CASEY, "ask", "done")])
         self.assertIn("찾았어요.", self.posts()[-1][2])
 
+    def test_the_title_is_the_first_sentence_of_what_was_asked_first(self):
+        task = "3.5배 늘린 출시 소개 글을 만들어 주세요. 세 가지 안으로 부탁해요"
+        self.llm.add(CASEY, assigns(MIKA, task), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        data, body = self.doc()
+        self.assertEqual(data["title"], "3.5배 늘린 출시 소개 글을 만들어 주세요")
+        self.assertIn(f"## 목표\n\n{task}", body)        # the goal is whole
+
+    def test_a_long_title_is_cut_between_words(self):
+        task = "출시 소개 글 " * 20
+        self.llm.add(CASEY, assigns(MIKA, task), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        title = self.doc()[0]["title"]
+        self.assertTrue(title.endswith("…"), title)
+        self.assertLessEqual(len(title), 61)
+        self.assertTrue(task.startswith(title[:-1] + " "), title)
+
     def test_first_hand_off_opens_one_project_with_the_persons_words(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), assigns(MIKA, "두 번째 일", "a2"),
                      says("또 맡겼어요."), says("끝"))
@@ -268,6 +287,37 @@ class OpenTests(ProjectBase):
                                         {"id": dec, "fields": {"deciders": ["@jun"]}})
         self.assertEqual(sec.store.read(dec)[0]["deciders"], ["@minji"])
 
+    def test_a_decision_from_a_persons_own_message_keeps_the_deciders_they_named(self):
+        sec = self.bot.secretary
+        ctx = agent.RunContext(flow="staff", requester="@minji", requester_user=D_MINJI, channel="c", thread=None,
+                               today=dt.date(2026, 12, 23), platform="discord", staff=CASEY, team="Marketing",
+                               source="person")
+        box = agent.Toolbox(sec.store, sec.people, sec.config(), ctx)
+        body = "## 배경\n\nb\n\n## 선택지\n\no\n\n## 결정\n\nd\n\n## 영향\n\n- i\n"
+
+        def create(title, **fields):
+            return agent.call_tool(box, self.root, "create_record", {
+                "type": "decision", "title": title, "owner": "@minji", "date": "2026-12-23",
+                "fields": {"status": "proposed", **fields}, "body": body})
+        out, is_error = create("출시일을 정한다", deciders=["@jun", "@seoyeon"])
+        self.assertFalse(is_error, out)
+        out, is_error = create("광고비를 정한다")            # nobody named: the person who asked
+        self.assertFalse(is_error, out)
+        named, unnamed = ctx.created
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun", "@seoyeon"])
+        self.assertEqual(sec.store.read(unnamed)[0]["deciders"], ["@minji"])
+        out, is_error = agent.call_tool(box, self.root, "update_record",
+                                        {"id": named, "fields": {"deciders": ["@jun"]}})
+        self.assertFalse(is_error, out)
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun"])
+        for name, args in (("create_record", {"type": "decision", "title": "t", "owner": "@minji", "date": "2026-12-23",
+                                              "fields": {"status": "proposed", "deciders": [CASEY]}, "body": body}),
+                           ("update_record", {"id": named, "fields": {"deciders": [CASEY]}})):
+            out, is_error = agent.call_tool(box, self.root, name, args)   # staff are AI: they decide nothing
+            self.assertTrue(is_error, out)
+            self.assertIn(CASEY, out)
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun"])
+
 
 class BoardTests(ProjectBase):
     def setUp(self):
@@ -353,7 +403,7 @@ class BoardTests(ProjectBase):
         with mock.patch.object(self.collab, "_start", drop):
             self.ask(ASK)
             self.settle()
-        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 실패")
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 접음")
         self.check_clean()
 
     def test_a_job_without_a_project_has_nothing_to_check_or_agree(self):
@@ -538,6 +588,7 @@ class DiscussionTests(ProjectBase):
         prj = self.projects.of_job(self.job(msg))
         self.assertEqual(prj, "PRJ-0002")
         self.assertEqual(self.section("목표"), ASKED)
+        self.assertEqual(self.doc()[0]["title"], "출시일을 의논해서 결론을 알려 주세요")   # without "@Casey @Taylor"
         agreed = self.section("팀 합의")
         self.assertIn("출시일은 1월 11일이에요.", agreed)
         self.assertIn(f"<#{self.room()}>", agreed)
@@ -551,6 +602,7 @@ class DiscussionTests(ProjectBase):
         self.settle()
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])
         data, body = self.bot.secretary.store.read("DEC-0004")
+        self.assertEqual(data["title"], "광고비를 의논해 주세요")
         self.assertEqual((data["status"], data["deciders"], data["owner"], data["created_by"]),
                          ("proposed", ["@minji"], "@minji", "agent"))
         self.assertFalse(data.get("decided_by"))
@@ -558,14 +610,14 @@ class DiscussionTests(ProjectBase):
         background, options = body.split("## 배경")[1].split("## 선택지")
         self.assertIn("광고비를 의논해 주세요", background)
         options = options.split("## 결정")[0]
-        for part in ("Casey(Marketing)", "확인해 주세요.", "Taylor(Product)", "개발 2"):
+        for part in ("Casey(Marketing)", "마케팅 2", "Taylor(Product)", "개발 2"):
             self.assertIn(part, options)
         self.assertEqual(self.section("결정", self.projects.of_job(self.job(second))), "- DEC-0004")
         cards_ = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed and "DEC-0004" in m.embed.title]
         self.assertEqual(len(cards_), 1)
         self.check_clean()
-        second_job = self.job(second)   # the sponsor's DM and the decision's card
-        self.assertEqual(self.sponsor_asks(), [(second_job, "@minji")] * 2)
+        second_job = self.job(second)   # the sponsor decides it: the decision's card alone, no DM beside it
+        self.assertEqual(self.sponsor_asks(), [(second_job, "@minji")])
 
         self.collab.settle()
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])

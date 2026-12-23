@@ -420,6 +420,13 @@ class Toolbox:
         """A decision a staff member records has one decider: the owner of the job's project (spec §5)."""
         return [self.ctx.decider or self.ctx.requester]
 
+    def _named_deciders(self, doc_type: str, fields: dict) -> list:
+        """The deciders a team turn writes: each has to be a person of INV-PEOPLE, never a staff member."""
+        if doc_type != "decision" or not self.ctx.staff:
+            return []
+        named = fields.get("deciders") or []
+        return [str(h) for h in (named if isinstance(named, list) else [named])]
+
     def _project_refusal(self) -> dict:
         how = ("Do not create or edit it: use board_check(line, evidence) to check a work line, or, as a lead, "
                "agree(text) to add a team agreement" if self.ctx.staff else "Change it by hand, not from here")
@@ -501,11 +508,12 @@ class Toolbox:
         fields["status"] = status
         if self._staff_made() and (t == "task" or "requested_by" in fields):
             fields["requested_by"] = self.ctx.requester
-        if t == "decision" and self.ctx.staff:
+        # a staff-made decision has one decider; from a person's own message they are the ones it names
+        if t == "decision" and self.ctx.staff and (self._staff_made() or not fields.get("deciders")):
             fields["deciders"] = self._deciders()
         if _holds_secret(title, args.get("body"), fields):
             return _result(SECRET_REFUSAL, True)
-        unknown = self._unknown_handles(owner, fields.get("requested_by"))
+        unknown = self._unknown_handles(owner, fields.get("requested_by"), *self._named_deciders(t, fields))
         if unknown:
             return _result(f"{', '.join(unknown)} is not in records/inventory/INV-PEOPLE.md; "
                            "use a handle from there or ask_user who it is", True)
@@ -591,7 +599,7 @@ class Toolbox:
             return _result(SECRET_REFUSAL, True)
         if self._staff_made() and "requested_by" in fields:
             fields["requested_by"] = self.ctx.requester
-        if t == "decision" and self.ctx.staff and "deciders" in fields:
+        if t == "decision" and self._staff_made() and "deciders" in fields:
             fields["deciders"] = self._deciders()
         if t == "approval" and self.ctx.staff:
             if "owner" in fields:
@@ -603,7 +611,8 @@ class Toolbox:
                 return _result(f"{doc_id}: only a message from {doc.get('owner')} raises it to requested or changes it "
                                "once requested. In this turn you may only change a draft and keep status draft; tell "
                                "the person what to ask for", True)
-        unknown = self._unknown_handles(fields.get("owner"), fields.get("requested_by"))
+        unknown = self._unknown_handles(fields.get("owner"), fields.get("requested_by"),
+                                        *self._named_deciders(t, fields))
         if unknown:
             return _result(f"{', '.join(unknown)} is not in INV-PEOPLE", True)
         warnings: list[str] = []
