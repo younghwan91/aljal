@@ -94,13 +94,16 @@ do not write it yourself. A person's or a staff member's later lines appear quot
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
 A person's [멈춤] on a cap card, or setting a project to `dropped`, ends what waits in that job (hand-offs and requests
 whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. Once a
-job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project.
+job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
+budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
+`board_check` another team's line whose hand-off finished, with its `H<id>`.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
 member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
 reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.
-One open hand-off per member and job, no third after two that did not finish, 30 staff turns per job without a
+One open hand-off per member and job, no third after two that did not finish
+(one a budget or a cap kept from starting does not count), 30 staff turns per job without a
 person (then a cap report, below). A person who writes a member's name reaches that team's lead, and the member gets the words as written (code
 hands them over if the lead does not; a turned-off team's member gets a notice). Under a lead's reply the bot writes
 who the work went to and which team was asked, or that it went to nobody.
