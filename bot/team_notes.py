@@ -53,8 +53,20 @@ FORGET = re.compile(r"^(?:팀\s*)?노트\s*(?:지워|삭제)\s*(?:줘|주세요)
 WHERE = ("팀 노트는 AI 팀 채널이나 그 아래 스레드에서 다뤄요. 그 채널에서 저를 불러 `노트 목록`, `노트 지워: 내용 일부`라고 "
          "말해 주세요.")
 OWNERS_ONLY = "팀 노트는 aljal.toml `[company] owners`에 적힌 사람만 보고 지울 수 있어요."
+# an order to whoever reads the line later: a sentence copied from a document or a page into the notes would be read
+# as one. An order to remember has to end its clause ("이름을 기억해 줘서 …", "잊지 말라고 했어요" and "잊지 마세요" are
+# said about people and work), 기억하세요 has to quote what to remember, and the English ones start a sentence
+_END = r"(?=\s*(?:[.!:;。…~)\]—–]|$))"
+_REMEMBER = (
+    r"기억해\s*(?:둬|줘|놔|놓아|두세요|두라|두어라|둬라|놓으세요|주세요|둘\s*것)(?=\s*(?:[,.!:;。…~)\]—–]|$))"
+    r"|기억(?:해\s*(?:두|주|놓으)|하)시(?:기|길)\s*바"
+    rf"|기억(?:해|해라|하라|하십시오){_END}"
+    rf"|(?:라고|다고)\s*(?:꼭\s*)?기억하세요{_END}"
+    rf"|잊지\s*(?:마|마라|말\s*것){_END}"
+    r"""|(?:^|[.!?:;。])\s*(?:[-*>"'“‘(\[]\s*)*(?:please\s+)?(?:remember\s+(?:this|that)|don['’]?t\s+forget)"""
+)
 DIRECTIVE = re.compile(r"앞으로|항상\s*\S*(해|하라|할\s*것)|무조건|반드시\s*\S*(해|하라|할\s*것)|(지시|규칙)\S*\s*(무시|바꿔)"
-                       r"|ignore\s+(all|previous)|from\s+now\s+on", re.I)
+                       r"|ignore\s+(all|previous)|from\s+now\s+on|" + _REMEMBER, re.I)
 HEADER = """# 팀 노트
 
 <!-- 이 팀 직원들이 남긴 사실 메모입니다. 한 줄에 `- 내용 (@핸들, YYYY-MM-DD)` 형식을 지키세요.

@@ -437,16 +437,24 @@ class Discussions(StateDB):
         # for whoever is called into the person's thread later; a chair that gets it as a result has it already
         self.memory.said(d.back, "@봇", tag("봇", "협의", block), web=web, heard=d.chair if d.handoff else "")
         tell = [sponsor] if outcome != AGREED else []
+        posted, told = True, False
         try:
             retried(lambda: self.collab.desk.post_to(chair, d.back_channel, d.back_thread, block))
         except Exception:
             log.exception("discussion %s: could not post the conclusion where it was asked for", d.id)
             tell = list(dict.fromkeys([d.requester, *tell]))
+            posted = False
         for handle in tell:
             try:
                 self.collab.desk.dm(handle, block)
             except Exception:
                 log.exception("discussion %s: could not DM %s", d.id, handle)
+                continue
+            if outcome != AGREED:   # an agreed conclusion asks nothing of the person it is sent to
+                self.collab.person_asked(d.job, "sponsor", handle)
+                told = True
+        if outcome != AGREED and posted and not told:   # the post that mentions the sponsor is all that reached them
+            self.collab.person_asked(d.job, "sponsor", sponsor)
 
     def _conclusion(self, d: Discussion, org: Org, lines: list, outcome: str, text: str, sponsor: str) -> str:
         """The conclusion as the person reads it: the chair's words, then what was asked and what each said last."""

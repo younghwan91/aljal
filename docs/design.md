@@ -407,6 +407,8 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 모든 모델 호출(`LLM.call`/`LLM.stream`)이 끝나면 레코드 저장소의 `.aljal/llm-usage.jsonl`(gitignore 대상)에 한 줄을 더한다: `ts`, `flow`, `tier`(L1/L2), `model`(서버 쪽 대체 모델이 답했으면 그 모델), `in`, `out`, `cache_read`, `cache_write`, `ms`(전체), `first_ms`(첫 글이나 도구 호출까지), `cost_usd`(가격표에 없는 모델은 null). 프롬프트와 답의 글은 남기지 않는다. 파일이 2MB를 넘으면 `.1`로 옮기므로 디스크에는 많아야 두 파일. 메신저가 여럿이어도 한 프로세스는 파일 하나를 같이 쓴다.
 
+AI 직원의 차례에서 나온 호출에는 `staff`, `team`, `turn`, `owner`(일을 맡긴 사람), `span`이 더 붙고, 그 일에 프로젝트가 생긴 뒤의 호출에는 `prj`도 붙는다. `scripts/team_report.py`는 이 로그와 상태 DB를 읽기 전용으로 읽어 직원별, 팀·프로젝트별 차례·실패·호출·비용·캐시 읽기 비율을 낸다. 프로젝트가 생기기 전의 호출은 그 차례의 일로 프로젝트를 찾는다. 상태 DB의 `person_asks`(job, kind `report`·`cap`·`sponsor`, person, at, answered_at)는 협업이 사람에게 보낸 카드·DM 한 건마다 한 행이고(둘 다 못 보내고 멘션 글만 올린 경우도 한 행), 카드 버튼을 누르거나 그 사람이 그 일에서 다음 메시지를 쓰면 답한 것으로 적는다. `team_asks`는 `ask_team` 호출마다 한 행이다. 두 표에는 본문이 없다.
+
 평일 팀 브리핑(`[brief] channel`) 끝에 어제(회사 시간대) 합계 한 줄: `어제 AI 사용: 23건, $0.41, 평균 2.1초`(건 = 모델 호출 수, 평균 = 호출당 지연). 호출이 없던 날은 줄을 넣지 않는다. 사람별 DM 브리핑에는 넣지 않는다.
 
 ### 사람별 설정

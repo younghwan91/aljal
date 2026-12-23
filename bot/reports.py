@@ -479,6 +479,7 @@ class Reports(StateDB):
             if row.kind == DONE:
                 card = cards.report_card(doc, body, self.lines(body))
         said, dmed = row.said or not text, False
+        sent = []   # which cards and DMs reached the owner (scripts/team_report.py counts them)
         if not said and lead is not None:
             try:
                 retried(lambda: desk.post_to(lead, channel, thread, text))
@@ -492,22 +493,35 @@ class Reports(StateDB):
                 reply_to = None if thread else conversation.partition("reply:")[2] or None
                 retried(lambda: sec.messenger.post(thread or channel, card, reply_to))
                 carded = True
+                sent.append("card")
             except Exception:
                 log.warning("report %s: cannot post its card; sending it to %s", row.prj, owner, exc_info=True)
-                carded = dmed = self._dm(owner, card)
+                if carded := self._dm(owner, card):
+                    dmed = True
+                    sent.append("card")
         if not said and self._dm(owner, text):   # the only copy of the cells the person gets
             said = dmed = True
+            sent.append("text")
         if not (said and carded):
+            self._asked(row, owner, sent)   # what did arrive is with the person already
             self._update(row.id, state="new")   # tried again after the next turn
             return
         self._posted(row)
         if row.kind == CAP and not dmed:
             where = f" <#{thread}>" if thread else ""
-            self._dm(owner, f"{row.prj} {doc.get('title', '')}: {self._reason(row, doc)} 카드에서 [계속]이나 [멈춤]을 "
-                            f"골라 주세요.{where}")
+            if self._dm(owner, f"{row.prj} {doc.get('title', '')}: {self._reason(row, doc)} 카드에서 [계속]이나 [멈춤]을 "
+                              f"골라 주세요.{where}"):
+                sent.append("dm")
         elif row.kind == DECIDE and not dmed:
-            self._dm(owner, text)
+            if self._dm(owner, text):
+                sent.append("text")
+        self._asked(row, owner, sent or ["post"])   # neither a card nor a DM: the post that mentions them
         self._link(row, doc, lead, channel, thread)
+
+    def _asked(self, row: Row, owner: str, sent: list[str]) -> None:
+        """One count for each of this report's cards and DMs: one sent again by a later try is the same ask."""
+        for what in sent:
+            self.collab.person_asked(row.job, "cap" if row.kind == CAP else "report", owner, ref=f"R{row.id}:{what}")
 
     def _posted(self, row: Row) -> None:
         self._update(row.id, state="sent")
@@ -564,9 +578,19 @@ class Buttons:
         return {cards.PROJECT_APPROVE: self.approve, cards.PROJECT_CHANGES: self.changes,
                 cards.JOB_CONTINUE: self.go_on, cards.JOB_STOP: self.stop}
 
-    def after(self, action_id: str, outcome: str) -> None:
-        """Outside the project's lock (`settle` takes it itself): after [계속], what waited goes on."""
-        if action_id == cards.JOB_CONTINUE and outcome == "ok":
+    def after(self, action_id: str, value: str, outcome: str) -> None:
+        """Outside the project's lock (`settle` takes it itself): a press that acted answers what was asked, and after
+        [계속], what waited goes on."""
+        if outcome != "ok" or action_id not in self.clicks():
+            return
+        prj = cards.record_of(value)
+        kind = "cap" if action_id in (cards.JOB_CONTINUE, cards.JOB_STOP) else "report"
+        try:   # a count is never worth what waited
+            if job := self.collab.projects.job_of(prj):
+                self.collab.person_answered(job, kind=kind)
+        except Exception:
+            log.warning("%s: could not keep the answer for the counts", prj, exc_info=True)
+        if action_id == cards.JOB_CONTINUE:
             self.collab.settle()
 
     # ------------------------------------------------------------------ checks

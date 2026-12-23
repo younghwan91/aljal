@@ -4,6 +4,7 @@ only an owner's button sets `done`, and a cap ends in a card the person answers.
 The same company and fakes as test_projects. The example company ships PRJ-0001, so a new project is PRJ-0002.
 """
 import re
+import sqlite3
 import threading
 import time
 import unittest
@@ -11,10 +12,10 @@ from unittest import mock
 
 from bot import cards, dispatcher, team_notes
 from bot.dispatcher import Turn
-from bot.projects import work_lines
+from bot.projects import Projects, work_lines
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
-from bot.tests.fakes import D_MINJI, D_SEO
+from bot.tests.fakes import D_JUN, D_MINJI, D_SEO
 from bot.tests.test_agent_loop import usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, QUINN, TAYLOR, assigns, calls, result_of,
                                           says, tools_of)
@@ -97,6 +98,11 @@ class ReportBase(ProjectBase):
     def resettle(self) -> None:
         self.collab.settle()
         self.settle()
+
+    def asks_made(self) -> list[tuple]:
+        """(kind, person, answered) of every card or DM team_report counts."""
+        with self.collab._db() as db:
+            return db.execute("SELECT kind, person, answered_at <> '' FROM person_asks ORDER BY id").fetchall()
 
 
 class RefusalTests(ReportBase):
@@ -515,6 +521,26 @@ class DeliveryTests(ReportBase):
         self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
         self.assertEqual(self.doc()[1].count("완료 · 순조"), 1)
 
+    def test_a_card_that_arrived_is_counted_once_though_the_words_did_not(self):
+        real = self.messenger.post_as
+
+        def no_report(channel, persona, text_, thread=None):
+            if "보고 ·" in text_:
+                raise RuntimeError("the messenger is down")
+            return real(channel, persona, text_, thread)
+
+        with mock.patch.object(self.messenger, "post_as", side_effect=no_report), \
+                mock.patch.object(self.messenger, "send_dm", side_effect=RuntimeError("DMs are closed")):
+            with self.assertLogs("bot.reports", "WARNING"):
+                msg = self.finished()
+        self.assertEqual(self.report_posts(), [])
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        self.assertEqual(self.asks_made(), [("report", "@minji", 0)])   # the card is with the person already
+        self.resettle()
+        self.resettle()
+        self.assertEqual(len(self.report_posts()), 1)
+        self.assertEqual(self.asks_made(), [("report", "@minji", 0)])   # the card sent again is the same ask
+
     def test_a_report_that_cannot_be_written_is_said(self):
         real = self.bot.secretary.store.update
 
@@ -576,6 +602,34 @@ class CapTests(ReportBase):
         self.assertEqual(len(self.dms()), 1)
         self.assertEqual(len(self.section("보고").splitlines()), 1)
         self.check_clean()
+
+    def test_the_card_and_the_dm_count_until_their_person_answers(self):
+        msg = self.capped()
+        unanswered = [("cap", "@minji", 0), ("cap", "@minji", 0)]   # the card and the DM
+        self.assertEqual(self.asks_made(), unanswered)
+        self.write_in(self.job(msg), "확인할게요", D_JUN)   # another owner: not the person who was asked
+        self.settle()
+        self.assertEqual(self.asks_made(), unanswered)
+        self.write_in(self.job(msg), "보고 있어요")
+        self.settle()
+        self.assertEqual(self.asks_made()[:2], [("cap", "@minji", 1), ("cap", "@minji", 1)])
+
+    def test_a_count_that_cannot_be_kept_does_not_stop_what_waited(self):
+        msg = self.capped()
+        self.llm.add(CASEY, says("표지 문구도 나왔어요."))
+        with mock.patch.object(Projects, "job_of", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertLogs("bot.reports", "WARNING"):
+                self.press(self.card(msg), "계속")
+        self.settle()
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_press_of_the_cap_card_answers_it_and_a_refused_press_does_not(self):
+        msg = self.capped()
+        card = self.card(msg)
+        self.press(card, "멈춤", D_SEO)
+        self.assertEqual([x[2] for x in self.asks_made()], [0, 0])
+        self.press(card, "멈춤", D_JUN)   # any owner's press answers the card
+        self.assertEqual([x[2] for x in self.asks_made()], [1, 1])
 
     def test_continue_raises_the_limits_and_delivers_waiting_results(self):
         msg = self.capped()
