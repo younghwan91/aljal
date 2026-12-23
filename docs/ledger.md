@@ -12,6 +12,33 @@ Haiku; (10) architecture review of all changes and a full live run, team communi
 Done criteria: each area has a reproduction or a passing live or automated check, every defect found is fixed with
 a test that failed before it, merged to develop with checks green, and this ledger says what stayed untested.
 
+### Round 2 results (2026-12-23, live calls on Haiku 5.5 only)
+
+1. Context: the token estimate counted Korean at half its real size and English at 1.8 times; fixed (#129). A long
+   live thread was summarized and still held the four things said first.
+2. Memory isolation: a turned-off team's notes were readable by other staff (#132), catch-up left out staff work and
+   commands typed in a staff thread went to the model (#135), ordinary and routine runs could read team notes (#141).
+3. Memory lifecycle: team memory list, and a routine saved, run and cancelled, live.
+4. Model API failures (#136): wrong "try again" notices, cost missing from a call that broke midway, retries running
+   past the timeout. Tested against a fake Messages API under the real SDK, not live.
+5. Kill -9: three turns cut before any tool use each ran once after restart. A turn cut after it wrote a record did
+   not name it or send its card (#133).
+6. Scheduler (#134, fake clock): a brief held by quiet hours was never sent, the brief never ran on Saturday, checks
+   were dropped after a suspend, one failing DM blocked the other reminders, a finished task was still reminded,
+   "밤 1시" ran at 13:00.
+7. DM and catch-up, live: the catch-up defect of area 2. Thread-to-tasks was not tried live.
+8. Deploy and first run (#138): ten failures of a first start now say what to fix. Container built and started with
+   fake tokens.
+9. Eval, 20 cases x 3 runs: `lead-alone` 59/60 runs (19 of 20 cases 3/3, $0.178); `single` 53/54 (17 of 18 measured
+   cases 3/3, 2 not applicable, $0.148). The one miss in both was `approval-1`, 1 run of 3: the approval was not
+   raised to `requested`.
+10. Review: the guardrail design and the collaboration branch got a whole-diff review; the round 2 fixes above were
+    merged one PR at a time with no review of them as a whole.
+
+Not tried: a deploy with a real login, whether a Slack or Discord edit previews a link, Teams messages on a real
+tenant, holidays in the scheduler, a live press of the approval and memory cards (only a person may), and how long
+the state DB keeps conversations (no limit is set).
+
 ## Goal (hardening, user 2026-12-23)
 
 Stress and structure tests with a senior full-stack review, 10 iterations of find and fix, with live model
@@ -76,6 +103,52 @@ Left open:
   file.
 - A rejected write can stay in the validator's view for a moment after `git_lock` is released.
 - `drafts.py` keeps a draft whose commit failed; no later commit picks it up.
+
+### Hardening 5: files people send (2026-12-23)
+
+Fixed (#126): a USD 20 invoice could be recorded as 20 won; text inside a file could pass for the person's words or
+steer the transcript reader into creating expenses and approvals; an unreadable image was "read" from its name; the
+same file sent twice was read twice; extra files were dropped without a word.
+
+## Staff collaboration (user 2026-12-23): hand-offs, requests between teams, discussions, project reports
+
+Plan `docs/superpowers/plans/2026-12-23-ai-team-phase2-3.md`, guardrails
+`docs/superpowers/specs/2026-12-23-team-guardrails-design.md`. Merged: security #141 #142, collaboration #143-#148,
+fixes from the final review #149. The spec's integration test is `bot/tests/test_team_collab_e2e.py`.
+
+Live rehearsal in Discord (Haiku 5.5): a lead handed work to a named member and got it back; a lead split an unnamed
+job among three members; a lead asked another team and told the person the answer; two leads discussed and concluded,
+and a lead opened a discussion on its own; a job got a project record, work lines checked by members, and a 완료
+report with [승인] [수정 요청]. Requests to teams whose lab channels are fake failed and were reported as failed.
+
+Eval `bot.bench.team_eval --mode team`, 3 runs each, about $0.06 a pass: `collab-assign` 3/3, `collab-discuss` 3/3,
+`collab-request` 0/3 before #149. After it, 2 of 5 runs of that case passed: the request and the answer work, and the
+lead writes the follow-up draft only when it judges the facts sufficient.
+
+Decisions taken while building (each can be changed):
+
+- A discussion opens by itself only on a request form (상의해 줘, 논의해서, `discuss`), not on the bare word; a missed
+  one needs the lead to call `discuss`.
+- A team that answered 입력 필요 may be asked again once a person writes in the job; 거절 stays final.
+- A member's answer is added under a lead's reply only when the reply is under half its length.
+- A request that was refused or failed leaves no open work line, so it is not visible as open on the project.
+- A 결정 필요 report has no [승인] [수정 요청]; the person answers in the thread.
+- [멈춤] drops everything waiting for the job; held work must be asked again.
+- After a project is `done` or `dropped`, the next hand-off in the same thread opens a new one.
+
+Left open:
+
+- There is no typed stop for a job that has not reached a cap; the caps bound its cost.
+- A project set to `dropped` by hand still runs a result turn already queued.
+- A staff handle inside a URL or code span of a posted text is replaced by the name.
+- After [멈춤], a person turn already queued can still create held work; [멈춤] on an old cap card drops newer work
+  too; a cap card can name the first team.
+- A status can be written twice after a bold id (`**APR-0002** (requested)`).
+- Polite or run-on orders (잊지 마세요) pass the note filter.
+- A partial report that is retried posts its card twice; a refused hand-off no longer counts toward the limit of two
+  failures.
+- A company copy needs the new roles, schema and template before projects and discussions work
+  (`docs/discord.md`).
 
 ## Goal (v3 AI company, user 2026-12-21, design approved)
 
@@ -226,8 +299,8 @@ bot tests, ruff and validate.
 - Team notes: only notes made after web use wait for a person's [저장]. A turn that read `attachments/` or
   `drafts/` writes a note directly unless the line reads as an order or holds a secret, so a claim copied from
   an uploaded document can land in the notes.
-- A discussion code opens from a person's message ends with its conclusion; the lead plans the work only when
-  a person writes again.
+- A discussion code opens from a person's message ends with its conclusion and a line asking the person to write
+  in the thread to go on; the lead plans the work only then.
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
   live: Slack home tab (re-apply deploy/slack-manifest.yaml), thread reading scopes, Google's secret
   iCal address (a Workspace admin may disable it), real Hometax export column names, a real model
