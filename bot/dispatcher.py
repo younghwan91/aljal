@@ -10,7 +10,7 @@ code here, not prompt text:
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per job until a person writes again; past that the job is paused and
   later turns are refused without a second notice (`Dispatcher.submit`);
 - a person's [계속] on a cap card raises that job's turn and budget limits (`job_limits`, `TurnQueue.extend`), and
-  [멈춤] keeps it paused (`stop_job`); bot/reports.py makes the card;
+  [멈춤] keeps it paused and ends what waits in it (`stop_job`, `Collab.drop_waiting`); bot/reports.py makes the card;
 - the team's daily budget, the company's (all teams together) and the job's budget, checked before a turn
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
@@ -188,6 +188,8 @@ class TurnQueue(StateDB):
         # what a person's [계속] added to a job's limits, and whether they pressed [멈춤]
         "CREATE TABLE IF NOT EXISTS job_limits (job TEXT PRIMARY KEY, extra_turns INTEGER NOT NULL DEFAULT 0, "
         "extra_usd REAL NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0)",
+        # the turns that ran when their job's work was ended: they hand out nothing more (`Collab.drop_waiting`)
+        "CREATE TABLE IF NOT EXISTS stopped_turns (turn TEXT PRIMARY KEY)",
         # the records and drafts a turn wrote; `made`: it created them, it did not only change them
         "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, "
         "made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn, doc))",
@@ -392,11 +394,15 @@ class TurnQueue(StateDB):
 
     def first_said(self, job: str, requester: str) -> Said | None:
         """The first thing `requester` said in the job."""
+        return next(iter(self.said_by(job, requester)), None)
+
+    def said_by(self, job: str, requester: str) -> list[Said]:
+        """What `requester` said in the job's turns, oldest turn first."""
         with self._db() as db:
             rows = db.execute("SELECT inputs FROM turns WHERE job = ? OR (job = '' AND conversation = ?) "
                               "ORDER BY rowid", (job, job)).fetchall()
-        return next((Said(**s) for (inputs,) in rows for s in json.loads(inputs)
-                     if s["kind"] == "person" and s["speaker"] == requester), None)
+        return [Said(**s) for (inputs,) in rows for s in json.loads(inputs)
+                if s["kind"] == "person" and s["speaker"] == requester]
 
     def person_lines(self, job: str) -> list[str]:
         """What people said in the turns of the job."""
@@ -499,6 +505,11 @@ class TurnQueue(StateDB):
                        "ON CONFLICT(job) DO UPDATE SET stopped = 1", (job,))
             db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, 'stopped') "
                        "ON CONFLICT(conversation) DO UPDATE SET paused = 'stopped'", (job,))
+
+    def stopped(self, turn: str) -> bool:
+        """Whether a person ended the job's work while this turn ran."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM stopped_turns WHERE turn = ?", (turn,)).fetchone() is not None
 
     def staff_turns(self, job: str) -> int:
         """Staff-made turns of the job since a person last wrote, a refused one included."""

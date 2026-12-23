@@ -353,7 +353,7 @@ class BoardTests(ProjectBase):
         with mock.patch.object(self.collab, "_start", drop):
             self.ask(ASK)
             self.settle()
-        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 실패")
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 접음")
         self.check_clean()
 
     def test_a_job_without_a_project_has_nothing_to_check_or_agree(self):

@@ -3,6 +3,8 @@
 Code makes and writes it; `create_record` and `update_record` refuse the type. Staff only check a work line
 (`board_check`) and leads add a line to 팀 합의 (`agree`, both in bot/collab_tools.py).
 
+- Once a person closed it (`done`, `dropped`), the job's next hand-off or discussion opens a new one, and the closed
+  one's block is no longer sent.
 - It opens at the job's first hand-off or discussion: the person's words, the first task or question as the goal, what
   was asked back as the done criteria, the team's job budget as the appetite.
 - Every hand-off and request to another team adds a work line. No dead line stays open: code closes (`[-]`) the line
@@ -134,6 +136,8 @@ class Projects(StateDB):
         "CREATE TABLE IF NOT EXISTS project_work (key TEXT PRIMARY KEY, job TEXT NOT NULL, "
         "written INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX IF NOT EXISTS project_work_open ON project_work (closed)",
+        # the job's earlier projects, which a person closed; job_projects holds the latest
+        "CREATE TABLE IF NOT EXISTS earlier_projects (prj TEXT PRIMARY KEY, job TEXT NOT NULL)",
     )
 
     def __init__(self, path, collab: Collab):
@@ -162,7 +166,8 @@ class Projects(StateDB):
 
     def job_of(self, prj: str) -> str:
         with self._db() as db:
-            row = db.execute("SELECT job FROM job_projects WHERE prj = ?", (prj,)).fetchone()
+            row = db.execute("SELECT job FROM job_projects WHERE prj = ? UNION ALL "
+                             "SELECT job FROM earlier_projects WHERE prj = ?", (prj, prj)).fetchone()
         return row[0] if row else ""
 
     def web(self, job: str) -> bool:
@@ -173,11 +178,11 @@ class Projects(StateDB):
 
     def context(self, job: str) -> tuple[str, bool, str]:
         """For a turn of the job: (the block it is sent, whether that block holds web text, the project's owner);
-        ("", False, "") when there is no project or it cannot be read."""
+        ("", False, "") when there is no project, a person closed it, or it cannot be read."""
         try:
             prj = self.of_job(job)
             loaded = self.store.read(prj) if prj else None
-            if not loaded:
+            if not loaded or loaded[0].get("status") in FINAL:
                 return "", False, ""
             return self.block(prj), self.web(job), str(loaded[0].get("owner") or "")
         except Exception:   # a file broken by hand must not fail the turn
@@ -231,9 +236,12 @@ class Projects(StateDB):
 
     def open(self, job: str, team: str, lead: str, owner: str, request: str, goal: str, done_when: str, *,
              web: bool, from_turn: str = "") -> str:
-        """The job's project, made now if it has none; "" when it cannot be written."""
+        """The job's project, made now if it has none a person has not closed; "" when it cannot be written."""
         with self._lock:
-            if prj := self.of_job(job) or self._recover(job, from_turn):
+            prj = self.of_job(job)
+            if prj and not self._closed(prj):
+                return prj
+            if prj := self._recover(job, from_turn):
                 return prj
             goal, done_when = (self._clean(self.collab.scrub(team, t), TEXT_CHARS).lstrip("#>-` ")
                                for t in (goal, done_when))
@@ -336,7 +344,7 @@ class Projects(StateDB):
                     if key.startswith("H"):
                         self._hand_off(key, of, bool(written))
                     else:
-                        self._discussion(key, of, lambda dec, of=of: cards_due.append((of, dec)))
+                        self._discussion(key, of, bool(written), lambda dec, of=of: cards_due.append((of, dec)))
                 except Exception:   # the others still go on; this one is tried again
                     log.exception("job %s: could not write %s in its project", of, key)
         for of, dec in cards_due:
@@ -395,7 +403,8 @@ class Projects(StateDB):
             return self._close(key)
         h = found[0]
         prj = self.of_job(job)
-        if prj is None:
+        # work not written anywhere yet is new: a project of its own when a person closed the last one
+        if h.outcome != "dropped" and (prj is None or (not written and self._closed(prj))):
             prj = self._open_for_hand_off(h)
         if prj is None or (prj and self._final(prj)):   # nobody to own it, or a person closed it
             return self._close(key)
@@ -413,15 +422,17 @@ class Projects(StateDB):
         self._finish(prj, key, h.kind, h.outcome)
         return self._close(key)
 
-    def _discussion(self, key: str, job: str, send_card: Callable[[str], None]) -> None:
+    def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str], None]) -> None:
         d = self.collab.discussions.get(int(key[1:]))
         if d is None:
             return self._close(key)
         prj = None
         if self.available():
             prj = self.of_job(job)
-            if prj is None:
+            if prj is None or (not written and self._closed(prj)):
                 prj = self._open_for_discussion(d)
+            if prj and not written:
+                self._wrote(key)
         if d.state != CLOSED:
             return None
         web = self.collab.discussions.holds_web(d)
@@ -463,15 +474,17 @@ class Projects(StateDB):
         turn = self.collab.queue.get(d.from_turn) if d.from_turn else None
         words = self._words(d.job, d.requester, turn)
         if not d.from_turn:   # opened from the person's message itself
-            words = "\n".join(dict.fromkeys(x for x in (words, d.question) if x))
+            earlier = "" if self.of_job(d.job) else words   # after a closed project, the message is all of the new one
+            words = "\n".join(dict.fromkeys(x for x in (earlier, d.question) if x))
         return self.open(d.job, chair.team.name, chair.handle, d.requester, words, d.question, d.needed or "협의 결론",
                          web=d.web, from_turn=d.from_turn)
 
     def _words(self, job: str, requester: str, turn: Turn | None) -> str:
-        """The person's words: the first they said in the job, and what they said in the turn that opens it."""
-        first = self.collab.queue.first_said(job, requester)
-        said = [first.text] if first else []
-        said += [s.text for s in turn.inputs if s.kind == "person"] if turn else []
+        """The person's words: the first they said in the job, and what they said in the turn that opens it. When a
+        person closed the job's last project, only what that turn holds (else the latest they said)."""
+        earlier = [s.text for s in self.collab.queue.said_by(job, requester)]
+        own = [s.text for s in turn.inputs if s.kind == "person"] if turn else []
+        said = [*earlier[:1], *own] if self.of_job(job) is None else own or earlier[-1:]
         return "\n".join(dict.fromkeys(said))
 
     def _decision(self, d: Discussion, web: bool) -> str | None:
@@ -589,22 +602,25 @@ class Projects(StateDB):
 
     def _remember(self, job: str, prj: str, web: bool, from_turn: str) -> None:
         with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO earlier_projects (prj, job) SELECT prj, job FROM job_projects WHERE "
+                       "job = ? AND prj <> ?", (job, prj))
+            db.execute("DELETE FROM job_projects WHERE job = ? AND prj <> ?", (job, prj))
             db.execute("INSERT OR IGNORE INTO job_projects (job, prj, web, from_turn) VALUES (?, ?, ?, ?)",
                        (job, prj, int(web), from_turn))
 
     def _recover(self, job: str, from_turn: str) -> str:
         """The job's project when it was written and the row was not (a restart in between)."""
-        prj = self._holding("projects", "PRJ-*.md", f"<!-- aljal job={job} -->")
+        prj = self._holding("projects", "PRJ-*.md", f"<!-- aljal job={job} -->", lambda p: not self._closed(p))
         if prj:
             loaded = self.store.read(prj)
             self._remember(job, prj, bool(loaded) and cards.outside(loaded[1]), from_turn)
         return prj
 
-    def _holding(self, folder: str, pattern: str, marker: str) -> str:
-        """The id of the record under records/`folder` whose file holds `marker`, else ""."""
+    def _holding(self, folder: str, pattern: str, marker: str, wanted: Callable[[str], bool] = bool) -> str:
+        """The id of the record under records/`folder` whose file holds `marker` (and is `wanted`), else ""."""
         for path in sorted((self.store.records / folder).glob(pattern)):
             try:
-                if marker in path.read_text(encoding="utf-8"):
+                if marker in path.read_text(encoding="utf-8") and wanted(path.stem):
                     return path.stem
             except (OSError, UnicodeDecodeError):
                 continue
@@ -617,6 +633,11 @@ class Projects(StateDB):
     def _close(self, key: str) -> None:
         with self._db() as db:
             db.execute("UPDATE project_work SET closed = 1 WHERE key = ?", (key,))
+
+    def _closed(self, prj: str) -> bool:
+        """Whether a person closed it (`done`, `dropped`): more work in its job gets a new project."""
+        loaded = self.store.read(prj)
+        return bool(loaded) and loaded[0].get("status") in FINAL
 
     def _final(self, prj: str) -> bool:
         """Whether nothing more is written in it: a person closed it, or removed the file."""

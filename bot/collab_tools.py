@@ -256,9 +256,18 @@ class CollabTools:
             return None, _refuse(f"{off.name}'s team {off.team} is turned off, so they cannot work. Tell the person.")
         return None, _refuse(f"no such member. Call again with one of: {', '.join(m.handle for m in others)}")
 
-    def assign(self, args: dict) -> dict:
+    def _closed_to_new_work(self) -> dict | None:
+        """Why this turn hands out no more work, or None."""
+        if self.collab.queue.stopped(self.turn.id):
+            return _refuse("a person stopped this work while you were answering, so nothing new starts from this turn. "
+                           "Do not call it again: end your turn.")
         if self.collab.reports.filed_in(self.turn.id):
             return _refuse(REPORTED)
+        return None
+
+    def assign(self, args: dict) -> dict:
+        if refused := self._closed_to_new_work():
+            return refused
         member, refused = self._pick(args.get("member"))
         if refused:
             return refused
@@ -381,8 +390,8 @@ class CollabTools:
 
     def ask_team(self, args: dict) -> dict:
         org = self.collab.org()
-        if self.collab.reports.filed_in(self.turn.id):
-            return _refuse(REPORTED)
+        if refused := self._closed_to_new_work():
+            return refused
         if self.collab.request_of(self.turn):
             return _refuse("you are working on another team's request, so you cannot ask a team now. Answer with what "
                            "you have, or call decline_request.")
@@ -482,8 +491,8 @@ class CollabTools:
 
     def discuss(self, args: dict) -> dict:
         org, discussions = self.collab.org(), self.collab.discussions
-        if self.collab.reports.filed_in(self.turn.id):
-            return _refuse(REPORTED)
+        if refused := self._closed_to_new_work():
+            return refused
         if self.collab.request_of(self.turn):
             return _refuse("you are working on another team's request, so you cannot open a discussion. Answer with "
                            "what you have, or call decline_request.")

@@ -21,6 +21,10 @@ a member answered gets that answer added by code (unless the lead declined). A r
 dropped when the turn that collects them is queued. `결정 필요` is only a row (`kind="decision"`): it gets no turn, and
 keeps which lead a person writing in its thread reaches.
 
+A person ends what waits in a job with [멈춤] on a cap card, or by setting its project to `dropped` (`drop_waiting`):
+hand-offs and requests whose result nobody has read are `dropped`, open discussions closed, queued staff turns refused.
+Nothing of it runs later; the person's next message is new work.
+
 A discussion (bot/discussion.py) has its own rows and turns; `settle` moves it on. One opened with `discuss` has a
 hand-off too (`kind="discuss"`, `running` until the discussion closes), so the chair gets the conclusion as a result.
 
@@ -61,11 +65,13 @@ UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했�
               "권한을 확인해 주세요.")
 POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without, when the connection is lost
 POST_RETRY_WAIT = 1.0   # seconds before the second try, doubled before the third
+ENDED_BY_PERSON = "사람이 이 일을 멈춰서 닫았어요."   # the text of a discussion closed by `drop_waiting`
+NO_AGREEMENT = "합의 못 함"   # discussion.NO_AGREEMENT: that module imports this one
 QUERIES_HEAD = "검색어: "   # starts the line under a web member's reply (bot/staff_runner.py)
 NOT_PASSED = "{name} 님에게는 전하지 않았어요. 팀장이 이 요청에 '{outcome}'(으)로 답했어요."
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 STATES = {"done": "끝냄", "failed": "실패", "loop": "실패", "interrupted": "끊김",
-          "refused_budget": "예산 때문에 시작 못 함", "refused_cap": "멈춰 있어 시작 안 함"}
+          "refused_budget": "예산 때문에 시작 못 함", "refused_cap": "멈춰 있어 시작 안 함", "dropped": "접음"}
 NO_ANSWER = {"failed": "일하다 실패해서 답이 없어요.", "loop": "같은 호출을 되풀이해 멈췄고 답이 없어요.",
              "interrupted": "봇이 다시 시작되면서 끊겨서 답이 없어요.",
              "refused_budget": "예산 때문에 시작하지 못했어요.",
@@ -214,6 +220,8 @@ class Collab(StateDB):
         "CREATE UNIQUE INDEX IF NOT EXISTS person_asks_ref ON person_asks (ref) WHERE ref <> ''",
         "CREATE TABLE IF NOT EXISTS team_asks (id INTEGER PRIMARY KEY, job TEXT NOT NULL, from_team TEXT NOT NULL, "
         "to_team TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL)",
+        # the projects a person dropped whose waiting work has been ended: once each
+        "CREATE TABLE IF NOT EXISTS dropped_projects (prj TEXT PRIMARY KEY)",
     )
 
     def __init__(self, path, *, queue: TurnQueue, dispatcher: Dispatcher, org: Callable[[], Org], desk: TeamDesk):
@@ -455,10 +463,66 @@ class Collab(StateDB):
         self._count("INSERT INTO team_asks (job, from_team, to_team, kind, at) VALUES (?, ?, ?, ?, ?)",
                     (job, from_team, to_team, kind, self._now()))
 
+    # ------------------------------------------------------------------ what a person ended
+
+    def drop_waiting(self, db, job: str) -> None:
+        """End what waits in `job`, in `db`'s transaction so a restart cannot leave half of it: every hand-off and
+        request whose result nobody has read, every open discussion, the words kept for a member and the queued staff
+        turns. A turn that runs now ends on its own and hands out nothing more."""
+        of_job = "(job = ? OR (job = '' AND conversation = ?))"
+        now = self._now()
+        db.execute(f"INSERT OR IGNORE INTO stopped_turns SELECT id FROM turns WHERE status = 'running' AND {of_job}",
+                   (job, job))
+        rows = db.execute("SELECT id, state, result FROM handoffs WHERE job = ? AND (state <> 'delivered' OR "
+                          "result <> '')", (job,)).fetchall()
+        for hid, state, result in rows:
+            if state == "delivered":
+                status, turn = "", result   # the lead's turn with it, or the one that turn was merged into
+                while got := db.execute("SELECT status, merged_into FROM turns WHERE id = ?", (turn,)).fetchone():
+                    status, turn = got[0], got[1]
+                    if status != "merged" or not turn:
+                        break
+                if status == "running":   # the lead reads it now: should that turn be cut off, it does not come back
+                    db.execute("UPDATE handoffs SET result = '' WHERE id = ?", (hid,))
+                if status not in ("queued", *NOT_GIVEN):
+                    continue
+            db.execute("UPDATE handoffs SET state = 'delivered', outcome = 'dropped', result = '' WHERE id = ?",
+                       (hid,))
+            db.execute("UPDATE project_work SET closed = 0 WHERE key = ?", (f"H{hid}",))   # its work line is closed
+        db.execute("UPDATE discussions SET state = 'closed', outcome = ?, text = ? WHERE job = ? AND state <> 'closed'",
+                   (NO_AGREEMENT, ENDED_BY_PERSON, job))
+        db.execute("UPDATE job_words SET given = 1 WHERE job = ?", (job,))
+        db.execute(f"UPDATE turns SET status = 'refused_cap', finished_at = ? WHERE status = 'queued' AND "
+                   f"source = 'staff' AND {of_job}", (now, job, job))
+
+    def sweep(self, job: str = "") -> None:
+        """A project a person set to `dropped` counts as [멈춤]: end what waits in `job` (or in any job), once for
+        each such project, so what is given afterwards runs."""
+        if job:
+            jobs = [job]
+        else:
+            with self._db() as db:
+                jobs = [r[0] for r in db.execute(
+                    "SELECT job FROM handoffs WHERE state <> 'delivered' UNION "
+                    "SELECT job FROM discussions WHERE state <> 'closed' UNION SELECT job FROM job_words WHERE given = 0")]
+        for job in jobs:
+            try:
+                prj = self.projects.of_job(job)
+                loaded = self.desk.sec.store.read(prj) if prj else None
+                if not loaded or loaded[0].get("status") != "dropped":
+                    continue
+                with self._db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if db.execute("INSERT OR IGNORE INTO dropped_projects (prj) VALUES (?)", (prj,)).rowcount:
+                        self.drop_waiting(db, job)
+            except Exception:   # the others still go on; this one is tried again
+                log.exception("job %s: could not end what waited in its dropped project", job)
+
     # ------------------------------------------------------------------ settle
 
     def settle(self) -> None:
         with self._lock:
+            self.sweep()   # first: nothing that a person ended is moved on
             # read first: a request turn that ends during this pass still has its words handed over before it closes
             quiet = [h.id for h in self._where("state IN ('new', 'running') AND kind = 'request'")
                      if self._turns(h) and not self._working(h)]

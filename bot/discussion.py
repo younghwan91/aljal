@@ -27,7 +27,7 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
-from .collab import quoted, retried
+from .collab import NO_AGREEMENT, quoted, retried
 from .dispatcher import TERMINAL, Said, Turn
 from .staff_memory import StaffTurns, tag
 from .statedb import StateDB
@@ -43,7 +43,7 @@ MAX_DISCUSS_LEADS = 4     # the chair included
 MAX_DISCUSS_GUESTS = 3    # members, all teams together
 MAX_DISCUSS_ROUNDS = 3
 MAX_DISCUSS_TURNS = 12    # speaking turns, the closing one not included
-AGREED, ASK_PERSON, NO_AGREEMENT = "합의", "사람 결정 필요", "합의 못 함"
+AGREED, ASK_PERSON = "합의", "사람 결정 필요"
 OUTCOMES = (AGREED, ASK_PERSON, NO_AGREEMENT)
 OPEN, CLOSING, CLOSED = "open", "closing", "closed"
 # What asks leads to talk something over, as opposed to mentioning it (논의 결과, 의논한 것, 토론토): the word, with or

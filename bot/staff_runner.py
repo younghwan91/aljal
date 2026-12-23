@@ -334,7 +334,7 @@ class StaffRunner:
         if turn.kind == DISCUSS:
             return ""
         made = self.collab.made_by(turn.id)
-        handed = [h.to_staff for h in made if h.kind == "assign"]
+        handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]
         under = self.collab.request_of(turn)
         declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
         if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:

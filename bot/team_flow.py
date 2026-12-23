@@ -148,6 +148,8 @@ class TeamDesk:
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles(route.text)
+        if self.collab:   # before this message's work starts: what a dropped project held is not revived by it
+            self.collab.sweep(job)
         if self._asks_discussion(route, member, leads, job):   # code opens it: none of what follows applies
             self._discuss(route, person.handle, leads, named, job, line, Back(conversation, channel, thread))
             return

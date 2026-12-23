@@ -322,7 +322,7 @@ class Reports(StateDB):
         persons = queue.times_said(job)
         key = f"turns:{persons}:{turns}" if reason == "turn_cap" else f"usd:{usd:g}"
         with self._lock:
-            found = self._rows("job = ? AND capkey = ?", (job, key))
+            found = self._rows("job = ? AND prj = ? AND capkey = ?", (job, prj, key))
             if last := found[-1] if found else None:
                 if last.answer == "" and last.state == "unsure" and persons > last.persons:
                     self._update(last.id, state="new", persons=persons)   # asked again: its card may be lost
@@ -437,8 +437,9 @@ class Reports(StateDB):
         done = [x for x in work_lines(body) if x.box == "x"]
         left = self._left(row, body)
         lines = [f"종류: {CAP}", f"상태 신호: 막힘 — {self._facts(row, doc, body)}", f"막힌 것: {self._reason(row, doc)}",
-                 f"계속할까요? [계속]은 차례 {limits.MAX_TURNS_WITHOUT_PERSON}번과 ${more:.2f}을 더해요. [멈춤]이나 답이 "
-                 "없으면 멈춘 채로 둬요.",   # above the lists: what a long card loses is its end
+                 f"계속할까요? [계속]은 차례 {limits.MAX_TURNS_WITHOUT_PERSON}번과 ${more:.2f}을 더해요. [멈춤]은 "
+                 "기다리던 일을 접어요(새 메시지를 쓰면 새 일로 시작해요). 답이 없으면 멈춘 채로 둬요.",
+                 # above the lists: what a long card loses is its end
                  *(self._listed("끝낸 작업 줄", done) or ["끝낸 작업 줄 (0)"]),
                  *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"])]
         return cards.cap_card(doc, body, lines, row.id)
@@ -580,7 +581,7 @@ class Buttons:
 
     def after(self, action_id: str, value: str, outcome: str) -> None:
         """Outside the project's lock (`settle` takes it itself): a press that acted answers what was asked, and after
-        [계속], what waited goes on."""
+        [계속], what waited goes on; after [멈춤], the work lines of what was dropped are closed."""
         if outcome != "ok" or action_id not in self.clicks():
             return
         prj = cards.record_of(value)
@@ -590,7 +591,7 @@ class Buttons:
                 self.collab.person_answered(job, kind=kind)
         except Exception:
             log.warning("%s: could not keep the answer for the counts", prj, exc_info=True)
-        if action_id == cards.JOB_CONTINUE:
+        if action_id in (cards.JOB_CONTINUE, cards.JOB_STOP):
             self.collab.settle()
 
     # ------------------------------------------------------------------ checks
@@ -712,9 +713,16 @@ class Buttons:
         if outcome:
             return outcome
         row, doc, body, handle = found
-        self.collab.queue.stop_job(row.job, once=self.collab.reports.claim(row.id, "stopped"))
+        claim = self.collab.reports.claim(row.id, "stopped")
+
+        def once(db) -> bool:   # with the press, in one transaction: nothing held is left to run
+            if not claim(db):
+                return False
+            self.collab.drop_waiting(db, row.job)
+            return True
+        self.collab.queue.stop_job(row.job, once=once)
         if self.collab.reports.get(row.id).answer != "stopped":
             return self._answered(row.id, click)
         self._close(click, lambda: self.collab.reports._cap_card(row, doc, body),
-                    f"멈춤 — {handle}, {self.actions._stamp()}")
+                    f"멈춤 — {handle}, {self.actions._stamp()}. 기다리던 일은 접었어요. 새 메시지를 쓰면 새 일로 시작해요.")
         return "ok"

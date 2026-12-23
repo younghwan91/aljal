@@ -92,6 +92,9 @@ bot's buttons (people remove lines with `노트 지워:` in the team's channel);
 The bot adds each record's current status after its id in what staff post (`APR-0001 (requested)`, `없는 기록`):
 do not write it yourself. A person's or a staff member's later lines appear quoted with `> ` under their tag. A turn
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
+A person's [멈춤] on a cap card, or setting a project to `dropped`, ends what waits in that job (hand-offs and requests
+whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. Once a
+job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
