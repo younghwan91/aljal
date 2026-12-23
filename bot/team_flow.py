@@ -288,7 +288,8 @@ class TeamDesk:
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
-        of a staff member passes a record off as approved or done."""
+        of a staff member passes a record off as approved or done. Where the text already writes that status right
+        after the id, with or without parentheses, it is not written twice."""
         def mark(m: re.Match) -> str:
             shown = m[0].rstrip(".")   # an id that ends in a name takes a sentence's full stop with it
             try:
@@ -297,6 +298,9 @@ class TeamDesk:
             except Exception:   # a record broken by hand must not lose the answer
                 log.warning("could not read the status of %s", shown, exc_info=True)
                 status = "상태 확인 필요"
+            already = rf"[ \t]*(?:\([ \t]*{re.escape(status)}[ \t]*\)|{re.escape(status)}(?![A-Za-z0-9_-]))"
+            if re.compile(already, re.I).match(m.string, m.end()):
+                return m[0]
             return f"{shown} ({status}){m[0][len(shown):]}"
         return self._ids.sub(mark, textguard.visible(text))
 
