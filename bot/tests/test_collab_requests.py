@@ -18,6 +18,7 @@ from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_agent_loop import reply, server, text, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, MKT_CHANNEL, NORA, PRODUCT_CHANNEL, TAYLOR,
                                           CollabBase, assigns, calls, everything, result_of, said_in, says, tools_of)
+from bot.tests.test_staff_runner import Crash
 from bot.tests.test_team_mode import LEADS, TEAMS
 
 TAYLOR_AS, NORA_AS = "Taylor (Product · Lead)", "Nora (Product · Product manager)"
@@ -676,6 +677,31 @@ class RequestRestartTests(RequestBase):
         result = self.queue.claim(set(), {})
         self.assertEqual((result.staff, result.kind), (TAYLOR, "result"))
         return msg, result
+
+    def test_the_mark_is_kept_with_a_refusal_whose_turn_dies(self):
+        """The asked lead read a file and declined, and the process died before the turn ended: the reason still
+        reaches the asking lead as outside text."""
+        def run_next() -> None:
+            self.collab.settle()
+            self.collab.dispatcher.run(self.queue.claim(set(), {}))
+
+        (self.root / "drafts").mkdir(exist_ok=True)
+        (self.root / "drafts" / "q.md").write_text("납기는 2주\n", encoding="utf-8")
+        self.stopped()
+        self.llm.add(CASEY, asks(), says("물었어요."))
+        self.llm.add(TAYLOR, calls("read_file", {"path": "drafts/q.md"}, "r1"), declines(reason="납기가 2주라서요"),
+                     Crash())
+        self.ask("@Casey 확인해 줘")
+        run_next()
+        with self.assertRaises(Crash):
+            run_next()
+        self.llm.add(CASEY, says("끝"))
+        with self.assertLogs("bot.dispatcher", "INFO"):
+            self.build()
+            self.settle()
+        (result,) = [t for t in self.turns_of(CASEY) if t.kind == "result"]
+        self.assertIn("납기가 2주라서요", "\n".join(said_in(self.llm.of(CASEY)[-1])))
+        self.assertTrue(self.collab.outside_reads.seen(CASEY, result.history))
 
     def test_a_result_turn_that_dies_without_a_reply_does_not_send_the_interim_answer(self):
         _, result = self.collecting()

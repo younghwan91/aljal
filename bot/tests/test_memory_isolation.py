@@ -92,7 +92,7 @@ class WebMarkTests(_Harness):
         with self.assertRaises(Crash):
             runner.run(self.turn("검색해 줘"))
         self.assertTrue(self.rows())
-        self.assertTrue(runner.web_reads.seen(LEAD, "th1"))
+        self.assertTrue(runner.outside_reads.seen(LEAD, "th1"))
 
 
 class AnsweringMarkTests(_Harness):

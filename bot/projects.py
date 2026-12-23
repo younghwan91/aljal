@@ -14,7 +14,7 @@ Code makes and writes it; `create_record` and `update_record` refuse the type. S
   its card.
 - After the turn that opened it, one kickoff is posted in the lead's work thread.
 - `context` gives the block every turn of the job is sent (요청, 목표, 완료 기준, 팀 합의), read again each time and
-  never stored, so it is never summarized. Once web text is in the file, whoever is sent the block has read the web.
+  never stored, so it is never summarized. Once such text (the web or a file) is in the file, whoever is sent the block has read it.
 
 It is a record of the work, not a gate for it: nothing here stops a hand-off or a discussion. What has to be written
 is a row of `project_work`, added in the same transaction as the hand-off or discussion, and `settle` works the open
@@ -182,13 +182,13 @@ class Projects(StateDB):
         return row[0] if row else ""
 
     def web(self, job: str) -> bool:
-        """Whether text written after reading the web is in the job's project."""
+        """Whether text written after outside text (the web or a file) is in the job's project."""
         with self._db() as db:
             row = db.execute("SELECT web FROM job_projects WHERE job = ?", (job,)).fetchone()
         return bool(row and row[0])
 
     def context(self, job: str) -> tuple[str, bool, str]:
-        """For a turn of the job: (the block it is sent, whether that block holds web text, the project's owner);
+        """For a turn of the job: (the block it is sent, whether that block holds outside text, the project's owner);
         ("", False, "") when there is no project, a person closed it, or it cannot be read."""
         try:
             prj = self.of_job(job)
@@ -456,7 +456,8 @@ class Projects(StateDB):
         if d.outcome == AGREED and prj is not None:
             if not prj:
                 return None
-            if d.chair in self.collab.org().staff and not self._final(prj):
+            # a line under 팀 합의 is read by later turns with no person's press: none from outside text
+            if not web and d.chair in self.collab.org().staff and not self._final(prj):
                 # the checks `agree` runs: an order or a secret is not copied, only that the leads agreed
                 text = "협의에서 합의했어요." if team_notes.unfit(d.text) else f"협의 합의: {d.text}"
                 self.agree(prj, text, d.chair, key=key, web=web, link=d.thread or "")
@@ -672,7 +673,7 @@ class Projects(StateDB):
             body = change(loaded[1])
             if body is None:
                 return
-            if web:   # first: whoever reads the file from now on has read the web
+            if web:   # first: whoever reads the file from now on has read outside text
                 with self._db() as db:
                     db.execute("UPDATE job_projects SET web = 1 WHERE prj = ?", (prj,))
             fields = {"status": "active"} if reopen and loaded[0].get("status") == "review" else {}
