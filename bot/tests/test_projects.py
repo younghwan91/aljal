@@ -5,6 +5,7 @@ and leads add agreements (`agree`).
 The same company and fakes as test_collab_assign. The example company ships PRJ-0001, so a new project is PRJ-0002.
 """
 import datetime as dt
+import sqlite3
 import threading
 import unittest
 from unittest import mock
@@ -89,6 +90,15 @@ class OpenTests(ProjectBase):
     def setUp(self):
         super().setUp()
         self.build()
+
+    def test_a_meter_tag_that_cannot_be_read_does_not_fail_the_turn(self):
+        self.llm.add(CASEY, calls("search", {"query": "소개"}), says("찾았어요."))
+        with mock.patch.object(Projects, "of_job", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertLogs("bot", "WARNING"):
+                self.ask(ASK)
+                self.settle()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done")])
+        self.assertIn("찾았어요.", self.posts()[-1][2])
 
     def test_first_hand_off_opens_one_project_with_the_persons_words(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), assigns(MIKA, "두 번째 일", "a2"),

@@ -206,7 +206,9 @@ class Collab(StateDB):
         # what scripts/team_report.py counts: each card or DM collaboration sent a person (report | cap | sponsor)
         # and when they answered it, and each `ask_team`
         "CREATE TABLE IF NOT EXISTS person_asks (id INTEGER PRIMARY KEY, job TEXT NOT NULL, kind TEXT NOT NULL, "
-        "person TEXT NOT NULL, at TEXT NOT NULL, answered_at TEXT NOT NULL DEFAULT '')",
+        "person TEXT NOT NULL, at TEXT NOT NULL, answered_at TEXT NOT NULL DEFAULT '', "
+        "ref TEXT NOT NULL DEFAULT '')",   # what was sent, when a retry may send it again: counted once
+        "CREATE UNIQUE INDEX IF NOT EXISTS person_asks_ref ON person_asks (ref) WHERE ref <> ''",
         "CREATE TABLE IF NOT EXISTS team_asks (id INTEGER PRIMARY KEY, job TEXT NOT NULL, from_team TEXT NOT NULL, "
         "to_team TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL)",
     )
@@ -433,10 +435,11 @@ class Collab(StateDB):
         except Exception:
             log.warning("could not keep a count", exc_info=True)
 
-    def person_asked(self, job: str, kind: str, person: str) -> None:
-        """One card or DM to `person` (or, with neither, the post that mentions them)."""
-        self._count("INSERT INTO person_asks (job, kind, person, at) VALUES (?, ?, ?, ?)",
-                    (job, kind, person, self._now()))
+    def person_asked(self, job: str, kind: str, person: str, *, ref: str = "") -> None:
+        """One card or DM to `person` (or, with neither, the post that mentions them). `ref` names it, so the same
+        one is not counted twice."""
+        self._count("INSERT OR IGNORE INTO person_asks (job, kind, person, at, ref) VALUES (?, ?, ?, ?, ?)",
+                    (job, kind, person, self._now(), ref))
 
     def person_answered(self, job: str, person: str = "", kind: str = "") -> None:
         """`person` wrote in the job: what they were asked there is answered. With `kind`, the button of that

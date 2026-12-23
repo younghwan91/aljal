@@ -481,9 +481,15 @@ class StaffRunner:
         return call
 
     def _tag_project(self, turn: Turn, tags: dict) -> None:
-        """`prj` in the turn's meter tags, once the job has a project: the calls made from then on carry it."""
-        if "prj" not in tags and self.collab is not None and (prj := self.collab.projects.of_job(turn.job_id)):
-            tags["prj"] = prj
+        """`prj` in the turn's meter tags, once the job has a project: the calls made from then on carry it. A tag
+        is never worth the turn: a failure is logged."""
+        if "prj" in tags or self.collab is None:
+            return
+        try:
+            if prj := self.collab.projects.of_job(turn.job_id):
+                tags["prj"] = prj
+        except Exception:
+            log.warning("turn %s: could not tag its calls with the project", turn.id, exc_info=True)
 
     def _check(self, member: Staff) -> Callable[[str, object, str, bool], str | None]:
         seen: collections.Counter = collections.Counter()
