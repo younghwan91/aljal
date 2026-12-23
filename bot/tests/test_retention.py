@@ -345,6 +345,18 @@ class UnansweredQuestionTests(Base):
         self.decision_asked()
         self.assert_open_then_finished_after(lambda: self.turn("T9"))
 
+    def test_a_discussion_that_left_the_decision_to_a_person(self):
+        for outcome in ("사람 결정 필요", "합의 못 함"):
+            with self.subTest(outcome):
+                for table in ("turns", "discussions", "discussion_lines", "retention_marks"):
+                    if self.sql("SELECT 1 FROM sqlite_master WHERE name = ?", table):
+                        self.sql(f"DELETE FROM {table}")
+                self.turn("D1-1", source="staff")
+                self.said_in("J1")
+                self.discussion()
+                self.sql("UPDATE discussions SET outcome = ?", outcome)
+                self.assert_open_then_finished_after(lambda: self.turn("T9"))
+
     def test_an_answer_that_made_no_turn_counts(self):
         """A message that opens a discussion queues no turn: the ask it answers says so."""
         for name, asked, ref, kind in (("report", self.report_asked, "R7:text", "report"),

@@ -6,7 +6,8 @@ Every state db in `.aljal/` is swept, also one of a messenger or a team mode tha
 What is finished:
 - a job (the conversation a person asked in, with everything handed on from it) with no queued or running turn, no
   open hand-off, request or discussion, no result nobody has read, no work its project record still has to get, no
-  report still to post, no 결정 필요 nobody has answered (a lead's report, or `ask_team`'s to the sponsor: answered
+  report still to post, no 결정 필요 nobody has answered (a lead's report, `ask_team`'s to the sponsor, or a
+  discussion that did not end in 합의: answered
   once a person writes in the job after it), no pause that waits for a person and no card a person can still press.
   A project a person set `done` or `dropped` ends the job's pause, question and cap card; one in `review` has a card
   to press;
@@ -43,6 +44,7 @@ KEEP_DAYS = 30
 DAY = 86400.0
 CLOSED_PROJECT = ("done", "dropped")
 DECIDE = "결정 필요"   # reports.DECIDE and collab.DECIDE, without loading the team
+AGREED = "합의"   # discussion.AGREED: any other conclusion asks the sponsor
 NOT_READ = ("queued", "running", "refused_budget", "refused_cap", "interrupted")   # a result turn (collab.NOT_GIVEN)
 
 # table -> {column that holds text: what it is set to}
@@ -270,9 +272,16 @@ class _Sweep:
                 holds = holds or unanswered(h["job"], h["from_turn"],
                                             lambda a: a["kind"] == "sponsor" and _epoch(a["at"]) >= since)
             seen(h["job"], holds, 0.0, h.get("back"), h.get("thread"))
-        discussions = _rows(db, "discussions", "id", "job", "back", "thread", "state")
+        discussions = _rows(db, "discussions", "id", "job", "back", "thread", "state", "outcome", "from_turn")
+        spoken = _rows(db, "discussion_lines", "discussion", "turn")
         for d in discussions:
-            seen(d["job"], d["state"] != "closed", 0.0, d["back"], d["thread"])
+            holds = d["state"] != "closed"
+            if not holds and d.get("outcome") not in ("", AGREED) and d["job"] not in closed:   # it asked the sponsor
+                turns_of = [line["turn"] for line in spoken if line["discussion"] == d["id"]] or [d.get("from_turn")]
+                last = max(turns_of, key=lambda tid: _epoch((by_id.get(tid) or {}).get("finished_at")))
+                since = _epoch((by_id.get(last) or {}).get("created_at"))
+                holds = unanswered(d["job"], last, lambda a: _epoch(a["at"]) >= since)
+            seen(d["job"], holds, 0.0, d["back"], d["thread"])
         for r in _rows(db, "job_threads", "job", "thread"):
             seen(r["job"], False, 0.0, r["thread"])
         words = _rows(db, "job_words", "job")
