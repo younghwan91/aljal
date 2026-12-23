@@ -300,6 +300,10 @@ bot tests, ruff and validate.
 
 ## Open
 
+- "멈춰" and [멈춤]: a turn already running still writes its records, cards and project lines, and a report already
+  being posted can still arrive.
+- Conversation text is kept past 30 days while its work is open: a paused job, an unanswered question, a card a
+  person can still press. None of these expires.
 - Team notes: outside text saved into a record keeps the body line `바깥 자료를 읽고 만든 초안`, but another
   conversation that reads that record (`read_file`, `grep`, `search`) is not marked, so its note is written
   directly.

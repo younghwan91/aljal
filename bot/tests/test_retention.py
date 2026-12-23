@@ -34,7 +34,7 @@ from bot.staff_memory import StaffTurns
 from bot.statedb import StateDB
 from bot.store import RecordStore, State
 from bot.team_memory import Entry, Proposals
-from bot.team_notes import WebReads
+from bot.team_notes import OutsideReads
 from bot.teams_adapter import TeamsStore
 from bot.telegram_adapter import CallbackStore
 from bot.tests import fakes
@@ -609,7 +609,7 @@ class InventoryTests(unittest.TestCase):
         path = Path(tmp.name) / "state.db"
         built = [cls(path) for cls in (
             TurnQueue, StaffTurns, State, RecentDMs, OfferBook, ThreadBook, TriageBook, Proposals, SettingsDB,
-            RoutineDB, CalendarDB, HomeMessages, WebReads, CardStore, TeamsStore, CallbackStore, retention.Retention)]
+            RoutineDB, CalendarDB, HomeMessages, OutsideReads, CardStore, TeamsStore, CallbackStore, retention.Retention)]
         built.append(Collab(path, queue=None, dispatcher=None, org=None, desk=None))
         built += [cls(path, None) for cls in (Discussions, Projects, Reports)]
 
