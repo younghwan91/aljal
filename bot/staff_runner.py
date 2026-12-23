@@ -13,7 +13,8 @@ thread of the job (a work thread), or `web:<job>` for a web turn, which is
 given only its assignment and the person's words for the member (no thread lines, pin, memory or notes) and may
 fetch a URL from them only when every URL it holds came from a person. A hand-off turn (`assign`) gives its reply to
 bot/collab.py instead of pausing the job on failures, and so does every turn on another team's request (the answer). A
-lead's reply ends with a line, written here, of what it really handed over or asked another team; what a lead hears
+lead's reply ends with a line, written here, of what it really handed over or asked another team, and, while the work it
+leads is not reported, of its checked work lines (bot/reports.py); what a lead hears
 from another team's staff has that team's note lines removed.
 
 A discussion's speaking turn (bot/discussion.py) reads a web history of the speaker as words only and writes the
@@ -294,8 +295,10 @@ class StaffRunner:
             reply = self.collab.scrub(member.team.name, reply)   # it is heard by other teams
         # without the line below: it speaks of this thread
         self._answer(turn, state, reply, ok=res.stop == "end_turn")
-        if member.is_lead and self.collab is not None and (note := self._handed(member, org, turn, reply, res.stop)):
-            reply += "\n\n" + note
+        if member.is_lead and self.collab is not None:
+            notes = (self._handed(member, org, turn, reply, res.stop), self.collab.reports.progress(member, turn))
+            if note := "\n".join(filter(None, notes)):
+                reply += "\n\n" + note
         if turn.kind != DISCUSS:
             self.post(member, turn, reply)
         elif not self._speech(member, turn, reply):

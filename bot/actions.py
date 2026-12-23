@@ -9,7 +9,8 @@ thread's task preview (thread_tasks.py), the person a mail draft was written for
 [일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
 (routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the person who
 gave a staff turn the work for a team note that turn wrote after reading the web (team_notes.py), the author of
-a channel message or a person it mentions for its "기록할까요?" card (proactive.py). Anyone else gets a
+a channel message or a person it mentions for its "기록할까요?" card (proactive.py), an owner in aljal.toml for an AI
+team's report and cap cards (reports.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
@@ -70,6 +71,7 @@ class Actions:
         self.routine_buttons = routines.RoutineButtons(self)
         self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
         self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
+        self.reports = None                    # [승인] [수정 요청] [계속] [멈춤] (reports.Buttons): team mode only
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -100,6 +102,8 @@ class Actions:
             return doc.get("approver"), cards.approval_card(doc, body)
         if t == "task" and status in ("proposed", "open", "doing", "blocked"):
             return doc.get("owner"), cards.task_card(doc, body)
+        if t == "project" and status == "review":
+            return doc.get("owner"), cards.report_card(doc, body)
         return None
 
     def confirm_for(self, action_id: str, doc_id: str) -> Confirm | None:
@@ -234,8 +238,11 @@ class Actions:
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
             or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
-            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid)
+            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid) \
+            or (self.reports.clicks().get(aid) if self.reports else None)
         if handler is None:
+            if aid in cards.PROJECT_IDS:
+                self.messenger.reply_private(click, "지금은 AI 팀이 꺼져 있어요. aljal.toml의 [[team]] 설정을 확인해 주세요.")
             return "invalid"
         record = cards.record_of(doc_id)
         try:
@@ -246,6 +253,8 @@ class Actions:
             self.messenger.reply_private(click, BUSY)
             return "busy"
         log.info("button %s on %s by %s: %s", aid, doc_id, click.user, outcome)
+        if self.reports:
+            self.reports.after(aid, outcome)
         return outcome
 
     def on_form(self, sub: Submission) -> str:

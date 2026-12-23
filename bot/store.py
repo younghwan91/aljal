@@ -972,6 +972,13 @@ class RecordStore:
                 out[wanted[resolved]] = list(errs)
         return out
 
+    def check_all(self) -> dict[Path, list[str]]:
+        """{path: errors} of every record, as `validate.py records/` reports them; a write in progress is left out."""
+        with self.git_lock:
+            pending = set(self._pend([], False))
+            paths = [p for p in sorted(self.records.rglob("*.md")) if p.name != "README.md" and p not in pending]
+            return self.validate(paths, hold=list(pending))
+
     def _update_db(self, paths: list[Path] | None) -> None:
         """Keep .aljal/index.db current for the CLI and SQL search: the rows of `paths`, or all (None).
         The index is disposable, so failures only log."""

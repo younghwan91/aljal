@@ -313,6 +313,9 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
         if leads and t.get("active", True) and not {"board_check", "agree"} <= set(_tool_names(org, leads[0])):
             warns.append(f"team {n}: the lead role lists no board_check or agree, so it cannot check project work or "
                          "record a team agreement (update roles/lead/role.toml)")
+        if leads and t.get("active", True) and "report" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no report, so it cannot report finished work or ask a "
+                         "decision with buttons (update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
     for who, count in sponsored.items():

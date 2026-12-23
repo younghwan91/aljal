@@ -1,0 +1,645 @@
+"""A lead's `report` and the person's buttons (bot/reports.py): a lead cannot call work finished while it is not,
+only an owner's button sets `done`, and a cap ends in a card the person answers.
+
+The same company and fakes as test_projects. The example company ships PRJ-0001, so a new project is PRJ-0002.
+"""
+import re
+import unittest
+from unittest import mock
+
+from bot import cards, dispatcher, team_notes
+from bot.dispatcher import Turn
+from bot.tests import fake_discord as fd
+from bot.tests import fakes
+from bot.tests.fakes import D_MINJI, D_SEO
+from bot.tests.test_agent_loop import usage
+from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, QUINN, TAYLOR, assigns, calls, result_of,
+                                          says, tools_of)
+from bot.tests.test_collab_requests import MKT_NOTE, asks
+from bot.tests.test_projects import ASK, ProjectBase, agrees, checks
+from bot.tests.test_team_mode import LEADS
+
+SMALL = BOTH_ON.replace('lead = "@mkt-lead"\n', 'lead = "@mkt-lead"\nbudget_usd_per_project = 1.0\n')
+assert SMALL != BOTH_ON
+CELLS = {"kind": "완료", "status": "순조", "done": "소개 글 초안을 맡겨 끝냈어요", "not_done": "없음", "next": "없음",
+         "risks": "없음"}
+DECIDE = {**CELLS, "kind": "결정 필요", "status": "위험", "question": "어느 제목으로 갈까요?",
+          "options": ["짧은 제목", "긴 제목"], "recommend": "짧은 제목", "reversible": "예", "needed_by": "2026-12-30"}
+
+
+def reports(id_="r1", drop=(), **more):
+    args = {k: v for k, v in {**CELLS, **more}.items() if k not in drop}
+    return calls("report", args, id_)
+
+
+class ReportBase(ProjectBase):
+    def finished(self, *extra, report=None, msg=ASK):
+        """A job whose one hand-off is done and checked, then reported in the lead's result turn."""
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), checks(1, "H1"), report or reports(), *extra,
+                     says("보고 올릴게요."))
+        sent = self.ask(msg)
+        self.settle()
+        return sent
+
+    def thread(self, msg) -> int:
+        return int(self.thread_of(msg))
+
+    def report_posts(self) -> list[tuple]:
+        return [(who, t, c) for who, t, c in self.posts() if "보고 ·" in c]
+
+    def cards_in(self, channel) -> list:
+        return [m for m in self.client.posts_to(channel) if m.embed]
+
+    def card(self, msg):
+        (card,) = self.cards_in(self.thread(msg))
+        return card
+
+    def button(self, card, label: str) -> str:
+        return next(b.custom_id for b in card.view.children if b.label == label)
+
+    def labels(self, card) -> list[str]:
+        return [b.label for b in card.view.children] if card.view else []
+
+    def press(self, card, label: str, user=D_MINJI, custom_id=""):
+        """Press the card's button; a button that asks first is answered with its yes button."""
+        custom_id = custom_id or self.button(card, label)
+        click = fd.FakeInteraction(custom_id, user, card.channel, card.id)
+        self.loop.run(self.messenger.on_interaction(click, self.bot.actions))
+        if asked := click.named("send_message"):
+            yes = fd.FakeInteraction(asked[0]["view"].children[0].custom_id, user, card.channel, 1)
+            self.loop.run(self.messenger.on_interaction(yes, self.bot.actions))
+            return yes
+        return click
+
+    def told(self, click) -> str:
+        return " ".join(f["content"] for f in click.named("followup"))
+
+    def status(self) -> tuple[str, str]:
+        data = self.doc()[0]
+        return data["status"], data.get("reviewed_by") or ""
+
+    def dms(self, user=D_MINJI) -> list:
+        return self.client.posts_to(fd.dm_of(user))
+
+    def refusals(self, handle=CASEY) -> list[str]:
+        out = []
+        for call in self.llm.of(handle):
+            content = call["messages"][-1]["content"]
+            out += [b["content"] for b in content if b.get("type") == "tool_result" and b.get("is_error")]
+        return out
+
+    def llm_calls(self) -> int:
+        return len(self.llm.by)
+
+    def resettle(self) -> None:
+        self.collab.settle()
+        self.settle()
+
+
+class RefusalTests(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_report_is_refused_with_an_unread_result(self):
+        def held_back(kw):
+            self.collab._update(1, state="done")   # finished, and the lead has not been given it
+            return reports()
+
+        self.finished(report=held_back)
+        self.assertEqual(len(self.refusals()), 1)
+        self.assertIn("Mika", self.refusals()[0])
+        self.assertIn("end your turn", self.refusals()[0])
+        self.assertEqual(self.report_posts(), [])
+        self.assertEqual(self.status(), ("active", ""))
+
+    def test_report_is_refused_while_a_hand_off_is_open(self):
+        self.llm.add(CASEY, assigns(MIKA), reports(), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        self.assertEqual(len(self.refusals()), 1)
+        self.assertIn("end your turn", self.refusals()[0])
+        self.assertEqual(self.report_posts(), [])
+
+    def test_report_is_refused_with_a_queued_person_message(self):
+        def written(kw):
+            self.write_in(self.rows("conversation")[0][0], "잠깐, 제목도 바꿔 주세요")
+            return reports()
+
+        msg = self.finished(report=written)
+        self.assertEqual(len(self.refusals()), 1)
+        self.assertIn("written again", self.refusals()[0])
+        self.assertEqual(self.report_posts(), [])
+        self.assertEqual(self.cards_in(self.thread(msg)), [])
+
+    def test_report_is_refused_with_unchecked_lines_and_names_the_call(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), reports(), says("아직이에요."))
+        self.ask(ASK)
+        self.settle()
+        (refused,) = self.refusals()
+        self.assertIn("board_check(line=1, evidence=H1)", refused)
+        self.assertEqual(self.report_posts(), [])
+        self.assertEqual(self.status(), ("active", ""))
+
+    def test_report_needs_all_seven_cells(self):
+        for n, (args, named) in enumerate((
+                ({"drop": ("not_done",)}, ["not_done (하지 않은 것)"]),
+                ({"next": " ", "risks": ""}, ["next (다음)", "risks (막힌 것·위험)"]),
+                ({"drop": ("done",)}, ["done (한 일·산출물)"]))):
+            with self.subTest(named):
+                if n:
+                    self.setUp()
+                self.finished(report=reports(**args))
+                (refused,) = self.refusals()
+                missing = refused.split("missing: ")[1].split(". Write")[0]
+                self.assertEqual(re.findall(r"(\w+) \(", missing), [x.split(" ")[0] for x in named])
+                for cell in named:
+                    self.assertIn(cell, missing)
+                self.assertEqual(self.report_posts(), [])
+
+    def test_a_decision_report_needs_options_a_recommendation_and_a_date(self):
+        for n, (args, named) in enumerate((
+                ({"drop": ("question",)}, "question ("),
+                ({"options": ["하나"]}, "options ("),
+                ({"options": ["없음", "하나"]}, "options ("),
+                ({"recommend": "없음"}, "recommend ("),
+                ({"reversible": "아마"}, "reversible ("),
+                ({"needed_by": "다음 주"}, "needed_by ("),
+                ({"needed_by": "2026-13-40"}, "needed_by ("))):
+            with self.subTest(args):
+                if n:
+                    self.setUp()
+                self.finished(report=reports(**{**DECIDE, **args}))
+                (refused,) = self.refusals()
+                self.assertIn(named, refused)
+                self.assertEqual(self.report_posts(), [])
+
+    def test_a_done_report_asks_nothing(self):
+        self.finished(report=reports(question="제목은 어떻게 할까요?"))
+        self.assertIn("kind=결정 필요", self.refusals()[0])
+
+    def test_done_must_not_name_what_does_not_exist(self):
+        for n, done in enumerate(("APR-0999를 만들었어요", "drafts/없는-파일.md에 썼어요")):
+            with self.subTest(done):
+                if n:
+                    self.setUp()
+                self.finished(report=reports(done=done))
+                (refused,) = self.refusals()
+                self.assertIn(done.split("를")[0].split("에")[0], refused)
+                self.assertEqual(self.report_posts(), [])
+
+    def test_a_done_report_needs_validate_to_pass(self):
+        def broken(kw):
+            (self.root / "records" / "tasks" / "TASK-0999.md").write_text("broken\n", encoding="utf-8")
+            return reports()
+
+        self.finished(report=broken)
+        (refused,) = self.refusals()
+        self.assertIn("validate.py", refused)
+        self.assertIn("TASK-0999", refused)
+        self.assertEqual(self.report_posts(), [])
+
+    def test_only_the_lead_of_the_work_reports_it(self):
+        self.llm.add(CASEY, asks(), says("요청했어요."), says("받았어요."))
+        self.llm.add(TAYLOR, reports(), says("1월이에요."))
+        self.ask(ASK)
+        self.settle()
+        self.assertIn("Casey", self.refusals(TAYLOR)[0])
+        self.assertEqual(self.report_posts(), [])
+
+    def test_report_without_a_project_is_refused(self):
+        self.llm.add(CASEY, reports(), says("네"))
+        self.ask(ASK)
+        self.settle()
+        self.assertIn("no project", self.refusals()[0])
+
+    def test_no_more_work_is_handed_out_after_a_report_in_the_same_turn(self):
+        msg = self.finished(assigns(QUINN, "하나 더", "a2"))
+        (refused,) = self.refusals()
+        self.assertIn("already reported", refused)
+        self.assertEqual(len(self.llm.of(QUINN)), 0)
+        self.assertEqual(self.labels(self.card(msg)), ["승인", "수정 요청"])
+
+    def test_one_report_in_a_turn(self):
+        msg = self.finished(reports("r2", done="또"))
+        self.assertIn("already reported", self.refusals()[0])
+        self.assertEqual(len(self.report_posts()), 1)
+        self.card(msg)
+
+    def test_the_role_lists_the_tool_for_leads_only(self):
+        self.finished()
+        self.assertIn("report", tools_of(self.llm.of(CASEY)[0]))
+        self.assertNotIn("report", tools_of(self.llm.of(MIKA)[0]))
+
+
+class PostTests(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_a_done_report_goes_to_the_persons_thread_with_buttons(self):
+        msg = self.finished()
+        home = self.thread(msg)
+        ((who, thread, text),) = self.report_posts()
+        self.assertEqual((who, thread), (CASEY_AS, home))
+        for cell in ("PRJ-0002 (review) 보고 · 완료", "상태 신호: 순조", "예산 $", "직원 차례 2/30", "남은 작업 줄 0",
+                     "열린 팀 간 요청 0", "한 일·산출물: 소개 글 초안을 맡겨 끝냈어요", "하지 않은 것: 없음", "다음: 없음",
+                     "막힌 것·위험: 없음", "사람에게 묻는 것: 없음"):
+            self.assertIn(cell, text)
+        self.assertEqual(text.count(f"<@{D_MINJI}>"), 1)
+        card = self.card(msg)
+        self.assertEqual(self.labels(card), ["승인", "수정 요청"])
+        self.assertEqual(self.dms(), [])
+        self.assertEqual(self.status(), ("review", ""))
+        line = self.section("보고")
+        self.assertTrue(line.startswith("- 2026-12-"), line)
+        self.assertIn("완료 · 순조", line)
+        self.assertEqual(len(line.splitlines()), 1)
+        (work,) = [t for t in self.client.threads if t.parent != int(LEADS)]
+        links = [c for who, t, c in self.posts() if t == work.id and f"<#{home}>" in c]
+        self.assertEqual(len(links), 1)
+        self.check_clean()
+
+        self.resettle()
+        self.resettle()
+        self.assertEqual(len(self.report_posts()), 1)
+        self.assertEqual(len(self.cards_in(home)), 1)
+        self.assertEqual(self.section("보고"), line)
+
+    def test_a_decision_report_also_messages_the_owner_and_offers_no_approval(self):
+        msg = self.finished(report=reports(**DECIDE))
+        ((_, _, text),) = self.report_posts()
+        for part in ("사람에게 묻는 것: 어느 제목으로 갈까요?", "1) 짧은 제목", "2) 긴 제목", "추천: 짧은 제목",
+                     "되돌릴 수 있나: 예", "언제까지: 2026-12-30"):
+            self.assertIn(part, text)
+        self.assertEqual(self.cards_in(self.thread(msg)), [])
+        (dm,) = self.dms()
+        self.assertIn("어느 제목으로 갈까요?", dm.content)
+        self.assertEqual(self.status(), ("active", ""))
+        self.check_clean()
+
+    def test_a_decision_report_may_leave_lines_open(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), reports(**DECIDE), says("여쭤볼게요."))
+        self.ask(ASK)
+        self.settle()
+        self.assertIn("남은 작업 줄 1", self.report_posts()[0][2])
+
+    def test_team_notes_do_not_leave_with_a_report(self):
+        path = self.root / team_notes.path("Marketing")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(team_notes.HEADER + f"\n- {MKT_NOTE} (@mkt-lead, 2026-12-20)\n", encoding="utf-8")
+        fakes._git(self.root, "add", "-A")
+        fakes._git(self.root, "commit", "-q", "-m", "notes")
+        msg = self.finished(report=reports(done=f"초안 끝\n{MKT_NOTE}"))
+        self.assertNotIn(MKT_NOTE, self.report_posts()[0][2])
+        self.assertNotIn(MKT_NOTE, self.doc()[1])
+        self.assertNotIn(MKT_NOTE, str(self.card(msg).embed.description))
+
+    def test_the_leads_reply_says_the_work_is_not_reported_yet(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("초안이 나왔어요."))
+        self.ask(ASK)
+        self.settle()
+        replies = [c for who, _, c in self.posts() if who == CASEY_AS and "초안이 나왔어요." in c]
+        self.assertIn("PRJ-0002 (active) · 작업 줄 0/1 체크", replies[0])
+
+    def test_a_reported_work_gets_no_progress_line(self):
+        self.finished()
+        (reply,) = [c for who, _, c in self.posts() if who == CASEY_AS and "보고 올릴게요." in c]
+        self.assertNotIn("작업 줄", reply)
+
+    def test_new_work_takes_a_report_out_of_review(self):
+        msg = self.finished()
+        self.llm.add(CASEY, assigns(MIKA, "하나 더", "a2"), says("맡겼어요."), says("끝"))
+        self.write_in(self.thread_of(msg), "하나 더 해 주세요")
+        self.settle()
+        self.assertEqual(self.status(), ("active", ""))
+
+    def test_an_answered_request_checks_the_lines_handed_out_under_it(self):
+        self.llm.add(CASEY, asks(), says("요청했어요."), reports(done="일정을 받았어요"), says("보고해요."))
+        self.llm.add(TAYLOR, assigns("@pm1", "일정 정리"), says("맡겼어요."), says("1월이에요."))
+        self.ask(ASK)
+        self.settle()
+        self.assertEqual(self.section("작업"),
+                         "- [x] 출시 일정 3줄 (@product-lead) — H1\n- [x] 일정 정리 (@pm1) — H1")
+        self.assertEqual(self.refusals(), [])
+        self.assertEqual(self.status(), ("review", ""))
+        self.check_clean()
+
+
+class ButtonTests(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_approve_is_the_only_way_to_done(self):
+        msg = self.finished()
+        self.resettle()
+        self.build()
+        self.settle()
+        self.assertEqual(self.status(), ("review", ""))
+        click = self.press(self.card(msg), "승인")
+        self.assertEqual(self.status(), ("done", "@minji"), self.told(click))
+        self.assertIn("승인됨", self.client.edits[-1].embed.footer)
+        self.assertIsNone(self.client.edits[-1].view)
+        self.check_clean()
+        before = fakes.git_log(self.root)
+        again = self.press(self.card(msg), "승인")
+        self.assertIn("이미", self.told(again))
+        self.press(self.card(msg), "수정 요청")
+        self.assertEqual(self.status(), ("done", "@minji"))
+        self.assertEqual(fakes.git_log(self.root), before)
+
+    def test_only_an_owner_can_press(self):
+        msg = self.finished()
+        before = fakes.git_log(self.root)
+        for label in ("승인", "수정 요청"):
+            click = self.press(self.card(msg), label, D_SEO)
+            self.assertIn("@minji", self.told(click))
+        self.assertEqual(self.status(), ("review", ""))
+        self.assertEqual(fakes.git_log(self.root), before)
+
+    def test_approve_on_a_report_that_changed_since_is_refused(self):
+        msg = self.finished()
+        card = self.card(msg)
+        self.projects.agree("PRJ-0002", "제목은 짧게 해요", CASEY)
+        before = fakes.git_log(self.root)
+        click = self.press(card, "승인")
+        self.assertEqual(self.status(), ("review", ""))
+        self.assertEqual(fakes.git_log(self.root), before)
+        self.assertIn("바뀌었어요", self.told(click))
+        fresh = self.client.edits[-1]
+        self.assertEqual([b.label for b in fresh.view.children], ["승인", "수정 요청"])
+        self.press(card, "승인", custom_id=fresh.view.children[0].custom_id)
+        self.assertEqual(self.status(), ("done", "@minji"))
+
+    def test_an_old_report_of_work_that_grew_is_closed(self):
+        msg = self.finished()
+        card = self.card(msg)
+        self.projects.add_line("PRJ-0002", "하나 더", MIKA)
+        click = self.press(card, "승인")
+        self.assertEqual(self.status(), ("active", ""))
+        self.assertIsNone(self.client.edits[-1].view)
+        self.assertIn("하나 더", self.client.edits[-1].embed.description)
+        self.assertIn("다시 보고", self.told(click))
+
+    def test_changes_reopen_the_work_and_ask_in_the_thread(self):
+        msg = self.finished()
+        self.press(self.card(msg), "수정 요청")
+        self.assertEqual(self.status(), ("active", ""))
+        asked = [m.content for m in self.client.posts_to(self.thread(msg)) if m.content]
+        self.assertEqual(len([c for c in asked if f"<@{D_MINJI}>" in c and "적어 주세요" in c]), 1)
+        self.press(self.card(msg), "수정 요청")
+        self.assertEqual(len([m for m in self.client.posts_to(self.thread(msg)) if "적어 주세요" in (m.content or "")]),
+                         1)
+        self.check_clean()
+
+    def test_buttons_still_work_after_a_restart(self):
+        msg = self.finished()
+        card = self.card(msg)
+        self.build()
+        self.settle()
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        self.press(card, "승인")
+        self.assertEqual(self.status(), ("done", "@minji"))
+
+
+class DeliveryTests(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def test_a_restart_while_posting_does_not_post_a_second_report(self):
+        with mock.patch.object(type(self.collab.reports), "_posted", side_effect=RuntimeError("died")):
+            with self.assertLogs("bot.reports", "ERROR"):
+                msg = self.finished()
+        self.build()
+        self.settle()
+        self.resettle()
+        self.assertEqual(len(self.report_posts()), 1)
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        said = [m.content for m in self.client.posts_to(self.thread(msg)) if "다시 시작" in (m.content or "")]
+        self.assertEqual(len(said), 1)
+
+    def test_a_card_that_cannot_be_posted_goes_to_the_owner(self):
+        real = self.messenger.post
+
+        def post(channel, content, reply_to=None):
+            if isinstance(content, cards.Card):
+                raise RuntimeError("no permission")
+            return real(channel, content, reply_to)
+
+        with mock.patch.object(self.messenger, "post", side_effect=post):
+            with self.assertLogs("bot.reports", "WARNING"):
+                self.finished()
+        self.resettle()
+        (dm,) = self.dms()
+        self.assertEqual(self.labels(dm), ["승인", "수정 요청"])
+        self.assertEqual(len(self.report_posts()), 1)
+        self.press(dm, "승인")
+        self.assertEqual(self.status(), ("done", "@minji"))
+
+    def test_a_report_that_reached_nobody_is_posted_later_once(self):
+        def down(*_a, **_kw):
+            raise RuntimeError("the messenger is down")
+
+        with mock.patch.object(self.messenger, "post", side_effect=down), \
+                mock.patch.object(self.messenger, "send_dm", side_effect=down), \
+                mock.patch.object(self.collab.desk, "post_to", wraps=self.collab.desk.post_to) as post_to:
+            real = self.messenger.post_as
+
+            def no_report(channel, persona, text, thread=None):
+                if "보고 ·" in text:
+                    raise RuntimeError("the messenger is down")
+                return real(channel, persona, text, thread)
+
+            with mock.patch.object(self.messenger, "post_as", side_effect=no_report):
+                with self.assertLogs("bot.reports", "WARNING"):
+                    msg = self.finished()
+            self.assertTrue(post_to.called)
+        self.assertEqual(self.report_posts(), [])
+        self.resettle()
+        self.resettle()
+        self.assertEqual(len(self.report_posts()), 1)
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        self.assertEqual(self.doc()[1].count("완료 · 순조"), 1)
+
+    def test_a_report_that_cannot_be_written_is_said(self):
+        real = self.bot.secretary.store.update
+
+        def update(doc_id, fields, **kw):
+            if "(report)" in (kw.get("message") or ""):
+                from bot.store import WriteResult
+                return WriteResult(False, errors=["disk full"])
+            return real(doc_id, fields, **kw)
+
+        with mock.patch.object(self.bot.secretary.store, "update", side_effect=update):
+            with self.assertLogs("bot.projects", "WARNING"):
+                msg = self.finished()
+        self.resettle()
+        self.assertEqual(self.report_posts(), [])
+        said = [m.content for m in self.client.posts_to(self.thread(msg)) if "보고를 올리지 못했어요" in (m.content or "")]
+        self.assertEqual(len(said), 1)
+        self.assertEqual(self.status(), ("active", ""))
+
+
+class CapTests(ReportBase):
+    """Two staff turns are allowed, so the third (the lead's second result turn) hits the cap."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(dispatcher, "MAX_TURNS_WITHOUT_PERSON", 2)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.build()
+
+    def capped(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), checks(1, "H1"), assigns(MIKA, "표지 문구", "a2"),
+                     says("하나 더 맡겼어요."))
+        msg = self.ask(ASK)
+        self.settle()
+        self.assertEqual(self.queue.paused(self.job(msg)), "turn_cap")
+        return msg
+
+    def waiting(self):
+        return self.collab._where("state = 'done'")
+
+    def test_cap_report_is_written_without_a_model_call_and_only_once(self):
+        msg = self.capped()
+        card = self.card(msg)
+        self.assertEqual(self.labels(card), ["계속", "멈춤"])
+        text = card.embed.title + card.embed.description
+        for part in ("PRJ-0002", "상한 도달", "끝낸 작업 줄 (1)", "소개 글 초안", "남은 작업 줄 (1)", "표지 문구", "2/2"):
+            self.assertIn(part, text)
+        (dm,) = self.dms()
+        self.assertIn("PRJ-0002", dm.content)
+        self.assertIn(f"<#{self.thread(msg)}>", dm.content)
+        self.assertIn("상한 도달", self.section("보고"))
+        before = self.llm_calls()
+        self.resettle()
+        self.build()
+        self.settle()
+        self.resettle()
+        self.assertEqual(self.llm_calls(), before)
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        self.assertEqual(len(self.dms()), 1)
+        self.assertEqual(len(self.section("보고").splitlines()), 1)
+        self.check_clean()
+
+    def test_continue_raises_the_limits_and_delivers_waiting_results(self):
+        msg = self.capped()
+        job = self.job(msg)
+        self.assertEqual(len(self.waiting()), 1)
+        card = self.card(msg)
+        self.llm.add(CASEY, says("표지 문구도 나왔어요."))
+        calls_before = len(self.llm.of(CASEY))
+        click = self.press(card, "계속")
+        self.settle()
+        self.assertEqual(self.queue.limits(job), (2, 10.0, False), self.told(click))
+        self.assertEqual(self.queue.paused(job), "")
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(len(self.llm.of(CASEY)), calls_before + 1)
+        self.assertIsNone(self.client.edits[-1].view)
+        again = self.press(card, "계속")
+        self.press(card, "멈춤")
+        self.assertIn("이미", self.told(again))
+        self.assertEqual(self.queue.limits(job), (2, 10.0, False))
+
+    def test_stop_runs_nothing_more(self):
+        msg = self.capped()
+        job = self.job(msg)
+        before = self.llm_calls()
+        self.press(self.card(msg), "멈춤")
+        self.settle()
+        self.resettle()
+        self.build()
+        self.settle()
+        self.assertEqual(self.llm_calls(), before)
+        self.assertEqual(self.queue.limits(job), (0, 0.0, True))
+        self.assertEqual(self.queue.paused(job), "stopped")
+        self.press(self.card(msg), "계속")
+        self.assertEqual(self.queue.limits(job), (0, 0.0, True))
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+
+    def test_only_an_owner_can_press_the_cap_card(self):
+        msg = self.capped()
+        click = self.press(self.card(msg), "계속", D_SEO)
+        self.assertIn("@minji", self.told(click))
+        self.assertEqual(self.queue.limits(self.job(msg)), (0, 0.0, False))
+
+    def test_a_restart_before_the_cap_row_still_brings_the_card(self):
+        with mock.patch.object(type(self.collab.reports), "settle", side_effect=RuntimeError("died")):
+            with self.assertLogs("bot.collab", "ERROR"):
+                msg = self.capped()
+        self.assertEqual(self.cards_in(self.thread(msg)), [])
+        self.build()
+        self.settle()
+        self.assertEqual(self.labels(self.card(msg)), ["계속", "멈춤"])
+
+    def test_continue_still_works_after_a_restart(self):
+        msg = self.capped()
+        card = self.card(msg)
+        self.build()
+        self.settle()
+        self.press(card, "계속")
+        self.settle()
+        self.assertEqual(self.queue.limits(self.job(msg)), (2, 10.0, False))
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_cap_hit_again_after_a_person_wrote_gets_a_new_card(self):
+        msg = self.capped()
+        job = self.job(msg)
+        first = self.card(msg)
+        self.queue.person_said(job)   # as for a message that code turns into a discussion: no turn of its own
+        self.queue.pause(job, "turn_cap")
+        self.resettle()
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 2)
+        click = self.press(first, "계속")
+        self.assertIn("이미", self.told(click))
+        self.assertEqual(self.queue.limits(job), (0, 0.0, False))
+
+    def test_a_person_writing_starts_the_turn_count_again(self):
+        msg = self.capped()
+        job = self.job(msg)
+        self.press(self.card(msg), "계속")
+        self.settle()
+        self.write_in(job, "고마워요")
+        self.settle()
+        self.assertEqual(self.queue.limits(job), (0, 10.0, False))
+
+
+class BudgetCapTests(ReportBase):
+    team_toml = SMALL
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."))
+        self.llm.add(MIKA, says("끝", usage(inp=1_000_000)))
+
+    def test_the_job_budget_ends_in_one_cap_card(self):
+        msg = self.ask(ASK)
+        self.settle()
+        job = self.job(msg)
+        card = self.card(msg)
+        self.assertEqual(self.labels(card), ["계속", "멈춤"])
+        self.assertIn("예산", card.embed.description)
+        self.write_in(job, "어떻게 됐어?")
+        self.settle()
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+        self.assertIn("[계속]", " ".join(self.notices()))
+        self.llm.add(CASEY, says("초안이 나왔어요."))
+        self.press(card, "계속")
+        self.settle()
+        self.assertEqual(self.queue.limits(job)[1], 1.0)
+        # a little over $2 is spent and $2 allowed now: refused again, a new cap with its own card
+        self.assertEqual([r[1:] for r in self.rows()][-1], ("result", "refused_budget"))
+        _, second = self.cards_in(self.thread(msg))
+        self.press(second, "계속")
+        self.settle()
+        self.assertEqual(self.queue.limits(job)[1], 2.0)
+        self.assertEqual([r[1:] for r in self.rows()][-1], ("result", "done"))
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

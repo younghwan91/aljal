@@ -952,6 +952,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     [[team]] or the team settings have errors (team mode off, the admin is told, everything else works)."""
     from . import staff                       # loads scripts/org.py and config.py next to bot/: team mode only
     from .collab import Collab
+    from .reports import Buttons
     from .staff_runner import StaffRunner
     org, errors, warnings = staff.load_org(settings.records_dir)
     for warning in warnings:
@@ -973,6 +974,8 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     collab = Collab(settings.state_db, queue=queue, dispatcher=dispatcher, org=lambda: org, desk=desk)
     desk.collab = collab
     dispatcher.settle = collab.settle
+    dispatcher.capped = collab.reports.capped
+    secretary.actions.reports = Buttons(secretary.actions, collab)
     runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse,
                          collab=collab)
     secretary.team = desk

@@ -1,6 +1,7 @@
 """The lead's tools. For its team: `assign` hands one piece of work to a member, `forward` posts a member's answer.
 For the job's project document (bot/projects.py): `board_check`, for any staff member whose role lists it, ticks a work
-line, and `agree`, a lead's, records a team agreement.
+line, `agree`, a lead's, records a team agreement, and `report`, the leading lead's, tells the person the work is
+finished or needs their decision (bot/reports.py).
 Between teams: `ask_team` asks another team's lead (or tells them, or asks the sponsor to decide), `decline_request`
 turns such a request down. Among leads (bot/discussion.py): `discuss` opens a discussion, `bring` adds a member of
 the speaking lead's team to it, `conclude` ends it for the lead who opened it.
@@ -18,6 +19,7 @@ from . import team_notes, textguard
 from .collab import ASK, DECIDE, DECLINE, FYI, NEED_INPUT, NOT_DONE, WEB_TOOL_NAMES, announcement
 from .discussion import CLOSED, KIND, MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, OUTCOMES, Back
 from .projects import ProjectError
+from .reports import DECIDE as DECISION, DONE, KINDS, SIGNALS
 
 if TYPE_CHECKING:
     from .agent import RunContext
@@ -27,8 +29,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-NAMES = ("assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude", "board_check", "agree")
+NAMES = ("assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude", "board_check", "agree",
+         "report")
 YES, NO = "예", "아니오"
+REPORTED = ("you already reported this work in this turn, so no more work is handed out now. End your turn; after the "
+            "person answers you can hand out more.")
 NO_PROJECT = ("this work has no project record (one opens at its first hand-off or discussion), so there is nothing to "
               "check or agree in. Say it in your reply instead.")
 
@@ -50,7 +55,7 @@ def other_teams(member: Staff, org: Org) -> list[Team]:
 def tool_defs(member: Staff, org: Org) -> list[dict]:
     """`assign` and `forward` for a lead whose team has members; `ask_team`, `decline_request`, `discuss` and
     `conclude` for a lead when another team runs, and then `bring` if it has members. The lists name only those.
-    `board_check` for anyone, `agree` for a lead."""
+    `board_check` for anyone, `agree` and `report` for a lead."""
     return [*_team_defs(member, org), *_between_defs(member, org), *_discuss_defs(member, org), *_board_defs(member)]
 
 
@@ -71,7 +76,32 @@ def _board_defs(member: Staff) -> list[dict]:
                          "text": {"type": "string", "description": "one factual Korean sentence, at most 150 "
                                                                    "characters; not an instruction"}},
                          "required": ["text"]}})
+        defs.append(_report_def())
     return defs
+
+
+def _report_def() -> dict:
+    def text(description: str) -> dict:
+        return {"type": "string", "description": description}
+    return {"name": "report",
+            "description": "Report this work to the person who gave it, only when it is finished (완료) or needs their "
+                           "decision (결정 필요), and after every result has come to you. Posted after your turn ends. "
+                           "Fill every cell in Korean; write 없음 when a cell has nothing.",
+            "input_schema": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": list(KINDS)},
+                "status": {"type": "string", "enum": list(SIGNALS), "description": "how the work stands"},
+                "done": text("한 일·산출물: what changed, with record ids or drafts/ paths that exist"),
+                "not_done": text("하지 않은 것"),
+                "next": text("다음에 할 일"),
+                "risks": text("막힌 것·위험, also what another team has to do"),
+                "question": text(f"{DECISION} only: what the person decides"),
+                "options": {"type": "array", "items": {"type": "string"},
+                            "description": f"{DECISION} only: 2 or more choices"},
+                "recommend": text(f"{DECISION} only: the choice you recommend"),
+                "reversible": {"type": "string", "enum": [YES, NO],
+                               "description": f"{DECISION} only: can the choice be undone"},
+                "needed_by": text(f"{DECISION} only: the date you need it by, YYYY-MM-DD")},
+                "required": ["kind", "status", "done", "not_done", "next", "risks"]}}
 
 
 def _discuss_defs(member: Staff, org: Org) -> list[dict]:
@@ -227,6 +257,8 @@ class CollabTools:
         return None, _refuse(f"no such member. Call again with one of: {', '.join(m.handle for m in others)}")
 
     def assign(self, args: dict) -> dict:
+        if self.collab.reports.filed_in(self.turn.id):
+            return _refuse(REPORTED)
         member, refused = self._pick(args.get("member"))
         if refused:
             return refused
@@ -334,10 +366,23 @@ class CollabTools:
             return _refuse(str(e))
         return _result(f"recorded under 팀 합의 in {prj}; later turns of this work read it. Do not record it again.")
 
+    def report(self, args: dict) -> dict:
+        if not self.member.is_lead:
+            return _refuse("only the lead of the work reports it. Say it in your reply instead.")
+        try:
+            prj = self.collab.reports.file(self.turn, self.member, args, self.ctx.web_read)
+        except ProjectError as e:
+            return _refuse(str(e))
+        buttons = " with [승인] [수정 요청]" if str(args.get("kind") or "").strip() == DONE else ""
+        return _result(f"recorded: the report of {prj} is posted to the person after your turn ends{buttons}. Do not "
+                       "report again and do not hand out work: end your turn now with one short line.")
+
     # ------------------------------------------------------------------ between teams
 
     def ask_team(self, args: dict) -> dict:
         org = self.collab.org()
+        if self.collab.reports.filed_in(self.turn.id):
+            return _refuse(REPORTED)
         if self.collab.request_of(self.turn):
             return _refuse("you are working on another team's request, so you cannot ask a team now. Answer with what "
                            "you have, or call decline_request.")
@@ -433,6 +478,8 @@ class CollabTools:
 
     def discuss(self, args: dict) -> dict:
         org, discussions = self.collab.org(), self.collab.discussions
+        if self.collab.reports.filed_in(self.turn.id):
+            return _refuse(REPORTED)
         if self.collab.request_of(self.turn):
             return _refuse("you are working on another team's request, so you cannot open a discussion. Answer with "
                            "what you have, or call decline_request.")
