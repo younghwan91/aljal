@@ -97,7 +97,7 @@ A lead hands work to its own team's members with `assign` (policy `staff-collab`
 member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
 reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.
 One open hand-off per member and job, no third after two that did not finish, 30 staff turns per job without a
-person. A person who writes a member's name reaches that team's lead, and the member gets the words as written (code
+person (then a cap report, below). A person who writes a member's name reaches that team's lead, and the member gets the words as written (code
 hands them over if the lead does not; a turned-off team's member gets a notice). Under a lead's reply the bot writes
 who the work went to and which team was asked, or that it went to nobody.
 Work for another team goes from lead to lead with `ask_team` (policy `leads-coordination`): `요청` runs that team's
@@ -128,6 +128,16 @@ its own work line (a lead, its team's) with `board_check`, giving a record or dr
 inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
 decision with a card to the person. In a decision staff write, `deciders` is the person who gave the work. A person
 sets the project `done` or `dropped`; nothing is written in it after that.
+The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused
+while a hand-off, request or discussion has not been given back to the lead or a person's message waits, and a `완료`
+one also while a work line is open, `validate.py` fails or an id or path in `done` does not exist. After the lead's
+turn the bot posts it under the lead where the person asked, adds a `## 보고` line, and sets `review` for 완료 (new
+work sets `active` again). Only an owner's [승인] on it sets `done` and `reviewed_by`; [수정 요청] sets `active`; a
+press after the project changed writes nothing and shows a new card. A 결정 필요 report has no buttons (the person
+answers in the thread) and is also sent to the owner by DM. Until a report, the bot writes the checked work lines
+under the lead's reply. An answered request also checks the lines the asked team handed out under it. When a job
+with a project reaches the 30 turns or its budget, the bot writes a 상한 도달 report itself, with no model call:
+[계속] adds 30 turns and one more project budget, [멈춤] or no answer leaves the job stopped.
 Staff whose role lists `web_search` and `web_fetch` read the public web only in a hand-off with `web=예`
 (policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
