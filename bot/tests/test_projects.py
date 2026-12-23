@@ -287,6 +287,37 @@ class OpenTests(ProjectBase):
                                         {"id": dec, "fields": {"deciders": ["@jun"]}})
         self.assertEqual(sec.store.read(dec)[0]["deciders"], ["@minji"])
 
+    def test_a_decision_from_a_persons_own_message_keeps_the_deciders_they_named(self):
+        sec = self.bot.secretary
+        ctx = agent.RunContext(flow="staff", requester="@minji", requester_user=D_MINJI, channel="c", thread=None,
+                               today=dt.date(2026, 12, 23), platform="discord", staff=CASEY, team="Marketing",
+                               source="person")
+        box = agent.Toolbox(sec.store, sec.people, sec.config(), ctx)
+        body = "## 배경\n\nb\n\n## 선택지\n\no\n\n## 결정\n\nd\n\n## 영향\n\n- i\n"
+
+        def create(title, **fields):
+            return agent.call_tool(box, self.root, "create_record", {
+                "type": "decision", "title": title, "owner": "@minji", "date": "2026-12-23",
+                "fields": {"status": "proposed", **fields}, "body": body})
+        out, is_error = create("출시일을 정한다", deciders=["@jun", "@seoyeon"])
+        self.assertFalse(is_error, out)
+        out, is_error = create("광고비를 정한다")            # nobody named: the person who asked
+        self.assertFalse(is_error, out)
+        named, unnamed = ctx.created
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun", "@seoyeon"])
+        self.assertEqual(sec.store.read(unnamed)[0]["deciders"], ["@minji"])
+        out, is_error = agent.call_tool(box, self.root, "update_record",
+                                        {"id": named, "fields": {"deciders": ["@jun"]}})
+        self.assertFalse(is_error, out)
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun"])
+        for name, args in (("create_record", {"type": "decision", "title": "t", "owner": "@minji", "date": "2026-12-23",
+                                              "fields": {"status": "proposed", "deciders": [CASEY]}, "body": body}),
+                           ("update_record", {"id": named, "fields": {"deciders": [CASEY]}})):
+            out, is_error = agent.call_tool(box, self.root, name, args)   # staff are AI: they decide nothing
+            self.assertTrue(is_error, out)
+            self.assertIn(CASEY, out)
+        self.assertEqual(sec.store.read(named)[0]["deciders"], ["@jun"])
+
 
 class BoardTests(ProjectBase):
     def setUp(self):
