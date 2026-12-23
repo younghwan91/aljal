@@ -285,8 +285,11 @@ class Projects(StateDB):
 
     def check(self, prj: str, line: int, evidence: str, by: str) -> None:
         """Tick work line `line` with its evidence, for its assignee or a lead of the assignee's team. Evidence is a
-        record or draft a turn of this job made, or a finished hand-off `H<id>`."""
+        record or draft a turn of this job made, or a finished hand-off `H<id>`. The project's lead may also tick
+        another team's line whose own hand-off finished, with that hand-off's number."""
         org, job = self.collab.org(), self.job_of(prj)
+        loaded = self.store.read(prj)
+        lead = loaded[0].get("lead") if loaded else None
         member = org.staff.get(by)
 
         def tick(body: str) -> str:
@@ -298,10 +301,12 @@ class Projects(StateDB):
                                       "No line is open: just answer with what you did."))
             item = lines[line - 1]
             assignee = org.staff.get(item.who)
-            if member is None or not (by == item.who or (member.is_lead and assignee is not None
-                                                         and assignee.team.name == member.team.name)):
-                raise ProjectError(f"line {line} is {item.who}'s: only they or their team's lead check it. Say what "
-                                   "you did in your reply instead.")
+            theirs = member is not None and (by == item.who or (member.is_lead and assignee is not None
+                                                               and assignee.team.name == member.team.name))
+            finished = by == lead and item.mark in self._done(job)
+            if not (theirs or (finished and self._ref(evidence).upper() == item.mark)):
+                raise ProjectError(f"line {line} is {item.who}'s: only they or their team's lead check it" + (
+                    f", or you with evidence={item.mark}." if finished else ". Say what you did in your reply instead."))
             if item.box == "x":
                 raise ProjectError(f"line {line} is already checked. Do not check it again.")
             if item.box == "-":
@@ -666,10 +671,7 @@ class Projects(StateDB):
 
     def _evidence(self, job: str, text: str) -> str:
         """`text` as the evidence of a check, or why not and what would be accepted."""
-        ref = re.sub(r"\s*\([^()]*\)$", "", text.strip().strip("`")).strip("` ")
-        found = self.collab._where("job = ? AND kind IN ('assign', 'request') AND state IN ('done', 'delivered')",
-                                   (job,))
-        done = [f"H{h.id}" for h in found if h.outcome in ("done", ANSWERED)]
+        ref, done = self._ref(text), self._done(job)
         made = self.collab.queue.made_in(job)
         if ref.upper() in done:
             return ref.upper()
@@ -681,6 +683,17 @@ class Projects(StateDB):
             "count) or a finished hand-off (H and its number). "
             + (f"Call board_check again with one of: {accepted}." if accepted else
                "Nothing in this work can be used yet: leave the line open and say in your reply what you did."))
+
+    @staticmethod
+    def _ref(text: str) -> str:
+        """The id or path in an `evidence` argument, without the status or quotes around it."""
+        return re.sub(r"\s*\([^()]*\)$", "", text.strip().strip("`")).strip("` ")
+
+    def _done(self, job: str) -> list[str]:
+        """`H<id>` of the job's hand-offs and requests that finished."""
+        found = self.collab._where("job = ? AND kind IN ('assign', 'request') AND state IN ('done', 'delivered')",
+                                   (job,))
+        return [f"H{h.id}" for h in found if h.outcome in ("done", ANSWERED)]
 
     def _clean(self, text: str, limit: int) -> str:
         """`text` as one line a record can hold: no secrets, at most `limit` characters."""

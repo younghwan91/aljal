@@ -325,6 +325,14 @@ class Collab(StateDB):
             return text
         return "\n".join(LINE_HEAD.match(line)[0] + SCRUBBED if bad else line for line, bad in zip(lines, hit))
 
+    def never_ran(self, h: Handoff) -> bool:
+        """Whether a hand-off or request ended without a try: a budget or a cap refused its turn, or a person ended
+        it. It is not one that "did not finish"."""
+        if h.outcome == "dropped" or h.outcome in REFUSED:
+            return True
+        turns = self._turns(h) if h.kind == "request" and h.outcome == NOT_DONE else []
+        return bool(turns) and self.queue.outcome_of(turns[-1][0]) in REFUSED
+
     def _where(self, where: str, args: tuple = ()) -> list[Handoff]:
         with self._db() as db:
             rows = db.execute(f"SELECT {COLUMNS} FROM handoffs WHERE {where} ORDER BY id", args).fetchall()

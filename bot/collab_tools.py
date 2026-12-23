@@ -286,7 +286,8 @@ class CollabTools:
         if any(h.state == "done" for h in earlier):   # held: a pause, or a colleague still working
             return _refuse(f"{member.name} already finished a hand-off from you in this work and you have not had the "
                            "result yet. Do not assign again: end your turn, it comes to you after this turn.")
-        if sum(h.state in ("done", "delivered") and h.outcome != "done" for h in earlier) >= 2:
+        if sum(h.state in ("done", "delivered") and h.outcome != "done" and not self.collab.never_ran(h)
+               for h in earlier) >= 2:
             return _refuse(f"two hand-offs to {member.name} in this work did not finish. Do not assign them again: "
                            "do it yourself, or tell the person what did not work.")
         browse = web == YES
@@ -469,7 +470,7 @@ class CollabTools:
         if any(h.state == "done" and h.outcome != NEED_INPUT for h in earlier):   # that one a person has answered
             return _refuse(f"team {team.name} already answered and you have not had it yet. Do not ask again: end "
                            "your turn, it comes to you after this turn.")
-        if sum(h.outcome == NOT_DONE for h in earlier) >= 2:
+        if sum(h.outcome == NOT_DONE and not self.collab.never_ran(h) for h in earlier) >= 2:
             return _refuse(f"two requests to team {team.name} in this work did not finish. Do not ask them again: "
                            "tell the person what did not work.")
         return None

@@ -104,6 +104,36 @@ class AskTeamTests(RequestBase):
         self.assertIn("요청한 팀: Product", first)
         self.assertNotIn("팀원: Taylor", first)
 
+    def test_requests_whose_turn_the_budget_refused_do_not_bar_the_team(self):
+        for n in (1, 2, 3):
+            self.llm.add(CASEY, asks(id_=f"q{n}"), says("물었어요."), says("확인"))
+        msg = self.ask("@Casey 출시 일정 확인해 줘")
+        self.settle()
+        for words in ("@Casey 다시 물어봐 줘", "@Casey 한 번 더 물어봐 줘"):
+            with self.collab._db() as db:   # as the team's budget would have left it
+                db.execute("UPDATE turns SET status = 'refused_budget' WHERE kind = 'request'")
+                db.execute("UPDATE handoffs SET outcome = '실패' WHERE kind = 'request'")
+            self.send(fd.message(D_MINJI, words, channel=self.thread_of(msg), guild=True, thread_of=LEADS))
+            self.settle()
+        self.assertEqual(len(self.llm.of(TAYLOR)), 3)
+
+    def test_an_interrupted_request_does_not_ask_the_person_to_say_it_again(self):
+        self.llm.add(CASEY, asks(), says("물었어요."))
+        self.stopped()
+        self.ask("@Casey 출시 일정 확인해 줘")
+        lead = self.queue.claim(set(), {})
+        self.collab.hand_off(lead, self.org.staff[TAYLOR], kind="request", task="일정", deliver="3줄")
+        self.queue.finish(lead.id, "done", 0.01)
+        self.collab.settle()
+        turn = self.queue.claim(set(), {})
+        self.queue.mark_side_effect(turn.id)
+        with self.assertLogs("bot.dispatcher", "INFO"):
+            self.build()
+            self.settle()
+        notices = "\n".join(self.notices())
+        self.assertIn("팀장이 이어서", notices)
+        self.assertNotIn("다시 말씀해", notices)
+
     def test_ask_team_result_says_the_answer_is_not_available_yet(self):
         self.llm.add(CASEY, asks(), says("물었어요."))
         self.ask("@Casey 확인해 줘")

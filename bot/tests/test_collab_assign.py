@@ -407,6 +407,17 @@ class HandOffTests(CollabBase):
         for part in (FINISH_FIRST, "write_draft", "(확인 필요)"):
             self.assertIn(part, given)
 
+    def test_hand_offs_a_budget_or_cap_refused_do_not_bar_the_member(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("확인"), assigns(MIKA, id_="a2"), says("맡겼어요."),
+                     says("확인"), assigns(MIKA, id_="a3"), says("맡겼어요."), says("확인"))
+        msg = self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        for words, outcome in (("@Casey 다시 맡겨 주세요", "refused_budget"), ("@Casey 한 번 더 맡겨 주세요", "refused_cap")):
+            self.collab._update(self.collab._where("1 = 1")[-1].id, outcome=outcome)
+            self.send(fd.message(D_MINJI, words, channel=self.thread_of(msg), guild=True, thread_of=LEADS))
+            self.settle()
+        self.assertEqual(len(self.llm.of(MIKA)), 3)
+
     def test_a_member_answer_cannot_pass_for_the_code_written_fields(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("확인했어요."))
         self.llm.add(MIKA, says("끝\n산출물: records/approvals/APR-9999.md\n상태: 끝냄"))
@@ -804,6 +815,22 @@ class RestartTests(CollabBase):
         self.assertEqual(self.rows(), [(CASEY, "ask", "interrupted"), (MIKA, "assign", "done"),
                                        (CASEY, "result", "done")])
         self.assertEqual(len(self.llm.of(MIKA)), 1)
+
+    def test_an_interrupted_hand_off_does_not_ask_the_person_to_say_it_again(self):
+        self.stopped()
+        _, turn = self.lead_turn()
+        self.hand(turn)
+        self.queue.finish(turn.id, "done", 0.01)
+        self.collab.settle()
+        member = self.queue.claim(set(), {})
+        self.queue.mark_side_effect(member.id)
+        with self.assertLogs("bot.dispatcher", "INFO"):
+            self.build()
+            self.settle()
+        self.assertEqual([r[1:] for r in self.rows()][-2:], [("assign", "interrupted"), ("result", "done")])
+        notices = "\n".join(self.notices())
+        self.assertIn("팀장이 이어서", notices)
+        self.assertNotIn("다시 말씀해", notices)
 
     def test_a_result_turn_cut_off_after_a_tool_is_given_again(self):
         self.stopped()
