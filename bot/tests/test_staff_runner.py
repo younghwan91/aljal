@@ -314,7 +314,7 @@ class StaffRunnerTests(unittest.TestCase):
 
     def test_meter_and_events(self):
         log = meter.log_path(self.root)
-        first = reply(tool_use("a", "read_file", {"path": "aljal.toml"}), tool_use("b", "glob", {"pattern": "roles/*"}),
+        first = reply(tool_use("a", "read_file", {"path": "aljal.toml"}), tool_use("b", "grep", {"pattern": "lead"}),
                       stop="tool_use")
         llm = LLM((first, usage()), (reply(text("끝났어요 비밀답")), usage()), meter=meter.Meter(log))
         t = self.turn("비밀 프롬프트 문구")
@@ -327,8 +327,8 @@ class StaffRunnerTests(unittest.TestCase):
         self.assertEqual(self.events(t.id), [("invoke_agent", "start", ""),
                                              ("execute_tool", "start", "read_file"),
                                              ("execute_tool", "end", "read_file"),
-                                             ("execute_tool", "start", "glob"),
-                                             ("execute_tool", "end", "glob"),
+                                             ("execute_tool", "start", "grep"),
+                                             ("execute_tool", "end", "grep"),
                                              ("invoke_agent", "end", "")])
         dumped = log.read_text(encoding="utf-8") + json.dumps(self.events(t.id), ensure_ascii=False)
         for secret in ("비밀 프롬프트 문구", "비밀답"):

@@ -236,7 +236,8 @@ class HandOffTests(CollabBase):
         self.ask("@Casey 소개 글 부탁해요")
         self.settle()
         content = next(c for who, _, c in self.posts() if who == CASEY_AS and c.startswith("Mika 님에게 맡겼어요."))
-        self.assertEqual(content, "Mika 님에게 맡겼어요.\n\n(이번 답에서 일을 넘긴 팀원: Mika. 제 답이 끝나면 시작해요.)")
+        self.assertEqual(content, "Mika 님에게 맡겼어요.\n\n(이번 답에서 일을 넘긴 팀원: Mika. 제 답이 끝나면 시작해요.)\n"
+                                  "프로젝트 PRJ-0002 (active) · 작업 줄 0/1 체크")
 
     def test_a_reply_naming_nobody_gets_no_line(self):
         self.llm.add(CASEY, says("확인했어요. Benefit 표를 볼게요."))
@@ -342,7 +343,7 @@ class HandOffTests(CollabBase):
         self.assertEqual(sum(status == "refused_cap" for _, status in made), 1)
         self.assertEqual({k for k, _ in made}, {"assign", "result"})
         self.assertEqual(len({r[0] for r in self.rows("conversation")}), 2)   # the person's thread and the team's
-        self.assertEqual(len([n for n in self.notices() if f"{MAX_TURNS_WITHOUT_PERSON}번" in n]), 1)
+        self.assertEqual(len([n for n in self.notices() if f"{MAX_TURNS_WITHOUT_PERSON}번 이어져서" in n]), 1)
 
     def test_an_api_failure_in_a_member_turn_reaches_the_lead_once(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("Mika 님이 실패했대요."))

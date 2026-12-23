@@ -26,7 +26,8 @@ hand-off too (`kind="discuss"`, `running` until the discussion closes), so the c
 
 Text that leaves a team goes through `scrub`: its team-note lines are not passed on.
 
-The job's project document (bot/projects.py) follows these rows: `settle` writes what it still has to get.
+The job's project document (bot/projects.py) follows these rows: `settle` writes what it still has to get. Last, it
+posts what a lead reported and the cap reports code writes (bot/reports.py).
 
 A work thread is where a team works on one job: the job's own thread when that is in the team's channel, else a
 thread of its own there (bot/team_flow.py `work_thread`).
@@ -217,10 +218,12 @@ class Collab(StateDB):
         self.desk = desk
         self.web_reads = team_notes.WebReads(path)
         self._lock = threading.Lock()   # one settle at a time
-        from .discussion import Discussions   # these two import this module
+        from .discussion import Discussions   # these three import this module
         from .projects import Projects
+        from .reports import Reports
         self.projects = Projects(path, self)
         self.discussions = Discussions(path, self)
+        self.reports = Reports(path, self)
 
     # ------------------------------------------------------------------ hand-offs
 
@@ -430,6 +433,10 @@ class Collab(StateDB):
             self.discussions.advance()   # before `_deliver`: one that closes now is delivered in this pass
             self._record()
             self._deliver()
+            try:   # last: a report sees what this pass queued, and a cap it hit
+                self.reports.settle()
+            except Exception:
+                log.exception("could not post the reports")
 
     def _record(self, job: str = "") -> None:
         """The project document follows the rows. It is a record of the work, not a gate: a failure here is logged

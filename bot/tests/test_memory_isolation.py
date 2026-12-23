@@ -36,7 +36,7 @@ class NotesIsolationTests(_Harness):
         # a team turned off (`active = false`), renamed or removed keeps its folder
         old = self.write_notes("Sales", "옛 팀의 비밀")
         out = self.read_as_lead(("read_file", {"path": old}), ("grep", {"pattern": "옛 팀의 비밀"}),
-                                ("glob", {"pattern": "records/teams/**"}))
+                                ("grep", {"pattern": ".", "glob": "records/teams/**"}))
         self.assertNotIn("비밀 (@a", out)
         self.assertNotIn("teams/Sales", out)
 

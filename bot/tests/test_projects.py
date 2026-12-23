@@ -65,7 +65,7 @@ class ProjectBase(CollabBase):
         return "\n".join(x.split("<!--")[0].rstrip() for x in part.split("\n") if x.split("<!--")[0].strip())
 
     def kickoffs(self) -> list[tuple]:
-        return [(who, t, c) for who, t, c in self.posts() if "시작해요" in c and "PRJ-" in c]
+        return [(who, t, c) for who, t, c in self.posts() if c.startswith("PRJ-") and "시작해요" in c]
 
     def job(self, msg) -> str:
         return self.thread_of(msg)

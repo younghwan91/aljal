@@ -54,6 +54,7 @@ ITEM = re.compile(r"^- \[(?P<box>[ x-])\] (?P<text>.*) \((?P<who>@[A-Za-z0-9_.-]
                   r"(?:, ~\d{4}-\d{2}-\d{2})?\)(?: — (?P<evidence>.*))?$")
 COMMENT = re.compile(r"\s*<!--.*?-->")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+FILE_PATH = re.compile(r"(?:drafts|records|attachments)/[^\s,()`'\"\[\]<>]*\.[A-Za-z0-9]+")
 FINAL_REFUSAL = "a person closed this project, so nothing is written in it. Say it in your reply instead."
 WRITE_REFUSAL = "the project record could not be written. Do not call it again: say it in your reply instead."
 
@@ -255,7 +256,8 @@ class Projects(StateDB):
             return res.id
 
     def add_line(self, prj: str, text: str, who: str, due: str = "", *, key: str = "", web: bool = False) -> int:
-        """A work line for `who`; its number. With `key`, a line that names it already is that line."""
+        """A work line for `who`; its number. With `key`, a line that names it already is that line. New work takes
+        a reported project out of `review`."""
         with self._lock:
             number = 0
             text = self._clean(text, LINE_CHARS)
@@ -270,7 +272,7 @@ class Projects(StateDB):
                 number = len(lines) + 1
                 line = f"- [ ] {text} ({who}{f', ~{due}' if due else ''})"
                 return _append(body, "작업", f"{line} <!-- {key} -->" if key else line)
-            self._edit(prj, add, "a work line", web)
+            self._edit(prj, add, "a work line", web, reopen=True)
             return number
 
     def check(self, prj: str, line: int, evidence: str, by: str) -> None:
@@ -525,6 +527,10 @@ class Projects(StateDB):
         open. A finished hand-off's line waits for `board_check`, and a line already checked stays as it is."""
         if kind == "assign" and outcome == "done":
             return
+        under = []   # what the asked team handed on for an answered request: the answer covers it
+        if kind == "request" and outcome == ANSWERED:
+            under = [f"H{h.id}" for h in self.collab._where("request = ? AND kind = 'assign' AND outcome = 'done'",
+                                                            (int(key[1:]),))]
         if kind == "request":
             box, why = ("x", key) if outcome == ANSWERED else (
                 "-", outcome if outcome in (DECLINE, NEED_INPUT) else NOT_DONE)
@@ -532,9 +538,51 @@ class Projects(StateDB):
             box, why = "-", STATES.get(outcome, NOT_DONE)
 
         def finish(body: str) -> str | None:
-            item = next((x for x in work_lines(body) if x.mark == key), None)
-            return _settled(body, item.index, box, why) if item and item.box == " " else None
+            done = None
+            for item in work_lines(body):
+                if item.box == " " and (item.mark == key or item.mark in under):
+                    body = done = _settled(body, item.index, box, why)
+            return done
         self._edit(prj, finish, "an outcome")
+
+    # ------------------------------------------------------------------ for a report (bot/reports.py)
+
+    def report(self, prj: str, line: str, key: str, status: str = "", web: bool = False) -> bool:
+        """One line under 보고 (once per `key`) and, with `status`, the project's new status. False when a person
+        closed the project or the file cannot be read; raises ProjectError when the write is refused."""
+        with self._lock, self.store.doc_lock(prj):
+            loaded = self.store.read(prj)
+            if not loaded or loaded[0].get("status") in FINAL:
+                return False
+            body = loaded[1]
+            if f"<!-- {key} -->" not in body:
+                body = _append(body, "보고", f"- {self._today()} {self._clean(line, TEXT_CHARS)} <!-- {key} -->")
+            if web:
+                with self._db() as db:
+                    db.execute("UPDATE job_projects SET web = 1 WHERE prj = ?", (prj,))
+            res = self.store.update(prj, {"status": status} if status else {}, body=body,
+                                    message=f"records: add to {prj} (report)", line=cards.OUTSIDE_LINE if web else "")
+            if not res.ok:
+                log.warning("could not write a report in %s: %s", prj, "; ".join(res.errors[:3]))
+                raise ProjectError(WRITE_REFUSAL)
+            return True
+
+    def behind(self, job: str) -> bool:
+        """Whether something that has ended is still to be written in the job's project."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM project_work WHERE job = ? AND closed = 0", (job,)).fetchone() is not None
+
+    def missing(self, text: str) -> list[str]:
+        """The record ids and file paths in `text` that do not exist."""
+        root = self.store.root.resolve()
+
+        def there(path: str) -> bool:
+            found = (root / path).resolve()
+            return found.is_relative_to(root) and found.is_file()
+        paths = FILE_PATH.findall(text)
+        out = [p for p in paths if not there(p)]
+        out += [i for i in self._id_regex().findall(FILE_PATH.sub(" ", text)) if not self.store.path_of(i)]
+        return list(dict.fromkeys(out))
 
     # ------------------------------------------------------------------ helpers
 
@@ -574,7 +622,8 @@ class Projects(StateDB):
         loaded = self.store.read(prj)
         return not loaded or loaded[0].get("status") in FINAL
 
-    def _edit(self, prj: str, change: Callable[[str], str | None], what: str, web: bool = False) -> None:
+    def _edit(self, prj: str, change: Callable[[str], str | None], what: str, web: bool = False,
+              reopen: bool = False) -> None:
         """Rewrite the project's body with `change` (None: nothing to write) and commit it."""
         with self.store.doc_lock(prj):
             loaded = self.store.read(prj)
@@ -586,7 +635,8 @@ class Projects(StateDB):
             if web:   # first: whoever reads the file from now on has read the web
                 with self._db() as db:
                     db.execute("UPDATE job_projects SET web = 1 WHERE prj = ?", (prj,))
-            res = self.store.update(prj, {}, body=body, message=f"records: add {what} to {prj}",
+            fields = {"status": "active"} if reopen and loaded[0].get("status") == "review" else {}
+            res = self.store.update(prj, fields, body=body, message=f"records: add {what} to {prj}",
                                     line=cards.OUTSIDE_LINE if web else "")
             if not res.ok:
                 log.warning("could not write %s in %s: %s", what, prj, "; ".join(res.errors[:3]))
@@ -622,11 +672,13 @@ class Projects(StateDB):
             text = text.replace("<!--", "").replace("-->", "")
         while "{{" in text:
             text = text.replace("{{", "{ {")
+        def known(m: re.Match) -> str:
+            return m[0] if self.store.path_of(m[0]) else m[0].replace("-", "\u2011") + " (없는 기록)"
+        return self._id_regex().sub(known, text)
+
+    def _id_regex(self) -> re.Pattern:
         if self._ids is None:
             from .staff import org_script   # loads scripts/
             validate = org_script.validate
             self._ids = validate.id_regex(validate.load_schemas(self.store.root / "schemas"))
-
-        def known(m: re.Match) -> str:
-            return m[0] if self.store.path_of(m[0]) else m[0].replace("-", "\u2011") + " (없는 기록)"
-        return self._ids.sub(known, text)
+        return self._ids

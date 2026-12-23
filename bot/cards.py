@@ -43,7 +43,16 @@ FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, APPROVAL_REJECT,   # these answer the
                 TASK_DUE, TASK_HANDOFF, TASK_REASSIGN, TRIAGE_DUE_ASK)
 
 # these buttons' values are stamped; the handler gets the record id and compares the stamp
-STAMPED = (EXPENSE_CONFIRM, APPROVAL_APPROVE, APPROVAL_REJECT, TASK_POSTPONE, TASK_EXTEND)
+# the AI team's report and cap cards (reports.py). [승인] [수정 요청]: value "PRJ-…~<fingerprint>";
+# [계속] [멈춤]: value "PRJ-…|<number of the cap>"
+PROJECT_APPROVE = "project_approve"
+PROJECT_CHANGES = "project_changes"
+JOB_CONTINUE = "job_continue"
+JOB_STOP = "job_stop"
+PROJECT_IDS = (PROJECT_APPROVE, PROJECT_CHANGES, JOB_CONTINUE, JOB_STOP)
+ACTION_IDS += PROJECT_IDS
+STAMPED = (EXPENSE_CONFIRM, APPROVAL_APPROVE, APPROVAL_REJECT, TASK_POSTPONE, TASK_EXTEND, PROJECT_APPROVE,
+           PROJECT_CHANGES)
 STAMP = "~"
 
 # form kinds (Slack modal callback ids)
@@ -116,6 +125,12 @@ def expense_fingerprint(doc: dict, body: str) -> str:
 def task_fingerprint(doc: dict) -> str:
     """The due date [하루 미루기] and [3일 연장] count from: a second press of the same button finds it moved."""
     return _fingerprint(doc.get("due"))
+
+
+def project_fingerprint(doc: dict, body: str) -> str:
+    """What a person approves: the project as it was when the report was posted."""
+    return _fingerprint(*(doc.get(k) for k in ("status", "title", "owner", "team", "lead", "appetite_usd",
+                                               "appetite_due")), body.strip())
 
 
 def won(v) -> str:
@@ -270,6 +285,28 @@ def decision_card(doc: dict, body: str = "") -> Card:
     lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
                  "reviewed_by에 본인 핸들을 적어 주세요.")
     return Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines))
+
+
+# --------------------------------------------------------------------------- AI team: report and cap (reports.py)
+
+def report_card(doc: dict, body: str, lines: tuple | list = ()) -> Card:
+    """[승인] [수정 요청] under a 완료 report. A project that is not in `review` has no report to approve."""
+    i, title = doc.get("id", ""), doc.get("title", "")
+    value = stamped(i, project_fingerprint(doc, body))
+    row = (Button("승인", PROJECT_APPROVE, value, "primary",
+                  Confirm("승인할까요?", f"`{i}`을(를) 끝난 일(done)로 확정합니다.", "승인")),
+           Button("수정 요청", PROJECT_CHANGES, value)) if doc.get("status") == "review" else ()
+    hint = ["맞으면 [승인], 고칠 것이 있으면 [수정 요청]을 눌러 주세요."] if row else []
+    return Card(f"완료 보고: {i} {title}", f"**완료 보고** `{i}` {title}",
+                (*_outside_lines(body), *lines, *hint), row)
+
+
+def cap_card(doc: dict, body: str, lines: tuple | list, number: int) -> Card:
+    """[계속] [멈춤] under the 상한 도달 report code writes; `number` names this cap."""
+    i, title = doc.get("id", ""), doc.get("title", "")
+    value = f"{i}|{number}"
+    return Card(f"상한 도달: {i} {title}", f"**상한 도달 보고** `{i}` {title}", (*_outside_lines(body), *lines),
+                (Button("계속", JOB_CONTINUE, value, "primary"), Button("멈춤", JOB_STOP, value, "danger")))
 
 
 # --------------------------------------------------------------------------- approval
