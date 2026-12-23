@@ -157,6 +157,13 @@ class Reports(StateDB):
         return lambda db: db.execute("UPDATE reports SET answer = ? WHERE id = ? AND answer = ''",
                                      (answer, rid)).rowcount == 1
 
+    @staticmethod
+    def stopped(db, job: str) -> None:
+        """A person's stop word, in its transaction: an open cap card counts as answered with [멈춤], and a report
+        not posted yet is not posted."""
+        db.execute("UPDATE reports SET answer = 'stopped' WHERE job = ? AND kind = ? AND answer = ''", (job, CAP))
+        db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND state = 'new' AND answer = ''", (job,))
+
     def progress(self, member: Staff, turn: Turn) -> str:
         """The line under a lead's reply while the work it leads is not reported: how many work lines are checked."""
         try:
@@ -191,6 +198,9 @@ class Reports(StateDB):
             lead = self.collab.org().staff.get(doc.get("lead"))
             raise ProjectError(f"only {lead.name if lead else doc.get('lead')}, who leads this work, reports it. Say "
                                "it in your reply instead.")
+        if self.collab.queue.stopped(turn.id):
+            raise ProjectError("a person stopped this work while you were answering, so it is not reported. Do not call "
+                               "report again: end your turn.")
         if self.filed_in(turn.id):
             raise ProjectError("you already reported this work in this turn. Do not report again: end your turn.")
         with self.collab._lock:   # `settle` queues a result turn before it marks what that turn got

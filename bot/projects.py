@@ -370,6 +370,11 @@ class Projects(StateDB):
             except Exception:
                 log.exception("could not send the card of %s", dec)
 
+    @staticmethod
+    def no_kickoff(db, job: str) -> None:
+        """Work a person stopped is not announced as starting."""
+        db.execute("UPDATE job_projects SET kickoff = 1 WHERE job = ?", (job,))
+
     def kickoffs(self) -> None:
         """Post one kickoff for each project whose opening turn has ended. Marked first: it is said at most once."""
         due = []

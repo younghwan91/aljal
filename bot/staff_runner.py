@@ -330,8 +330,8 @@ class StaffRunner:
         """The lines under a lead's reply: who this turn really handed work to (code hands over what a person said
         for a member once the turn ends `done`) and which teams it asked; which named member of another team it did
         not reach; when the reply names a colleague and nothing was handed over, that nothing was. A discussion's
-        speech gets none: it names colleagues and hands nothing over."""
-        if turn.kind == DISCUSS:
+        speech gets none: it names colleagues and hands nothing over. Nor does a turn a person stopped."""
+        if turn.kind == DISCUSS or self.queue.stopped(turn.id):
             return ""
         made = self.collab.made_by(turn.id)
         handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]

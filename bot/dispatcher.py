@@ -10,7 +10,8 @@ code here, not prompt text:
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per job until a person writes again; past that the job is paused and
   later turns are refused without a second notice (`Dispatcher.submit`);
 - a person's [계속] on a cap card raises that job's turn and budget limits (`job_limits`, `TurnQueue.extend`), and
-  [멈춤] keeps it paused and ends what waits in it (`stop_job`, `Collab.drop_waiting`); bot/reports.py makes the card;
+  [멈춤] keeps it paused and ends what waits in it (`stop_job`, `Collab.drop_waiting`); bot/reports.py makes the card.
+  A person's stop word does the same without a card (`Collab.stop`); a turn it found running is not run again;
 - the team's daily budget, the company's (all teams together) and the job's budget, checked before a turn
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
@@ -649,7 +650,8 @@ class Dispatcher:
             if turn.kind == "discuss":   # it writes nothing and goes on by itself: nobody has to ask again
                 self._tell(turn, NOTICES["interrupted_discuss"])
                 return
-            handed = turn.kind in ("assign", "request") and not self.queue.paused(turn.job_id)
+            handed = (turn.kind in ("assign", "request") and not self.queue.paused(turn.job_id)
+                      and not self.queue.stopped(turn.id))
             key = "interrupted_handoff" if handed else "interrupted"
             self._tell(turn, NOTICES[f"{key}_saved"].format(ids=", ".join(ids)) if ids else NOTICES[key])
             if ids:
@@ -752,6 +754,9 @@ class Dispatcher:
     def _handle(self, turn: Turn, busy: tuple[int, int, int]) -> None:
         started = False   # the runner tells the person about its own errors; before it, nobody else would
         try:
+            if self.queue.stopped(turn.id):   # claimed just as a person stopped it, or queued again by a restart
+                self.queue.finish(turn.id, "refused_cap", None)
+                return
             if turn.source == "staff" and self.queue.paused(turn.job_id):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return

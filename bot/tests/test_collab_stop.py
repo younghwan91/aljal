@@ -1,0 +1,270 @@
+"""A person's stop word (`멈춰`) typed in a job's thread: [멈춤] of a cap card, without the card, by code alone
+(bot/team_flow.py, `Collab.stop`).
+
+The same company and fakes as test_collab_report.
+"""
+import sqlite3
+import threading
+import unittest
+from unittest import mock
+
+from bot import dispatcher
+from bot.team_flow import NOTHING_TO_STOP, OWNERS_ONLY, STILL_RUNNING, STOP_WHERE, STOPPED
+from bot.tests import fake_discord as fd
+from bot.tests.fakes import D_MINJI, D_SEO
+from bot.tests.test_collab_assign import CASEY, CASEY_AS, MIKA, MIKA_AS, TAYLOR, assigns, says
+from bot.tests.test_collab_report import ReportBase, reports
+from bot.tests.test_collab_requests import asks
+from bot.tests.test_projects import ASK, checks
+from bot.tests.test_team_mode import LEADS, MKT_CHANNEL
+
+GOT_IT = "맡겼어요."
+
+
+class StopBase(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.started, self.release = threading.Event(), threading.Event()
+        self.addCleanup(self.release.set)   # a failed test must not leave a worker waiting
+        self.build()
+
+    def hold(self, answer):
+        """An answer the model gives only once `release` is set: its turn runs meanwhile."""
+        def held(kw):
+            self.started.set()
+            self.llm._lock.release()   # Staffed calls this under its lock, which other members' answers need
+            try:
+                self.release.wait(10)
+            finally:
+                self.llm._lock.acquire()
+            return answer
+        return held
+
+    def running(self) -> None:
+        self.assertTrue(self.started.wait(10))
+
+    def type_in(self, thread, text_: str = "멈춰", user=D_MINJI, parent=LEADS) -> str:
+        """The person writes in a thread; what the bot says to it, "" when nothing."""
+        msg = fd.message(user, text_, channel=thread, guild=True, thread_of=parent)
+        self.assertEqual(self.send(msg), "team")
+        return "\n".join(self.answers(msg))
+
+    def answers(self, msg) -> list[str]:
+        return [m.content for m in self.client.sent
+                if m.reference is not None and m.reference.message_id == msg.id]
+
+    def go(self) -> None:
+        self.release.set()
+        self.settle()
+
+    def handoffs(self, job) -> list[tuple]:
+        return [(h.to_staff, h.state, h.outcome) for h in self.collab._where("job = ?", (job,))]
+
+
+class WordTests(StopBase):
+    def test_only_a_whole_message_that_is_a_stop_word_counts(self):
+        desk = self.bot.secretary.team
+        for text_ in ("멈춰", "멈춰줘", "멈춰 줘", "멈춤", "멈춰!", "멈춰 줘...", " 멈춤. ", "@Casey 멈춰",
+                      "@Casey 님, 멈춰 줘!", "@mkt-lead: 멈춤", "@Casey @Taylor 멈춰"):
+            self.assertTrue(desk.stop_word(text_), text_)
+        for text_ in ("라인이 멈춰 있어요", "멈춰 있어", "멈춰 주세요 라는 문구를 써 줘", "@Casey 라인이 멈춰", "멈춰라인",
+                      "@minji 멈춰", "@Casey", "<@100000000000000001> 멈춰", "멈춰\n그리고 다시 해 줘", "그만", ""):
+            self.assertFalse(desk.stop_word(text_), text_)
+
+    def test_a_sentence_holding_the_word_is_ordinary_work(self):
+        self.llm.add(CASEY, says("네."), says("확인할게요."))
+        msg = self.ask(ASK)
+        self.settle()
+        self.assertEqual(self.type_in(self.job(msg), "라인이 멈춰 있어요"), "")
+        self.settle()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done")] * 2)
+
+
+class ThreadTests(StopBase):
+    def test_a_running_answer_arrives_and_nothing_follows_it(self):
+        self.llm.add(CASEY, self.hold(assigns(MIKA)), says("Mika 님께 맡길게요."))
+        msg = self.ask(ASK)
+        self.running()
+        job = self.job(msg)
+        self.type_in(job, "표지도 만들어 주세요")   # waits behind the running turn
+        calls_before = self.llm_calls()
+        said = self.type_in(job, "멈춰")
+        self.assertEqual(said, STOPPED + STILL_RUNNING)
+        self.assertEqual(self.llm_calls(), calls_before)
+        self.go()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (CASEY, "ask", "refused_cap")])
+        self.assertEqual(self.handoffs(job), [])
+        self.assertIn("stopped", self.refusals()[0])
+        self.assertIn((CASEY_AS, "Mika 님께 맡길게요."), [(w, c) for w, _, c in self.posts()])
+        self.assertEqual(self.llm.of(MIKA), [])
+
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT))   # the next message is new work
+        self.type_in(job, "소개 글을 다시 맡길게요")
+        self.settle()
+        self.assertEqual(len(self.llm.of(MIKA)), 1)
+
+    def test_a_running_member_answers_and_the_lead_gets_no_result(self):
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT))
+        self.llm.add(MIKA, self.hold(says("초안이에요.")))
+        msg = self.ask(ASK)
+        self.running()
+        job = self.job(msg)
+        self.assertIn(STOPPED, self.type_in(job))
+        self.go()
+        self.resettle()
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (MIKA, "assign", "done")])
+        self.assertIn((MIKA_AS, "초안이에요."), [(w, c) for w, _, c in self.posts()])
+        self.assertEqual(self.handoffs(job), [(MIKA, "delivered", "dropped")])
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 접음")
+        self.check_clean()
+
+    def test_the_stop_word_works_in_the_teams_work_thread(self):
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT))
+        self.llm.add(MIKA, self.hold(says("초안이에요.")))
+        msg = self.ask(ASK)
+        self.running()
+        (work,) = [t for t in self.client.threads if t.parent == int(MKT_CHANNEL)]
+        self.assertIn(STOPPED, self.type_in(work.id, parent=MKT_CHANNEL))
+        self.go()
+        self.assertEqual(self.handoffs(self.job(msg)), [(MIKA, "delivered", "dropped")])
+        self.assertNotIn(("result", "done"), self.rows("kind, status"))
+
+    def test_the_stop_word_works_in_a_requests_thread(self):
+        self.llm.add(CASEY, asks(), says("물었어요."))
+        self.llm.add(TAYLOR, self.hold(says("일정이에요.")))
+        msg = self.ask(ASK)
+        self.running()
+        job = self.job(msg)
+        (asked,) = self.collab._where("job = ? AND kind = 'request'", (job,))
+        self.assertIn(STOPPED, self.type_in(asked.thread, "@Taylor 멈춰"))
+        self.go()
+        self.assertEqual(self.handoffs(job), [(TAYLOR, "delivered", "dropped")])
+        self.assertNotIn(("result", "done"), self.rows("kind, status"))
+
+    def test_an_open_discussion_ends_with_no_more_rounds(self):
+        self.llm.add(CASEY, self.hold(says("마케팅 1")))
+        msg = self.ask("@Casey @Taylor 출시일을 의논해 주세요")
+        self.running()
+        self.assertIn(STOPPED, self.type_in(self.job(msg)))
+        self.go()
+        self.resettle()
+        self.assertEqual(self.collab.discussions.get(1).state, "closed")
+        self.assertEqual(self.rows("id"), [("D1-1",)])
+        self.assertEqual([c for _, _, c in self.posts() if c.startswith("**협의 결론")], [])
+
+    def test_a_report_of_the_running_turn_is_not_posted(self):
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT), checks(1, "H1"), reports(), self.hold(says("보고 올릴게요.")))
+        msg = self.ask(ASK)
+        self.running()
+        self.assertIn(STOPPED, self.type_in(self.job(msg)))
+        self.go()
+        self.assertEqual(self.report_posts(), [])
+        self.assertEqual(self.cards_in(self.thread(msg)), [])
+        self.assertEqual(self.status(), ("active", ""))
+
+    def test_nothing_to_stop_is_said_and_nothing_changes(self):
+        self.llm.add(CASEY, says("네."))
+        msg = self.ask(ASK)
+        self.settle()
+        job = self.job(msg)
+        calls_before = self.llm_calls()
+        self.assertIn(NOTHING_TO_STOP, self.type_in(job))
+        self.settle()
+        self.assertEqual(self.queue.paused(job), "")
+        self.assertEqual(self.llm_calls(), calls_before)
+        self.assertEqual(self.rows(), [(CASEY, "ask", "done")])
+
+    def test_only_an_owner_stops(self):
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT), says("확인했어요."))
+        self.llm.add(MIKA, self.hold(says("초안이에요.")))
+        msg = self.ask(ASK)
+        self.running()
+        job = self.job(msg)
+        self.assertIn(OWNERS_ONLY, self.type_in(job, user=D_SEO))
+        self.go()
+        self.assertIn(("result", "done"), self.rows("kind, status"))
+
+
+class NoJobTests(StopBase):
+    def assert_only_told(self, msg):
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        self.assertEqual([x.endswith(STOP_WHERE) for x in self.answers(msg)], [True], self.answers(msg))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.client.threads, [])
+        self.assertEqual(self.llm_calls(), 0)
+
+    def test_in_the_bare_leads_channel(self):
+        self.assert_only_told(self.leads("멈춰"))
+
+    def test_with_a_lead_named_in_the_bare_leads_channel(self):
+        self.assert_only_told(self.leads("@Casey 멈춰 줘"))
+
+    def test_in_a_bare_team_channel(self):
+        self.assert_only_told(fd.message(D_MINJI, "멈춤", channel=MKT_CHANNEL, guild=True))
+
+    def test_in_a_thread_with_no_job(self):
+        self.assert_only_told(fd.message(D_MINJI, "멈춰", channel="300000000000000999", guild=True, thread_of=LEADS))
+
+
+class HeldTests(StopBase):
+    """One staff turn is allowed, so the lead's result turn is refused and its member's finished work waits."""
+
+    def setUp(self):
+        patch = mock.patch.object(dispatcher, "MAX_TURNS_WITHOUT_PERSON", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        super().setUp()
+
+    def test_the_word_answers_the_cap_card_and_drops_what_waited(self):
+        self.llm.add(CASEY, assigns(MIKA), says(GOT_IT))
+        msg = self.ask(ASK)
+        self.settle()
+        job = self.job(msg)
+        card = self.card(msg)
+        said = self.type_in(job)
+        self.assertIn(STOPPED, said)
+        self.assertNotIn(STILL_RUNNING.strip(), said)
+        self.settle()
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 접음")
+        self.assertIn("[멈춤]", self.told(self.press(card, "계속")))
+        self.llm.add(CASEY, says("네."))
+        self.type_in(job, "고마워요")
+        self.settle()
+        self.resettle()
+        self.assertNotIn(("result", "done"), self.rows("kind, status"))
+        self.assertEqual(self.handoffs(job), [(MIKA, "delivered", "dropped")])
+        self.check_clean()
+
+
+class AfterTests(StopBase):
+    def test_a_hand_off_kept_after_the_stop_by_a_stopped_turn_never_runs(self):
+        """A tool that passed its check just before the word was typed writes its row just after."""
+        self.llm.add(CASEY, self.hold(says("네.")))
+        msg = self.ask(ASK)
+        self.running()
+        job = self.job(msg)
+        self.type_in(job)
+        turn = self.queue.get(self.rows("id")[0][0])
+        self.collab.hand_off(turn, self.org.staff[MIKA], task="소개 글", deliver="초안")
+        self.go()
+        self.llm.add(CASEY, says("네."))
+        self.type_in(job, "고마워요")
+        self.settle()
+        self.assertEqual(self.handoffs(job), [(MIKA, "delivered", "dropped")])
+        self.assertEqual(self.llm.of(MIKA), [])
+
+    def test_a_stopped_turn_a_restart_queued_again_does_not_run(self):
+        self.bot.dispatcher.stop(3)
+        self.stopped()
+        self.ask(ASK)
+        with self.collab._db() as db:
+            db.execute("INSERT INTO stopped_turns SELECT id FROM turns")
+        self.build()
+        self.settle()
+        self.assertEqual(self.rows("status"), [("refused_cap",)])
+        self.assertEqual(self.llm_calls(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

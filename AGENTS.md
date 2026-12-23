@@ -98,6 +98,11 @@ whose result nobody has read, open discussions): nothing of it runs later, and t
 job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
 budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
 `board_check` another team's line whose hand-off finished, with its `H<id>`.
+An owner's message that is only a stop word (`멈춰`, `멈춰줘`, `멈춰 줘`, `멈춤`; staff mentions before it and punctuation
+after it allowed) does the same as [멈춤] for the job of the thread it is written in, by code with no model call, and
+also drops that job's queued turns, a person's included. A turn already running is not cut off: its answer may still
+arrive, but nothing follows from it. Where no job can be told (the bare channel), the bot says to write it in the job's
+thread and starts no work. A sentence that only holds the word is ordinary work.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The

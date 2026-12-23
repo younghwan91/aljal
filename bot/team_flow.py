@@ -16,6 +16,11 @@ where a lead says its notes are full.
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
 pipeline and cards.
 
+A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춤`, staff mentions before it and punctuation after
+it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
+(`Collab.stop`), and where no job can be told it says to write it in the job's thread. It is claimed there also
+when nobody is named, and also when it is addressed to the bot.
+
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
 the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
@@ -59,6 +64,12 @@ OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이
 LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
             "들어가요.")
 NOT_OPENED = "협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요."
+STOPPED = "이 일의 남은 작업을 멈췄어요."
+STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
+NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
+STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '멈춰'라고 적어 주세요."
+# the whole message: mentions (checked to be staff), the word, punctuation
+_STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?줘)?|멈춤)[\s.,!?~…。！？]*")
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -102,12 +113,20 @@ class TeamDesk:
         in_leads = bool(self.org.leads_channel) and self.org.leads_channel in (msg.channel, parent)
         if not in_leads and self.org.team_of(msg.channel, parent) is None:
             return False
+        if self.stop_word(msg.text) and self._is_owner(msg.user):
+            return True
         if self.org.leads_in(msg.text) or (parent is not None and self._thread_staff(msg.channel) is not None):
             return True
         if msg.addressed or not self._is_owner(msg.user):
             return False
         # in the leads channel a member's name is claimed too: their lead takes it, or they are told it is off
         return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text))
+
+    def stop_word(self, text: str) -> bool:
+        """Whether the whole message asks to stop; a sentence that only holds the word is ordinary work."""
+        m = _STOP.fullmatch(text.strip())
+        return bool(m) and all(self.org.leads_in(t) or self.org.members_in(t) or self.org.off_in(t)
+                               for t in re.findall(r"@[^\s@,:]+", m[1]))
 
     def team_here(self, route: Route) -> Team | None:
         """The team whose channel `route` is in, or the channel of the thread it is in."""
@@ -130,6 +149,9 @@ class TeamDesk:
                     self.sec.say(route, OWNERS_ONLY)
             return
         parent = parent_of(route.conversation)
+        if self.stop_word(route.text):
+            self._stop(route, person.handle, parent)
+            return
         named, leads = self.org.members_in(route.text), self.org.leads_in(route.text)
         off = self.org.off_in(route.text)
         for staff in off:
@@ -175,6 +197,25 @@ class TeamDesk:
                     name=member.name, team=member.team.name, other=other.team.name))
             except Exception:   # the work is queued all the same
                 log.warning("could not post %s's line in %s", other.handle, channel, exc_info=True)
+
+    def _stop(self, route: Route, person: str, parent: str | None) -> None:
+        """The stop word: code only, no turn."""
+        conversation = route.channel if parent else route.conversation
+        job = ""
+        if self.collab and conversation:
+            job = (self.queue.job_of(conversation) or self.collab.job_of(conversation)
+                   or (conversation if self.queue.first_in(conversation) else ""))
+        if not job:
+            self.sec.say(route, STOP_WHERE)
+            return
+        stopped, running = self.collab.stop(job)
+        if not stopped:
+            self.sec.say(route, NOTHING_TO_STOP)
+            return
+        self.collab.person_answered(job, person)
+        self.collab.person_answered(job, kind="cap")
+        self.sec.say(route, STOPPED + (STILL_RUNNING if running else ""))
+        self.collab.settle()   # closes the work lines of what was dropped
 
     def _asks_discussion(self, route: Route, chair: Staff, leads: list, job: str) -> bool:
         """Whether the message asks two or more leads to talk something over. Not while a discussion of the job is
