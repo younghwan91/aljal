@@ -99,7 +99,7 @@ also drops the job's queued person turns. Once a
 job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
 budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
 `board_check` another team's line whose hand-off finished, with its `H<id>`.
-An owner's message that is only a stop word (`멈춰`, `멈춰줘`, `멈춰 줘`, `멈춤`; staff mentions before it and punctuation
+An owner's message that is only a stop word (`멈춰`, `멈춰줘`, `멈춰 줘`, `멈춰 주세요`, `멈춤`; staff mentions before it and punctuation
 after it allowed) does the same as [멈춤] for the job of the thread it is written in, by code with no model call. A turn
 already running is not cut off: its answer may still
 arrive, but nothing follows from it. Where no job can be told (the bare channel), the bot says to write it in the job's

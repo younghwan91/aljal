@@ -16,7 +16,7 @@ where a lead says its notes are full.
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
 pipeline and cards.
 
-A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춤`, staff mentions before it and punctuation after
+A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
 (`Collab.stop`), and where no job can be told it says to write it in the job's thread. It is claimed there also
 when nobody is named, and also when it is addressed to the bot.
@@ -69,7 +69,7 @@ STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서
 NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
 STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '멈춰'라고 적어 주세요."
 # the whole message: mentions (checked to be staff), the word, punctuation
-_STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?줘)?|멈춤)[\s.,!?~…。！？]*")
+_STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work

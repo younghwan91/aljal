@@ -69,7 +69,7 @@ class StopBase(ReportBase):
 class WordTests(StopBase):
     def test_only_a_whole_message_that_is_a_stop_word_counts(self):
         desk = self.bot.secretary.team
-        for text_ in ("멈춰", "멈춰줘", "멈춰 줘", "멈춤", "멈춰!", "멈춰 줘...", " 멈춤. ", "@Casey 멈춰",
+        for text_ in ("멈춰", "멈춰줘", "멈춰 줘", "멈춤", "멈춰!", "멈춰 줘...", "멈춰 주세요", " 멈춤. ", "@Casey 멈춰",
                       "@Casey 님, 멈춰 줘!", "@mkt-lead: 멈춤", "@Casey @Taylor 멈춰"):
             self.assertTrue(desk.stop_word(text_), text_)
         for text_ in ("라인이 멈춰 있어요", "멈춰 있어", "멈춰 주세요 라는 문구를 써 줘", "@Casey 라인이 멈춰", "멈춰라인",
