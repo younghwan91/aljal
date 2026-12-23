@@ -201,7 +201,7 @@ class StaffRunner:
         self.cards = cards
         self.refuse = refuse
         self.now = now or (lambda: self.agent.config().now())
-        self.web_reads = team_notes.WebReads(queue.path)   # conversations a member used the web in
+        self.outside_reads = team_notes.OutsideReads(queue.path)   # conversations with outside text in them
         self.collab = collab                                # hand-offs; None: nobody hands work over
 
     def run(self, turn: Turn) -> None:
@@ -247,19 +247,19 @@ class StaffRunner:
                          staff=member.handle, team=member.team.name, source=turn.source,
                          allowed=frozenset(d["name"] for d in tools), deny=deny_for(member, org, root),
                          tags=tags, usages=state.usages, web_turn=turn.web_turn,
-                         web_read=self.web_reads.seen(member.handle, turn.history), discuss_turn=turn.kind == DISCUSS)
+                         outside_read=self.outside_reads.seen(member.handle, turn.history), discuss_turn=turn.kind == DISCUSS)
         state.ctx = ctx
-        if turn.recall and self.web_reads.seen(member.handle, turn.recall):
-            self._read_web(turn, ctx)
+        if turn.recall and self.outside_reads.seen(member.handle, turn.recall):
+            self._read_outside(turn, ctx)
         block = ""
         if self.collab is not None:
             ctx.collab = CollabTools(self.collab, member, turn, ctx, self._forwarded(member, turn, ctx))
             if not turn.web_turn:   # a web turn is given no company records
                 block, web, ctx.decider = self.collab.projects.context(turn.job_id)
                 if web:
-                    self._read_web(turn, ctx)
-        if any(s.web for s in turn.inputs):   # a colleague's web text comes with its words
-            self._read_web(turn, ctx)
+                    self._read_outside(turn, ctx)
+        if any(s.web for s in turn.inputs):   # a colleague's outside text comes with its words
+            self._read_outside(turn, ctx)
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
         first_person = next((line for s, line in zip(turn.inputs, said) if s.kind == "person"), None)
@@ -281,7 +281,7 @@ class StaffRunner:
                               output_config={"effort": role.effort}, usages=state.usages,
                               cost_limit=agent.TURN_COST_LIMIT)
         self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
-        self._remember_web(turn, state)   # before the history holding the pages is stored
+        self._remember_outside(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)
         # an assignment, work on another team's request or a speaking turn: its failure is passed on, the job goes on
         handed = turn.kind in ("assign", DISCUSS) or bool(self.collab and self.collab.request_of(turn))
@@ -306,7 +306,7 @@ class StaffRunner:
         elif not self._speech(member, turn, reply):
             return "failed"
         self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),
-                         web=ctx.web_read, heard=member.team.lead if turn.kind == "assign" else "")
+                         web=ctx.outside_read, heard=member.team.lead if turn.kind == "assign" else "")
         self._cards(member, turn, state)
         if res.stop == "failures" and not handed:
             try:
@@ -358,27 +358,27 @@ class StaffRunner:
         if self.collab is None or state.answered:
             return
         if turn.kind == DISCUSS:
-            self.collab.discussions.said(turn, reply, bool(state.ctx and state.ctx.web_read), ok)
+            self.collab.discussions.said(turn, reply, bool(state.ctx and state.ctx.outside_read), ok)
             state.answered = True
         if state.answered or not (turn.kind == "assign" or self.collab.request_of(turn)):
             return
         made = [*self.queue.records_of(turn.id), *(state.ctx.drafts if state.ctx else [])]
-        self.collab.answered(turn, reply, list(dict.fromkeys(made)), bool(state.ctx and state.ctx.web_read))
+        self.collab.answered(turn, reply, list(dict.fromkeys(made)), bool(state.ctx and state.ctx.outside_read))
         state.answered = True
 
     def _forwarded(self, lead: Staff, turn: Turn, ctx: RunContext) -> Callable[[Staff, str, bool], None]:
         """What `forward` posted, for colleagues called into this thread later; the lead has it already."""
         def keep(member: Staff, answer: str, web: bool) -> None:
             if web:
-                self._read_web(turn, ctx)
+                self._read_outside(turn, ctx)
             self.memory.said(turn.conversation, member.handle,
                              said_line("staff", member.handle, member.label, answer), web=web, heard=lead.handle)
         return keep
 
-    def _read_web(self, turn: Turn, ctx: RunContext) -> None:
-        if not ctx.web_read:
-            ctx.web_read = True
-            self.web_reads.mark(turn.staff, turn.history)
+    def _read_outside(self, turn: Turn, ctx: RunContext) -> None:
+        if not ctx.outside_read:
+            ctx.outside_read = True
+            self.outside_reads.mark(turn.staff, turn.history)
 
     def _url_sources(self, turn: Turn, tools: list[dict], messages: list[dict]) -> None:
         """A web turn's web_fetch takes URLs from the user messages only when every one of them is in a person's
@@ -391,13 +391,13 @@ class StaffRunner:
                 tool["url_sources"] = {**tool["url_sources"], "user_input": {"type": mode}}
 
     def _heard(self, member: Staff, turn: Turn, state: _Run) -> list[str]:
-        """What others said in this thread since the member's last turn here, under its heading. Web text a colleague
-        read comes with its words, so the member counts as having read the web too."""
+        """What others said in this thread since the member's last turn here, under its heading. Outside text a
+        colleague read comes with its words, so the member counts as having read it too."""
         lines, state.heard = self.memory.unheard(member.handle, turn.conversation)
         if not lines:
             return []
         if any(web for _, _, web in lines):
-            self._read_web(turn, state.ctx)
+            self._read_outside(turn, state.ctx)
         return [HEARD_HEAD, *(self._from(member, speaker, line) for speaker, line, _ in lines)]
 
     def _from(self, member: Staff, speaker: str, line: str) -> str:
@@ -472,8 +472,10 @@ class StaffRunner:
             self.queue.event(turn.id, "execute_tool", "start", label)
             # the loop extends `state.sent` in place: what this turn has answered so far, the current answer included
             if read_web(state.sent[state.first_added:]):
-                self._read_web(turn, ctx)
+                self._read_outside(turn, ctx)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
+            if ctx.outside_read:   # also set by call_tool, for a file: kept before the next call can be cut off
+                self.outside_reads.mark(turn.staff, turn.history)
             self._tag_project(turn, ctx.tags)   # a hand-off or discussion may just have opened it
             if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
                 self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts, new={*ctx.created, *ctx.drafts})
@@ -535,10 +537,10 @@ class StaffRunner:
         if state.heard is not None:
             self.memory.heard_up_to(state.member.handle, turn.conversation, state.heard)
 
-    def _remember_web(self, turn: Turn, state: _Run) -> None:
+    def _remember_outside(self, turn: Turn, state: _Run) -> None:
         """Mark the conversation when this turn used the web, also when no tool ran after the page (team_notes.py)."""
         if state.ctx is not None and state.sent and read_web(state.sent[state.first_added:]):
-            self._read_web(turn, state.ctx)
+            self._read_outside(turn, state.ctx)
 
     def _cards(self, member: Staff, turn: Turn, state: _Run) -> None:
         """Cards for what the turn made (buttons a person presses); notes about cards that could not go out are posted
@@ -561,9 +563,9 @@ class StaffRunner:
         except Exception:
             log.exception("turn %s: could not mark it as answering", turn.id)
         try:
-            self._remember_web(turn, state)
+            self._remember_outside(turn, state)
         except Exception:
-            log.exception("turn %s: could not note its web use", turn.id)
+            log.exception("turn %s: could not note its outside text", turn.id)
         try:
             self._save(turn, state)
         except Exception:

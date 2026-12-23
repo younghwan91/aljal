@@ -358,7 +358,7 @@ class Secretary:
             log.exception("settings card for %s failed", ctx.requester)
 
     def offer_notes(self, ctx: RunContext) -> None:
-        """A [저장] [취소] card in the thread for each team note a staff turn left after reading the web
+        """A [저장] [취소] card in the thread for each team note a staff turn left after outside text
         (team_notes.py); only the person who gave the work saves it."""
         try:
             team_notes.offer(self.actions.memory.db, self.messenger, ctx)

@@ -315,10 +315,9 @@ class RunContext:
     earlier: str = ""              # a DM ask's last exchanges (dm_context.py): sent before the request, never in
                                    # the system prompt
     only_doc: str | None = None    # [고칠게요]: the one record this run may change; it makes none
-    web_read: bool = False         # the staff member has used web_search or web_fetch in this conversation so far
-                                   # (staff_runner.py, team_notes.WebReads)
+    outside_read: bool = False     # text from outside is in this conversation: the web, or a file under attachments/
+                                   # or drafts/ (call_tool, staff_runner.py, team_notes.OutsideReads)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
-    outside_read: bool = False     # the staff turn has read attachments/ or drafts/ (call_tool)
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
     discuss_turn: bool = False     # a speaking turn of a discussion: it writes nothing (call_tool)
@@ -457,7 +456,7 @@ class Toolbox:
     def _outside_line(self, body: str = "") -> str:
         """The line a record gets when a team turn writes it after the web or attachments/ or drafts/ was read, and
         keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
-        read = self.ctx.staff is not None and (self.ctx.web_read or self.ctx.outside_read)
+        read = self.ctx.staff is not None and self.ctx.outside_read
         return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
 
     def _outside_request(self, doc_type, doc_id: str | None = None) -> dict | None:
@@ -686,7 +685,7 @@ class Toolbox:
         if why:
             return _result(why, True)
         entry = team_memory.Entry(text, self.ctx.staff, f"{self.ctx.today:%Y-%m-%d}")
-        if self.ctx.web_read:   # page text is untrusted: a person reads the note before teammates do (team_notes.py)
+        if self.ctx.outside_read:   # outside text is untrusted: a person reads the note before teammates do (team_notes.py)
             return self._propose_note(entry)
         res = team_notes.write(self.store, self.ctx.team, entry)
         if not res.ok:
@@ -700,9 +699,10 @@ class Toolbox:
             if len(self.ctx.notes) >= team_notes.MAX_PROPOSED:
                 return _result(f"at most {team_notes.MAX_PROPOSED} notes wait for a person in one turn", True)
             self.ctx.notes.append(entry.text)
-        return _result(f"not saved yet: you have read the web in this conversation, so {self.ctx.requester} checks "
-                       "this note first. After you finish, the bot posts a card with [저장] [취소] in this thread; nothing is "
-                       "written until they press [저장]. Tell them so; do not say it is saved.")
+        return _result("not saved yet: you have read the web or a file under attachments/ or drafts/ in this "
+                       f"conversation, so {self.ctx.requester} checks this note first. After you finish, the bot posts "
+                       "a card with [저장] [취소] in this thread; nothing is written until they press [저장]. Tell them "
+                       "so; do not say it is saved.")
 
     def write_draft(self, args: dict) -> dict:
         if refused := self._read_only():
@@ -1023,7 +1023,7 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         elif name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
             if repo_tools.reads_outside(root, name, args, result):
-                toolbox.ctx.outside_read = True   # only a team turn's records are labelled for it (_outside_line)
+                toolbox.ctx.outside_read = True   # staff only act on it (StaffRunner keeps it for the conversation)
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
             if allowed is None:
                 return "unknown tool", True

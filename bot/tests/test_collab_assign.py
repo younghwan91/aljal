@@ -687,7 +687,7 @@ class HandOffTests(CollabBase):
         def reads(*more):
             return reply(server("server_tool_use"), server("web_search_tool_result"), *more,
                          stop="tool_use" if more[-1].type == "tool_use" else "end_turn"), usage()
-        seen = team_notes.WebReads(self.bot.settings.state_db).seen
+        seen = team_notes.OutsideReads(self.bot.settings.state_db).seen
         self.llm.add(CASEY, reads(tool_use("a1", "assign", {"member": MIKA, "task": "초안", "deliver": "글",
                                                             "web": "아니오"})),
                      says("맡겼어요."), says("끝"))
@@ -703,6 +703,29 @@ class HandOffTests(CollabBase):
         self.assertFalse(seen(CASEY, self.thread_of(msg)))
         self.settle()
         self.assertTrue(seen(MIKA, f"web:{self.thread_of(msg)}"))
+        self.assertTrue(seen(CASEY, self.thread_of(msg)))
+
+    def test_file_read_follows_a_hand_off_both_ways(self):
+        """Words written after reading attachments/ or drafts/ carry that along, like words after web use: whoever
+        is given them has read outside text too."""
+        (self.root / "drafts").mkdir(exist_ok=True)
+        (self.root / "drafts" / "quote.md").write_text("납기는 2주\n", encoding="utf-8")
+        seen = team_notes.OutsideReads(self.bot.settings.state_db).seen
+        read = calls("read_file", {"path": "drafts/quote.md"}, "r1")
+
+        # the lead read it, then assigned: the member has it from the assignment
+        self.llm.add(CASEY, read, assigns(MIKA), says("맡겼어요."), says("끝"))
+        msg = self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        self.assertTrue(seen(CASEY, self.thread_of(msg)))
+        self.assertTrue(seen(MIKA, self.rows("conversation")[1][0]))
+
+        # the member read it: the lead has it from the result
+        self.llm.add(CASEY, assigns(MIKA, "정리", "a2"), says("맡겼어요."), says("끝"))
+        self.llm.add(MIKA, read, says("납기는 2주래요"))
+        msg = self.ask("@Casey 견적을 정리해 줘")
+        self.assertFalse(seen(CASEY, self.thread_of(msg)))
+        self.settle()
         self.assertTrue(seen(CASEY, self.thread_of(msg)))
 
     # ------------------------------------------------------------------ people in work threads

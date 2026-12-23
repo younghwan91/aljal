@@ -20,12 +20,14 @@ from bot.tests.fakes import D_MINJI
 from bot.tests.test_agent_loop import reply, server, text, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, NORA, TAYLOR, CollabBase, assigns, calls,
                                           everything, result_of, says, tools_of, usage)
-from bot.tests.test_collab_discuss import ASKED, concludes
+from bot.tests.test_collab_discuss import ASKED, concludes, discusses
 from bot.tests.test_collab_requests import MKT_NOTE, asks, declines
+from bot.tests.test_staff_runner import Crash
 from bot.tests.test_team_mode import LEADS, MKT_CHANNEL
 
 ASK = "@Casey 소개 글 부탁해요"
 BLOCK = "[프로젝트 PRJ-"
+NOT_AGREED_HERE = "팀 합의에는 넣지 않았어요"
 DRAFT = {"source": "APR-0001", "kind": "doc", "text": "---\ntype: doc\ntitle: 소개 글\n---\n\n노트북 소개 글\n"}
 DRAFTED = "drafts/APR-0001-doc.md"
 MKT_TOOLS = 'lead = "@mkt-lead"\nsponsor = "@minji"\ntools = ["write_draft"'
@@ -536,7 +538,7 @@ class BlockTests(ProjectBase):
         self.write_in(self.job(msg), "개발팀에도 물어봐 주세요")
         self.settle()
         asked = next(turn for turn, staff in self.rows("id, staff") if staff == TAYLOR)
-        self.assertTrue(self.collab.web_reads.seen(TAYLOR, self.collab.queue.get(asked).history))
+        self.assertTrue(self.collab.outside_reads.seen(TAYLOR, self.collab.queue.get(asked).history))
         self.check_clean()
 
     def test_no_team_note_line_reaches_the_project_file(self):
@@ -592,6 +594,7 @@ class DiscussionTests(ProjectBase):
         agreed = self.section("팀 합의")
         self.assertIn("출시일은 1월 11일이에요.", agreed)
         self.assertIn(f"<#{self.room()}>", agreed)
+        self.assertNotIn(NOT_AGREED_HERE, "\n".join(c for _, _, c in self.posts()))
         self.assertEqual(len(self.kickoffs()), 1)
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003"])
         self.assertEqual(self.sponsor_asks(), [])   # an agreed conclusion asks nobody
@@ -623,6 +626,56 @@ class DiscussionTests(ProjectBase):
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])
         self.assertEqual(len([m for m in self.client.posts_to(fd.dm_of(D_MINJI))
                               if m.embed and "DEC-0004" in m.embed.title]), 1)
+
+    def quote(self) -> dict:
+        (self.root / "drafts").mkdir(exist_ok=True)
+        (self.root / "drafts" / "q.md").write_text("납기는 2주\n", encoding="utf-8")
+        return {"path": "drafts/q.md"}
+
+    def check_not_agreed(self, msg) -> None:
+        self.assertEqual(self.section("팀 합의", self.projects.of_job(self.job(msg))), "")
+        (posted,) = [c for _, _, c in self.posts() if c.startswith("**협의 결론: 합의**")]
+        self.assertIn("납기는 2주로 해요.", posted)
+        self.assertIn(NOT_AGREED_HERE, posted)
+
+    def test_an_agreement_of_a_discussion_holding_outside_text_is_posted_but_not_agreed(self):
+        self.llm.add(CASEY, says("마케팅 1"), concludes("합의", "납기는 2주로 해요."), says("끝"))
+        self.llm.add(TAYLOR, calls("read_file", self.quote(), "r1"), says("개발 1"))
+        msg = self.ask(ASKED)
+        self.settle()
+        self.check_not_agreed(msg)
+
+    def test_a_discussion_opened_after_reading_a_file_adds_no_agreement(self):
+        """`agree` is refused to this lead; `discuss` is no way around it."""
+        self.llm.add(CASEY, calls("read_file", self.quote(), "r1"), discusses(), says("협의를 열었어요."),
+                     says("마케팅 1"), concludes("합의", "납기는 2주로 해요."), says("끝"), says("끝"))
+        self.llm.add(TAYLOR, says("개발 1"))
+        msg = self.ask(ASK)
+        self.settle()
+        self.check_not_agreed(msg)
+
+    def test_the_mark_is_kept_with_a_conclusion_whose_turn_dies(self):
+        """The process dies after `conclude`, before the chair's turn gives its words: what is posted after the
+        restart is still marked."""
+        def run_next() -> None:
+            self.collab.settle()
+            self.collab.dispatcher.run(self.queue.claim(set(), {}))
+
+        self.stopped()
+        self.llm.add(CASEY, says("마케팅 1"), calls("read_file", self.quote(), "r1"),
+                     concludes("합의", "납기는 2주로 해요."), Crash())
+        self.llm.add(TAYLOR, says("개발 1"))
+        msg = self.ask(ASKED)
+        run_next()
+        run_next()
+        with self.assertRaises(Crash):
+            run_next()
+        self.assertEqual(len(self.collab.discussions.lines(1)), 2)     # the chair's last words were never kept
+        with self.assertLogs("bot.dispatcher", "INFO"):
+            self.build()
+            self.settle()
+        self.assertTrue(self.collab.discussions.holds_web(self.collab.discussions.get(1)))
+        self.check_not_agreed(msg)
 
 
 class RestartTests(ProjectBase):
