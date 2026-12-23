@@ -5,8 +5,9 @@ Code makes and writes it; `create_record` and `update_record` refuse the type. S
 
 - It opens at the job's first hand-off or discussion: the person's words, the first task or question as the goal, what
   was asked back as the done criteria, the team's job budget as the appetite.
-- Every hand-off and request to another team adds a work line. The line of a request that ended is not left open:
-  code checks it with `H<id>` when it was answered, and closes it (`[-]`) when it was not done.
+- Every hand-off and request to another team adds a work line. No dead line stays open: code closes (`[-]`) the line
+  of a hand-off or request that failed, was refused or was dropped, and checks with `H<id>` the line of a request that
+  was answered. A finished hand-off's line waits for `board_check`.
 - A discussion's 합의 adds a line to 팀 합의; its 사람 결정 필요 makes a `proposed` decision for the person and sends
   its card.
 - After the turn that opened it, one kickoff is posted in the lead's work thread.
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 from . import cards, team_notes, textguard
-from .collab import ANSWERED, DECLINE, NEED_INPUT, NOT_DONE, quoted
+from .collab import ANSWERED, DECLINE, NEED_INPUT, NOT_DONE, STATES, quoted
 from .discussion import AGREED, ASK_PERSON, CLOSED
 from .dispatcher import TERMINAL
 from .statedb import StateDB
@@ -216,6 +217,8 @@ class Projects(StateDB):
                 return f"{head}. 만든 초안이나 기록이 있으면 board_check(line={n}, evidence=그 경로나 ID)로 체크하세요."
             if line.box == "x":
                 return f"{head} (체크됨)."
+            if line.box == "-":
+                return f"{head} (닫힘: {line.why})."
             if h.outcome != "done":
                 return f"{head} (아직 체크 안 함)."
             return f"{head} (아직 체크 안 함). 끝난 일이면 board_check(line={n}, evidence=H{h.id})로 체크하세요."
@@ -403,10 +406,9 @@ class Projects(StateDB):
             text = self.collab.scrub(sender.team.name, h.deliver if h.kind == "request" else h.task)
             self.add_line(prj, text, h.to_staff, h.materials if h.kind == "request" else "", key=key, web=h.web)
             self._wrote(key)
-        if h.kind == "request":
-            if h.state not in ("done", "delivered"):
-                return None   # its outcome is not known yet
-            self._finish(prj, key, h.outcome)
+        if h.state not in ("done", "delivered"):
+            return None   # its outcome is not known yet
+        self._finish(prj, key, h.kind, h.outcome)
         return self._close(key)
 
     def _discussion(self, key: str, job: str, send_card: Callable[[str], None]) -> None:
@@ -517,16 +519,21 @@ class Projects(StateDB):
             return None if f"- {dec}" in _content(body, "결정") else _append(body, "결정", f"- {dec}")
         self._edit(prj, add, "a decision")
 
-    def _finish(self, prj: str, key: str, outcome: str) -> None:
-        """The work line of a request that ended: checked with the request itself when it was answered, else closed,
-        so no line stays open that nobody can check. A line its team already checked stays as it is."""
+    def _finish(self, prj: str, key: str, kind: str, outcome: str) -> None:
+        """The work line of an ended hand-off. An answered request is checked with the request itself. A request that
+        was not done, and a hand-off that failed, was refused or was dropped, close their line, so no dead line stays
+        open. A finished hand-off's line waits for `board_check`, and a line already checked stays as it is."""
+        if kind == "assign" and outcome == "done":
+            return
+        if kind == "request":
+            box, why = ("x", key) if outcome == ANSWERED else (
+                "-", outcome if outcome in (DECLINE, NEED_INPUT) else NOT_DONE)
+        else:
+            box, why = "-", STATES.get(outcome, NOT_DONE)
+
         def finish(body: str) -> str | None:
             item = next((x for x in work_lines(body) if x.mark == key), None)
-            if item is None or item.box != " ":
-                return None
-            if outcome == ANSWERED:
-                return _settled(body, item.index, "x", key)
-            return _settled(body, item.index, "-", outcome if outcome in (DECLINE, NEED_INPUT) else NOT_DONE)
+            return _settled(body, item.index, box, why) if item and item.box == " " else None
         self._edit(prj, finish, "an outcome")
 
     # ------------------------------------------------------------------ helpers

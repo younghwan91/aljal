@@ -18,7 +18,7 @@ from bot.tests import fakes
 from bot.tests.fakes import D_MINJI
 from bot.tests.test_agent_loop import reply, server, text, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, NORA, TAYLOR, CollabBase, assigns, calls,
-                                          everything, result_of, says, tools_of)
+                                          everything, result_of, says, tools_of, usage)
 from bot.tests.test_collab_discuss import ASKED, concludes
 from bot.tests.test_collab_requests import MKT_NOTE, asks, declines
 from bot.tests.test_team_mode import LEADS, MKT_CHANNEL
@@ -297,19 +297,49 @@ class BoardTests(ProjectBase):
         self.projects.check("PRJ-0002", 1, DRAFTED, CASEY)
         self.assertIn("- [x]", self.section("작업"))
 
-    def test_a_lead_checks_with_a_finished_hand_off_but_not_a_failed_one(self):
+    def test_a_failed_hand_off_closes_its_line_and_the_next_one_is_checked_with_its_own(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("실패했어요."), assigns(MIKA, "다시", "a2"),
-                     says("다시 맡겼어요."), checks(1, "H1", "k1"), checks(1, "H2", "k2"), says("체크했어요."))
+                     says("다시 맡겼어요."), checks(1, "H2", "k1"), checks(2, "H1", "k2"), checks(2, "H2", "k3"),
+                     says("체크했어요."))
         self.llm.add(MIKA, RuntimeError("boom"), says("했어요."))
         msg = self.ask(ASK)
         self.settle()
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 실패")
+        self.assertIn("PRJ-0002의 1번 (닫힘: 실패)", everything(self.llm.of(CASEY)[-1]))
         self.write_in(self.job(msg), "다시 해 주세요")
         self.settle()
-        first, second = self.llm.of(CASEY)[-2], self.llm.of(CASEY)[-1]
-        self.assertTrue(result_of(first)[1])
-        self.assertIn("H2", result_of(first)[0])
-        self.assertFalse(result_of(second)[1], result_of(second)[0])
-        self.assertEqual(self.section("작업").split("\n")[0], "- [x] 소개 글 초안 (@mkt1) — H2")
+        closed, failed, done = self.llm.of(CASEY)[-3:]
+        self.assertIn("closed", result_of(closed)[0])
+        self.assertTrue(result_of(failed)[1])
+        self.assertIn("H2", result_of(failed)[0])      # the failed hand-off is no evidence
+        self.assertFalse(result_of(done)[1], result_of(done)[0])
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 실패\n- [x] 다시 (@mkt1) — H2")
+        self.check_clean()
+
+    def test_a_line_checked_before_its_hand_off_failed_stays_checked(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("실패했어요."))
+        self.llm.add(MIKA, drafts_it(), checks(1, DRAFTED), RuntimeError("boom"))
+        self.ask(ASK)
+        self.settle()
+        self.assertEqual(self.section("작업"), f"- [x] 소개 글 초안 (@mkt1) — {DRAFTED}")
+        self.check_clean()
+
+    def test_a_refused_hand_off_closes_its_line(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요.", usage(inp=10_000_000)))   # over the job's budget
+        self.ask(ASK)
+        self.settle()
+        self.assertIn((MIKA, "refused_budget"), self.rows("staff, status"))
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 예산 때문에 시작 못 함")
+        self.check_clean()
+
+    def test_a_dropped_hand_off_closes_its_line(self):
+        def drop(h):   # what `_start` writes when there is nobody to run it for
+            self.collab._update(h.id, state="delivered", outcome="dropped")
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."))
+        with mock.patch.object(self.collab, "_start", drop):
+            self.ask(ASK)
+            self.settle()
+        self.assertEqual(self.section("작업"), "- [-] 소개 글 초안 (@mkt1) — 실패")
         self.check_clean()
 
     def test_a_job_without_a_project_has_nothing_to_check_or_agree(self):

@@ -119,8 +119,9 @@ record, draft or note and has no web tools; only `bring` and the chair's `conclu
 inside one. The bot posts the conclusion with each participant's last line where the work was asked; unless it is
 `합의`, it calls the chair team's sponsor. A conclusion is not a decision record and confirms nothing.
 Each job with a hand-off or discussion has one project record (`records/projects/PRJ-NNNN.md`) that code makes and
-writes: the person's words, goal, done criteria, one work line per hand-off and request. When a request ends, code
-checks its line with `H<id>` if it was answered, and closes it as `- [-] … — 거절`, `입력 필요` or `실패` if not. Each
+writes: the person's words, goal, done criteria, one work line per hand-off and request. Code closes, as
+`- [-] … — 까닭`, the line of a hand-off or request that failed, was refused or was dropped, and checks an answered
+request's line with `H<id>`. Each
 turn of the job except a web turn is sent its 요청, 목표, 완료 기준 and 팀 합의 as they are then. A staff member checks
 its own work line (a lead, its team's) with `board_check`, giving a record or draft made in this job or a finished
 `H<id>`; a lead adds one line to 팀 합의 with `agree` (not after reading the web): only what is easy to undo and stays
