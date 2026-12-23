@@ -25,9 +25,11 @@ class StateDB:
 
     @contextlib.contextmanager
     def _db(self):
-        """A connection for one step: committed when the block ends, rolled back when it raises, then closed."""
+        """A connection for one step: committed when the block ends, rolled back when it raises, then closed.
+        What it deletes or replaces is overwritten in the file (retention.py: removed text must not stay readable)."""
         db = sqlite3.connect(self.path, timeout=10)
         try:
+            db.execute("PRAGMA secure_delete = ON")
             with db:
                 yield db
         finally:
