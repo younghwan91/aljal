@@ -47,6 +47,8 @@ log = logging.getLogger(__name__)
 NEEDS = ("schemas/project.schema.json", "templates/project.md")   # what an older records repo lacks
 FINAL = ("done", "dropped")
 TITLE_CHARS = 60
+_ADDRESSED = re.compile(r"^(?:\s*(?:<@[!&]?\d+>|@[^\s@]+)(?:\s*(?:님|씨)(?![가-힣]))?[\s,]*)+")   # "@Casey @Taylor, …"
+_SENTENCE_END = re.compile(r"(?<=[^\d\s][.!?。])\s+")     # not the period of "1. " or "2027. 1. 11"
 LINE_CHARS = 200            # a work line
 TEXT_CHARS = 300            # goal, done criteria, one agreement
 REQUEST_CHARS = 1500        # the person's words
@@ -126,6 +128,15 @@ def _settled(body: str, index: int, box: str, why: str) -> str:
     bare = COMMENT.sub("", rows[index]).rstrip().replace("- [ ]", f"- [{box}]", 1)
     rows[index] = f"{bare} — {why}{comment[0] if comment else ''}"
     return "\n".join(rows)
+
+
+def title_of(text: str, fallback: str) -> str:
+    """A record title from what was asked: its first sentence, without the names it was addressed to."""
+    first = _SENTENCE_END.split(_ADDRESSED.sub("", text).strip(), maxsplit=1)[0].lstrip("#>-` ").rstrip(" .。")
+    if len(first) > TITLE_CHARS:
+        head, space, _ = first[:TITLE_CHARS + 1].rpartition(" ")
+        first = (head.rstrip() if space and len(head) > TITLE_CHARS // 2 else first[:TITLE_CHARS]) + "…"
+    return first or fallback
 
 
 class Projects(StateDB):
@@ -247,7 +258,7 @@ class Projects(StateDB):
                                for t in (goal, done_when))
             words = textguard.redact(request)[:REQUEST_CHARS]
             said = quoted("\n".join(self._defang(x) for x in words.splitlines() if x.strip()))
-            title = goal[:TITLE_CHARS].rstrip() or "AI 팀에 맡긴 일"
+            title = title_of(goal, "AI 팀에 맡긴 일")
             body = "\n".join([f"# {title}", "", "## 요청", "", *said, f"<!-- aljal job={job} -->", "", "## 목표", "",
                               goal or "(확인 필요)", "", "## 완료 기준", "", done_when or "(확인 필요)", "", "## 팀 합의", "",
                               "## 작업", "", "## 결정", "", "## 의견", "", "## 보고", ""])
@@ -503,7 +514,7 @@ class Projects(StateDB):
         if found := self._holding("decisions", "DEC-*.md", marker):
             return found
         question = self._clean(d.question, TEXT_CHARS)
-        title = question[:TITLE_CHARS].lstrip("#>-` ").rstrip() or "협의에서 올라온 결정"
+        title = title_of(question, "협의에서 올라온 결정")
         last = last_words(d, self.collab.discussions.lines(d.id))
         options = []
         for n, handle in enumerate((h for h in d.speakers if h in last and h in org.staff), 1):

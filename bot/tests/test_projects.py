@@ -100,6 +100,25 @@ class OpenTests(ProjectBase):
         self.assertEqual(self.rows(), [(CASEY, "ask", "done")])
         self.assertIn("찾았어요.", self.posts()[-1][2])
 
+    def test_the_title_is_the_first_sentence_of_what_was_asked_first(self):
+        task = "3.5배 늘린 출시 소개 글을 만들어 주세요. 세 가지 안으로 부탁해요"
+        self.llm.add(CASEY, assigns(MIKA, task), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        data, body = self.doc()
+        self.assertEqual(data["title"], "3.5배 늘린 출시 소개 글을 만들어 주세요")
+        self.assertIn(f"## 목표\n\n{task}", body)        # the goal is whole
+
+    def test_a_long_title_is_cut_between_words(self):
+        task = "출시 소개 글 " * 20
+        self.llm.add(CASEY, assigns(MIKA, task), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        title = self.doc()[0]["title"]
+        self.assertTrue(title.endswith("…"), title)
+        self.assertLessEqual(len(title), 61)
+        self.assertTrue(task.startswith(title[:-1] + " "), title)
+
     def test_first_hand_off_opens_one_project_with_the_persons_words(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), assigns(MIKA, "두 번째 일", "a2"),
                      says("또 맡겼어요."), says("끝"))
@@ -538,6 +557,7 @@ class DiscussionTests(ProjectBase):
         prj = self.projects.of_job(self.job(msg))
         self.assertEqual(prj, "PRJ-0002")
         self.assertEqual(self.section("목표"), ASKED)
+        self.assertEqual(self.doc()[0]["title"], "출시일을 의논해서 결론을 알려 주세요")   # without "@Casey @Taylor"
         agreed = self.section("팀 합의")
         self.assertIn("출시일은 1월 11일이에요.", agreed)
         self.assertIn(f"<#{self.room()}>", agreed)
@@ -551,6 +571,7 @@ class DiscussionTests(ProjectBase):
         self.settle()
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])
         data, body = self.bot.secretary.store.read("DEC-0004")
+        self.assertEqual(data["title"], "광고비를 의논해 주세요")
         self.assertEqual((data["status"], data["deciders"], data["owner"], data["created_by"]),
                          ("proposed", ["@minji"], "@minji", "agent"))
         self.assertFalse(data.get("decided_by"))
