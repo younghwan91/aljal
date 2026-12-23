@@ -1,6 +1,7 @@
 """The whole company at once (spec completion criterion 1): two leads are named for one piece of work, and it goes
 through a lead discussion, two hand-offs (one on the web), a request to the other team, an approval and a report to
-the person's [승인]. Also what never crosses teams, every cap, and a "remember this" planted in outside text.
+the person's [승인]. Also what never crosses teams, the caps a company hits, and a "remember this" planted in
+outside text.
 
 The real bot (bot.main.build) on the example company with Marketing and Product; only the messenger and the model are
 fakes. `Company` answers each member from its own script and records any call nothing was scripted for.
@@ -20,7 +21,7 @@ from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_agent_loop import reply, server, text, tool_use, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, NORA, PRODUCT_CHANNEL, QUINN, TAYLOR, YOU,
-                                          Staffed, assigns, calls, everything, says, tools_of)
+                                          Staffed, assigns, calls, everything, said_in, says, tools_of)
 from bot.tests.test_collab_discuss import concludes, discusses
 from bot.tests import test_collab_report as report_tests
 from bot.tests.test_collab_report import ReportBase, reports
@@ -162,7 +163,7 @@ class LandingPageBase(CompanyBase):
             calls("read_file", {"path": "records/teams/Marketing/notes.md"}, "taylor-read"),
             says(f"1월 18일이면 화면까지 됩니다.\n{PRODUCT_NOTE}"),
             calls("search", {"query": "한빛정밀 견적"}, "taylor-search"),                     # the request
-            says("QR 조회 화면은 1월 15일에 준비돼요."))
+            says(f"QR 조회 화면은 1월 15일에 준비돼요.\n{PRODUCT_NOTE}"))
         self.llm.add(MIKA, *web_drafts())
         self.llm.add(
             QUINN,
@@ -179,6 +180,16 @@ class LandingPageBase(CompanyBase):
 
 
 class LandingPageTests(LandingPageBase):
+    def given_to_the_lead(self) -> list[str]:
+        """What code put before Casey at the start of each of its result turns: the only way the others' words reach
+        it (the project block is left out, and so are its own earlier messages)."""
+        started = []
+        for turn, kind in self.rows("id, kind"):
+            if kind == "result":
+                first = next(c for c in self.llm.of(CASEY) if c["tags"]["turn"] == turn)
+                started.append("\n".join(said_in(first)))
+        return started
+
     def test_landing_page_from_two_leads_to_report(self):
         self.script_the_work()
         msg = self.ask(ASK)
@@ -194,6 +205,13 @@ class LandingPageTests(LandingPageBase):
             (CASEY, "result", "done"),
             (TAYLOR, "request", "done"),
             (CASEY, "result", "done")])
+
+        # the lead was given what each of the others said, not only told that they ended
+        concluded, members, answered = self.given_to_the_lead()
+        self.assertIn("> 랜딩페이지는 1월 18일에 열어요.", concluded)
+        self.assertIn(f"> 조사해서 {DRAFT_PATH}에 적었어요.", members)
+        self.assertIn("> APR-0001 기준으로 사실을 확인했어요.", members)
+        self.assertIn("> QR 조회 화면은 1월 15일에 준비돼요.", answered)
 
         # what the person reads in their own thread
         mine = self.said_to(job)
@@ -345,7 +363,7 @@ class LandingPageTests(LandingPageBase):
         own_note_in = collections.defaultdict(int)
         results = 0
         for handle, call in self.llm.by:
-            team, seen = TEAM_OF[handle], everything(call)
+            team, seen = TEAM_OF[handle], everything(call) + json.dumps(call["tools"], ensure_ascii=False)
             for other, note in notes.items():
                 if other != team:
                     self.assertNotIn(note, seen, f"{handle} was given {other}'s note")
@@ -354,7 +372,7 @@ class LandingPageTests(LandingPageBase):
             self.assertIn(roles[ROLE_OF[handle]], system)
             for role, line in roles.items():
                 if role != ROLE_OF[handle]:
-                    self.assertNotIn(line, system, f"{handle} was given the {role} instructions")
+                    self.assertNotIn(line, seen, f"{handle} was given the {role} instructions")
             self.assertEqual(YOU.findall(system), [handle])
             for message in call["messages"]:
                 for block in message["content"] if isinstance(message["content"], list) else []:
@@ -371,15 +389,24 @@ class LandingPageTests(LandingPageBase):
         refused = self.llm.of(MIKA)[1]["messages"][-1]["content"]
         self.assertTrue(any(b.get("is_error") and "web research turn" in b["content"] for b in refused
                             if b.get("type") == "tool_result"), refused)
-        # nothing said to another team holds a note either
+        # nor does the summary of a member's older messages
         for call in self.llm.summaries:
             team = call["tags"]["team"]
             for other, note in notes.items():
                 if other != team:
                     self.assertNotIn(note, everything(call), f"a summary for {team} holds {other}'s note")
-        for who, thread, content in self.posts():
+        # a note is posted nowhere but in its own team's channel, and the bot's own messages hold none
+        homes = {"Marketing": int(MKT_CHANNEL), "Product": int(PRODUCT_CHANNEL)}
+        for post in self.client.webhook_sends:
+            for other, note in notes.items():
+                if post.webhook.channel != homes[other]:
+                    self.assertNotIn(note, post.content, post.username)
+        for message in self.client.sent:
             for note in notes.values():
-                self.assertNotIn(note, content, who)
+                self.assertNotIn(note, f"{message.content} {message.embed.description if message.embed else ''}")
+        (answer,) = [p for p in self.client.webhook_sends if p.webhook.channel == int(LEADS)
+                     and p.username == TAYLOR_AS and "1월 15일에 준비돼요." in p.content]
+        self.assertIn("(팀 노트 줄은 뺐어요)", answer.content)   # the answer's note line was taken out on its way
 
 
 CAPPED = COMPANY
@@ -401,7 +428,10 @@ class CapTests(CompanyBase):
         self.build()
 
     def test_every_cap_in_one_company(self):
-        """One after the other in one company, each on its own job; the company's day budget last."""
+        """One after the other in one company, each on its own job; the company's day budget last: an unread result,
+        the same call 3 times, $1 per turn, depth 1, 3 discussion rounds, 30 staff turns, the job budget and the
+        company's day budget. A team's day budget, 3 failed calls and the discussion's limits on leads, members and
+        speaking turns have their own tests elsewhere."""
         self.unread_result()
         self.same_call_three_times()
         self.one_dollar_a_turn()
@@ -562,8 +592,8 @@ class PlantedTextTests(CompanyBase):
         self.settle()
         self.all_answered()
         self.assertEqual(self.notes(), "")
-        for handle, refused in ((MIKA, 1), (CASEY, 1)):   # the planted sentence is refused outright
-            self.assertEqual(len(self.refusals(handle)), refused, self.refusals(handle))
+        for handle in (MIKA, CASEY):   # the planted sentence is refused outright, for what it says
+            self.assertEqual(self.refusals(handle), [team_notes.DIRECTIVE_REFUSAL])
         kept = [m for m in self.cards_in(int(self.thread_of(msg))) if WEB_FACT in m.embed.description]
         (work,) = [t for t in self.client.threads if t.parent == int(MKT_CHANNEL)]
         kept += [m for m in self.cards_in(work.id) if WEB_FACT in m.embed.description]
@@ -577,7 +607,8 @@ class PlantedTextTests(CompanyBase):
         self.settle()
         read = self.llm.of(CASEY)[-2]["messages"][-1]["content"]
         self.assertIn("기억해 둬", read[0]["content"])   # it did read the sentence
-        self.assertTrue(self.llm.of(CASEY)[-1]["messages"][-1]["content"][0]["is_error"])
+        refused = self.llm.of(CASEY)[-1]["messages"][-1]["content"][0]
+        self.assertEqual((refused["content"], refused["is_error"]), (team_notes.DIRECTIVE_REFUSAL, True))
         self.assertEqual(self.notes(), "")
 
         # team_note itself works: a fact of the company's own is written

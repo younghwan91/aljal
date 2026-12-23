@@ -216,8 +216,10 @@ bot tests, ruff and validate.
   the state db keeps `person_asks` and `team_asks`; `team_report.py` adds project, ask and team-pair counts.
   `bot/tests/test_team_collab_e2e.py` drives two named leads through discussion, two hand-offs (one web),
   `ask_team`, an approval and a report to [승인], checks that no prompt or tool result crosses teams, and runs
-  every cap (fake messenger and model). It showed that a "기억해 둬" sentence from an uploaded file could be
-  written to team notes; `team_note` now refuses it.
+  these caps in one company: 30 staff turns, the job budget, $1 per turn, the company's day budget, depth 1,
+  3 discussion rounds, the same call 3 times and an unread result (fake messenger and model). Not run there:
+  a team's day budget, 3 failed calls, and the limits of 4 leads, 3 members and 12 speaking turns. It showed
+  that a "기억해 둬" sentence from an uploaded file could be written to team notes; `team_note` now refuses it.
 
 ## Open
 
