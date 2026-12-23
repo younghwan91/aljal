@@ -164,6 +164,8 @@ class TeamDesk:
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
             inputs=inputs, job=job,
             memory="" if job == conversation else job))   # in another thread of the job: the job's history
+        if self.collab:
+            self.collab.person_answered(job, person.handle)
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
         for other in other_leads:
             try:
@@ -187,6 +189,7 @@ class TeamDesk:
             self.sec.say(route, LEFT_OUT.format(who=", ".join(out), leads=MAX_DISCUSS_LEADS,
                                                 guests=MAX_DISCUSS_GUESTS))
         self.queue.person_said(job)   # as for any message of a person: the turn count restarts and a pause ends
+        self.collab.person_answered(job, person)
         try:
             self.collab.discussions.open_discussion(job, chair, others, guests, line, "", back, None, "", person,
                                                     route.user)

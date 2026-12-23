@@ -239,6 +239,7 @@ class StaffRunner:
         tools = tool_defs_for(member, org, web=turn.web_turn)
         tags = {"staff": member.handle, "team": member.team.name, "turn": turn.id, "owner": turn.requester,
                 "span": "chat"}
+        self._tag_project(turn, tags)
         # tags and usages: the L1 calls the cards make after the loop (a reply draft) are metered as this turn
         ctx = RunContext(flow="staff", requester=turn.requester, requester_user=turn.requester_user,
                          channel=turn.channel, thread=turn.thread, today=now.date(), platform="discord",
@@ -472,11 +473,17 @@ class StaffRunner:
             if read_web(state.sent[state.first_added:]):
                 self._read_web(turn, ctx)
             out, is_error = agent.call_tool(toolbox, root, name, raw)
+            self._tag_project(turn, ctx.tags)   # a hand-off or discussion may just have opened it
             if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
                 self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts, new={*ctx.created, *ctx.drafts})
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call
+
+    def _tag_project(self, turn: Turn, tags: dict) -> None:
+        """`prj` in the turn's meter tags, once the job has a project: the calls made from then on carry it."""
+        if "prj" not in tags and self.collab is not None and (prj := self.collab.projects.of_job(turn.job_id)):
+            tags["prj"] = prj
 
     def _check(self, member: Staff) -> Callable[[str, object, str, bool], str | None]:
         seen: collections.Counter = collections.Counter()

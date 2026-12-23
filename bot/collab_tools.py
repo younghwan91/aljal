@@ -406,6 +406,7 @@ class CollabTools:
             lines.append(f"기한: {due}")
         if kind == FYI:
             self.collab.desk.leads_line(self.member, "\n".join(lines))
+            self.collab.team_asked(self.turn.job_id, mine, team.name, kind)
             return _result(f"posted for team {team.name}. No answer comes back. Do not post it again.")
         if kind == DECIDE:
             if any(h.kind == "decision" for h in earlier):
@@ -417,6 +418,8 @@ class CollabTools:
             hid = self.collab.hand_off(self.turn, lead, kind="decision", task=request, deliver=outcome,
                                        materials=due, web=self.ctx.web_read)
             self.collab.asked(hid, thread or "")
+            self.collab.team_asked(self.turn.job_id, mine, team.name, kind)
+            self.collab.person_asked(self.turn.job_id, "sponsor", sponsor)
             return _result(f"posted for the sponsor {sponsor}. There is no answer yet: they reply in that thread. "
                            "Tell the person you asked and end your turn.")
         if refused := self._asked_before(team, [h for h in earlier if h.kind == "request"]):
@@ -425,6 +428,7 @@ class CollabTools:
         hid = self.collab.hand_off(self.turn, lead, kind="request", task=request, deliver=outcome, materials=due,
                                    web=self.ctx.web_read)
         self.collab.asked(hid, thread or "")
+        self.collab.team_asked(self.turn.job_id, mine, team.name, kind)
         return _result(f"queued: {lead.name} (team {team.name}) starts after your turn ends. You do NOT have the "
                        "answer yet; it comes to you as a message. Do not guess it and do not ask again: end your turn "
                        "now with one short line to the person.")

@@ -326,7 +326,7 @@ class Projects(StateDB):
 
     def settle(self, job: str = "") -> None:
         """Write what the open rows (of `job`, or all) still have to write."""
-        cards_due: list[str] = []
+        cards_due: list[tuple[str, str]] = []   # (job, decision)
         with self._lock:
             with self._db() as db:
                 rows = db.execute("SELECT key, job, written FROM project_work WHERE closed = 0 AND (? = '' OR job = ?) "
@@ -336,12 +336,12 @@ class Projects(StateDB):
                     if key.startswith("H"):
                         self._hand_off(key, of, bool(written))
                     else:
-                        self._discussion(key, of, cards_due.append)
+                        self._discussion(key, of, lambda dec, of=of: cards_due.append((of, dec)))
                 except Exception:   # the others still go on; this one is tried again
                     log.exception("job %s: could not write %s in its project", of, key)
-        for dec in cards_due:
+        for of, dec in cards_due:
             try:
-                self._send_card(dec)
+                self._send_card(of, dec)
             except Exception:
                 log.exception("could not send the card of %s", dec)
 
@@ -504,7 +504,7 @@ class Projects(StateDB):
             return ""
         return res.id
 
-    def _send_card(self, dec: str) -> None:
+    def _send_card(self, job: str, dec: str) -> None:
         loaded = self.store.read(dec)
         if not loaded:
             return
@@ -512,6 +512,7 @@ class Projects(StateDB):
         owner = loaded[0].get("owner")
         if user := sec.people.user_for(owner):
             sec.messenger.send_dm(user, cards.decision_card(*loaded))
+            self.collab.person_asked(job, "sponsor", owner)   # a decision only a person can make
         else:
             log.warning("no messenger account for %s: the card of %s was not sent", owner, dec)
 

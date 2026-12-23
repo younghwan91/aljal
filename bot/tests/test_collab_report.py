@@ -14,7 +14,7 @@ from bot.dispatcher import Turn
 from bot.projects import work_lines
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
-from bot.tests.fakes import D_MINJI, D_SEO
+from bot.tests.fakes import D_JUN, D_MINJI, D_SEO
 from bot.tests.test_agent_loop import usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, QUINN, TAYLOR, assigns, calls, result_of,
                                           says, tools_of)
@@ -576,6 +576,29 @@ class CapTests(ReportBase):
         self.assertEqual(len(self.dms()), 1)
         self.assertEqual(len(self.section("보고").splitlines()), 1)
         self.check_clean()
+
+    def asks_made(self) -> list[tuple]:
+        with self.collab._db() as db:
+            return db.execute("SELECT kind, person, answered_at <> '' FROM person_asks ORDER BY id").fetchall()
+
+    def test_the_card_and_the_dm_count_until_their_person_answers(self):
+        msg = self.capped()
+        unanswered = [("cap", "@minji", 0), ("cap", "@minji", 0)]   # the card and the DM
+        self.assertEqual(self.asks_made(), unanswered)
+        self.write_in(self.job(msg), "확인할게요", D_JUN)   # another owner: not the person who was asked
+        self.settle()
+        self.assertEqual(self.asks_made(), unanswered)
+        self.write_in(self.job(msg), "보고 있어요")
+        self.settle()
+        self.assertEqual(self.asks_made()[:2], [("cap", "@minji", 1), ("cap", "@minji", 1)])
+
+    def test_a_press_of_the_cap_card_answers_it_and_a_refused_press_does_not(self):
+        msg = self.capped()
+        card = self.card(msg)
+        self.press(card, "멈춤", D_SEO)
+        self.assertEqual([x[2] for x in self.asks_made()], [0, 0])
+        self.press(card, "멈춤", D_JUN)   # any owner's press answers the card
+        self.assertEqual([x[2] for x in self.asks_made()], [1, 1])
 
     def test_continue_raises_the_limits_and_delivers_waiting_results(self):
         msg = self.capped()

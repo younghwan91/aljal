@@ -479,6 +479,7 @@ class Reports(StateDB):
             if row.kind == DONE:
                 card = cards.report_card(doc, body, self.lines(body))
         said, dmed = row.said or not text, False
+        asked = 0   # the cards and DMs that reached the owner (scripts/team_report.py counts them)
         if not said and lead is not None:
             try:
                 retried(lambda: desk.post_to(lead, channel, thread, text))
@@ -492,21 +493,26 @@ class Reports(StateDB):
                 reply_to = None if thread else conversation.partition("reply:")[2] or None
                 retried(lambda: sec.messenger.post(thread or channel, card, reply_to))
                 carded = True
+                asked += 1
             except Exception:
                 log.warning("report %s: cannot post its card; sending it to %s", row.prj, owner, exc_info=True)
                 carded = dmed = self._dm(owner, card)
+                asked += dmed
         if not said and self._dm(owner, text):   # the only copy of the cells the person gets
             said = dmed = True
+            asked += 1
         if not (said and carded):
             self._update(row.id, state="new")   # tried again after the next turn
             return
         self._posted(row)
         if row.kind == CAP and not dmed:
             where = f" <#{thread}>" if thread else ""
-            self._dm(owner, f"{row.prj} {doc.get('title', '')}: {self._reason(row, doc)} 카드에서 [계속]이나 [멈춤]을 "
-                            f"골라 주세요.{where}")
+            asked += self._dm(owner, f"{row.prj} {doc.get('title', '')}: {self._reason(row, doc)} 카드에서 [계속]이나 "
+                                     f"[멈춤]을 골라 주세요.{where}")
         elif row.kind == DECIDE and not dmed:
-            self._dm(owner, text)
+            asked += self._dm(owner, text)
+        for _ in range(max(asked, 1)):   # neither a card nor a DM: the post that mentions them
+            self.collab.person_asked(row.job, "cap" if row.kind == CAP else "report", owner)
         self._link(row, doc, lead, channel, thread)
 
     def _posted(self, row: Row) -> None:
@@ -564,9 +570,16 @@ class Buttons:
         return {cards.PROJECT_APPROVE: self.approve, cards.PROJECT_CHANGES: self.changes,
                 cards.JOB_CONTINUE: self.go_on, cards.JOB_STOP: self.stop}
 
-    def after(self, action_id: str, outcome: str) -> None:
-        """Outside the project's lock (`settle` takes it itself): after [계속], what waited goes on."""
-        if action_id == cards.JOB_CONTINUE and outcome == "ok":
+    def after(self, action_id: str, value: str, outcome: str) -> None:
+        """Outside the project's lock (`settle` takes it itself): a press that acted answers what was asked, and after
+        [계속], what waited goes on."""
+        if outcome != "ok" or action_id not in self.clicks():
+            return
+        prj = cards.record_of(value)
+        kind = "cap" if action_id in (cards.JOB_CONTINUE, cards.JOB_STOP) else "report"
+        if job := self.collab.projects.job_of(prj):
+            self.collab.person_answered(job, kind=kind)
+        if action_id == cards.JOB_CONTINUE:
             self.collab.settle()
 
     # ------------------------------------------------------------------ checks

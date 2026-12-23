@@ -203,6 +203,12 @@ class Collab(StateDB):
         # threads a hand-off's answer was forwarded to
         "CREATE TABLE IF NOT EXISTS forwarded (handoff INTEGER NOT NULL, channel TEXT NOT NULL, "
         "thread TEXT NOT NULL, PRIMARY KEY (handoff, channel, thread))",
+        # what scripts/team_report.py counts: each card or DM collaboration sent a person (report | cap | sponsor)
+        # and when they answered it, and each `ask_team`
+        "CREATE TABLE IF NOT EXISTS person_asks (id INTEGER PRIMARY KEY, job TEXT NOT NULL, kind TEXT NOT NULL, "
+        "person TEXT NOT NULL, at TEXT NOT NULL, answered_at TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS team_asks (id INTEGER PRIMARY KEY, job TEXT NOT NULL, from_team TEXT NOT NULL, "
+        "to_team TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL)",
     )
 
     def __init__(self, path, *, queue: TurnQueue, dispatcher: Dispatcher, org: Callable[[], Org], desk: TeamDesk):
@@ -416,6 +422,32 @@ class Collab(StateDB):
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO job_threads (job, team, channel, thread) VALUES (?, ?, ?, ?)",
                        (job, team, channel, thread))
+
+    # ------------------------------------------------------------------ counts
+
+    def _count(self, sql: str, args: tuple) -> None:
+        """A count is never worth the work it counts: a failure is logged."""
+        try:
+            with self._db() as db:
+                db.execute(sql, args)
+        except Exception:
+            log.warning("could not keep a count", exc_info=True)
+
+    def person_asked(self, job: str, kind: str, person: str) -> None:
+        """One card or DM to `person` (or, with neither, the post that mentions them)."""
+        self._count("INSERT INTO person_asks (job, kind, person, at) VALUES (?, ?, ?, ?)",
+                    (job, kind, person, self._now()))
+
+    def person_answered(self, job: str, person: str = "", kind: str = "") -> None:
+        """`person` wrote in the job: what they were asked there is answered. With `kind`, the button of that
+        kind's card was pressed: every ask of it is, whoever pressed."""
+        where, args = ("kind = ?", kind) if kind else ("person = ?", person)
+        self._count(f"UPDATE person_asks SET answered_at = ? WHERE job = ? AND answered_at = '' AND {where}",
+                    (self._now(), job, args))
+
+    def team_asked(self, job: str, from_team: str, to_team: str, kind: str) -> None:
+        self._count("INSERT INTO team_asks (job, from_team, to_team, kind, at) VALUES (?, ?, ?, ?, ?)",
+                    (job, from_team, to_team, kind, self._now()))
 
     # ------------------------------------------------------------------ settle
 

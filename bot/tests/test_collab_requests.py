@@ -247,6 +247,11 @@ class AskTeamTests(RequestBase):
         self.ask("@Casey 다시 물어봐 줘")
         self.settle()
         self.assertFalse(result_of(self.llm.of(CASEY)[5])[1])   # another job: may ask
+        with self.collab._db() as db:   # what team_report counts
+            self.assertEqual(db.execute("SELECT from_team, to_team, kind FROM team_asks ORDER BY id").fetchall(),
+                             [("Marketing", "Product", k) for k in ("알림", "결정 필요", "결정 필요")])
+            self.assertEqual(db.execute("SELECT kind, person, answered_at FROM person_asks").fetchall(),
+                             [("sponsor", "@minji", "")] * 2)
 
     def test_the_sponsor_is_asked_once_in_a_job(self):
         self.llm.add(CASEY, asks(kind="결정 필요"), asks(kind="결정 필요", outcome="다시", id_="q2"), says("물었어요."))

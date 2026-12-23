@@ -70,8 +70,12 @@ class ProjectBase(CollabBase):
     def job(self, msg) -> str:
         return self.thread_of(msg)
 
-    def write_in(self, thread, text_: str) -> None:
-        self.assertEqual(self.send(fd.message(D_MINJI, text_, channel=thread, guild=True, thread_of=LEADS)), "team")
+    def write_in(self, thread, text_: str, user=D_MINJI) -> None:
+        self.assertEqual(self.send(fd.message(user, text_, channel=thread, guild=True, thread_of=LEADS)), "team")
+
+    def sponsor_asks(self) -> list[tuple]:
+        with self.collab._db() as db:
+            return db.execute("SELECT job, person FROM person_asks WHERE kind = 'sponsor' ORDER BY id").fetchall()
 
     def check_clean(self):
         self.assertEqual(fakes.git_status(self.root), "")
@@ -529,6 +533,7 @@ class DiscussionTests(ProjectBase):
         self.assertIn(f"<#{self.room()}>", agreed)
         self.assertEqual(len(self.kickoffs()), 1)
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003"])
+        self.assertEqual(self.sponsor_asks(), [])   # an agreed conclusion asks nobody
 
         self.llm.add(CASEY, says("마케팅 2"), concludes("사람 결정 필요", "예산이 걸려요.", "c2"), says("확인해 주세요."))
         self.llm.add(TAYLOR, says("개발 2"))
@@ -549,6 +554,8 @@ class DiscussionTests(ProjectBase):
         cards_ = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed and "DEC-0004" in m.embed.title]
         self.assertEqual(len(cards_), 1)
         self.check_clean()
+        second_job = self.job(second)   # the sponsor's DM and the decision's card
+        self.assertEqual(self.sponsor_asks(), [(second_job, "@minji")] * 2)
 
         self.collab.settle()
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])

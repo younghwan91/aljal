@@ -254,7 +254,7 @@ class Actions:
             return "busy"
         log.info("button %s on %s by %s: %s", aid, doc_id, click.user, outcome)
         if self.reports:
-            self.reports.after(aid, outcome)
+            self.reports.after(aid, doc_id, outcome)
         return outcome
 
     def on_form(self, sub: Submission) -> str:
