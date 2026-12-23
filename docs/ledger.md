@@ -245,6 +245,10 @@ user's request ("난 비서가 필요했던거야").
   (#44), #28 read-only calendar via the secret iCal address, stored like a password (#46).
   Glue added while merging: the reply question of a sent mail waits out a person's quiet hours, the
   follow-up draft uses their mail tone, and the my-work view lists chat drafts by their owner.
+- 2026-12-24: v0.3.1 released (#123): `new.py` could not create the eleventh record of a kind. The owner chose to
+  keep the staff collaboration work on `develop` until they have used it on the test bot.
+- 2026-12-24: the owner decided three open questions: a note written after reading a file waits for [저장];
+  "멈춰" typed in a thread stops that job; finished conversation text is deleted after 30 days.
 
 ## Wave 3 (2026-12-13): features the market has and aljal lacks
 
@@ -296,9 +300,9 @@ bot tests, ruff and validate.
 
 ## Open
 
-- Team notes: only notes made after web use wait for a person's [저장]. A turn that read `attachments/` or
-  `drafts/` writes a note directly unless the line reads as an order or holds a secret, so a claim copied from
-  an uploaded document can land in the notes.
+- Team notes: outside text saved into a record keeps the body line `바깥 자료를 읽고 만든 초안`, but another
+  conversation that reads that record (`read_file`, `grep`, `search`) is not marked, so its note is written
+  directly.
 - A discussion code opens from a person's message ends with its conclusion and a line asking the person to write
   in the thread to go on; the lead plans the work only then.
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked

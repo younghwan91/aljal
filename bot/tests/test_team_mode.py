@@ -510,6 +510,38 @@ class TeamModeTests(TeamBase):
         self.assertEqual(self.client.sent, [card])               # no card for the new conversation's note
         self.assertEqual([t[1] for t in self.turns()], ["done", "done", "done"])
 
+    def test_a_note_after_reading_a_file_waits_for_the_requesters_save(self):
+        """A file under attachments/ or drafts/ counts like a web page: the note is a card only the person who gave
+        the work can save, in that turn and every later one of the conversation."""
+        (self.root / "attachments").mkdir(exist_ok=True)
+        (self.root / "attachments" / "quote.md").write_text("# 견적서\n\n납기는 2주\n", encoding="utf-8")
+        fakes._git(self.root, "add", "-A")
+        fakes._git(self.root, "commit", "-qm", "a customer's quote")
+        self.llm.responses = [
+            (reply(tool_use("r1", "read_file", {"path": "attachments/quote.md"}), stop="tool_use"), usage()),
+            (reply(tool_use("n1", "team_note", {"text": "한빛정밀 견적의 납기는 2주"}), stop="tool_use"), usage()),
+            (reply(text("노트는 확인 카드로 올렸어요")), usage()),
+            (reply(tool_use("n2", "team_note", {"text": "한빛정밀 견적을 받았다"}), stop="tool_use"), usage()),
+            (reply(text("이것도 카드로 올렸어요")), usage())]
+        self.send(fd.message(D_MINJI, "견적서 읽고 노트 남겨 줘", channel=OPS_CHANNEL, guild=True))
+        self.settle()
+        (thread,) = self.client.threads
+        (card,) = self.client.posts_to(thread.id)
+        self.assertEqual(team_notes.read(self.root, OPS), [])
+        self.assertIn("납기는 2주", card.embed.description)
+        self.assertIn("attachments/", card.embed.description)    # the card says why it asks
+        save = card.view.children[0].custom_id
+        self.assertIn("@minji만", self.press(save, D_JUN, card).named("followup")[0]["content"])
+        self.assertEqual(team_notes.read(self.root, OPS), [])
+
+        self.send(fd.message(D_MINJI, "받았다는 것도 남겨 줘", channel=str(thread.id), guild=True, thread_of=OPS_CHANNEL))
+        self.settle()
+        self.assertEqual(len(self.client.posts_to(thread.id)), 2)    # still a card, with no file read in this turn
+        self.assertEqual(team_notes.read(self.root, OPS), [])
+
+        self.press(save, D_MINJI, card)
+        self.assertEqual([e.text for e in team_notes.read(self.root, OPS)], ["한빛정밀 견적의 납기는 2주"])
+
     def test_a_note_without_web_use_is_written_at_once(self):
         self.llm.responses = [(reply(tool_use("n1", "team_note", {"text": WEB_NOTE}), stop="tool_use"), usage()),
                               (reply(text("노트에 남겼어요")), usage())]

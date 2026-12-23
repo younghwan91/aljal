@@ -94,10 +94,16 @@ do not write it yourself. In what a person reads there, a staff handle shows as 
 records keep the handle. A person's or a staff member's later lines appear quoted with `> ` under their tag. A turn
 ends once it costs more than $1, and all teams together stop at `[company] budget_usd_per_day` (default $10).
 A person's [멈춤] on a cap card, or setting a project to `dropped`, ends what waits in that job (hand-offs and requests
-whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. Once a
+whose result nobody has read, open discussions): nothing of it runs later, and their next message is new work. [멈춤]
+also drops the job's queued person turns. Once a
 job's project is `done` or `dropped`, the next hand-off or discussion there opens a new project. [계속] adds the team's job
 budget on top of what is already spent, and a discussion the job budget stopped goes on after it. A project's lead may
 `board_check` another team's line whose hand-off finished, with its `H<id>`.
+An owner's message that is only a stop word (`멈춰`, `멈춰줘`, `멈춰 줘`, `멈춰 주세요`, `멈춤`; staff mentions before it and punctuation
+after it allowed) does the same as [멈춤] for the job of the thread it is written in, by code with no model call. A turn
+already running is not cut off: its answer may still
+arrive, but nothing follows from it. Where no job can be told (the bare channel), the bot says to write it in the job's
+thread and starts no work. A sentence that only holds the word is ordinary work.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
@@ -135,9 +141,10 @@ writes: the person's words, goal, done criteria, one work line per hand-off and 
 request's line with `H<id>`. Each
 turn of the job except a web turn is sent its 요청, 목표, 완료 기준 and 팀 합의 as they are then. A staff member checks
 its own work line (a lead, its team's) with `board_check`, giving a record or draft made in this job or a finished
-`H<id>`; a lead adds one line to 팀 합의 with `agree` (not after reading the web): only what is easy to undo and stays
-inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
-decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
+`H<id>`; a lead adds one line to 팀 합의 with `agree` (not after outside text, below): only what is easy to undo and
+stays inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line, unless its question, a speaking turn
+or its conclusion was written after outside text: then nothing goes under 팀 합의, and the posted conclusion says so.
+Its 사람 결정 필요 becomes a `proposed` decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
 own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
 The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused
@@ -154,9 +161,12 @@ Staff whose role lists `web_search` and `web_fetch` read the public web only in 
 (policy `web-research`). That turn starts from the assignment and the person's words to that member alone: no
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
 tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
-the bot writes the queries used under the reply. Once a staff member has used a web tool in a conversation, its
-`team_note` there writes nothing: the note becomes a [저장] [취소] card in the thread, and only the person who gave
-the work saves it.
+the bot writes the queries used under the reply.
+Web pages and files under `attachments/` or `drafts/` are outside text. Once a staff member has used a web tool or
+read such a file (`read_file`, `grep`) in a conversation, its `team_note` there writes nothing: the note becomes a
+[저장] [취소] card in the thread, and only the person who gave the work saves it. The mark goes with the words: whoever
+is given them (an assignment, a member's result, a request and its answer, a discussion, a thread line, a project
+block that holds them) has read outside text too.
 
 ## How to write a document
 

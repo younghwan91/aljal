@@ -14,7 +14,7 @@ Code makes and writes it; `create_record` and `update_record` refuse the type. S
   its card.
 - After the turn that opened it, one kickoff is posted in the lead's work thread.
 - `context` gives the block every turn of the job is sent (요청, 목표, 완료 기준, 팀 합의), read again each time and
-  never stored, so it is never summarized. Once web text is in the file, whoever is sent the block has read the web.
+  never stored, so it is never summarized. Once such text (the web or a file) is in the file, whoever is sent the block has read it.
 
 It is a record of the work, not a gate for it: nothing here stops a hand-off or a discussion. What has to be written
 is a row of `project_work`, added in the same transaction as the hand-off or discussion, and `settle` works the open
@@ -182,13 +182,13 @@ class Projects(StateDB):
         return row[0] if row else ""
 
     def web(self, job: str) -> bool:
-        """Whether text written after reading the web is in the job's project."""
+        """Whether text written after outside text (the web or a file) is in the job's project."""
         with self._db() as db:
             row = db.execute("SELECT web FROM job_projects WHERE job = ?", (job,)).fetchone()
         return bool(row and row[0])
 
     def context(self, job: str) -> tuple[str, bool, str]:
-        """For a turn of the job: (the block it is sent, whether that block holds web text, the project's owner);
+        """For a turn of the job: (the block it is sent, whether that block holds outside text, the project's owner);
         ("", False, "") when there is no project, a person closed it, or it cannot be read."""
         try:
             prj = self.of_job(job)
@@ -370,6 +370,11 @@ class Projects(StateDB):
             except Exception:
                 log.exception("could not send the card of %s", dec)
 
+    @staticmethod
+    def no_kickoff(db, job: str) -> None:
+        """Work a person stopped is not announced as starting."""
+        db.execute("UPDATE job_projects SET kickoff = 1 WHERE job = ?", (job,))
+
     def kickoffs(self) -> None:
         """Post one kickoff for each project whose opening turn has ended. Marked first: it is said at most once."""
         due = []
@@ -437,7 +442,7 @@ class Projects(StateDB):
         if h.state not in ("done", "delivered"):
             return None   # its outcome is not known yet
         self._finish(prj, key, h.kind, h.outcome)
-        return self._close(key)
+        return self._close(key, outcome=h.outcome)
 
     def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str, str | None], None]) -> None:
         d = self.collab.discussions.get(int(key[1:]))
@@ -456,7 +461,8 @@ class Projects(StateDB):
         if d.outcome == AGREED and prj is not None:
             if not prj:
                 return None
-            if d.chair in self.collab.org().staff and not self._final(prj):
+            # a line under 팀 합의 is read by later turns with no person's press: none from outside text
+            if not web and d.chair in self.collab.org().staff and not self._final(prj):
                 # the checks `agree` runs: an order or a secret is not copied, only that the leads agreed
                 text = "협의에서 합의했어요." if team_notes.unfit(d.text) else f"협의 합의: {d.text}"
                 self.agree(prj, text, d.chair, key=key, web=web, link=d.thread or "")
@@ -648,9 +654,12 @@ class Projects(StateDB):
         with self._db() as db:
             db.execute("UPDATE project_work SET written = 1 WHERE key = ?", (key,))
 
-    def _close(self, key: str) -> None:
+    def _close(self, key: str, *, outcome: str | None = None) -> None:
+        """With `outcome`, only while the hand-off of `key` still has it: a person's stop may have dropped it since it
+        was read, and its line is then still to be closed."""
         with self._db() as db:
-            db.execute("UPDATE project_work SET closed = 1 WHERE key = ?", (key,))
+            db.execute("UPDATE project_work SET closed = 1 WHERE key = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM "
+                       "handoffs WHERE id = ? AND outcome = ?))", (key, outcome, key[1:], outcome))
 
     def _closed(self, prj: str) -> bool:
         """Whether a person closed it (`done`, `dropped`): more work in its job gets a new project."""
@@ -672,7 +681,7 @@ class Projects(StateDB):
             body = change(loaded[1])
             if body is None:
                 return
-            if web:   # first: whoever reads the file from now on has read the web
+            if web:   # first: whoever reads the file from now on has read outside text
                 with self._db() as db:
                     db.execute("UPDATE job_projects SET web = 1 WHERE prj = ?", (prj,))
             fields = {"status": "active"} if reopen and loaded[0].get("status") == "review" else {}

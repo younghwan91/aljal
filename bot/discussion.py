@@ -71,6 +71,7 @@ LINE_CHARS = 120          # of each participant's last words under a conclusion 
 QUESTION_CHARS = 80       # of the question, said again under the conclusion
 NOT_SPOKEN = "(말하지 못했어요)"
 SPEAK_ON = "이어서 진행하려면 이 스레드에 말해 주세요."   # under a conclusion nothing follows by itself
+NOT_UNDER_AGREEMENTS = "읽은 자료(웹이나 attachments/, drafts/의 글)를 바탕으로 한 결론이라 팀 합의에는 넣지 않았어요."
 CHAIR_REFUSED = "예산 때문에 진행자의 차례를 시작하지 못했어요."
 NOT_CONCLUDED = "정한 차례 안에 진행자가 결론을 내지 않았어요."
 CLOSING_REASONS = {"failed": "진행자의 마지막 차례가 실패했어요.", "loop": "진행자의 마지막 차례가 실패했어요.",
@@ -119,7 +120,7 @@ class Discussion:
     outcome: str            # set by `conclude`, or by code
     text: str
     handoff: int | None     # the chair's hand-off that gets the conclusion as a result (opened with `discuss`)
-    web: bool               # the question was written after reading the web
+    web: bool               # the question or the conclusion was written after outside text (the web or a file)
 
     @property
     def conversation(self) -> str:
@@ -222,7 +223,7 @@ class Discussions(StateDB):
                 and not any(status in had for _, status in self.collab.queue.turns_under(d.ref, h))]
 
     def holds_web(self, d: Discussion) -> bool:
-        """Whether its question or anything said in it was written after reading the web."""
+        """Whether its question or anything said in it was written after outside text (the web or a file)."""
         return d.web or any(web for _, _, web, _ in self.lines(d.id))
 
     def lines(self, did: int) -> list[tuple[str, str, bool, bool]]:
@@ -265,8 +266,9 @@ class Discussions(StateDB):
             self._update(did, speakers=json.dumps(speakers))
         return ""
 
-    def conclude(self, did: int, outcome: str, text: str) -> str:
-        """Record the chair's conclusion, posted once its turn has ended; "" or why not."""
+    def conclude(self, did: int, outcome: str, text: str, web: bool) -> str:
+        """Record the chair's conclusion, posted once its turn has ended; "" or why not. `web`: the chair had read
+        outside text. It is kept with the text here: a turn that dies never gets to `said`."""
         with self._lock:
             d = self.get(did)
             if d.outcome:
@@ -274,7 +276,7 @@ class Discussions(StateDB):
             if d.state != CLOSING and (missing := self.waiting(d, d.chair)):
                 return (f"{', '.join(m.name for m in missing)} have not spoken yet. Say your own position in your reply "
                         "and end your turn; you get another turn after them.")
-            self._update(did, outcome=outcome, text=text)
+            self._update(did, outcome=outcome, text=text, web=int(d.web or web))
         return ""
 
     def unwritable(self, turn: Turn) -> None:
@@ -285,9 +287,10 @@ class Discussions(StateDB):
                 self._update(d.id, outcome=NO_AGREEMENT, text=UNWRITABLE_THREAD)
 
     def _update(self, did: int, **fields) -> None:
+        """Nothing is written in a closed one: a person's stop can close it between a read and the write."""
         with self._db() as db:
-            db.execute(f"UPDATE discussions SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
-                       (*fields.values(), did))
+            db.execute(f"UPDATE discussions SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND state <> ?",
+                       (*fields.values(), did, CLOSED))
 
     # ------------------------------------------------------------------ opening
 
@@ -441,10 +444,11 @@ class Discussions(StateDB):
         loses the post rather than sending it twice."""
         lines, web = self.lines(d.id), self.holds_web(d)
         sponsor = chair.team.sponsor
-        block = self._conclusion(d, org, lines, outcome, text, sponsor)
+        block = self._conclusion(d, org, lines, outcome, text, sponsor, web)
         with self._db() as db:
-            db.execute("UPDATE discussions SET state = ?, outcome = ?, text = ? WHERE id = ?",
-                       (CLOSED, outcome, text, d.id))
+            if not db.execute("UPDATE discussions SET state = ?, outcome = ?, text = ? WHERE id = ? AND state <> ?",
+                              (CLOSED, outcome, text, d.id, CLOSED)).rowcount:
+                return   # a person stopped the work meanwhile: nothing is posted
             db.execute("UPDATE handoffs SET state = 'done', outcome = 'done', answer = ?, web = MAX(web, ?) "
                        "WHERE id = ? AND state = 'running'", (block, int(web), d.handoff))
         # for whoever is called into the person's thread later; a chair that gets it as a result has it already
@@ -472,11 +476,14 @@ class Discussions(StateDB):
         if outcome != AGREED and posted and not told:   # the post that mentions the sponsor is all that reached them
             self.collab.person_asked(d.job, "sponsor", sponsor)
 
-    def _conclusion(self, d: Discussion, org: Org, lines: list, outcome: str, text: str, sponsor: str) -> str:
+    def _conclusion(self, d: Discussion, org: Org, lines: list, outcome: str, text: str, sponsor: str,
+                    web: bool) -> str:
         """The conclusion as the person reads it: the chair's words, then what was asked and what each said last."""
         out = [f"**협의 결론: {outcome}**", text]
         if outcome != AGREED:
             out.append(f"{self.collab.desk.mention(sponsor)} 사람이 정해야 해요. 확인해 주세요.")
+        elif web:   # bot/projects.py leaves it out of 팀 합의: no person has pressed anything
+            out.append(NOT_UNDER_AGREEMENTS)
         out += ["", f"질문: {_short(d.question, QUESTION_CHARS)}", "참여자 마지막 발언:"]
         last = last_words(d, lines)
         out += [f"- {_label(org.staff[h])}: {last.get(h, NOT_SPOKEN)}" for h in d.speakers
