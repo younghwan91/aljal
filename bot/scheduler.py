@@ -19,6 +19,7 @@
   the card again, once a day, to the approver (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
+- Once at start and daily: conversation text finished 30 days ago leaves the state dbs (retention.py).
 - Every minute: routines (routines.py) whose run slot is due run through the agent with read tools only,
   in a background thread; `routine:<id>:<date>` is marked in the state db before the run, so a restart never
   runs a slot twice. They keep the person's quiet hours, not the company night (the person chose the time).
@@ -36,7 +37,7 @@ import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, meter, person_settings, routines, task_followups
+from . import approvals, calendars, cards, mail_followup, meter, person_settings, retention, routines, task_followups
 from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
@@ -265,6 +266,14 @@ class Scheduler:
         return mail_followup.remind(self.store, self.people, self.state, self._dm, now.date(),
                                     self.config().mail_followup_days, held=lambda handle: self.quiet(handle, now))
 
+    def project_status(self, prj: str) -> str:
+        loaded = self.store.read(prj)
+        return str(loaded[0].get("status") or "") if loaded else ""
+
+    def forget_old_text(self) -> int:
+        """Remove conversation text finished 30 days ago from every state db beside this one (retention.py)."""
+        return retention.sweep(self.state.path.parent, self.clock(), self.project_status)
+
     @staticmethod
     def background(job: Callable[[], None]) -> None:
         """An agent run off the scheduler's thread, so one slow routine holds up no other job (tests run it inline)."""
@@ -329,10 +338,13 @@ class Scheduler:
         for job, job_id, first in checks:
             sched.add_job(self._safe(job), IntervalTrigger(minutes=30, timezone=tz), id=job_id, misfire_grace_time=None,
                           next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=first))
+        sched.add_job(self._safe(self.forget_old_text), IntervalTrigger(days=1, timezone=tz), id="retention",
+                      misfire_grace_time=None, next_run_time=dt.datetime.now(tz))
         sched.start()
         self._scheduler = sched
         log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "
-                 "approval and mail-reply checks every 30 minutes, routines every minute", cfg.brief.time,
+                 "approval and mail-reply checks every 30 minutes, routines every minute, old conversation text daily",
+                 cfg.brief.time,
                  cfg.brief.channel or "each person's DM only")
         return sched
 

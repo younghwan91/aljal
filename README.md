@@ -213,7 +213,7 @@ DM으로 나눈 대화는 본인만 봅니다. "그거 금요일로 바꿔 줘"�
 <details>
 <summary><b>데이터는 어디에 저장되나요?</b></summary>
 
-기록 원본은 회사 비공개 레포의 Markdown 파일입니다. SQLite 인덱스(`.aljal/index.db`)는 이 파일로 언제든 다시 만드는 사본입니다. 봇이 처리하는 메시지와 첨부는 Claude API(Anthropic)로 전달됩니다. 토큰과 API 키는 `.env`에만 둡니다.
+기록 원본은 회사 비공개 레포의 Markdown 파일입니다. SQLite 인덱스(`.aljal/index.db`)는 이 파일로 언제든 다시 만드는 사본입니다. 봇이 처리하는 메시지와 첨부는 Claude API(Anthropic)로 전달됩니다. 토큰과 API 키는 `.env`에만 둡니다. 봇이 상태 DB(`.aljal/`)에 둔 대화 글은 그 일이 끝난 지 30일이 지나면 지우며, 끝나지 않은 일의 글과 회사 기록(git)은 그대로 둡니다.
 </details>
 
 ## 문서

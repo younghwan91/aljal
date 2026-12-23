@@ -6,6 +6,7 @@ bot.main.build and the Discord fake; `Staffed` answers for each member from that
 """
 import collections
 import contextlib
+import datetime as dt
 import json
 import re
 import sqlite3
@@ -14,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from bot import dispatcher, main, staff, team_memory, team_notes
+from bot import dispatcher, main, retention, staff, team_memory, team_notes
 from bot.collab_tools import CollabTools
 from bot.dispatcher import MAX_TURNS_WITHOUT_PERSON, NOTICES, Said, Turn
 from bot.staff_memory import StaffTurns
@@ -441,6 +442,24 @@ class HandOffTests(CollabBase):
         self.assertEqual([c for _, c in mikas], [answer, answer])
         self.assertEqual(mikas[1][0], int(self.thread_of(msg)))
         self.assertFalse(result_of(self.llm.of(CASEY)[-1])[1])
+
+    def test_forward_says_an_answer_was_deleted_after_30_days(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), calls("forward", {"member": MIKA}, "f1"),
+                     says("지워졌어요."))
+        self.llm.add(MIKA, says("초안이 여기 있어요"))
+        self.ask("@Casey 소개 글 부탁해요")
+        self.settle()
+        work = self.rows("conversation")[1][0]
+        now = dt.datetime.now(dt.timezone.utc)
+        for days in (31, 62):    # the job has a project, which keeps no time of its end
+            retention.sweep(self.root / ".aljal", now + dt.timedelta(days=days), lambda prj: "active")
+        self.send(fd.message(D_MINJI, "초안 다시 보여 줘", channel=work, guild=True, thread_of=MKT_CHANNEL))
+        self.settle()
+        out, is_error = result_of(self.llm.of(CASEY)[-1])
+        self.assertTrue(is_error)
+        self.assertIn("deleted 30 days", out)
+        self.assertNotIn("not answered", out)
+        self.assertNotIn("call assign", out)
 
     def test_forward_refuses_an_answer_already_above_in_this_thread(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("끝났어요."), calls("forward", {"member": MIKA}, "f1"),

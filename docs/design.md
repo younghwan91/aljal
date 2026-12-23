@@ -316,7 +316,8 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
 | `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |
 | `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
-| `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음)은 여기 한 곳에만 |
+| `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음, `secure_delete`로 지운 내용은 덮어씀)은 여기 한 곳에만 |
+| `bot/retention.py` | 끝난 지 30일 지난 대화 글을 상태 DB에서 지운다 (아래 '대화 글 보관'). 표마다 지울 열과 남길 열의 목록도 여기 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 프로세스 안에서 부름. 예전 scripts면 하위 프로세스로 돌림) |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 영수증 없는 카드 결제 소명, 업무 수락·완료·미루기·넘기기, 회의 할 일 정리). 그리기는 어댑터가 한다 |
@@ -336,7 +337,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/routines.py` | 반복 요청: "매주 월요일 9시에 …"의 일정을 코드로 읽고, [등록] [취소] 카드, 상태 DB `routines` 표, `반복 목록`·`반복 취소 N` (아래) |
 | `bot/mywork.py` | '내 할 일'과 주간 정리를 보낸다(계산은 `scripts/mywork.py`): Slack 홈 탭, Discord DM 고정 메시지(메시지 ID는 상태 DB `home_messages`), `내 할 일` 한마디 (아래) |
 | `bot/catchup.py` | `놓친 거`: 채널을 읽어(`Messenger.read_channel`) 그 사람이 마지막으로 말한 뒤의 대화를 L1이 요약하고, `scripts/catchup.py`의 바뀐 기록을 붙여 DM 카드 한 장 (아래) |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`, Teams는 `state-teams.db`)에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트), 시작할 때와 하루 한 번 지난 대화 글 삭제(`retention.py`). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`, Teams는 `state-teams.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 ### 실행 계층 (`bot/flows.py`)
@@ -410,6 +411,16 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 AI 직원의 차례에서 나온 호출에는 `staff`, `team`, `turn`, `owner`(일을 맡긴 사람), `span`이 더 붙고, 그 일에 프로젝트가 생긴 뒤의 호출에는 `prj`도 붙는다. `scripts/team_report.py`는 이 로그와 상태 DB를 읽기 전용으로 읽어 직원별, 팀·프로젝트별 차례·실패·호출·비용·캐시 읽기 비율을 낸다. 프로젝트가 생기기 전의 호출은 그 차례의 일로 프로젝트를 찾는다. 상태 DB의 `person_asks`(job, kind `report`·`cap`·`sponsor`, person, at, answered_at)는 협업이 사람에게 보낸 카드·DM 한 건마다 한 행이고(둘 다 못 보내고 멘션 글만 올린 경우도 한 행), 카드 버튼을 누르거나 그 사람이 그 일에서 다음 메시지를 쓰면 답한 것으로 적는다. `team_asks`는 `ask_team` 호출마다 한 행이다. 두 표에는 본문이 없다.
 
 평일 팀 브리핑(`[brief] channel`) 끝에 어제(회사 시간대) 합계 한 줄: `어제 AI 사용: 23건, $0.41, 평균 2.1초`(건 = 모델 호출 수, 평균 = 호출당 지연). 호출이 없던 날은 줄을 넣지 않는다. 사람별 DM 브리핑에는 넣지 않는다.
+
+### 대화 글 보관 (`bot/retention.py`)
+
+상태 DB의 대화 글(사람과 직원의 말, 답, 직원의 기억, 넘긴 일·요청·협의·보고의 글, 버튼 카드에 담아 둔 글)은 끝난 지 30일이 지나면 지운다. 30일은 코드의 상수이고 설정은 없다. 시작할 때와 하루 한 번, `.aljal/`의 모든 `state*.db`를 훑는다(지금 끈 메신저나 팀 모드의 것도). 실패는 로그만 남기고 다음 날 다시 한다. 기록(`records/`, git)은 건드리지 않는다.
+
+- 일(job)은 열린 것이 하나도 없어야 끝난 것이다: 대기·실행 중인 차례, 열린 넘긴 일·요청·협의, 아직 읽지 않은 결과, 프로젝트 기록에 못 쓴 줄, 못 올린 보고, 아직 답이 없는 결정 필요(보고와 `ask_team`. 그 뒤에 사람이 그 일에 글을 쓰면 답한 것), 사람을 기다리는 일시 정지([멈춤]은 끝난 것), 누를 수 있는 카드(상한 도달 카드, `review` 프로젝트의 보고 카드). 사람이 `done`·`dropped`로 닫은 프로젝트는 일시 정지, 결정 필요, 상한 카드를 붙잡지 않는다. 직원의 대화 기억은 그 대화를 쓴 일이 모두 끝나야 지운다.
+- 제안·미리보기·기억·반복 요청·회의 할 일 카드는 열려 있는 동안 남는다. DM의 짧은 기억은 답한 때부터 센다.
+- 30일은 끝난 때부터 센다. 끝난 시각이 남는 것은 DM 기억과 마지막 차례로 끝난 일뿐이다. 카드, 프로젝트가 있는 일, [멈춤]한 일은 끝난 것을 처음 본 때(`retention_marks`)부터 센다. 그래서 첫 삭제 직전에 닫은 것도 바로 지우지 않는다. 열려 있는 것을 본 적이 있으면 그때보다 이르게 세지 않는다.
+- `scripts/team_report.py`가 읽는 행(차례, 비용, 보낸 카드 수)은 남기고 글 열만 비운다. 직원 기억처럼 글뿐인 행은 지운다. 지운 글이 파일에 남지 않게 `secure_delete`로 덮어쓰고, 훑을 때마다 `VACUUM`과 WAL 비우기를 한다.
+- 새 표나 글 열을 더하면 `retention.py`의 세 목록(`BLANKED`, `DELETED`, `KEPT`) 중 하나에 적어야 테스트가 통과한다.
 
 ### 사람별 설정
 
