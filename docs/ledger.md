@@ -212,9 +212,20 @@ bot tests, ruff and validate.
   web_search / web_fetch server tools for Researcher, Marketer and Account Manager (policy `web-research`).
   Answers list the pages they cite; searches ($10 per 1,000) count in the cost and the team budget; drafts
   gain a `doc` kind for research notes and specs. Tested with fake clients only; no live search yet.
+- 2026-12-23: staff collaboration counts and the company-wide test. Meter rows of staff turns carry `prj`;
+  the state db keeps `person_asks` and `team_asks`; `team_report.py` adds project, ask and team-pair counts.
+  `bot/tests/test_team_collab_e2e.py` drives two named leads through discussion, two hand-offs (one web),
+  `ask_team`, an approval and a report to [승인], checks that no prompt or tool result crosses teams, and runs
+  every cap (fake messenger and model). It showed that a "기억해 둬" sentence from an uploaded file could be
+  written to team notes; `team_note` now refuses it.
 
 ## Open
 
+- Team notes: only notes made after web use wait for a person's [저장]. A turn that read `attachments/` or
+  `drafts/` writes a note directly unless the line reads as an order or holds a secret, so a claim copied from
+  an uploaded document can land in the notes.
+- A discussion code opens from a person's message ends with its conclusion; the lead plans the work only when
+  a person writes again.
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
   live: Slack home tab (re-apply deploy/slack-manifest.yaml), thread reading scopes, Google's secret
   iCal address (a Workspace admin may disable it), real Hometax export column names, a real model
