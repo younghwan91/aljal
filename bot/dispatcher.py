@@ -9,6 +9,8 @@ code here, not prompt text:
 - one running turn per staff member, `TEAM_CONCURRENCY` per team (`TurnQueue.claim`);
 - `MAX_TURNS_WITHOUT_PERSON` staff-made turns per job until a person writes again; past that the job is paused and
   later turns are refused without a second notice (`Dispatcher.submit`);
+- a person's [계속] on a cap card raises that job's turn and budget limits (`job_limits`, `TurnQueue.extend`), and
+  [멈춤] keeps it paused (`stop_job`); bot/reports.py makes the card;
 - the team's daily budget, the company's (all teams together) and the job's budget, checked before a turn
   starts against the estimated cost of this turn and of the other turns running against that budget (each budget is
   only known between requests, so it can be overshot by one turn each);
@@ -61,6 +63,9 @@ NOTICES: dict[str, str] = {
                        "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올려 주세요."),
     "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                             "계속하려면 새로 맡겨 주세요."),
+    # the same for a job with a project: a cap card with [계속] follows (bot/reports.py)
+    "budget_conversation_card": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
+                                 "계속하려면 상한 도달 카드의 [계속]을 눌러 주세요."),
     "turn_cap": "사람 메시지 없이 {n}번 이어져서 멈췄어요. 계속하려면 이 스레드에 한마디 남겨 주세요.",
     "failures": "도구가 연속 {n}번 실패해서 멈췄어요. 막힌 내용은 위에 적었어요. 확인하고 다시 말씀해 주세요.",
     "interrupted": ("봇이 다시 시작되면서 하던 일이 끊겼어요. 이미 저장한 기록은 그대로예요. "
@@ -177,8 +182,12 @@ class TurnQueue(StateDB):
         "phase TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS staff_state (staff TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS conversation_state (conversation TEXT PRIMARY KEY, "
-        "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '')",
+        "staff_turns INTEGER NOT NULL DEFAULT 0, paused TEXT NOT NULL DEFAULT '', "
+        "person_said INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS turns_answering (turn TEXT PRIMARY KEY)",
+        # what a person's [계속] added to a job's limits, and whether they pressed [멈춤]
+        "CREATE TABLE IF NOT EXISTS job_limits (job TEXT PRIMARY KEY, extra_turns INTEGER NOT NULL DEFAULT 0, "
+        "extra_usd REAL NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0)",
         # the records and drafts a turn wrote; `made`: it created them, it did not only change them
         "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, "
         "made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn, doc))",
@@ -192,6 +201,8 @@ class TurnQueue(StateDB):
                 if column not in have:
                     db.execute(f"ALTER TABLE turns ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}")
             db.execute("CREATE INDEX IF NOT EXISTS turns_job ON turns (job)")
+            if "person_said" not in {row[1] for row in db.execute("PRAGMA table_info(conversation_state)")}:
+                db.execute("ALTER TABLE conversation_state ADD COLUMN person_said INTEGER NOT NULL DEFAULT 0")
             if "made" not in {row[1] for row in db.execute("PRAGMA table_info(turn_records)")}:
                 db.execute("ALTER TABLE turn_records ADD COLUMN made INTEGER NOT NULL DEFAULT 0")
 
@@ -451,10 +462,67 @@ class TurnQueue(StateDB):
                        "ON CONFLICT(staff) DO UPDATE SET failures = excluded.failures", (staff, n))
 
     def person_said(self, job: str) -> None:
-        """A person wrote: the staff-turn count starts again and a pause ends."""
+        """A person wrote: the staff-turn count starts again (without the turns a [계속] added) and a pause ends.
+        The money a [계속] added stays: what the job has spent stays too."""
         with self._db() as db:
-            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, '') "
-                       "ON CONFLICT(conversation) DO UPDATE SET staff_turns = 0, paused = ''", (job,))
+            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused, person_said) "
+                       "VALUES (?, 0, '', 1) ON CONFLICT(conversation) DO UPDATE SET staff_turns = 0, paused = '', "
+                       "person_said = person_said + 1", (job,))
+            db.execute("UPDATE job_limits SET extra_turns = 0, stopped = 0 WHERE job = ?", (job,))
+
+    def limits(self, job: str) -> tuple[int, float, bool]:
+        """(staff turns, USD) a person added to the job's limits, and whether they stopped it."""
+        with self._db() as db:
+            row = db.execute("SELECT extra_turns, extra_usd, stopped FROM job_limits WHERE job = ?",
+                             (job,)).fetchone()
+        return (row[0], row[1], bool(row[2])) if row else (0, 0.0, False)
+
+    def extend(self, job: str, turns: int, usd: float, *, once: Callable | None = None) -> None:
+        """Raise the job's limits and end its pause. `once(db)` runs in the same transaction and says whether this
+        is the first time: a second press, or a press again after a restart, adds nothing."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if once is not None and not once(db):
+                return
+            db.execute("INSERT INTO job_limits (job, extra_turns, extra_usd) VALUES (?, ?, ?) ON CONFLICT(job) DO "
+                       "UPDATE SET extra_turns = extra_turns + excluded.extra_turns, "
+                       "extra_usd = extra_usd + excluded.extra_usd, stopped = 0", (job, turns, usd))
+            db.execute("UPDATE conversation_state SET paused = '' WHERE conversation = ?", (job,))
+
+    def stop_job(self, job: str, *, once: Callable | None = None) -> None:
+        """Run no more staff turns of the job: a person's [멈춤] (`once` as for `extend`)."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if once is not None and not once(db):
+                return
+            db.execute("INSERT INTO job_limits (job, stopped) VALUES (?, 1) "
+                       "ON CONFLICT(job) DO UPDATE SET stopped = 1", (job,))
+            db.execute("INSERT INTO conversation_state (conversation, staff_turns, paused) VALUES (?, 0, 'stopped') "
+                       "ON CONFLICT(conversation) DO UPDATE SET paused = 'stopped'", (job,))
+
+    def staff_turns(self, job: str) -> int:
+        """Staff-made turns of the job since a person last wrote, a refused one included."""
+        with self._db() as db:
+            row = db.execute("SELECT staff_turns FROM conversation_state WHERE conversation = ?", (job,)).fetchone()
+        return row[0] if row else 0
+
+    def paused_jobs(self, *reasons: str) -> list[tuple[str, str]]:
+        """(job, reason) of the jobs paused for one of `reasons`."""
+        with self._db() as db:
+            return db.execute("SELECT conversation, paused FROM conversation_state WHERE paused IN "
+                              f"({', '.join('?' * len(reasons))})", reasons).fetchall()
+
+    def times_said(self, job: str) -> int:
+        """How often a person has written in the job (`person_said`)."""
+        with self._db() as db:
+            row = db.execute("SELECT person_said FROM conversation_state WHERE conversation = ?", (job,)).fetchone()
+        return row[0] if row else 0
+
+    def person_queued(self, job: str) -> bool:
+        """Whether a person's message of the job waits for its turn."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
+                              "AND source = 'person' AND status = 'queued'", (job, job)).fetchone() is not None
 
     def count_staff_turn(self, job: str) -> int:
         """Count one more staff-made turn; returns the count since a person last wrote."""
@@ -494,6 +562,8 @@ class Dispatcher:
         self.recovered: Callable[[Turn, list[str]], None] = lambda turn, ids: None
         # queues what follows from the turns that ended (bot/collab.py); called after each turn and at start
         self.settle: Callable[[], None] = lambda: None
+        # the job budget refused this turn: True when the job has a project, whose cap card follows (reports.py)
+        self.capped: Callable[[Turn], bool] = lambda turn: False
         self._closing: set[str] = set()   # ids in `_running` whose turn has ended: they count against no budget
         self.tz = tz
         self.workers = workers
@@ -514,9 +584,10 @@ class Dispatcher:
                 self.queue.set_failures(turn.staff, 0)   # a person answered: the staff member starts fresh
             if turn.source == "staff" and self.queue.paused(turn.job):
                 turn.status = "refused_cap"   # the pause already told the person
-            elif turn.source == "staff" and self.queue.count_staff_turn(turn.job) > MAX_TURNS_WITHOUT_PERSON:
+            elif turn.source == "staff" and (self.queue.count_staff_turn(turn.job)
+                                             > (limit := MAX_TURNS_WITHOUT_PERSON + self.queue.limits(turn.job)[0])):
                 self.queue.pause(turn.job, "turn_cap")
-                turn.status, notice = "refused_cap", NOTICES["turn_cap"].format(n=MAX_TURNS_WITHOUT_PERSON)
+                turn.status, notice = "refused_cap", NOTICES["turn_cap"].format(n=limit)
             self.queue.enqueue(turn)
             self._cond.notify_all()
         if turn.status == "queued":
@@ -677,9 +748,23 @@ class Dispatcher:
         if org.budget_usd_per_day - spent < est * (running + 1):
             return NOTICES["budget_company"].format(budget=org.budget_usd_per_day, spent=spent)
         spent = self.queue.spent_in(turn.job_id)
-        if team.budget_usd_per_project - spent < est * (job_running + 1):
-            return NOTICES["budget_conversation"].format(budget=team.budget_usd_per_project, spent=spent)
+        budget = team.budget_usd_per_project + self.queue.limits(turn.job_id)[1]
+        if budget - spent < est * (job_running + 1):
+            return self._job_capped(turn, budget, spent)
         return ""
+
+    def _job_capped(self, turn: Turn, budget: float, spent: float) -> str:
+        """The notice of a turn the job's budget refused. With a project, the cap card follows, and a staff turn
+        also pauses the job so that what waits is kept for [계속]."""
+        card = False
+        try:
+            card = self.capped(turn)
+            if card and turn.source == "staff":
+                self.queue.pause(turn.job_id, "job_budget")
+        except Exception:   # the person is told all the same
+            log.exception("turn %s: could not keep the cap report", turn.id)
+        return NOTICES["budget_conversation_card" if card else "budget_conversation"].format(budget=budget,
+                                                                                           spent=spent)
 
     def _tell(self, turn: Turn, text: str) -> None:
         """`refuse`, outside the lock (it posts to the messenger); a failed post is logged, never raised."""
