@@ -20,6 +20,7 @@ from .collab import ASK, DECIDE, DECLINE, FYI, NEED_INPUT, NOT_DONE, WEB_TOOL_NA
 from .discussion import CLOSED, KIND, MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, OUTCOMES, Back
 from .projects import ProjectError
 from .reports import DECIDE as DECISION, DONE, KINDS, SIGNALS
+from .retention import KEEP_DAYS
 
 if TYPE_CHECKING:
     from .agent import RunContext
@@ -308,6 +309,9 @@ class CollabTools:
         if found is not None and found.outcome != "done":
             return _refuse(f"{member.name}'s last hand-off did not finish, so there is no answer to post. Tell the "
                            "person what did not work.")
+        if found is not None and not found.answer and self._swept(found):
+            return _refuse(f"{member.name}'s answer was deleted {KEEP_DAYS} days after that work was finished, so "
+                           "there is nothing to post. Tell the person that.")
         if found is None or not found.answer:
             return _refuse(f"{member.name} has not answered in this work yet. If you have not asked them, call "
                            "assign; if you have, end your turn and wait for the result.")
@@ -326,6 +330,11 @@ class CollabTools:
         then = ("The team that asked you cannot see this thread: still write the content in your reply." if under
                 else "Do not repeat it.")
         return _result(f"posted {member.name}'s answer in this thread. {then}")
+
+    def _swept(self, found: Handoff) -> bool:
+        """Whether retention.py removed the hand-off's text: the turn that did it, which had inputs, has none."""
+        theirs = self.collab.queue.get(found.turn)
+        return theirs is not None and not theirs.inputs
 
     def _above(self, found: Handoff) -> bool:
         """Whether that answer is in the thread this turn answers in: the member answered there, or it was

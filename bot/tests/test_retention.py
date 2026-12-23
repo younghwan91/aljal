@@ -141,6 +141,12 @@ class Base(unittest.TestCase):
         self.report(job=job)
         self.collab.keep_words(job, "@dev", text("words"), speaker="@minji", message="m1")
 
+    def settled(self, days: float = 31) -> None:
+        """A sweep, `days` later another: what keeps no time of its end counts from the first."""
+        self.sweep()
+        self.later(days)
+        self.sweep()
+
     def kept(self) -> bool:
         return SECRET in str(self.sql("SELECT inputs FROM turns"))
 
@@ -209,7 +215,7 @@ class FinishedTextTests(Base):
         self.collab.team_asked("J1", "개발", "영업", "요청")
         before = team_report.read_state(self.root)
         self.later(31)
-        self.sweep()
+        self.settled()
         self.assertEqual(self.holding(), [])
         self.assertEqual(team_report.read_state(self.root), before)
 
@@ -301,12 +307,86 @@ class OpenWorkTests(Base):
         self.assertTrue(self.kept())
 
 
+class UnansweredQuestionTests(Base):
+    """A 결정 필요 nobody has answered is open; once a person writes in the job, the 30 days apply."""
+
+    def report_asked(self) -> None:
+        self.turn("T1")
+        self.said_in("J1")
+        self.insert("job_projects", job="J1", prj="PRJ-0001")
+        self.projects["PRJ-0001"] = "active"
+        self.report(kind="결정 필요", turn="T1", id=7)
+
+    def decision_asked(self) -> None:
+        self.turn("T1")
+        self.said_in("J1")
+        self.handoff(kind="decision", from_turn="T1", state="delivered", outcome="", answer="")
+
+    def assert_open_then_finished_after(self, answer) -> None:
+        self.later(100)
+        self.sweep()
+        self.later(31)
+        self.sweep()
+        self.assertTrue(self.kept())
+        self.assertTrue(self.memory.messages("@lead", "J1"))
+        answer()
+        self.later(29)
+        self.sweep()
+        self.assertTrue(self.kept())
+        self.later(3)
+        self.sweep()
+        self.assertEqual(self.holding(), [])
+
+    def test_a_report_that_asks_the_person(self):
+        self.report_asked()
+        self.assert_open_then_finished_after(lambda: self.turn("T9"))
+
+    def test_a_decision_asked_of_the_sponsor(self):
+        self.decision_asked()
+        self.assert_open_then_finished_after(lambda: self.turn("T9"))
+
+    def test_an_answer_that_made_no_turn_counts(self):
+        """A message that opens a discussion queues no turn: the ask it answers says so."""
+        for name, asked, ref, kind in (("report", self.report_asked, "R7:text", "report"),
+                                       ("decision", self.decision_asked, "", "sponsor")):
+            with self.subTest(name):
+                for table in ("turns", "reports", "handoffs", "person_asks", "job_projects", "retention_marks"):
+                    if self.sql("SELECT 1 FROM sqlite_master WHERE name = ?", table):
+                        self.sql(f"DELETE FROM {table}")
+                asked()
+                self.collab.person_asked("J1", kind, "@minji", ref=ref)
+                self.assert_open_then_finished_after(lambda: self.collab.person_answered("J1", "@minji"))
+
+    def test_what_a_person_wrote_before_the_question_does_not_answer_it(self):
+        self.turn("T0")
+        self.later(1)
+        self.turn("T1", source="staff")
+        self.handoff(kind="decision", from_turn="T1", state="delivered", outcome="", answer="")
+        self.later(100)
+        self.settled()
+        self.assertTrue(self.kept())
+
+    def test_a_replaced_report_asks_nothing(self):
+        self.report_asked()
+        self.sql("UPDATE reports SET answer = 'superseded'")
+        self.settled()
+        self.later(31)
+        self.sweep()
+        self.assertEqual(self.holding(), [])
+
+    def test_a_project_a_person_closed_ends_the_question(self):
+        self.report_asked()
+        self.handoff(kind="decision", from_turn="T1", state="delivered", outcome="", answer="")
+        self.projects["PRJ-0001"] = "dropped"
+        self.settled()
+        self.assertEqual(self.holding(), [])
+
+
 class EndedWorkTests(Base):
     def test_a_job_a_person_stopped_is_finished(self):
         self.finished_job()
         self.queue.stop_job("J1")
-        self.later(31)
-        self.sweep()
+        self.settled()
         self.assertEqual(self.holding(), [])
 
     def test_a_pause_or_a_card_of_a_closed_project_holds_nothing(self):
@@ -318,8 +398,7 @@ class EndedWorkTests(Base):
                 self.report(kind="cap", cells="{}")
                 self.sql("INSERT OR REPLACE INTO job_projects (job, prj) VALUES ('J1', 'PRJ-0001')")
                 self.projects["PRJ-0001"] = status
-                self.later(31)
-                self.sweep()
+                self.settled()
                 self.assertFalse(self.kept())
 
     def test_a_cap_card_of_an_earlier_closed_project_holds_nothing(self):
@@ -327,9 +406,32 @@ class EndedWorkTests(Base):
         self.report(kind="cap", cells="{}", prj="PRJ-0001")
         self.insert("job_projects", job="J1", prj="PRJ-0002")
         self.projects.update({"PRJ-0001": "done", "PRJ-0002": "active"})
-        self.later(31)
-        self.sweep()
+        self.settled()
         self.assertEqual(self.holding(), [])
+
+    def test_what_ended_before_the_first_sweep_and_keeps_no_time_of_it_counts_from_that_sweep(self):
+        def closed_project():
+            self.insert("job_projects", job="J1", prj="PRJ-0001")
+            self.projects["PRJ-0001"] = "done"
+        for name, ended in (("closed project", closed_project), ("stopped", lambda: self.queue.stop_job("J1"))):
+            with self.subTest(name):
+                for table in ("turns", "job_projects", "conversation_state", "job_limits", "retention_marks"):
+                    self.sql(f"DELETE FROM {table}") if self.sql(
+                        "SELECT 1 FROM sqlite_master WHERE name = ?", table) else None
+                self.turn("T1")
+                self.said_in("J1")
+                ended()
+                self.later(60)          # deployed long after the last turn, maybe just after the close
+                self.sweep()
+                self.assertTrue(self.kept())
+                self.assertTrue(self.memory.messages("@lead", "J1"))
+                self.later(29)
+                self.sweep()
+                self.assertTrue(self.kept())
+                self.later(2)
+                self.sweep()
+                self.assertFalse(self.kept())
+                self.assertEqual(self.memory.messages("@lead", "J1"), [])
 
     def test_30_days_count_from_when_the_work_ended_not_from_its_last_turn(self):
         self.finished_job()
@@ -374,6 +476,25 @@ class CardTests(Base):
         Proposals(self.path).close("2", "skipped")
         RoutineDB(self.path).close("1", "cancelled")
         RoutineDB(self.path).activate("2", self.now)
+
+    def test_a_card_closed_before_the_first_sweep_keeps_its_text_30_days_from_that_sweep(self):
+        """A card keeps no time of its close: a routine cancelled the day before deploy is not blanked at once."""
+        self.write()
+        self.later(60)
+        self.close()
+        self.sweep()
+        texts = ("SELECT text FROM proactive_offers WHERE id = 2", "SELECT items FROM thread_previews WHERE id = 2",
+                 "SELECT entries FROM memory_proposals WHERE id = 2", "SELECT text FROM routines WHERE id = 1")
+        for statement in texts:
+            self.assertIn(SECRET, str(self.sql(statement)), statement)
+        self.later(29)
+        self.sweep()
+        for statement in texts:
+            self.assertIn(SECRET, str(self.sql(statement)), statement)
+        self.later(2)
+        self.sweep()
+        for statement in texts:
+            self.assertNotIn(SECRET, str(self.sql(statement)), statement)
 
     def test_open_cards_keep_their_text_and_closed_ones_lose_it(self):
         self.write()

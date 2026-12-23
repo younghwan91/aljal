@@ -6,15 +6,18 @@ Every state db in `.aljal/` is swept, also one of a messenger or a team mode tha
 What is finished:
 - a job (the conversation a person asked in, with everything handed on from it) with no queued or running turn, no
   open hand-off, request or discussion, no result nobody has read, no work its project record still has to get, no
-  report still to post, no pause that waits for a person and no card a person can still press. A project a person
-  set `done` or `dropped` ends the job's pause and cap card; one in `review` has a card to press;
+  report still to post, no 결정 필요 nobody has answered (a lead's report, or `ask_team`'s to the sponsor: answered
+  once a person writes in the job after it), no pause that waits for a person and no card a person can still press.
+  A project a person set `done` or `dropped` ends the job's pause, question and cap card; one in `review` has a card
+  to press;
 - a staff member's memory of a conversation, once every job that used the conversation is finished;
 - an offer, preview, proposal or routine that is no longer open; a meeting's triage card with no open item;
 - a DM exchange, KEEP_DAYS after it was answered.
 
-The 30 days count from the newest time the rows keep, or from the last sweep that saw the thing open
-(`retention_marks`), whichever is later: nothing has to note when something was closed. What keeps no time at all
-counts from the first sweep that sees it.
+The 30 days count from when it finished, which the rows keep only for a DM exchange and for a job that ended with
+its last turn. A card, a job with a project and a stopped job keep no time of their end: they count from the first
+sweep that sees them finished (`retention_marks`), so what was closed just before the first sweep is not blanked at
+once. A thing a sweep saw open counts from that sweep at the earliest.
 
 Rows that reports count stay (scripts/team_report.py reads turns, job_projects, person_asks, team_asks): their text
 columns are blanked (BLANKED). Rows that are only text go (DELETED). KEPT lists every other table and why its text
@@ -39,6 +42,7 @@ log = logging.getLogger(__name__)
 KEEP_DAYS = 30
 DAY = 86400.0
 CLOSED_PROJECT = ("done", "dropped")
+DECIDE = "결정 필요"   # reports.DECIDE and collab.DECIDE, without loading the team
 NOT_READ = ("queued", "running", "refused_budget", "refused_cap", "interrupted")   # a result turn (collab.NOT_GIVEN)
 
 # table -> {column that holds text: what it is set to}
@@ -172,13 +176,14 @@ class _Sweep:
         self.open_marks: set[str] = set()
         self.changed = 0
 
-    def gone(self, key: str, holds: bool, at: float) -> bool:
-        """Whether `key` finished KEEP_DAYS ago. `holds`: it is open; `at`: its newest time, 0 when it keeps none."""
+    def gone(self, key: str, holds: bool, at: float = 0.0, *, timed: bool = False) -> bool:
+        """Whether `key` finished KEEP_DAYS ago. `holds`: it is open; `at`: its newest time, 0 when it keeps none;
+        `timed`: `at` is when it finished. Else its end counts from the first sweep that saw it finished."""
         if holds:
             self.open_marks.add(key)
             self.mark(key, self.now + DAY)   # it may close any time before the next sweep
             return False
-        if not at and key not in self.marks:
+        if not (timed and at) and key not in self.marks:
             self.mark(key, self.now)
             return False
         return max(at, self.marks.get(key, 0.0)) < self.old
@@ -228,8 +233,8 @@ class _Sweep:
 
         status = {r["job"]: self.status.get(r["prj"], "") for r in _rows(db, "job_projects", "job", "prj")}
         closed = {job for job, state in status.items() if state in CLOSED_PROJECT}
-        turns = _rows(db, "turns", "id", "job", "conversation", "memory", "status", "merged_into", "created_at",
-                      "started_at", "finished_at")
+        turns = _rows(db, "turns", "id", "job", "conversation", "memory", "source", "status", "merged_into",
+                      "created_at", "started_at", "finished_at")
         by_id = {t["id"]: t for t in turns}
 
         def outcome(tid: str) -> str:
@@ -243,9 +248,27 @@ class _Sweep:
             job = t.get("job") or t["conversation"]
             when = max(_epoch(t.get(c)) for c in ("created_at", "started_at", "finished_at"))
             seen(job, t["status"] in ("queued", "running"), when, t["conversation"], t.get("memory"))
-        handoffs = _rows(db, "handoffs", "job", "back", "thread", "state", "result")
+        written: dict[str, float] = defaultdict(float)   # job -> when a person last wrote in it with a turn
+        for t in turns:
+            if t.get("source") == "person":
+                job = t.get("job") or t["conversation"]
+                written[job] = max(written[job], _epoch(t.get("created_at")))
+        answered = [a for a in _rows(db, "person_asks", "job", "kind", "at", "answered_at", "ref") if a["answered_at"]]
+
+        def unanswered(job: str, turn: str, is_its_ask: Callable[[dict], bool]) -> bool:
+            """Whether nobody has written in `job` since `turn` asked a person there. A message that opens a
+            discussion makes no turn: then the ask's own row says it was answered."""
+            asked = by_id.get(turn) or {}
+            return (written[job] <= _epoch(asked.get("finished_at"))
+                    and not any(a["job"] == job and is_its_ask(a) for a in answered))
+
+        handoffs = _rows(db, "handoffs", "job", "kind", "from_turn", "back", "thread", "state", "result")
         for h in handoffs:
             holds = h["state"] != "delivered" or outcome(h.get("result") or "") in NOT_READ
+            if h.get("kind") == "decision" and h["job"] not in closed:   # `delivered` from the start: nothing runs
+                since = _epoch((by_id.get(h["from_turn"]) or {}).get("created_at"))
+                holds = holds or unanswered(h["job"], h["from_turn"],
+                                            lambda a: a["kind"] == "sponsor" and _epoch(a["at"]) >= since)
             seen(h["job"], holds, 0.0, h.get("back"), h.get("thread"))
         discussions = _rows(db, "discussions", "id", "job", "back", "thread", "state")
         for d in discussions:
@@ -257,21 +280,29 @@ class _Sweep:
             seen(r["job"])
         for r in _rows(db, "person_asks", "job", "at", "answered_at"):
             seen(r["job"], False, max(_epoch(r["at"]), _epoch(r["answered_at"])))
+        stopped = set()
         for r in _rows(db, "conversation_state", "conversation", "paused"):
-            if r["paused"] not in ("", "stopped") and r["conversation"] not in closed:
+            if r["paused"] == "stopped":
+                stopped.add(r["conversation"])
+            elif r["paused"] and r["conversation"] not in closed:
                 seen(r["conversation"], True)
         for r in _rows(db, "project_work", "job", "closed"):
             if not r["closed"]:
                 seen(r["job"], True)
-        reports = _rows(db, "reports", "job", "prj", "kind", "state", "answer")
-        for r in reports:   # one still to post, or a cap card nobody has answered; not of a project a person closed
-            waits = not r["answer"] and (r["state"] in ("new", "sending") or r["kind"] == "cap")
-            seen(r["job"], waits and self.status.get(r["prj"], "") not in CLOSED_PROJECT)
+        reports = _rows(db, "reports", "id", "job", "prj", "kind", "turn", "state", "answer")
+        for r in reports:   # one still to post, or a cap card or question nobody has answered
+            if r["answer"] or self.status.get(r["prj"], "") in CLOSED_PROJECT:
+                seen(r["job"])
+                continue
+            seen(r["job"], r["state"] in ("new", "sending") or r["kind"] == "cap" or (
+                r["kind"] == DECIDE and unanswered(r["job"], r.get("turn") or "",
+                                                   lambda a: str(a["ref"]).startswith(f"R{r['id']}:"))))
         for job, state in status.items():
             if state == "review":
                 seen(job, True)
 
-        done = {job for job, when in list(at.items()) if self.gone(f"job:{job}", job in open_, when)}
+        done = {job for job, when in list(at.items())   # a project and a [멈춤] keep no time of the end they made
+                if self.gone(f"job:{job}", job in open_, when, timed=job not in status and job not in stopped)}
         self.blank("turns", [t["rowid"] for t in turns if (t.get("job") or t["conversation"]) in done])
         self.blank("handoffs", [h["rowid"] for h in handoffs if h["job"] in done])
         self.delete("job_words", [r["rowid"] for r in words if r["job"] in done])
@@ -294,7 +325,7 @@ class _Sweep:
         for key, found in rows.items():
             jobs = jobs_of.get(key, set()) | ({key} if key in at else set())
             when = max([newest[key], *(at[j] for j in jobs)])
-            if self.gone(f"conversation:{key}", bool(jobs & open_), when) and jobs <= done:
+            if self.gone(f"conversation:{key}", bool(jobs & open_), when, timed=True) and jobs <= done:
                 for table, rowid in found:
                     gone[table].append(rowid)
         for table, rowids in gone.items():
@@ -305,12 +336,11 @@ class _Sweep:
     def cards(self) -> None:
         for table, still_open in (("proactive_offers", ("open",)), ("thread_previews", ("open", "fixing")),
                                   ("memory_proposals", ("open",)), ("routines", ("proposed", "active"))):
-            self.blank(table, [r["rowid"] for r in _rows(self.db, table, "state", "at", "activated_at")
-                               if self.gone(f"{table}:{r['rowid']}", r["state"] in still_open,
-                                            max(_epoch(r["at"]), _epoch(r.get("activated_at"))))])
+            self.blank(table, [r["rowid"] for r in _rows(self.db, table, "state")
+                               if self.gone(f"{table}:{r['rowid']}", r["state"] in still_open)])
         meetings: dict[str, list[dict]] = defaultdict(list)
         for r in _rows(self.db, "triage_items", "meeting", "state"):
             meetings[r["meeting"]].append(r)
         for meeting, items in meetings.items():
-            if self.gone(f"triage:{meeting}", any(i["state"] == "open" for i in items), 0.0):
+            if self.gone(f"triage:{meeting}", any(i["state"] == "open" for i in items)):
                 self.blank("triage_items", [i["rowid"] for i in items])
