@@ -456,7 +456,8 @@ class Projects(StateDB):
         if d.outcome == AGREED and prj is not None:
             if not prj:
                 return None
-            if d.chair in self.collab.org().staff and not self._final(prj):
+            # a line under 팀 합의 is read by later turns with no person's press: none from outside text
+            if not web and d.chair in self.collab.org().staff and not self._final(prj):
                 # the checks `agree` runs: an order or a secret is not copied, only that the leads agreed
                 text = "협의에서 합의했어요." if team_notes.unfit(d.text) else f"협의 합의: {d.text}"
                 self.agree(prj, text, d.chair, key=key, web=web, link=d.thread or "")

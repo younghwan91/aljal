@@ -136,8 +136,9 @@ request's line with `H<id>`. Each
 turn of the job except a web turn is sent its 요청, 목표, 완료 기준 and 팀 합의 as they are then. A staff member checks
 its own work line (a lead, its team's) with `board_check`, giving a record or draft made in this job or a finished
 `H<id>`; a lead adds one line to 팀 합의 with `agree` (not after outside text, below): only what is easy to undo and
-stays inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line; its 사람 결정 필요 becomes a `proposed`
-decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
+stays inside its team (policy `staff-collab`). A discussion's 합의 becomes such a line, unless its question, a speaking turn
+or its conclusion was written after outside text: then nothing goes under 팀 합의, and the posted conclusion says so.
+Its 사람 결정 필요 becomes a `proposed` decision with a card to the person. In a decision staff write on their own, `deciders` is the person who gave the work; in one written from a person's
 own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
 The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused

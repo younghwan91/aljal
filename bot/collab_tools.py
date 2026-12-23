@@ -484,7 +484,7 @@ class CollabTools:
         reason = textguard.visible(str(args.get("reason") or "")).strip()
         if kind not in (DECLINE, NEED_INPUT) or not reason:
             return _refuse("call decline_request again with kind (거절 or 입력 필요) and reason")
-        self.collab.declined(request, kind, self.collab.scrub(self.member.team.name, reason))
+        self.collab.declined(request, kind, self.collab.scrub(self.member.team.name, reason), self.ctx.outside_read)
         return _result(f"recorded: {kind}. The asking lead gets it with your reply. Now end your turn with one short "
                        "answer to them.")
 
@@ -631,7 +631,7 @@ class CollabTools:
         if self.collab.nothing_left(text):
             return _refuse("the text is only team-note lines, which cannot leave your team. Call conclude again in your "
                            "own words, without the team note.")
-        if why := self.collab.discussions.conclude(d.id, outcome, text):
+        if why := self.collab.discussions.conclude(d.id, outcome, text, self.ctx.outside_read):
             return _refuse(why)
         return _result("recorded: the bot posts your text word for word to the person after your turn ends, with each "
                        "participant's last words. End your turn now with one short line of your own position.")

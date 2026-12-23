@@ -296,8 +296,11 @@ class Collab(StateDB):
         made it."""
         self._update(hid, thread=thread)
 
-    def declined(self, request: Handoff, outcome: str, reason: str) -> None:
-        self._update(request.id, outcome=outcome, reason=reason)
+    def declined(self, request: Handoff, outcome: str, reason: str, web: bool = False) -> None:
+        """`web`: the reason was written after outside text. Kept now: a turn that dies never gets to `answered`."""
+        with self._db() as db:
+            db.execute("UPDATE handoffs SET outcome = ?, reason = ?, web = MAX(web, ?) WHERE id = ?",
+                       (outcome, reason, int(web), request.id))
 
     def written_since(self, request: Handoff) -> bool:
         """Whether a person has written in the job since the asked team's last turn on the request was queued. Its
