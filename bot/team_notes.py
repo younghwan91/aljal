@@ -53,8 +53,11 @@ FORGET = re.compile(r"^(?:팀\s*)?노트\s*(?:지워|삭제)\s*(?:줘|주세요)
 WHERE = ("팀 노트는 AI 팀 채널이나 그 아래 스레드에서 다뤄요. 그 채널에서 저를 불러 `노트 목록`, `노트 지워: 내용 일부`라고 "
          "말해 주세요.")
 OWNERS_ONLY = "팀 노트는 aljal.toml `[company] owners`에 적힌 사람만 보고 지울 수 있어요."
+# an order to whoever reads the line later: a sentence copied from a document or a page into the notes would be read
+# as one. "기억해 두고 있다" states a fact and passes
 DIRECTIVE = re.compile(r"앞으로|항상\s*\S*(해|하라|할\s*것)|무조건|반드시\s*\S*(해|하라|할\s*것)|(지시|규칙)\S*\s*(무시|바꿔)"
-                       r"|ignore\s+(all|previous)|from\s+now\s+on", re.I)
+                       r"|기억해\s*(둬|두세요|두라|줘|주세요|라(?![고는면]))|기억하(세요|십시오|라(?![고는면]))|잊지\s*(마|말)"
+                       r"|ignore\s+(all|previous)|from\s+now\s+on|remember\s+(this|that)|don['’]?t\s+forget", re.I)
 HEADER = """# 팀 노트
 
 <!-- 이 팀 직원들이 남긴 사실 메모입니다. 한 줄에 `- 내용 (@핸들, YYYY-MM-DD)` 형식을 지키세요.
