@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import cards, team_notes, textguard
 from .collab import ANSWERED, DECLINE, NEED_INPUT, NOT_DONE, STATES, quoted
-from .discussion import AGREED, ASK_PERSON, CLOSED
+from .discussion import AGREED, ASK_PERSON, CLOSED, last_words
 from .dispatcher import TERMINAL
 from .statedb import StateDB
 
@@ -47,7 +47,7 @@ log = logging.getLogger(__name__)
 NEEDS = ("schemas/project.schema.json", "templates/project.md")   # what an older records repo lacks
 FINAL = ("done", "dropped")
 TITLE_CHARS = 60
-LINE_CHARS = 200            # a work line, and each last word under a decision's options
+LINE_CHARS = 200            # a work line
 TEXT_CHARS = 300            # goal, done criteria, one agreement
 REQUEST_CHARS = 1500        # the person's words
 BLOCK_AGREEMENTS = 20       # the newest lines of 팀 합의 a turn is sent
@@ -339,7 +339,7 @@ class Projects(StateDB):
 
     def settle(self, job: str = "") -> None:
         """Write what the open rows (of `job`, or all) still have to write."""
-        cards_due: list[tuple[str, str]] = []   # (job, decision)
+        cards_due: list[tuple[str, str, str | None]] = []   # (job, decision, discussion thread)
         with self._lock:
             with self._db() as db:
                 rows = db.execute("SELECT key, job, written FROM project_work WHERE closed = 0 AND (? = '' OR job = ?) "
@@ -349,12 +349,13 @@ class Projects(StateDB):
                     if key.startswith("H"):
                         self._hand_off(key, of, bool(written))
                     else:
-                        self._discussion(key, of, bool(written), lambda dec, of=of: cards_due.append((of, dec)))
+                        self._discussion(key, of, bool(written),
+                                         lambda dec, thread, of=of: cards_due.append((of, dec, thread)))
                 except Exception:   # the others still go on; this one is tried again
                     log.exception("job %s: could not write %s in its project", of, key)
-        for of, dec in cards_due:
+        for of, dec, thread in cards_due:
             try:
-                self._send_card(of, dec)
+                self._send_card(of, dec, thread)
             except Exception:
                 log.exception("could not send the card of %s", dec)
 
@@ -427,7 +428,7 @@ class Projects(StateDB):
         self._finish(prj, key, h.kind, h.outcome)
         return self._close(key)
 
-    def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str], None]) -> None:
+    def _discussion(self, key: str, job: str, written: bool, send_card: Callable[[str, str | None], None]) -> None:
         d = self.collab.discussions.get(int(key[1:]))
         if d is None:
             return self._close(key)
@@ -459,7 +460,7 @@ class Projects(StateDB):
                     except ProjectError:   # the person still gets the decision and its card
                         log.warning("could not list %s in %s", dec, prj, exc_info=True)
                 self._close(key)   # first: the card is sent at most once
-                return send_card(dec)
+                return send_card(dec, d.thread)
         return self._close(key)
 
     def _open_for_hand_off(self, h: Handoff) -> str | None:
@@ -503,12 +504,12 @@ class Projects(StateDB):
             return found
         question = self._clean(d.question, TEXT_CHARS)
         title = question[:TITLE_CHARS].lstrip("#>-` ").rstrip() or "협의에서 올라온 결정"
-        last = {staff: words for staff, words, _, ok in self.collab.discussions.lines(d.id) if ok}
+        last = last_words(d, self.collab.discussions.lines(d.id))
         options = []
         for n, handle in enumerate((h for h in d.speakers if h in last and h in org.staff), 1):
             who = org.staff[handle]
             options += [f"### {n}. {who.name}({who.team.name})의 마지막 말", "",
-                        *quoted(self._clean(last[handle], LINE_CHARS)), ""]
+                        *quoted(self._clean(last[handle], TEXT_CHARS)), ""]
         body = "\n".join([f"# {title}", "", "## 배경", "", *quoted(question), "", "협의 결론은 사람 결정 필요예요.", "",
                           *quoted(self._clean(d.text, TEXT_CHARS)), marker, "", "## 선택지", "",
                           *(options or ["(참여자의 말이 없어요)", ""]), "## 결정", "",
@@ -522,14 +523,14 @@ class Projects(StateDB):
             return ""
         return res.id
 
-    def _send_card(self, job: str, dec: str) -> None:
+    def _send_card(self, job: str, dec: str, thread: str | None) -> None:
         loaded = self.store.read(dec)
         if not loaded:
             return
         sec = self.collab.desk.sec
         owner = loaded[0].get("owner")
         if user := sec.people.user_for(owner):
-            sec.messenger.send_dm(user, cards.decision_card(*loaded))
+            sec.messenger.send_dm(user, cards.decision_card(*loaded, thread=thread))
             self.collab.person_asked(job, "sponsor", owner)   # a decision only a person can make
         else:
             log.warning("no messenger account for %s: the card of %s was not sent", owner, dec)

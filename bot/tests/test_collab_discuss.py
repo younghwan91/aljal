@@ -43,6 +43,9 @@ def concludes(outcome: str = "합의", text_: str = "출시일은 1월 11일이�
     return calls("conclude", {"outcome": outcome, "text": text_}, id_)
 
 
+CONTINUE = "이어서 진행하려면 이 스레드에 말해 주세요."
+
+
 class DiscussBase(CollabBase):
     def speaking(self) -> list[Turn]:
         return [self.queue.get(i) for i, kind in self.rows("id, kind") if kind == "discuss"]
@@ -97,8 +100,10 @@ class DirectTests(DiscussBase):
         ((who, thread, conclusion),) = self.conclusions()
         self.assertEqual((who, thread), (CASEY_AS, mine))
         for part in ("합의", "출시일은 1월 11일이에요.", "Taylor(Product): 개발은 1월 11일이 가능해요.",
-                     "Casey(Marketing): 1월 11일에 맞출게요.", f"<#{room}>"):
+                     "Casey(Marketing): 마케팅은 1월 5일에 글이 준비돼요.", f"<#{room}>"):
             self.assertIn(part, conclusion)
+        self.assertNotIn("1월 11일에 맞출게요.", conclusion)   # said with the conclusion, not a position before it
+        self.assertTrue(conclusion.endswith(CONTINUE), conclusion)   # code opened it: nothing follows by itself
         self.assertNotIn("<@", conclusion)       # an agreement calls nobody
         self.assertEqual(self.dms(), [])
         opened = [c for _, t, c in self.posts() if t == mine and f"<#{room}>" in c]
@@ -134,7 +139,7 @@ class DirectTests(DiscussBase):
                       "협의하여 정해 주세요", "협의합시다", "논의하자", "상의 좀 해 주세요", "의논 좀", "토론해라", "협의해. 결론도",
                       "지난 논의 결과는 잊고 다시 논의해 주세요", "의논해서 메일은 보내지 말고 결론만 알려 줘",
                       "https://x.io/discussions/3 보고 의논해 주세요", "의논을 해 주세요", "논의를 부탁해요", "협의를 하고 알려 주세요",
-                      "토론을 좀 해 봐"):
+                      "토론을 좀 해 봐", "논의해 주셔야 해요", "협의해 주기 바랍니다", "협의해 주시겠어요"):
             with self.subTest(words=words):
                 self.assertTrue(asks_discussion(words))
         for words in ("지난번 논의 결과를 보고 품의를 만들어 주세요", "토론토 고객 메일 초안 써 주세요", "서로 의논하지 말고 각자 알려 주세요",
@@ -144,7 +149,9 @@ class DirectTests(DiscussBase):
                       "지난 협의 해지 건 확인", "협의 하자 보수 건 확인", "지난 논의 좀 정리해 줘", "의논해 주신 내용 정리해 줘",
                       "논의해 둔 것 정리해 줘", "논의하고 있는 건 알려 줘", "don't discuss, just tell me",
                       "no need to discuss this", "논의를 정리해 줘", "의논을 하지 말고 각자 알려 주세요", "논의를 한 내용 정리해 줘",
-                      "협의를 해 줄 필요 없어요"):
+                      "협의를 해 줄 필요 없어요", "논의해 주셔서 감사합니다", "논의해 주었던 내용 정리해 줘",
+                      "협의해 주기로 한 건", "협의해 주시던 건", "의논해 드린 내용", "협의해 놓고 잊은 일",
+                      "상의해서 결정하지 말고", "상의 하자 접수 건"):
             with self.subTest(words=words):
                 self.assertFalse(asks_discussion(words))
 
@@ -240,12 +247,30 @@ class DirectTests(DiscussBase):
         self.settle()
         ((_, thread, conclusion),) = self.conclusions()
         self.assertEqual(thread, int(self.thread_of(msg)))
-        for part in ("사람 결정 필요", "광고비를 누가 낼지 정해 주세요.", "Casey(Marketing): 마케팅 마지막 입장",
+        for part in ("사람 결정 필요", "광고비를 누가 낼지 정해 주세요.", "Casey(Marketing): 마케팅 첫 입장",
                      "Taylor(Product): 개발 마지막 입장 둘째 줄", f"<@{D_MINJI}>"):
             self.assertIn(part, conclusion)
-        self.assertNotIn("마케팅 첫 입장", conclusion)
-        (dm,) = self.dms()          # Marketing's sponsor
-        self.assertIn("광고비를 누가 낼지 정해 주세요.", dm)
+        self.assertNotIn("마케팅 마지막 입장", conclusion)
+        # Marketing's sponsor is who decides: the decision's card is the one message, and it links the thread
+        self.assertEqual(self.dms(), [])
+        (card,) = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed]
+        self.assertIn(f"<#{self.room()}>", card.embed.description)
+
+    def test_a_long_conclusion_stays_short(self):
+        long = "출시 준비 상황을 하나씩 설명할게요. " * 20
+        question = "@Casey @Taylor 다음 분기 출시 일정과 광고 예산 배분 그리고 고객 안내 순서를 " + "차근차근 " * 30 + "의논해 주세요"
+        self.llm.add(CASEY, says("마케팅 " + long), concludes("합의", "1월 11일이에요."), says("끝"))
+        self.llm.add(TAYLOR, says("개발 " + long))
+        self.ask(question)
+        self.settle()
+        ((_, _, conclusion),) = self.conclusions()
+        lines = conclusion.splitlines()
+        for name in ("- Casey(Marketing): 마케팅", "- Taylor(Product): 개발"):
+            (line,) = [x for x in lines if x.startswith(name)]
+            self.assertTrue(line.endswith("…"), line)
+            self.assertLessEqual(len(line), 150)
+        (asked,) = [x for x in lines if x.startswith("질문: ")]
+        self.assertLessEqual(len(asked), 90)
 
     def test_three_rounds_without_a_conclusion_report_to_the_sponsor(self):
         self.llm.add(CASEY, *(says(f"마케팅 {n}") for n in range(1, 5)))
@@ -490,6 +515,7 @@ class ToolTests(DiscussBase):
         self.assertIn("협의", first)
         self.assertNotIn(NOT_HANDED, first)
         self.assertEqual([t for _, t, _ in self.conclusions()], [job])
+        self.assertNotIn(CONTINUE, self.conclusions()[0][2])                # it goes on by itself
         self.assertIn("출시일을 언제로 할까요?", "\n".join(said_in(self.llm.of(TAYLOR)[0])))
         self.assertIn("출시일 하나", "\n".join(said_in(self.llm.of(TAYLOR)[0])))
         given = "\n".join(said_in(self.llm.of(CASEY)[5]))

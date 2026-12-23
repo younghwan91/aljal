@@ -116,15 +116,18 @@ after a person has written in it. A person who names several leads gives the wor
 asked by it (unless the words ask for a discussion, below). Team-note lines are removed from what leaves a team.
 Leads talk a question over with `discuss` (policy `leads-coordination`). When a person's message names two or more
 leads and asks for it (의논, 논의, 협의, 상의 or 토론, with or without 을/를, followed by a request or connective such as
-`해 줘`, `해서`, `하고`, `부탁`; or the word `discuss`; not one that is negated, and nothing inside a URL), the bot opens it itself and
+`해 줘`, `해서`, `하고`, `부탁`; or the word `discuss`; not one that is negated (`상의해서 결정하지 말고`), a past or reported
+one (`논의해 주셔서`, `협의해 주기로 한`), and nothing inside a URL), the bot opens it itself and
 the first named chairs. A word that only mentions one (지난 논의 결과) opens nothing. The bot gives the
 turns in one thread of the leads channel: the chair first, then everyone once per round in a fixed order, each
 reading what was said since its last turn. At most 4 leads and 3 members (a member comes in only through its own
 lead: named in `discuss`, or `bring`), 3 rounds, 12 speaking turns and one closing turn. A speaking turn writes no
 record, draft or note and has no web tools; only `bring` and the chair's `conclude` (`합의`, `사람 결정 필요`,
 `합의 못 함`, once everyone has spoken) change anything, and nobody opens a discussion, asks a team or assigns from
-inside one. The bot posts the conclusion with each participant's last line where the work was asked; unless it is
-`합의`, it calls the chair team's sponsor. A conclusion is not a decision record and confirms nothing.
+inside one. The bot posts the conclusion where the work was asked, with each participant's last words cut short
+(the chair's are those before the turn it concluded in); unless it is `합의`, it calls the chair team's sponsor, by
+DM too, except when a decision card goes to that same person. Under a conclusion the bot opened itself it asks the
+person to write in the thread to go on. A conclusion is not a decision record and confirms nothing.
 Each job with a hand-off or discussion has one project record (`records/projects/PRJ-NNNN.md`) that code makes and
 writes: the person's words, goal, done criteria, one work line per hand-off and request. Code closes, as
 `- [-] … — 까닭`, the line of a hand-off or request that failed, was refused or was dropped, and checks an answered

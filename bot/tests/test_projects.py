@@ -558,14 +558,14 @@ class DiscussionTests(ProjectBase):
         background, options = body.split("## 배경")[1].split("## 선택지")
         self.assertIn("광고비를 의논해 주세요", background)
         options = options.split("## 결정")[0]
-        for part in ("Casey(Marketing)", "확인해 주세요.", "Taylor(Product)", "개발 2"):
+        for part in ("Casey(Marketing)", "마케팅 2", "Taylor(Product)", "개발 2"):
             self.assertIn(part, options)
         self.assertEqual(self.section("결정", self.projects.of_job(self.job(second))), "- DEC-0004")
         cards_ = [m for m in self.client.posts_to(fd.dm_of(D_MINJI)) if m.embed and "DEC-0004" in m.embed.title]
         self.assertEqual(len(cards_), 1)
         self.check_clean()
-        second_job = self.job(second)   # the sponsor's DM and the decision's card
-        self.assertEqual(self.sponsor_asks(), [(second_job, "@minji")] * 2)
+        second_job = self.job(second)   # the sponsor decides it: the decision's card alone, no DM beside it
+        self.assertEqual(self.sponsor_asks(), [(second_job, "@minji")])
 
         self.collab.settle()
         self.assertEqual(self.decisions(), ["DEC-0001", "DEC-0002", "DEC-0003", "DEC-0004"])
