@@ -258,6 +258,21 @@ class AskTeamTests(RequestBase):
         self.assertTrue(is_error)
         self.assertIn("not working on", out)
 
+    def test_a_message_does_not_answer_what_its_own_turn_asks(self):
+        dispatcher = self.bot.secretary.team.dispatcher
+        submit = dispatcher.submit
+
+        def fast_worker(turn):   # the turn asks the person something before `submit` returns
+            submit(turn)
+            self.collab.person_asked(turn.job, "sponsor", "@minji")
+
+        self.llm.add(CASEY, says("네."))
+        with mock.patch.object(dispatcher, "submit", fast_worker):
+            self.ask("@Casey 광고비는 누가 내는지 정해 줘")
+        self.settle()
+        with self.collab._db() as db:
+            self.assertEqual(db.execute("SELECT answered_at FROM person_asks").fetchall(), [("",)])
+
     def test_fyi_and_needs_decision_start_no_turn(self):
         self.llm.add(CASEY, asks(kind="알림", request="금요일에 블로그를 올려요"), says("알렸어요."),
                      asks(kind="결정 필요", request="광고비를 어느 팀이 내나요?", outcome="한 팀으로 정하기"),

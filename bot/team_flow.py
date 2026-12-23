@@ -161,13 +161,13 @@ class TeamDesk:
         if others := [*other_leads, *(m for m in named if m.team != member.team)]:
             who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
             inputs.append(Said("@봇", "code", "안내", OTHERS_NAMED.format(who=who), at=route.time))
+        if self.collab:   # before the turn is queued: what that turn asks of the person is not answered by this
+            self.collab.person_answered(job, person.handle)
         self.dispatcher.submit(Turn(
             id="", staff=member.handle, team=member.team.name, conversation=conversation, channel=channel,
             thread=thread, source="person", requester=person.handle, requester_user=route.user,
             inputs=inputs, job=job,
             memory="" if job == conversation else job))   # in another thread of the job: the job's history
-        if self.collab:
-            self.collab.person_answered(job, person.handle)
         self.sec._react(route)   # after it is in the queue: a 👀 means the request survives a restart
         for other in other_leads:
             try:
