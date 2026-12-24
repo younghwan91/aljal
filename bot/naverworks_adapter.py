@@ -39,7 +39,7 @@ from typing import Callable
 from .hub import Endpoint
 from .limits import KIND_LIMITS
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger,
-                        Said, Sent, chunks)
+                        Said, Sent, after_confirm, chunks)
 from .naverworks import render, verify
 from .naverworks.api import NaverWorksAPI, NaverWorksError
 from .statedb import StateDB
@@ -315,7 +315,7 @@ class NaverWorksMessenger(Messenger):
             self._close_prompt(prompt, "처리하고 있어요.")
         outcome = inbox.click(Click(action_id, value, user, channel, message))
         if prompt:
-            self._close_prompt(prompt, "처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+            self._close_prompt(prompt, after_confirm(outcome))
         return outcome
 
     def _close_prompt(self, sent: dict, note: str) -> None:

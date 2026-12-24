@@ -851,7 +851,11 @@ class Toolbox:
                            "tell the person what is still missing.", True)
         ctx = self.ctx
         fut = self.questions.ask(ctx.channel, ctx.thread, ctx.requester_user)
-        ctx.say(f"<@{ctx.requester_user}> {question}")
+        try:
+            ctx.say(f"<@{ctx.requester_user}> {question}")
+        except Exception:   # nobody saw it: their next message is not its answer
+            self.questions.cancel(ctx.channel, ctx.thread)
+            raise
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
         except asyncio.TimeoutError:

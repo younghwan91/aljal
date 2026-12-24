@@ -464,7 +464,7 @@ class Invoices:
             self.actions.notify(owner, f"{who} 홈택스 세금계산서 목록에서 {len(ids)}건을 지출 초안으로 만들었어요. "
                                        "(확인 필요) 표시를 보고 맞으면 [맞아요], 다르면 [고칠게요]를 눌러 주세요.")
             for doc_id in ids:
-                if self.actions.send_card(doc_id).startswith("no_id:"):
+                if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
         summary = self._summary(result, by_state, linked, link_errors, made, left, failed, unsent)
         if later:
@@ -588,7 +588,7 @@ class Invoices:
         if failed:
             lines.append(f"• 기록하지 못한 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
         if unsent:
-            lines.append(f"• {self.messenger.id_column}가 INV-PEOPLE에 없어 카드를 보내지 못했어요: "
+            lines.append(f"• 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))
         if by_state["skipped"]:
             lines.append(f"• 0원 이하(수정세금계산서)나 같은 번호가 겹친 {len(by_state['skipped'])}건은 건너뛰었어요")

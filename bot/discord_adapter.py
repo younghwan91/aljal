@@ -42,7 +42,7 @@ from typing import Callable
 
 from . import cards, limits
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Persona, Said, Sent, Submission, chunks, fetch_url, plain)
+                        Messenger, Persona, Said, Sent, Submission, after_confirm, chunks, fetch_url, plain)
 
 log = logging.getLogger(__name__)
 
@@ -596,7 +596,7 @@ class DiscordMessenger(Messenger):
         click = Click(action_id, value, user, channel, message, handle=reply)
         outcome = await self._dispatch(actions.on_click, click, reply)
         if prefix == YES:
-            await interaction.edit_original_response(content="처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+            await interaction.edit_original_response(content=after_confirm(outcome))
 
     async def _dispatch(self, handler: Callable, arg, reply: _Reply):
         """Run a core handler in the pool; answer the interaction in time even if it waits (lock, busy pool)."""

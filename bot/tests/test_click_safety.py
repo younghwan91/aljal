@@ -59,6 +59,53 @@ class DraftTests(unittest.TestCase):
                 self.assertEqual((meta["status"], meta["owner"]), ("draft", "@seoyeon"))
 
 
+class MessengerFailureTests(Base):
+    """What a click wrote stands, and the rest of its work goes on, when a card edit or a DM fails."""
+
+    def approve(self, user=MINJI):
+        return self.actions.on_click(press(cards.APPROVAL_APPROVE, self.drawn("APR-0001", cards.APPROVAL_APPROVE), user))
+
+    def test_final_approval_with_the_requesters_dms_closed(self):
+        fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN", "DU0SEO"})
+        fakes.refuse(self.slack, "chat_update")
+        self.assertEqual(self.approve(), "ok")
+        self.assertEqual(self.doc("APR-0001")["status"], "approved")
+
+    def test_first_approval_still_reaches_the_second_approver(self):
+        self.assertTrue(self.store.update("APR-0001", {"amount": 3500000}).ok)
+        fakes.refuse(self.slack, "chat_update")
+        self.assertEqual(self.approve(), "ok")
+        self.assertEqual(self.doc("APR-0001")["approver"], "@jun")
+        self.assertTrue([p for p in self.slack.posts_to("DU0JUN") if p.get("blocks")])
+
+    def test_first_approval_says_when_the_second_approver_got_no_card(self):
+        self.assertTrue(self.store.update("APR-0001", {"amount": 3500000}).ok)
+        fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})
+        self.assertEqual(self.approve(), "ok")
+        self.assertIn("@jun에게 카드를 보내지 못했어요", self.slack.named("chat_postEphemeral")[-1]["text"])
+
+    def test_a_correction_runs_when_the_card_cannot_be_redrawn(self):
+        fixes = []
+        self.actions.on_fix = lambda *a: fixes.append(a)
+        fakes.refuse(self.slack, "chat_update")
+        doc_id, owner = EXPENSE["id"], EXPENSE["owner"]
+        user = self.people.user_for(owner)
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_EXPENSE_FIX, doc_id, user, "금액은 5만원", Ack())), "ok")
+        self.assertEqual([f[0] for f in fixes], [doc_id])
+
+    def test_an_error_nobody_expected_is_told(self):
+        def broken(*_):
+            raise RuntimeError("boom")
+        self.store.read = broken
+        click = press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)
+        self.assertEqual(self.actions.on_click(click), "error")
+        self.assertIn("기록 상태를 먼저 확인해 주세요", self.slack.named("chat_postEphemeral")[-1]["text"])
+        ack = Ack()
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0001", MINJI, "비싸요", ack)),
+                         "error")
+        self.assertEqual(len(self.slack.named("chat_postEphemeral")), 2)
+
+
 class StaleCardTests(Base):
     def test_approval_amount_changed_after_the_card(self):
         for action in (cards.APPROVAL_APPROVE, cards.APPROVAL_REJECT):

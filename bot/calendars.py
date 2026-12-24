@@ -780,8 +780,8 @@ class Buttons:
             return self.a._invalid(click, res.errors)
         if click.channel and click.message:
             card = self.a.expense_view(*self.a.store.read(doc_id))[0]
-            self.a.messenger.update(click.channel, click.message,
-                                    card.noted(f"일정대로 채웠어요. 확인하고 확정해 주세요 — {self.a._stamp()}"))
+            self.a.redraw(click.channel, click.message,
+                          card.noted(f"일정대로 채웠어요. 확인하고 확정해 주세요 — {self.a._stamp()}"))
         log.info("calendar fill on %s by %s", doc_id, owner)
         return "ok"
 
@@ -793,5 +793,5 @@ class Buttons:
             card = person_settings.settings_card(handle, self.a.prefs.get(handle), self.a.config().brief.time,
                                                  calendar=False)
             note = "캘린더 연결을 끊었어요. 주소도 지웠어요" if gone else "이미 끊겨 있어요"
-            self.a.messenger.update(click.channel, click.message, card.noted(f"{note} — {self.a._stamp()}"))
+            self.a.redraw(click.channel, click.message, card.noted(f"{note} — {self.a._stamp()}"))
         return "ok" if gone else "stale"

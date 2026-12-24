@@ -372,6 +372,17 @@ def write_record(root: Path, folder: str, fields: dict, body: str = "# 제목\n\
     return path
 
 
+def refuse(client, call: str, channels: set[str] | None = None) -> None:
+    """Make `client.call` raise, as a messenger does for closed DMs (`channels`) or a deleted card (None: always)."""
+    real = getattr(client, call)
+
+    def fail(**kw):
+        if channels is None or kw.get("channel") in channels:
+            raise RuntimeError(f"{call} refused")
+        return real(**kw)
+    setattr(client, call, fail)
+
+
 class FakeSlack:
     """Records every Web API call the bot makes; returns just enough for the code to continue."""
 
