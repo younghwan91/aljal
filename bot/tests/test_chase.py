@@ -265,6 +265,22 @@ class SlackChaseTests(unittest.TestCase):
         self.assertEqual(new, "# 택시\n\n## 용도\n\n한빛정밀 미팅\n부분취소된 1,000원을 뺀 금액이에요.\n\n"
                               "## 메모\n\n사람이 적은 말\n")
 
+    def test_the_receipt_of_a_partly_refunded_payment_is_its_receipt(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        doc, body = self.store.read("EXP-20261206-01")
+        body = body.replace("## 용도\n\n", "## 용도\n\n부분취소된 3,000원을 뺀 금액이에요.\n")
+        self.assertTrue(self.store.update("EXP-20261206-01", {"amount": 15700}, body=body).ok)
+        self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI))
+        self.l1.answers["receipt_attach"] = {**ATTACH, "vat": 1700}
+        photo = {"type": "message", "subtype": "file_share", "channel": "DU0MINJI", "channel_type": "im",
+                 "user": MINJI, "text": "", "ts": "1796609999.000100",
+                 "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                            "url_private": "https://files.example/photo"}]}
+        self.sec.on_message(self.messenger.incoming(photo))
+        doc = self.doc("EXP-20261206-01")
+        self.assertEqual((doc["evidence"], doc["amount"]), ("card_slip", 15700))
+        self.assertFalse(doc.get("vat"))   # the receipt's is that of the whole payment
+
     def test_a_photo_that_disagrees_with_the_statement_changes_nothing(self):
         self.upload(STATEMENT.encode("utf-8"))
         self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI))

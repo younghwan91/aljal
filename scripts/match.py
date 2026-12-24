@@ -401,6 +401,11 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
         if e not in done and e.state == "candidate":
             # its row is gone from this statement (or taken by a better match): start over
             e.state, e.ref, e.rule, e.changed = "unmatched", "", "", True
+    # last, so that a surer match had the row first: a payment another statement's candidate waits for is not
+    # one without a receipt, also when this statement repeats it
+    for e in expenses:
+        if e.state == "candidate" and e.ref in by_ref and not by_ref[e.ref].used_by:
+            by_ref[e.ref].used_by = e.id
 
 
 # --------------------------------------------------------------------------- records
@@ -464,7 +469,8 @@ def _other_statements(expenses: list[Expense], root: Path, names: dict, given: s
     """Rows of the statements earlier matches point at: an overlapping or later statement repeats or
     cancels payments of theirs. One that is gone or broken now is left out."""
     base, rows = root.resolve().parent, []
-    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if e.state == "matched" and "#" in e.ref} - given):
+    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if e.state in ("matched", "candidate")
+                        and "#" in e.ref} - given):
         path = (base / name).resolve()
         if path.is_relative_to(base) and path.is_file():
             try:
