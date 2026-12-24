@@ -69,7 +69,7 @@ class Settings:
     webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
     webhook_port: int = 8080
     kakaowork_app_key: str = ""        # KakaoWork bot App Key (notifications and approvals only; kakaowork_adapter.py)
-    kakaowork_verify_jwt: bool = False  # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=1)
+    kakaowork_verify_jwt: bool = True   # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=0: accept)
     teams_env: tuple[tuple[str, str], ...] = ()   # the TEAMS_* variables (ids and file paths, no secrets; teams_adapter.py)
 
     @property
@@ -183,7 +183,7 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
         webhook_port=_int(env, "WEBHOOK_PORT", 8080),
         kakaowork_app_key=env.get("KAKAOWORK_APP_KEY", ""),
-        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT")),
+        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT") or "1"),
         teams_env=tuple(sorted((k, v) for k, v in env.items() if k.startswith("TEAMS_") and v)),
     )
     if scrub:

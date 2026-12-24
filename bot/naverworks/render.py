@@ -24,6 +24,7 @@ Inbound: `parse_event(body)` returns None for events the bot ignores, else a dic
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Any
 
 from ..messenger import MENTION, Button, Card, Confirm, Form, plain
@@ -36,6 +37,7 @@ POSTBACK_MAX = 1000       # message action `postback`
 
 CLICK, ASK, YES, NO = "aljal", "aljal-ask", "aljal-yes", "aljal-no"
 DM_PREFIX = "user:"
+NATIVE_MENTION = re.compile(r"<\s*m(?=\s)", re.I)
 FILE_TYPES = ("image", "file", "audio", "video")
 
 
@@ -47,6 +49,7 @@ def mention(user: str) -> str:
 def to_works(text: str) -> str:
     """Neutral markup to what the chat shows: no bold or code marks, `> ` quotes as "| ", mentions native."""
     out = []
+    text = NATIVE_MENTION.sub("＜m", text)   # a merchant named `<m userId="all">` must not call everyone
     for line in plain(text).splitlines():
         out.append("| " + line[2:] if line.startswith("> ") else line)
     return MENTION.sub(lambda m: mention(m.group(1)), "\n".join(out))

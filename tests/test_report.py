@@ -216,6 +216,7 @@ class FormatTests(unittest.TestCase):
         self.assertIn("*아침 브리핑 2026-12-14*", text)
         self.assertIn("<@U01EXAMPLE2> TASK-0002", text)
         self.assertIn("@seoyeon", text)  # no Slack ID known: stays a plain handle
+        self.assertEqual(report.to_slack("<!channel> @jun A&B", {"@jun": "U1"}), "&lt;!channel> <@U1> A&amp;B")
         self.assertEqual(report.to_slack("mail a@jun.kr, @jun.", {"@jun": "U1"}), "mail a@jun.kr, <@U1>.")
 
     def test_discord_format(self):

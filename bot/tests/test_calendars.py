@@ -8,6 +8,7 @@ import io
 import logging
 import shutil
 import subprocess
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -230,6 +231,28 @@ class FetchTests(unittest.TestCase):
         opener = Opener(Response(CALENDAR))
         self.assertEqual(calendars.fetch(URL.replace("https://", "webcal://"), opener=opener), CALENDAR)
         self.assertEqual(opener.requests, [(URL, calendars.TIMEOUT)])
+
+    def test_a_server_that_trickles_is_cut_at_the_deadline(self):
+        class Trickle(Response):
+            def read1(self, n=-1):
+                time.sleep(0.02)
+                return b"x"
+
+            def read(self, n=-1):
+                raise AssertionError("read() waits for a whole block, past the deadline")
+        with self.assertRaises(CalendarError) as caught:
+            calendars.fetch(URL, opener=Opener(Trickle(b"")), timeout=0.1)
+        self.assertEqual(caught.exception.reason, "timeout")
+
+    def test_a_rule_for_every_second_is_left_out(self):
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x"]
+        for uid, rule in (("a", "FREQ=SECONDLY"), ("b", "FREQ=DAILY;COUNT=2")):
+            lines += ["BEGIN:VEVENT", f"UID:{uid}", f"SUMMARY:{uid}", "DTSTART:20261207T000000Z",
+                      "DTEND:20261207T000100Z", f"RRULE:{rule}", "END:VEVENT"]
+        start = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        feed = calendars.parse("\r\n".join([*lines, "END:VCALENDAR", ""]).encode(), start,
+                               start + dt.timedelta(days=3), dt.timezone.utc)
+        self.assertEqual([e.title for e in feed.events], ["b", "b"])
 
     def test_refuses_without_saying_the_address(self):
         cases = {
