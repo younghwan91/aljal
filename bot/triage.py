@@ -77,34 +77,6 @@ def fridays(today: dt.date) -> list[tuple[str, dt.date]]:
     return [(f"{names[0]} ({friday.month}/{friday.day})", friday), (f"{names[1]} ({nxt.month}/{nxt.day})", nxt)]
 
 
-def parse_due(text: str, today: dt.date) -> dt.date | None:
-    """A typed deadline: 2026-12-24, 12/24, 12월 24일, 오늘, 내일, 모레, 금요일, 이번 주 금, 다음 주 수요일."""
-    s = re.sub(r"\s+", "", text or "")
-    s = re.sub(r"(전까지|까지|쯤)$", "", s)
-    if s in ("오늘", "내일", "모레"):
-        return today + dt.timedelta(days=("오늘", "내일", "모레").index(s))
-    try:
-        m = re.fullmatch(r"(\d{4})[-./년](\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        m = re.fullmatch(r"(\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            month, day = int(m.group(1)), int(m.group(2))
-            d = dt.date(today.year, month, day)
-            return d if d >= today else dt.date(today.year + 1, month, day)
-    except ValueError:
-        return None
-    m = re.fullmatch(r"(이번주|다음주)?([월화수목금토일])(요일)?", s)
-    if m and (m.group(1) or m.group(3) or m.group(2) != "일"):
-        wd = WEEKDAYS.index(m.group(2))
-        monday = today - dt.timedelta(days=today.weekday())
-        if m.group(1) == "이번주":
-            return monday + dt.timedelta(days=wd)
-        if m.group(1) == "다음주":
-            return monday + dt.timedelta(days=7 + wd)
-        return today + dt.timedelta(days=(wd - today.weekday()) % 7)
-    return None
-
 
 def add_action_item(body: str, line: str) -> str:
     """The meeting body with `line` appended to `## 액션아이템` (a lone '- 없음' goes)."""

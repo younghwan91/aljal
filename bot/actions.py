@@ -37,7 +37,7 @@ from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .proactive import Proactive
 from .store import Change, LockBusy, RecordStore, State
-from .task_followups import TaskFollowups, requester_buttons
+from .task_followups import TaskFollowups, requester_buttons, resolve_due
 from .thread_tasks import ThreadTasks
 
 log = logging.getLogger(__name__)
@@ -686,7 +686,7 @@ class Actions:
         if outcome:
             return outcome
         today = self.clock().date()
-        due = triage.parse_due(text, today)
+        due = resolve_due(text, today)
         if due is None:
             sub.reject("날짜로 적어 주세요. 예: 2026-12-24, 12/24, 다음 주 수요일")
             return "invalid"

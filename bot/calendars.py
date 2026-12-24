@@ -67,7 +67,7 @@ SEP = "|"                                      # inside button values (Discord c
 URL = re.compile(r"(?i)\b(?:https?|webcal)://[^\s<>|\"'`]+")
 EMAIL = re.compile(r"^[^@\s]+@([^@\s]+\.[^@\s]+)$")
 ROLE = re.compile(r"\s*\(.*$")                 # '박상훈 (팀장)' -> '박상훈'
-COMPANY_NOISE = re.compile(r"\(주\)|㈜|주식회사|[\W_]+")
+COMPANY_NOISE = re.compile(r"\(주\)|㈜|주식회사|유한회사|\(유\)|[\W_]+")
 # a calendar on one of these is personal mail: its domain says nothing about who is in the company
 PUBLIC_MAIL = frozenset({"gmail.com", "googlemail.com", "naver.com", "daum.net", "hanmail.net", "kakao.com",
                          "nate.com", "outlook.com", "hotmail.com", "live.com", "icloud.com", "me.com", "yahoo.com",

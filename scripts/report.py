@@ -103,10 +103,6 @@ def chat_ids(docs: list[dict], column: str = "Slack ID") -> dict[str, str]:
     return out
 
 
-def slack_ids(docs: list[dict]) -> dict[str, str]:
-    return chat_ids(docs, "Slack ID")
-
-
 def waits_for_receipt(data: dict) -> bool:
     """A card payment drafted from a statement line that still has no receipt and no confirm (소명 대기)."""
     return (data.get("type") == "expense" and data.get("status") == "needs_info" and not data.get("attachment")
@@ -317,19 +313,12 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
-    """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions.
-    `<` in a record stays text: `<!channel>` in a title would call everyone."""
-    markdown = re.sub(r"&(?!(?:amp|lt|gt);)", "&amp;", markdown).replace("<", "&lt;")
-    return to_chat(markdown, mentions, bold="*")
-
-
-def to_discord(markdown: str, mentions: dict[str, str] | None = None) -> str:
-    """Discord: `#` lines become **bold** (a heading is too loud for a DM); known @handles become <@id>."""
-    return to_chat(markdown, mentions, bold="**")
-
-
 def to_chat(markdown: str, mentions: dict[str, str] | None, bold: str) -> str:
+    """The brief as a chat message: `#` lines become bold (`bold`: "*" for Slack, "**" elsewhere), known @handles
+    become <@id>. In Slack `<` of a record stays text: `<!channel>` in a title would call everyone."""
+    if bold == "*":
+        markdown = re.sub(r"&(?!(?:amp|lt|gt);)", "&amp;", markdown).replace("<", "&lt;")
+
     def mention(m: re.Match) -> str:
         handle = m.group(0)
         uid = (mentions or {}).get(handle) or (mentions or {}).get(handle.rstrip("."))

@@ -324,6 +324,10 @@ class ParseTests(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "format")
                 self.assertFalse(cal.connected("@jun"))
 
+    def test_every_kind_of_company_is_known_by_its_name(self):
+        for name in ("(주)한빛", "주식회사 한빛", "유한회사 한빛", "한빛(유)"):
+            self.assertEqual(calendars._company(name), "한빛", name)
+
     def test_public_mail_says_nothing_about_the_company(self):
         feed = parse(ics(LUNCH, calname="jun.park@gmail.com"), *window(), KST)
         self.assertEqual(feed.domain, "")

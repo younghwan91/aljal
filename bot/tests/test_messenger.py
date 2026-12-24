@@ -72,6 +72,7 @@ class SlackOutsideTextTests(unittest.TestCase):
         m = slack_adapter.SlackMessenger(slack)
         m.post("C1", "<!here> 안녕")
         m.post("C1", Card("t", "**<!channel>**", ("<https://e.example|x>",)))
+        m.post("C1", Card("t", "t", footer="<!channel> <https://e.example|x>"))
         self.assertNotIn("<!", str(slack.calls))
         self.assertNotIn("<https", str(slack.calls))
 
