@@ -296,6 +296,24 @@ class SyncWithAPersonTests(unittest.TestCase):
         self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
         self.assertEqual(self.store.sync.kind, "unfinished")
 
+    def test_a_merge_begun_during_the_fetch_is_left_alone(self):
+        self.push_from_elsewhere("theirs.txt", "x\n")
+        task(self.store)                                  # a commit of ours: the rebase would have work to do
+        net, merging = self.store.sync._net, []
+
+        def state():
+            return [git(self.root, *a) for a in (("rev-parse", "HEAD"), ("status", "--porcelain"), ("stash", "list"))]
+
+        def fetch(*args):
+            out = net(*args)
+            git(self.root, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+            merging.append(state())
+            return out
+        with mock.patch.object(self.store.sync, "_net", fetch):
+            self.assertEqual(self.store.sync._attempt(), "unfinished")
+        self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual([state()], merging)
+
     def test_a_hand_edit_that_conflicts_with_the_remote_is_reported(self):
         doc_id = task(self.store).id
         path = self.store.path_of(doc_id)

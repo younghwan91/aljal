@@ -162,6 +162,16 @@ class RepoToolsTests(unittest.TestCase):
         self.assertTrue(rt.grep(self.root, {"pattern": "SECRET", "path": ".env"}).get("is_error"))
         self.assertTrue(rt.grep(self.root, {"pattern": "SECRET", "path": "."}).get("is_error"))
 
+    def test_grep_refuses_a_denied_file_named_directly(self):
+        notes = self.root / "records/teams/Product/notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("- 팀만 아는 말\n", encoding="utf-8")
+        for path in ("records/teams/Product/notes.md", "records/teams/Product", "records/teams"):
+            with self.subTest(path=path):
+                r = rt.grep(self.root, {"pattern": "팀만", "path": path}, ("records/teams",))
+                self.assertNotIn("팀만 아는 말", text_of(r))
+        self.assertIn("팀만 아는 말", text_of(rt.grep(self.root, {"pattern": "팀만", "path": "records/teams"})))
+
     def test_grep_glob_filter_and_bad_regex(self):
         self.assertIn("SKILL.md", text_of(rt.grep(self.root, {"pattern": "skill", "glob": "*.md"})))
         r = rt.grep(self.root, {"pattern": "("})  # literal, so no regex error
