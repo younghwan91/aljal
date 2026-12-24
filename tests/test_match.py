@@ -342,6 +342,17 @@ class StatementTests(Base):
                 for files in ([a, b], [b]):   # the brief reads the folder, the bot the new file
                     self.assertEqual([r["merchant"] for r in self.run_match(*files)["no_receipt"]], ["새가게"])
 
+    def test_overlapping_statement_does_not_ask_again_for_a_candidate(self):
+        row = "2026-12-09,4821,정담한식,54000,1"
+        self.card([row], name="a.csv")
+        b = self.card(["2026-12-08,4821,새가게,1000,7", row], name="b.csv")
+        self.add(expense("EXP-20261207-01", "2026-12-07", 54000, "다른 이름", "candidate", "cards/a.csv#2"))
+        self.assertEqual([r["merchant"] for r in self.run_match(b)["no_receipt"]], ["새가게"])
+        # the payment's own expense still gets the row
+        self.add(expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식", extra='approval_no: "1"\n'))
+        self.run_match(b)
+        self.assertEqual(self.state("EXP-20261209-01")[0], "matched")
+
     def test_recorded_approval_number_counts_without_its_statement(self):
         self.add_matched("cards/deleted.csv#2")
         self.assertEqual(self.run_match(self.card([self.LUNCH]))["no_receipt"], [])

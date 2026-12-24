@@ -29,7 +29,7 @@ from typing import Callable, Literal, TypeVar
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cards, expense_checks, flows, invoices, textguard
+from . import cards, expense_chase, expense_checks, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
 from .calendars import with_purpose
 from .config import Settings
@@ -521,7 +521,12 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
         return [x.reason or "영수증이 아니라서 아무것도 바꾸지 않았어요."]
     foreign = x.currency.strip().upper() not in ("KRW", "WON", "원", "₩", "")   # the statement's won stands
     differ = []
-    if not foreign and x.amount is not None and doc.get("amount") not in (None, "") and x.amount != doc.get("amount"):
+    # a partly refunded payment: the record holds what is left, the receipt says what was paid
+    refund = re.search(rf"^{expense_chase.REFUNDED} ([\d,]+)원", body, flags=re.M)
+    before_refund = bool(refund and x.amount and isinstance(doc.get("amount"), int)
+                         and x.amount == doc["amount"] + int(refund.group(1).replace(",", "")))
+    if not foreign and x.amount is not None and doc.get("amount") not in (None, "") and x.amount != doc.get("amount") \
+            and not before_refund:
         differ.append(f"금액 {x.amount:,}원 (카드 내역 {int(doc['amount']):,}원)")
     if x.date and doc.get("date") and x.date != str(doc.get("date")):
         differ.append(f"날짜 {x.date} (카드 내역 {doc['date']})")
@@ -531,7 +536,7 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
         return [f"영수증이 카드 내역과 달라서 사진만 붙이고 `{doc_id}`의 내용은 바꾸지 않았어요: {', '.join(differ)}. "
                 "맞는 영수증인지 확인해 주세요."]
     stated = set(x.from_message)
-    vat = None if foreign or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
+    vat = None if foreign or before_refund or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
     fields = {"evidence": x.evidence, "vat": vat, "merchant_biz_no": x.merchant_biz_no,
               "approval_no": x.approval_no, "time": x.time}
     if "category" in stated:
