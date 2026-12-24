@@ -138,6 +138,21 @@ class StaffRunnerTests(unittest.TestCase):
     def rows(self, conversation="th1") -> list[dict]:
         return [m for _, m in self.memory.messages(LEAD, conversation)]
 
+    def test_a_lost_connection_does_not_lose_the_answer(self):
+        real, tries = self.post, []
+
+        def flaky(member, turn, text_):
+            tries.append(text_)
+            if len(tries) == 1:
+                raise ConnectionResetError("lost")
+            real(member, turn, text_)
+        self.post = flaky
+        turn = self.turn()
+        with mock.patch("bot.collab.POST_RETRY_WAIT", 0):
+            self.runner(LLM((reply(text("자료는 준비됐어요")), usage()))).run(turn)
+        self.assertEqual([p[2] for p in self.posts], ["자료는 준비됐어요"])
+        self.assertEqual(self.refused, [])
+
     # ------------------------------------------------------------------ what colleagues said in the same thread
 
     def test_a_colleague_called_into_the_thread_hears_what_was_said_there(self):

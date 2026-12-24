@@ -161,6 +161,16 @@ class ToolboxTests(unittest.TestCase):
         self.assertIn("no answer", text_of(r))
         self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
 
+    def test_a_question_that_was_not_posted_waits_for_nothing(self):
+        tb = self.box()
+
+        def refused(_):
+            raise RuntimeError("posting refused")
+        tb.ctx.say = refused
+        with self.assertRaises(RuntimeError):
+            asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))
+        self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
+
     def test_search_without_script_says_so(self):
         r = self.box().search({"query": "노트북"})
         self.assertIn("grep", text_of(r))

@@ -188,7 +188,7 @@ class Receiver:
         outcome = self.inbox.click(Click(action_id, value, user, ev["channel"], ev["message"], handle=modal))
         if modal.form is not None:
             return render.form_view(modal.form)
-        return render.note_view("\n".join(modal.notes) or ("처리했어요." if outcome == "ok" else "처리하지 않았어요."))
+        return render.note_view("\n".join(modal.notes) or after_confirm(outcome))
 
 
 def check_jwt(verifier: Verifier) -> Callable[[dict, bytes], bool]:

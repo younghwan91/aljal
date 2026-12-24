@@ -247,8 +247,8 @@ class ThreadTasks:
         """Redraw the preview where it was posted (never where a click or form says it is)."""
         if preview["card_channel"] and preview["card_message"]:
             card = self.card(preview)
-            self.a.messenger.update(preview["card_channel"], preview["card_message"],
-                                    card.closed(footer) if close else card.noted(footer))
+            self.a.redraw(preview["card_channel"], preview["card_message"],
+                          card.closed(footer) if close else card.noted(footer))
 
     def create_all(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
@@ -268,14 +268,15 @@ class ThreadTasks:
                                           f"confirmed by {clicker}")
         if not res.ok:
             return self.a._invalid(click, res.errors)
-        notes = []
         for it, task in zip(items, res.ids):
             it["task"] = task
-            sent = self.a.send_card(task, new=True)
-            if sent.startswith("no_id:"):
-                notes.append(triage.sent_note(task, it["owner"], sent, self.a.messenger.id_column))
-        self.book.set(preview["id"], state="created", items=items)
+        self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
         preview.update(state="created", items=items)
+        notes = []
+        for it in items:
+            sent = self.a.try_card(it["task"], new=True)
+            if self.a.not_sent(sent, it["owner"]):
+                notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
 

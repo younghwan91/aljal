@@ -144,6 +144,13 @@ class Submission:
     handle: Any = None            # the adapter's own handle for answering this submission
 
 
+def after_confirm(outcome: str) -> str:
+    """What a confirm prompt says once its button's handler has ended."""
+    if outcome == "error":   # the handler may have written before it failed (actions.on_click tells the person)
+        return "처리하다가 문제가 생겼어요."
+    return "처리했어요." if outcome == "ok" else "처리하지 않았어요."
+
+
 @dataclass(frozen=True)
 class Sent:
     channel: str

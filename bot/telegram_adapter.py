@@ -39,7 +39,7 @@ from typing import Any, Callable
 from . import limits
 from .hub import Endpoint
 from .messenger import (BOLD, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
-                        Sent, chunks, plain)
+                        Sent, after_confirm, chunks, plain)
 from .statedb import StateDB
 from .webhooks import Workers
 
@@ -544,7 +544,7 @@ class TelegramMessenger(Messenger):
             timer.start()
             outcome = inbox.click(Click(action_id, value, user, chat, message, handle=answer))
             if prompt:
-                self._edit_note(chat, prompt, "처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+                self._edit_note(chat, prompt, after_confirm(outcome))
             return outcome
         finally:
             timer.cancel()

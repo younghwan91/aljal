@@ -302,7 +302,7 @@ class StaffRunner:
             if note := "\n".join(filter(None, notes)):
                 reply += "\n\n" + note
         if turn.kind != DISCUSS:
-            self.post(member, turn, reply)
+            retried(lambda: self.post(member, turn, reply))
         elif not self._speech(member, turn, reply):
             return "failed"
         self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),

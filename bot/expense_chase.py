@@ -231,7 +231,7 @@ class ExpenseChase:
         for owner, items in made.items():
             self._introduce(owner, items, person.handle)
             for doc_id, _ in items:
-                if self.actions.send_card(doc_id).startswith("no_id:"):
+                if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
         summary = self._summary(rel, result, len(rows) + already + later, made, already, left, failed, unsent)
         if later:
@@ -269,7 +269,11 @@ class ExpenseChase:
         """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
         q = self.sec.questions
         fut = q.ask(route.channel, route.thread, route.user)
-        self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        try:
+            self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        except Exception:   # nobody saw it: their next message is not its answer
+            q.cancel(route.channel, route.thread)
+            raise
         try:
             answer = fut.result(timeout=self.sec.settings.ask_timeout)
         except concurrent.futures.TimeoutError:
@@ -340,7 +344,7 @@ class ExpenseChase:
         if failed:
             lines.append(f"  - 기록하지 못한 결제 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
         if unsent:
-            lines.append(f"  - {self.messenger.id_column}가 INV-PEOPLE에 없어 카드를 보내지 못했어요: "
+            lines.append(f"  - 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))
         if result.get("cancelled"):
             lines.append(f"• 취소된 승인 {result['cancelled']}행은 뺐어요.")

@@ -273,9 +273,8 @@ class TaskFollowups:
         if not res.ok:
             return self.a._invalid(click, res.errors)
         new, new_body = self.a.store.read(doc["id"])
-        if click.channel and click.message:
-            self.a.messenger.update(click.channel, click.message,
-                                    cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
+        self.a.redraw(click.channel, click.message,
+                      cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
         if doc.get("requested_by") != owner:
             self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {doc.get('title', '')}의 기한을 "
                                                    f"{doc.get('due')} → {new_due}로 바꿨어요 ({how}).")
@@ -340,8 +339,8 @@ class TaskFollowups:
             return self.a._invalid(click, res.errors)
         stamp = self.a._stamp()
         old_card = self.a.state.card(doc_id)                 # the old owner's card, before the new one replaces it
-        sent = self.a.send_card(doc_id, new=True)            # the new owner's fresh card, back to [수락]
-        unsent = "" if sent == "sent" else f" ({new}의 {self.a.messenger.id_column}가 없어 카드를 보내지 못했어요.)"
+        why = self.a.not_sent(self.a.try_card(doc_id, new=True), new)   # the new owner's fresh card, back to [수락]
+        unsent = f" ({why}.)" if why else ""
         closed = cards.task_card(doc, body)
         if role == "owner":
             self.a._close_card(click.channel, click.message, closed, f"넘김 — {new}에게, {stamp}{unsent}")
@@ -378,7 +377,7 @@ class TaskFollowups:
         self.a._close_card(click.channel, click.message, requester_card(new, new_body, _why(new)),
                            f"{EXTEND_DAYS}일 연장 — 기한 {new_due}, {self.a._stamp()}")
         if self.a.state.card(doc_id):
-            self.a.send_card(doc_id)                         # the owner's card shows the new due date
+            self.a.try_card(doc_id)                          # the owner's card shows the new due date
         if doc["owner"] != requester:
             self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {doc.get('title', '')}의 기한을 "
                                         f"{new_due}로 {EXTEND_DAYS}일 늘렸어요.")

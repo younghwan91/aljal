@@ -170,6 +170,20 @@ class SlackChaseTests(unittest.TestCase):
         self.assertNotIn("소명 카드를 보냈어요", again)
         self.assertEqual(len(self.cards_to("DU0JUN")), 2)
 
+    def test_one_closed_dm_does_not_stop_the_others_cards(self):
+        fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})
+        self.upload(STATEMENT.encode("cp949"))
+        self.assertTrue(self.cards_to("DU0MINJI"))
+        self.assertIn("카드를 보내지 못했어요", self.slack.posts_to("D1")[-1]["text"])
+
+    def test_a_question_that_was_not_posted_waits_for_nothing(self):
+        del self.sec.chase.ask
+        self.sec.chase.ask = self.sec.chase._ask
+        fakes.refuse(self.slack, "chat_postMessage", {"D1"})
+        with self.assertRaises(RuntimeError):
+            self.upload(STATEMENT.encode("cp949"))
+        self.assertFalse(self.questions.waiting("D1", None, SEO))
+
     def test_confirm_as_is_records_it(self):
         self.upload(STATEMENT.encode("utf-8"))
         self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261203-01", MINJI)), "denied")

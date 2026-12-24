@@ -188,9 +188,11 @@ def task_change(*, title: str, owner: str, due: str, source: str, date: str, cli
 
 
 def sent_note(task: str, owner: str, sent: str, id_column: str) -> str:
-    """What happened to the owner's task card, from `Actions.send_card`'s result."""
+    """What happened to the owner's task card, from `Actions.try_card`'s result."""
     if sent.startswith("no_id:"):
         return f"`{task}`를 만들었어요. {owner}의 {id_column}가 INV-PEOPLE에 없어 업무 카드는 보내지 못했어요."
+    if sent == "failed":
+        return f"`{task}`를 만들었어요. {owner}에게 업무 카드를 보내지 못했어요 (DM이 막혀 있을 수 있어요). 직접 알려 주세요."
     return f"`{task}`를 만들어 {owner}에게 보냈어요."
 
 
@@ -337,7 +339,10 @@ class Triage:
     def refresh(self, meeting_id: str, channel: str, message: str, note: str = "") -> None:
         where = (channel, message) if channel and message else self.book.card(meeting_id)
         if where:
-            self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            try:
+                self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            except Exception:   # the pick is saved; the card shows it at the next one
+                log.warning("could not redraw the triage card of %s", meeting_id, exc_info=True)
 
     def apply(self, item: Item, action: str, choice: str, clicker: str, channel: str, message: str,
               due_text: str = "") -> tuple[str, list[str]]:

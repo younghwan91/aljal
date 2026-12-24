@@ -110,8 +110,7 @@ class MailFollowups:
         return None, (rel, meta)
 
     def _note(self, click: Click, card: Card, note: str, close: bool = True) -> None:
-        if click.channel and click.message:
-            self.a.messenger.update(click.channel, click.message, card.closed(note) if close else card.noted(note))
+        self.a.redraw(click.channel, click.message, card.closed(note) if close else card.noted(note))
 
     def sent(self, stem: str, click: Click) -> str:
         outcome, found = self._check(stem, click, ("draft",))
