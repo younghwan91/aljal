@@ -230,6 +230,9 @@ def endpoint(settings, web) -> Endpoint:
         receiver.append(Receiver(messenger, inbox))
         ready.set()
         inbox.bot.scheduler.start()
+        if not settings.kakaowork_verify_jwt:
+            log.warning("KAKAOWORK_VERIFY_JWT=0: anyone who knows the callback address can press buttons in another "
+                        "person's name, [승인] too. Turn the JWT on (docs/kakaowork.md)")
         log.info("aljal KakaoWork bot up: %s, %s (JWT %s)", CALLBACK_PATH, REQUEST_PATH,
                  "required" if settings.kakaowork_verify_jwt else "checked when sent")
 

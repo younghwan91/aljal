@@ -106,6 +106,9 @@ class Render(unittest.TestCase):
         self.assertEqual(c["actions"][0], {"type": "message", "label": "승인", "postback": "aljal-ask:k1:" + cards.APPROVAL_APPROVE + ":APR-0003"})
         self.assertEqual(c["actions"][1]["postback"], "aljal:k1:" + cards.APPROVAL_REJECT + ":APR-0003")
 
+    def test_document_text_calls_nobody(self):
+        self.assertEqual(render.to_works('<m userId="all"> 상호 <@u1>'), '＜m userId="all"> 상호 <m userId="u1">')
+
     def test_button_label_and_count_limits(self):
         many = Card("t", "t", buttons=tuple(Button("가" * 30, "x", str(i)) for i in range(12)))
         c = render.render_card(many)

@@ -318,7 +318,9 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
 
 
 def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
-    """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions."""
+    """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions.
+    `<` in a record stays text: `<!channel>` in a title would call everyone."""
+    markdown = re.sub(r"&(?!(?:amp|lt|gt);)", "&amp;", markdown).replace("<", "&lt;")
     return to_chat(markdown, mentions, bold="*")
 
 

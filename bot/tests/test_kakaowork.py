@@ -221,6 +221,11 @@ class WiringTests(unittest.TestCase):
         self.assertEqual((s.platforms, s.kakaowork_app_key, s.kakaowork_verify_jwt),
                          (("slack", "kakaowork"), "kw-secret", True))
         self.assertNotIn("KAKAOWORK_APP_KEY", env)
+        base = {"MESSENGER": "kakaowork", "KAKAOWORK_APP_KEY": "k", "ANTHROPIC_API_KEY": "k", "RECORDS_DIR": str(root)}
+        for given, want in ((None, True), ("", True), ("0", False)):   # refused unless switched off by name
+            with self.subTest(given=given):
+                extra = {} if given is None else {"KAKAOWORK_VERIFY_JWT": given}
+                self.assertEqual(load_settings({**base, **extra}).kakaowork_verify_jwt, want)
         self.assertEqual(dataclasses.replace(s, messenger="kakaowork").state_db.name, "state-kakaowork.db")
         with self.assertRaises(SystemExit):
             load_settings({"MESSENGER": "kakaowork", "RECORDS_DIR": str(root)})
@@ -236,7 +241,8 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(web.routes), {CALLBACK_PATH, REQUEST_PATH})
         self.assertTrue(web.routes[REQUEST_PATH].reply)
         self.assertFalse(web.routes[CALLBACK_PATH].reply)
-        self.assertTrue(web.routes[CALLBACK_PATH].verify({}, b"{}"))             # JWT not required: no header passes
+        self.assertFalse(web.routes[CALLBACK_PATH].verify({}, b"{}"))            # else anyone could press [승인]
+        self.assertFalse(web.routes[REQUEST_PATH].verify({}, b"{}"))
         self.assertFalse(web.routes[CALLBACK_PATH].verify({"Authorization": "Basic x"}, b"{}"))
         required = check_jwt(Verifier(lambda: [], required=True))
         self.assertFalse(required({}, b"{}"))

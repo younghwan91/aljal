@@ -187,7 +187,7 @@ def fetch(url: str, opener=None, timeout: float = TIMEOUT, limit: int = MAX_BYTE
         with (opener or urllib.request.build_opener(_HttpsOnly())).open(req, timeout=timeout) as resp:
             if urllib.parse.urlsplit(resp.geturl()).scheme.lower() != "https":
                 raise CalendarError("redirect")
-            while chunk := resp.read(64 * 1024):
+            while chunk := resp.read1(64 * 1024):   # what has arrived: read() would wait past the deadline
                 size += len(chunk)
                 if size > limit:
                     raise CalendarError("size")
@@ -302,12 +302,23 @@ def _event(comp, tz: dt.tzinfo) -> Event | None:
     return Event(key, title, start, max(end, start), all_day, tuple(people))
 
 
+def _too_often(comp) -> bool:
+    """A rule that repeats every minute or second: no meeting does, and expanding it would fill the memory."""
+    rules = comp.get("RRULE") or []
+    for rule in rules if isinstance(rules, list) else [rules]:
+        if (str((rule.get("FREQ") or [""])[0]).upper() in ("SECONDLY", "MINUTELY") or len(rule.get("BYSECOND") or []) > 1
+                or len(rule.get("BYMINUTE") or []) > 4):
+            return True
+    return False
+
+
 def parse(data: bytes, start: dt.datetime, end: dt.datetime, tz: dt.tzinfo) -> Feed:
     """The events between `start` and `end`, recurring ones expanded, cancelled ones left out, times in `tz`."""
     import icalendar
     import recurring_ical_events
     try:
         cal = icalendar.Calendar.from_ical(data)
+        cal.subcomponents = [c for c in cal.subcomponents if not _too_often(c)]
         found = recurring_ical_events.of(cal).between(start, end)
     except Exception:  # whatever the file holds, say only that it is not a calendar
         raise CalendarError("format") from None
@@ -406,7 +417,7 @@ class Calendars:
         self.ticks: Callable[[], float] = time.monotonic
         self._cache: BoundedCache = BoundedCache(CACHE_MAX)   # handle -> (ticks, digest, day, feed)
         self._lock = threading.Lock()
-        self._fetching = threading.Lock()
+        self._fetching: dict[str, threading.Lock] = {}   # one per person: a slow server holds up only its owner
 
     # ---------------------------------------------------------------- connection
 
@@ -460,9 +471,10 @@ class Calendars:
 
         with self._lock:
             hit = cached()
+            fetching = self._fetching.setdefault(handle, threading.Lock())
         if hit:
             return hit[3]
-        with self._fetching:            # one download at a time; a second caller finds the first one's result
+        with fetching:                  # one download at a time; a second caller finds the first one's result
             with self._lock:
                 hit = cached()
             if hit:

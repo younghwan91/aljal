@@ -1,9 +1,12 @@
 """What the adapters share from bot/messenger.py: plain text, message splitting and the in-memory history."""
 import unittest
+import urllib.request
+from unittest import mock
 
 from bot import discord_adapter, naverworks_adapter, slack_adapter, teams_adapter, telegram_adapter
-from bot.messenger import BOLD, History, Messenger, Persona, Said, Sent, chunks, plain
+from bot.messenger import BOLD, Card, History, Messenger, Persona, Said, Sent, chunks, plain
 from bot.naverworks import render as naverworks_render
+from bot.tests import fakes
 
 
 def said(mid: str, time: float) -> Said:
@@ -49,6 +52,39 @@ class PersonaDefaultTests(unittest.TestCase):
         self.assertEqual(Plain.posts, [("T1", "**Robin (Secretary · Lead)**\n안녕")])
         self.assertEqual(sent, Sent("T1", "1"))
         self.assertIsNone(m.open_thread("C1", "M1", "요청"))
+
+
+class SlackOutsideTextTests(unittest.TestCase):
+    """Text out of a document stays text in Slack, and the bot token goes to Slack only."""
+
+    def test_document_text_is_no_link_and_calls_nobody(self):
+        for given, want in {
+            "<https://evil.example/login|홈택스 확인>": "&lt;https://evil.example/login|홈택스 확인>",
+            "<!channel> A&B": "&lt;!channel> A&amp;B",
+            "담당 <@U0JUN> <#C123>": "담당 <@U0JUN> <#C123>",
+            "출처 <https://a.example/m>": "출처 <https://a.example/m>",
+            "> 인용": "> 인용",
+        }.items():
+            with self.subTest(given=given):
+                self.assertEqual(slack_adapter.literal(given), want)
+                self.assertEqual(slack_adapter.literal(want), want)
+        slack = fakes.FakeSlack()
+        m = slack_adapter.SlackMessenger(slack)
+        m.post("C1", "<!here> 안녕")
+        m.post("C1", Card("t", "**<!channel>**", ("<https://e.example|x>",)))
+        self.assertNotIn("<!", str(slack.calls))
+        self.assertNotIn("<https", str(slack.calls))
+
+    def test_the_token_goes_to_slack_only(self):
+        with mock.patch("urllib.request.build_opener", side_effect=AssertionError("asked for")):
+            for url in ("https://evil.example/f", "http://files.slack.com/f", "http://127.0.0.1/f",
+                        "https://slack.com.evil.example/f", "https://evilslack.com/f"):
+                with self.subTest(url=url), self.assertRaises(PermissionError):
+                    slack_adapter.download(url, "xoxb-test")
+        self.assertTrue(slack_adapter.slack_host("https://files.slack.com/files-pri/T1-F1/x.png"))
+        req = urllib.request.Request("https://files.slack.com/f", headers={"Authorization": "Bearer xoxb-test"})
+        with self.assertRaises(PermissionError):
+            slack_adapter._SlackOnly().redirect_request(req, None, 302, "Found", {}, "https://evil.example/f")
 
 
 class HistoryTests(unittest.TestCase):
