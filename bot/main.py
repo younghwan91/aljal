@@ -1005,6 +1005,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
                           l1_runner=L1Runner(settings, llm=llm))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
+    scheduler.recover = actions.threads.recover
     scheduler.git_admin = settings.git_admin or None
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,

@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 MAX_DRAFTS = 100                          # drafts from one statement or list; the same file again does the rest
 NO_RECEIPT = "영수증 없음:"                       # the 용도 line holding the owner's reason
+REFUNDED = "부분취소된"                          # the 용도 line saying why the amount is not the receipt's
 PURPOSE_UNKNOWN = "누구와, 무슨 일로 썼는지 아직 몰라요 (확인 필요)."
 SPREADSHEET = {"xlsx", "xls"}
 HANDLE = re.compile(r"@[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
@@ -306,7 +307,7 @@ class ExpenseChase:
         title = f"{row['merchant'] or '가맹점 미상'} · 카드 결제"
         text = purpose or PURPOSE_UNKNOWN
         if row.get("refunded"):
-            text += f"\n부분취소된 {row['refunded']:,}원을 뺀 금액이에요."
+            text += f"\n{REFUNDED} {row['refunded']:,}원을 뺀 금액이에요."
         res = self.store.create("expense", title=title, owner=owner, date=row["date"], fields=fields,
                                 body=f"# {title}\n\n## 용도\n\n{text}\n", by="agent",
                                 message=f"records: add {{ids}} (expense) from card line {row['ref']} for {owner}, "

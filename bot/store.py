@@ -192,8 +192,11 @@ def set_fields(text: str, updates: dict) -> str:
             continue
         stop = idx + 1
         if _strip_comment(KEY_LINE.match(lines[idx]).group(2)).strip() == "":
-            while stop < end and re.match(r"^\s*-\s", lines[stop]):
-                stop += 1
+            for i in range(idx + 1, end):   # comments and blank lines between the items go with them
+                if re.match(r"^\s*-\s", lines[i]):
+                    stop = i + 1
+                elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                    break
         new = [] if value is None else [f"{key}: {format_value(value)}"]
         lines[idx:stop] = new
         end += len(new) - (stop - idx)

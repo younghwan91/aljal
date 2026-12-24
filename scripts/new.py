@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -36,18 +37,29 @@ def load_schema(doc_type: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _deleted(folder: Path, prefix: str) -> list[str]:
+    """Ids with this prefix that git remembers as deleted. Their number stays taken: a card, a link or a message
+    that names the old record would otherwise mean the new one. Empty outside a git repository."""
+    try:
+        out = subprocess.run(["git", "-C", str(folder), "log", "--diff-filter=D", "--no-renames", "--name-only",
+                              "--format=", "--", f"{prefix}*.md"], capture_output=True, text=True, encoding="utf-8")
+    except OSError:   # no git here
+        return []
+    return [Path(line).stem for line in out.stdout.splitlines() if line] if out.returncode == 0 else []
+
+
 def next_id(schema: dict, folder: Path, date: dt.date, handle: str) -> str:
     fmt = schema["x-id-format"]
     iso = date.isocalendar()
     fields = {"date": date.strftime("%Y%m%d"), "isoweek": f"{iso.year}W{iso.week:02d}", "handle": handle}
     if "{seq" not in fmt:
         return fmt.format(**fields)
-    # find the highest existing sequence number for the same prefix
+    # find the highest sequence number ever used for the same prefix
     prefix = fmt.split("{seq")[0].format(**fields)
     used = []
     if folder.exists():
-        for f in folder.glob(f"{prefix}*.md"):
-            tail = f.stem[len(prefix):]
+        for name in [f.stem for f in folder.glob(f"{prefix}*.md")] + _deleted(folder, prefix):
+            tail = name[len(prefix):]
             if tail.isdigit():
                 used.append(int(tail))
     return fmt.format(**fields, seq=max(used, default=0) + 1)

@@ -2,6 +2,7 @@
 import datetime as dt
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -756,6 +757,22 @@ class NewCreateTests(Base):
             ids = [new.create(doc_type, title="x", owner="@jun", date="2026-12-07", root=self.root)[0]
                    for _ in range(12)]
             self.assertEqual((len(set(ids)), ids[-1]), (12, last))
+
+    def test_a_deleted_records_number_is_not_used_again(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), "-c", "commit.gpgsign=false", *args], check=True,
+                           capture_output=True)
+        git("init", "-q")
+        # throwaway repo: only a fallback identity where the machine has none (CI)
+        if subprocess.run(["git", "-C", str(self.root), "config", "user.email"], capture_output=True).returncode:
+            git("config", "user.name", "Records Bot")
+            git("config", "user.email", "records-bot@example.com")
+        made = [new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)[1] for _ in range(2)]
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", "two")
+        made[1].unlink()
+        git("commit", "-q", "--no-verify", "-am", "drop the second")
+        self.assertEqual(new.create("task", title="y", owner="@jun", date="2026-12-07", root=self.root)[0], "TASK-0003")
 
     def test_create_raises_instead_of_exiting(self):
         for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):

@@ -188,6 +188,10 @@ class ThreadBook(StateDB):
         out["items"] = json.loads(out["items"])
         return out
 
+    def fixing(self) -> list[int]:
+        with self._db() as db:
+            return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
+
     def set(self, pid: str | int, **changes) -> None:
         if "items" in changes:
             changes["items"] = json.dumps(changes["items"], ensure_ascii=False)
@@ -312,6 +316,12 @@ class ThreadTasks:
         self._redraw(preview, f"고치는 중: {words[:200]}")
         self.a.background(lambda: self._redo(preview, sub.user, words))
         return "ok"
+
+    def recover(self) -> None:
+        """At start: a preview whose correction a restart cut off opens again, with its buttons."""
+        for pid in self.book.fixing():
+            self.book.set(pid, state="open")
+            self._redraw(self.book.get(pid), "고치는 중에 봇이 다시 시작됐어요. [고치기]를 다시 눌러 주세요.")
 
     def _redo(self, preview: dict, user: str, words: str) -> None:
         items, note = None, "고치지 못했어요. 다시 [고치기]를 눌러 주세요."

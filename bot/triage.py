@@ -385,11 +385,16 @@ class Triage:
         change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,
                              quote=item.quote, detail=item.detail, source=item.meeting, clicker=clicker,
                              date=str(meeting.get("date") or self.clock().date().isoformat()))
-        res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
-                                         f"by {clicker}")
-        if not res.ok:
-            return res.errors, ""
-        task = res.id
+        # a stop between these commits leaves the task made and the item open: the next pick goes on with that task
+        task = next((str(t["id"]) for t in self.store.all_of("task") if loaded and t.get("source") == item.meeting
+                     and (t.get("title"), t.get("owner"), str(t.get("due"))) == (item.title, item.owner, item.due)
+                     and t.get("status") == "proposed" and t["id"] not in (meeting.get("tasks") or [])), None)
+        if task is None:
+            res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
+                                             f"by {clicker}")
+            if not res.ok:
+                return res.errors, ""
+            task = res.id
         notes = []
         if loaded:
             tasks = [t for t in (meeting.get("tasks") or []) if t] + [task]
