@@ -459,6 +459,29 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.remote_log()[:2], ["records: add TASK-0001", "add TASK-0007"])
         self.assertEqual(sorted(t["id"] for t in self.store.all_of("task")), ["TASK-0001", "TASK-0007"])
 
+    def test_a_sync_waits_for_a_write_before_it_rebases(self):
+        other = self.clone()
+        fakes.write_record(other, "tasks", {**TASK, "id": "TASK-0007"})
+        git(other, "push", "-q")
+        fetched, done = threading.Event(), []
+        net = self.store.sync._net
+
+        def fetch(*args):
+            out = net(*args)
+            fetched.set()
+            return out
+        head = git(self.root, "rev-parse", "HEAD")
+        with mock.patch.object(self.store.sync, "_net", fetch):
+            worker = threading.Thread(target=lambda: done.append(self.store.sync._attempt()))
+            with self.store.writing():
+                worker.start()
+                self.assertTrue(fetched.wait(30))
+                worker.join(0.5)                     # without the lock the rebase would be over by now
+                self.assertEqual((done, git(self.root, "rev-parse", "HEAD")), ([], head))
+            worker.join(30)
+        self.assertEqual(done, ["ok"])
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), head)
+
     def clone(self):
         other = self.root.parent / (self.root.name + "-other")
         git(self.root.parent, "clone", "-q", str(self.remote), str(other))

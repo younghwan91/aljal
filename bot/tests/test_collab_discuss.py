@@ -382,6 +382,18 @@ class DirectTests(DiscussBase):
         self.assertIn("1월 11일이 가능해요.", "\n".join(said_in(self.llm.of(CASEY)[1])))
         self.assertIn("1월 11일이에요.", self.conclusions()[0][2])
 
+    def test_no_team_note_line_crosses_in_the_question(self):
+        self.note("Marketing", MKT_NOTE)
+        self.llm.add(CASEY, discusses(question=f"출시일을 언제로 할까요?\n{MKT_NOTE}", needed=f"출시일 하나\n{MKT_NOTE}"),
+                     says("열었어요."), says("마케팅 입장"), concludes(), says("끝"))
+        self.llm.add(TAYLOR, says("1월 11일이 가능해요."))
+        self.ask("@Casey 출시일 정해 줘")
+        self.settle()
+        heard = everything(self.llm.of(TAYLOR)[0])
+        self.assertIn("출시일을 언제로 할까요?", heard)
+        self.assertNotIn(MKT_NOTE, heard)
+        self.assertNotIn(MKT_NOTE, "\n".join(c for _, _, c in self.posts()))
+
     def test_a_reply_that_names_colleagues_gets_no_hand_off_line(self):
         self.llm.add(CASEY, says("Taylor 님 일정이 먼저예요."), concludes(), says("끝"))
         self.llm.add(TAYLOR, says("Casey 님 말대로 Nora가 볼게요."))

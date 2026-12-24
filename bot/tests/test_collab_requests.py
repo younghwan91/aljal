@@ -401,6 +401,17 @@ class AskTeamTests(RequestBase):
         self.assertIn("확인했어요.", heard)
         self.assertNotIn(MKT_NOTE, heard)
 
+    def test_the_deadline_of_a_request_carries_no_note_line(self):
+        self.note("Marketing", MKT_NOTE)
+        self.llm.add(CASEY, asks(due=f"2026-12-31\n{MKT_NOTE}"), says("물었어요."), says("끝"))
+        self.llm.add(TAYLOR, says("답이에요"))
+        self.ask("@Casey 확인해 줘")
+        self.settle()
+        heard = everything(self.llm.of(TAYLOR)[0])
+        self.assertIn("2026-12-31", heard)
+        self.assertNotIn(MKT_NOTE, heard)
+        self.assertNotIn(MKT_NOTE, "\n".join(c for _, _, c in self.posts()))
+
     def test_request_turns_count_in_the_receiving_teams_budget(self):
         self.llm.add(CASEY, asks(), says("물었어요."), says("끝"))
         self.llm.add(TAYLOR, says("답이에요", usage(inp=1_000_000)))
@@ -727,6 +738,22 @@ class RequestRestartTests(RequestBase):
         self.assertIn("1월 11일이에요.", given)
         self.assertIn("요청한 팀: Product", given)
         self.assertNotIn(PRODUCT_NOTE, given)
+
+    def test_a_line_of_a_team_turned_off_since_is_heard_without_its_notes(self):
+        self.note("Product", PRODUCT_NOTE)
+        self.build()
+        self.llm.add(TAYLOR, says(f"1월 11일이에요.\n{PRODUCT_NOTE}"))
+        msg = self.ask("@Taylor 출시일 알려 줘")
+        self.settle()
+        (self.root / "aljal.toml").write_text(TEAMS, encoding="utf-8")      # Product off
+        self.build()
+        self.assertNotIn("Product", self.org.teams)
+        self.llm.add(CASEY, says("봤어요."))
+        self.send(fd.message(D_MINJI, "@Casey 이어서 봐 줘", channel=self.thread_of(msg), guild=True, thread_of=LEADS))
+        self.settle()
+        heard = everything(self.llm.of(CASEY)[0])
+        self.assertIn("1월 11일이에요.", heard)
+        self.assertNotIn(PRODUCT_NOTE, heard)
 
     def test_restart_with_an_open_request_closes_it_once(self):
         self.asked()
