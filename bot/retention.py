@@ -13,7 +13,7 @@ What is finished:
   to press;
 - a staff member's memory of a conversation, once every job that used the conversation is finished;
 - an offer, preview, proposal or routine that is no longer open; a meeting's triage card with no open item;
-- a DM exchange, KEEP_DAYS after it was answered.
+- a DM exchange, a day after it was answered (dm_context.KEEP_SECONDS).
 
 The 30 days count from when it finished, which the rows keep only for a DM exchange and for a job that ended with
 its last turn. A card, a job with a project and a stopped job keep no time of their end: they count from the first
@@ -36,6 +36,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Callable
 
+from .dm_context import KEEP_SECONDS
 from .statedb import StateDB
 
 log = logging.getLogger(__name__)
@@ -211,7 +212,8 @@ class _Sweep:
     def run(self) -> int:
         self.team()
         self.cards()
-        self.delete("dm_exchanges", [r["rowid"] for r in _rows(self.db, "dm_exchanges", "at") if r["at"] < self.old])
+        self.delete("dm_exchanges", [r["rowid"] for r in _rows(self.db, "dm_exchanges", "at")
+                                     if r["at"] < self.now - KEEP_SECONDS])
         for key, at in self.marks.items():
             if at < self.old and key not in self.open_marks:
                 self.db.execute("DELETE FROM retention_marks WHERE key = ? AND at < ?", (key, self.old))

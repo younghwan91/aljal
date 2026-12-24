@@ -13,7 +13,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
    `approve` tiers: you prepare, a person executes.
 3. Never set `reviewed_by` or `decided_by`, and never move an agent-written document
    to a final status (each schema's `x-final-statuses`: `final`, `accepted`, `done`,
-   `approved`, `purchased`, `recorded`, ...). `scripts/validate.py` rejects it.
+   `approved`, `purchased`, `recorded`, ...). `scripts/validate.py` catches only a final status without
+   `reviewed_by`; it cannot tell who filled a field, so its `ok` is no permission.
    Only a person sets them: by hand, or through the bot's button handler (Slack or Discord),
    which is code acting on that person's click and writes the clicker's handle. The LLM
    never writes them, not even when someone asks in chat.
