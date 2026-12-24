@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import Settings, load_app_config
 from .llm import only_model
+from .people import People
 from .staff import config_script
 
 log = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 def check(settings: Settings) -> None:
     _records(settings.records_dir)
     _aljal_toml(settings)
+    _slack_tokens(settings)
     _claude(settings)
 
 
@@ -57,6 +59,13 @@ def _aljal_toml(settings: Settings) -> None:
         cfg = load_app_config(settings.records_dir)
     except (ValueError, TypeError, AttributeError, OSError) as e:
         raise SystemExit(f"aljal.toml has an error, fix it and start again: {e}") from None
+    people = People(settings.records_dir, platform=settings.platforms[0], order=settings.platforms)
+    for where, handle in (("aljal.toml [approval] approver", cfg.approval.approver),
+                          ("aljal.toml [approval] second_approver", cfg.approval.second_approver),
+                          ("GIT_ADMIN", settings.git_admin)):
+        if handle and not people.user_for(handle):
+            log.warning("%s is %s, who has no messenger ID in records/inventory/INV-PEOPLE.md: approvals and notices "
+                        "for them reach nobody. Put the right handle there, or their ID in the register", where, handle)
     # Discord knows channels by id only; a name matches nothing and nothing says so
     channels = []
     if settings.platforms[0] == "discord" and cfg.brief.channel:   # the team brief goes to the first messenger
@@ -68,6 +77,17 @@ def _aljal_toml(settings: Settings) -> None:
         if wrong := [v for v in values if not v.isdigit()]:
             log.warning("%s: %s is not a Discord channel id (right-click the channel > Copy Channel ID), so the bot "
                         "will not use it", where, ", ".join(wrong))
+
+
+def _slack_tokens(settings: Settings) -> None:
+    if "slack" not in settings.platforms:
+        return
+    for name, token, prefix in (("SLACK_BOT_TOKEN", settings.slack_bot_token, "xoxb-"),
+                                ("SLACK_APP_TOKEN", settings.slack_app_token, "xapp-")):
+        if not token.startswith(prefix):
+            raise SystemExit(f"{name} must start with {prefix}: copy it again from https://api.slack.com/apps into "
+                             "deploy/.env (the bot token is under OAuth & Permissions, the app token under Basic "
+                             "Information)")
 
 
 def _claude(settings: Settings) -> None:

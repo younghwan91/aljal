@@ -249,9 +249,16 @@ class Secretary:
     def _who(self, route: Route):
         person = self.people.by_user(route.user)
         if person is None:
-            column = self.messenger.id_column
-            self.say(route, f"{self.messenger.mention(route.user)} 님을 아직 몰라요. `records/inventory/INV-PEOPLE.md`의 "
-                            f"`{column}` 칸에 `{route.user}`를 적어 주면 그때부터 도울게요.")
+            column, listed = self.messenger.id_column, self.people.mentions(route.user)
+            if listed is None:
+                how = ("구성원 명단이 아직 없어요. 봇을 설치한 분이 회사 레포에서 `python3 scripts/new.py people --title "
+                       f"\"구성원\" --owner @<내 핸들> --by human`으로 만들고 `{column}` 칸에 `{route.user}`를 적어 주면")
+            elif listed:
+                how = (f"`records/inventory/INV-PEOPLE.md`에 `{route.user}`가 있지만 그 줄을 읽지 못했어요. "
+                       "`python3 scripts/validate.py`가 알려 주는 칸을 고치면")
+            else:
+                how = f"`records/inventory/INV-PEOPLE.md`의 `{column}` 칸에 `{route.user}`를 적어 주면"
+            self.say(route, f"{self.messenger.mention(route.user)} 님을 아직 몰라요. {how} 그때부터 도울게요.")
         return person
 
     def _handles(self, text: str) -> str:
@@ -332,7 +339,9 @@ class Secretary:
             if result.startswith("no_id:"):
                 who = result.split(":", 1)[1]
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
-                             "보내지 못했어요.")
+                             "보내지 못했어요."
+                             + (" 승인자는 `aljal.toml`의 `[approval]`에서 정해요. 고친 뒤 이 품의를 다시 올려 달라고 해 주세요."
+                                if doc_id.startswith("APR-") else ""))
         return notes
 
     def _offer(self, ctx: RunContext) -> None:
@@ -881,6 +890,9 @@ class Bot:
 TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
 KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예약 실행 포함)이 처리되지 않고 있어요. "
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
+TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "
+               "글자 값은 따옴표로 감싸요.")
+_good_config: dict[Path, tuple[AppConfig, str]] = {}   # records dir -> the settings last read, the error told since
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
@@ -988,12 +1000,27 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
           order: tuple[str, ...] = ()) -> Bot:
     """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
-        return load_app_config(settings.records_dir)
+        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once."""
+        try:
+            cfg = load_app_config(settings.records_dir)
+        except (ValueError, TypeError, AttributeError) as e:
+            cfg, told = _good_config.get(settings.records_dir, (None, ""))
+            if cfg is None:
+                raise
+            if told != str(e):
+                _good_config[settings.records_dir] = (cfg, str(e))
+                log.error("aljal.toml has an error, the settings from before stay: %s", e)
+                _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{e}")
+            return cfg
+        _good_config[settings.records_dir] = (cfg, "")
+        return cfg
 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
     people = People(settings.records_dir, platform=messenger.name, order=order)
     state = State(settings.state_db)
     questions = PendingQuestions()
+    with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
+        config()
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
     llm.on_key_rejected = _key_notice(settings, people, messenger, config)
     runner = AgentRunner(settings, store, people, config, questions, llm=llm)

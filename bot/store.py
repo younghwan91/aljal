@@ -93,7 +93,7 @@ def _split_flow(inner: str) -> list[str]:
 
 
 def _fm_end(lines: list[str]) -> int:
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":   # Notepad may put a byte order mark first
         raise ValueError("no frontmatter")
     return next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
 

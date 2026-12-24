@@ -135,6 +135,22 @@ class ToolboxTests(unittest.TestCase):
         self.assertNotIn("is_error", owner.update_record({"id": "APR-0001", "fields": {"amount": 1600000}}))
         self.assertEqual(self.store.read("APR-0001")[0]["amount"], 1600000)
 
+    def test_an_approver_who_is_not_registered_is_refused_and_a_new_one_is_used_when_raised_again(self):
+        toml = self.root / "aljal.toml"
+        good = toml.read_text(encoding="utf-8")
+        toml.write_text(good.replace('approver = "@minji"', 'approver = "@template"', 1), encoding="utf-8")
+        self.config = load_app_config(self.root)
+        r = self.box(flow="approval", requester="@seoyeon", slack="U0SEO").create_record(self.approval(1500000))
+        self.assertIn("@template as the approver", text_of(r))
+        self.assertIsNone(self.store.read("APR-0001"))
+        toml.write_text(good, encoding="utf-8")
+        self.config = load_app_config(self.root)
+        tb = self.box(flow="approval", requester="@seoyeon", slack="U0SEO")
+        tb.create_record(self.approval(1500000))
+        self.store.update("APR-0001", {"approver": "@hana"})   # as aljal.toml said when it was raised
+        self.assertNotIn("is_error", tb.update_record({"id": "APR-0001", "fields": {"status": "requested"}}))
+        self.assertEqual(self.store.read("APR-0001")[0]["approver"], "@minji")
+
     def test_an_approval_is_in_the_name_of_who_asked(self):
         r = self.box(flow="ask", requester="@jun").create_record(self.approval(1500000, owner="@seoyeon"))
         self.assertIn("owner set to @jun", text_of(r))

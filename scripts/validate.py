@@ -120,7 +120,7 @@ def _split_flow(inner: str) -> list[str]:
 
 def parse_frontmatter(text: str) -> tuple[dict, str, int]:
     """Parse the flat YAML subset aljal uses. Returns (data, body, body_start_line)."""
-    lines = text.split("\n")
+    lines = text.removeprefix("\ufeff").split("\n")   # Notepad may put a byte order mark first
     if not lines or lines[0].strip() != "---":
         raise FrontmatterError("file must start with a '---' frontmatter block")
     try:
@@ -232,6 +232,8 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
             if not is_date(value):
                 errs.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
     elif t == "integer":
+        if isinstance(value, str) and re.fullmatch(r"\d+", value):
+            return [f"{key}: remove the quotes around the number ({key}: {value})"]
         if isinstance(value, bool) or not isinstance(value, int):
             return [f"{key}: must be a whole number without commas or units (3780000), got {value!r}"]
         if "minimum" in spec and value < spec["minimum"]:
@@ -354,8 +356,12 @@ def is_template(path: Path) -> bool:
     return path.parent.name == "templates"
 
 
+# the registers a company makes once; templates name them
+MADE_ONCE = {"INV-SAAS": 'saas-inventory --title "SaaS 목록"', "INV-PEOPLE": 'people --title "구성원"'}
+
+
 def _unreadable(e: Exception) -> str:
-    return "file is not UTF-8" if isinstance(e, UnicodeDecodeError) else f"file cannot be read: {e}"
+    return "file is not UTF-8: save it again as UTF-8" if isinstance(e, UnicodeDecodeError) else f"file cannot be read: {e}"
 
 
 def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list[str]]:
@@ -548,7 +554,9 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
         text = json.dumps(d.data, ensure_ascii=False) + "\n" + _strip_html_comments(d.body)
         for ref in sorted(set(rx.findall(text))):
             if ref != own and ref not in known:
-                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the records")
+                make = MADE_ONCE.get(ref, "")
+                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the records" + (
+                    f"; make it: python3 scripts/new.py {make} --owner @<handle> --by human" if make else ""))
     return out
 
 

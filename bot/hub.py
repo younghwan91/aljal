@@ -320,7 +320,10 @@ def run(settings) -> None:
     for name in settings.platforms:
         own = dataclasses.replace(settings, messenger=name)
         module = importlib.import_module(f".{ADAPTERS[name]}", __package__)
-        endpoints[name] = module.endpoint(own, web)
+        try:
+            endpoints[name] = module.endpoint(own, web)
+        except StartError as e:
+            raise SystemExit(f"{name} did not start: {e}") from None
         routed[name] = Routed(endpoints[name].messenger)
     wire(routed)
     for n, name in enumerate(settings.platforms):

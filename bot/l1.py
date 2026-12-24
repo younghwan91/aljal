@@ -29,7 +29,7 @@ from typing import Callable, Literal, TypeVar
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cards, flows, invoices, textguard
+from . import cards, expense_checks, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
 from .calendars import with_purpose
 from .config import Settings
@@ -503,8 +503,10 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     doc_id = tb.ctx.created[-1]
     pay = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}[payment]
     pay += f" {x.card_last4}" if x.card_last4 else ""
+    missing = expense_checks.check(tb.store, doc_id).missing   # the card then has no [맞아요]
     head = (f"`{doc_id}` {x.merchant} {x.amount:,}원 ({x.date}, {category}, {pay})을 확인 대기로 기록했어요. "
-            "맞으면 [맞아요]를 눌러 주세요.")
+            + (f"확정하려면 필요한 것: {', '.join(missing)}. [고칠게요]로 알려 주세요." if missing
+               else "맞으면 [맞아요]를 눌러 주세요."))
     notes += [f"같은 날 같은 금액·가맹점의 `{d}`이 있어요. 중복인지 확인해 주세요." for d in dups if d]
     return doc_id, [head, *notes, *x.notes]
 

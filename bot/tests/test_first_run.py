@@ -103,6 +103,85 @@ class StartTests(unittest.TestCase):
             self.assertIn(word, text)
         self.assertNotIn("300000000000000101", text)
 
+    def test_an_approver_nobody_can_reach_is_warned_about(self):
+        self.toml('[approval]\napprover = "@template"\n')
+        with self.assertLogs("bot.preflight", "WARNING") as logs:
+            self.start(GIT_ADMIN="@gone")
+        text = "\n".join(logs.output)
+        for word in ("[approval] approver is @template", "GIT_ADMIN is @gone", "INV-PEOPLE"):
+            self.assertIn(word, text)
+        self.toml('[approval]\napprover = "@minji"\n')
+        with self.assertNoLogs("bot.preflight", "WARNING"):
+            self.start()
+
+    def test_slack_tokens_in_each_others_place(self):
+        good = {"MESSENGER": "slack", "SLACK_BOT_TOKEN": "xoxb-1", "SLACK_APP_TOKEN": "xapp-1"}
+        self.start(**good).assert_called_once()
+        self.refused("SLACK_BOT_TOKEN", "xoxb-", **{**good, "SLACK_BOT_TOKEN": "xapp-1"})
+        self.refused("SLACK_APP_TOKEN", "xapp-", **{**good, "SLACK_APP_TOKEN": "xoxb-1"})
+
+    def test_a_settings_file_saved_by_notepad(self):
+        path = self.root / "aljal.toml"
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        self.start().assert_called_once()
+
+
+class RefusedTokenTests(unittest.TestCase):
+    """The service says no to a token: the message names the setting."""
+
+    @unittest.skipUnless(importlib.util.find_spec("slack_bolt"), "slack_bolt is not installed")
+    def test_slack(self):
+        from slack_bolt.error import BoltError
+        from slack_sdk.errors import SlackApiError
+
+        from bot import hub, slack_adapter
+        settings = Settings("xoxb-1", "xapp-1", fakes.REPO)
+        with mock.patch("slack_bolt.App", side_effect=BoltError("token is invalid")), \
+                self.assertRaisesRegex(hub.StartError, "SLACK_BOT_TOKEN"):
+            slack_adapter.endpoint(settings)
+        app = mock.MagicMock()
+        app.client.auth_test.return_value = {"user_id": "UBOT"}
+        for error, raised in (("invalid_auth", hub.StartError), ("internal_error", SlackApiError)):
+            handler = mock.MagicMock()
+            handler.start.side_effect = SlackApiError("no", {"ok": False, "error": error})
+            with self.subTest(error=error), mock.patch("slack_bolt.App", return_value=app), \
+                    mock.patch("slack_bolt.adapter.socket_mode.SocketModeHandler", return_value=handler), \
+                    self.assertRaises(raised):
+                slack_adapter.endpoint(settings).serve(mock.MagicMock())
+
+    def test_telegram(self):
+        from bot import hub, telegram_adapter
+        settings = Settings("", "", fakes.REPO, messenger="telegram", telegram_bot_token="t")
+        for code, raised in ((401, hub.StartError), (502, telegram_adapter.TelegramError)):
+            error = telegram_adapter.TelegramError("getMe", "no", code)
+            with self.subTest(code=code), self.assertRaises(raised), \
+                    mock.patch.object(telegram_adapter.BotAPI, "call", side_effect=error):
+                telegram_adapter.endpoint(settings, None)
+
+    def test_the_start_ends_without_a_traceback(self):
+        from bot import hub
+        settings = Settings("", "", fakes.make_repo(), messenger="telegram", telegram_bot_token="t")
+        with mock.patch("bot.telegram_adapter.endpoint", side_effect=hub.StartError("fix TELEGRAM_BOT_TOKEN")), \
+                self.assertRaisesRegex(SystemExit, "telegram did not start: fix TELEGRAM_BOT_TOKEN"):
+            hub.run(settings)
+
+
+class RunningTests(unittest.TestCase):
+    def test_a_typo_in_aljal_toml_keeps_the_last_settings_and_tells_the_admin_once(self):
+        root = fakes.make_repo()
+        messenger = mock.MagicMock()
+        messenger.name = "slack"
+        with mock.patch.object(bot_main, "LLM"):
+            bot = bot_main.build(Settings("", "", root), messenger)
+        good = bot.secretary.config()
+        (root / "aljal.toml").write_text("[approval]\napprover = @jun\n", encoding="utf-8")
+        with mock.patch.object(bot_main, "_tell_admin_soon") as tell, self.assertLogs("aljal", "ERROR"):
+            self.assertEqual([bot.secretary.config(), bot.secretary.config()], [good, good])
+        tell.assert_called_once()
+        self.assertIn("line 2", tell.call_args.args[3])
+        (root / "aljal.toml").write_text('[approval]\napprover = "@jun"\n', encoding="utf-8")
+        self.assertEqual(bot.secretary.config().approval.approver, "@jun")
+
 
 @unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")
 class DiscordStartTests(unittest.TestCase):
