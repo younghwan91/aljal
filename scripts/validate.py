@@ -204,6 +204,14 @@ def id_regex(schemas: dict[str, Schema]) -> re.Pattern:
 
 # --------------------------------------------------------------------------- checks
 
+def is_date(text: str) -> bool:
+    """A real day written YYYY-MM-DD (fromisoformat alone also takes 20261124)."""
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) and dt.date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
 def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
     if template and isinstance(value, str) and PLACEHOLDER.search(value):
         return []
@@ -221,9 +229,7 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
         if "pattern" in spec and not re.search(spec["pattern"], value):
             errs.append(f"{key}: {value!r} does not match {spec['pattern']}")
         if spec.get("format") == "date":
-            try:
-                dt.date.fromisoformat(value)
-            except ValueError:
+            if not is_date(value):
                 errs.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
     elif t == "integer":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -283,6 +289,8 @@ def check_sections(schema: Schema, body: str, template: bool) -> list[str]:
                     continue
                 if not pat.match(s.strip()):
                     errs.append(f"'## {name}': item does not match the required format: {s.strip()!r}")
+                elif (due := re.search(r", ~(\d{4}-\d{2}-\d{2})\)$", s)) and not is_date(due.group(1)):
+                    errs.append(f"'## {name}': {due.group(1)} is not a day in the calendar: {s.strip()!r}")
         if "table_header" in rule:
             errs += _check_table(name, rule, content, template)
     return errs
@@ -540,7 +548,7 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
         text = json.dumps(d.data, ensure_ascii=False) + "\n" + _strip_html_comments(d.body)
         for ref in sorted(set(rx.findall(text))):
             if ref != own and ref not in known:
-                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the checked files")
+                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the records")
     return out
 
 
@@ -587,7 +595,8 @@ def collect(paths: list[str]) -> list[Path]:
 
 def check(paths: list[str], schemas: dict[str, Schema] | None = None
           ) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
-    """(errors, warnings) for every document under `paths`. Warnings never fail a run."""
+    """(errors, warnings) for every document under `paths`. Warnings never fail a run.
+    Ids and duplicates are checked against the whole records folder, even when `paths` names one file of it."""
     schemas = schemas or load_schemas()
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
@@ -602,11 +611,20 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
             errors[f] = errs
         if doc:
             docs.append(doc)
+    asked = {d.path.resolve() for d in docs}
+    for root in {records_root(d.path) for d in docs if not d.template} - {None}:
+        for f in collect([str(root)]):
+            if f.resolve() not in asked and not is_memory_file(f):
+                doc, _ = check_file(f, schemas)
+                if doc:
+                    docs.append(doc)
     for path, errs in check_references(docs, schemas).items():
-        errors.setdefault(path, []).extend(errs)
+        if path.resolve() in asked:
+            errors.setdefault(path, []).extend(errs)
     for records in _groups(docs):
         for path, warns in check_duplicate_expenses(records)[1].items():
-            warnings.setdefault(path, []).extend(warns)
+            if path.resolve() in asked:
+                warnings.setdefault(path, []).extend(warns)
     return errors, warnings
 
 

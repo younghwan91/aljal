@@ -234,6 +234,28 @@ created_by: human
 """
 
 
+class DateTests(Base):
+    def test_only_real_days_written_yyyy_mm_dd(self):
+        self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        path = "records/meetings/MTG-20261207-01.md"
+        self.write(path, GOOD_MEETING.replace("~2026-12-10", "~2026-11-31"))
+        self.assertIn("2026-11-31 is not a day", self.errors()[path][0])
+        self.write(path, GOOD_MEETING.replace("date: 2026-12-07", 'date: "20261207"'))   # Python 3.11 reads it
+        self.assertIn("is not a YYYY-MM-DD date", self.errors()[path][0])
+
+
+class OneFileTests(Base):
+    def test_one_file_is_checked_against_the_records_around_it(self):
+        dec = self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        mtg = self.write("records/meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(validate.run([str(mtg)]), {})
+        broken = self.write("records/decisions/DEC-0002.md", "---\ntype: decision\nid: DEC-0002\n---\n")
+        self.assertEqual(validate.run([str(mtg)]), {})   # another file's errors are not this one's
+        self.assertIn(broken, validate.run([str(broken)]))
+        dec.unlink()
+        self.assertIn("reference DEC-0001 does not exist", validate.run([str(mtg)])[mtg][0])
+
+
 class RegisterTests(Base):
     def test_table_cells_are_checked(self):
         self.write("inventory/INV-SAAS.md", SAAS)
