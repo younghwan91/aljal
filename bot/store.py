@@ -400,6 +400,7 @@ class _Entry:
     data: dict | None
     body: str
     row: object = _UNSET   # index.doc_from_text(path, text), made when a search first needs it
+    purpose: object = _UNSET   # suggest.purpose_line(body), the same way
 
 
 class RecordIndex:
@@ -877,6 +878,27 @@ class RecordStore:
             if e.row is not None:
                 rows.append(e.row)
         return rows
+
+    def suggest(self, merchant: str | None = None, owner: str | None = None, card: str | None = None,
+                biz_no: str | None = None) -> dict:
+        """scripts/suggest.py's answer from the in-memory records; {} when the repo has none or it fails (the draft
+        is made without it)."""
+        mod = self.script("suggest", "suggest", "purpose_line")
+        if mod is None:
+            return {}
+        try:
+            self._fresh()
+            recorded = []
+            for _, e in self.index.entries():
+                if e.data and e.data.get("type") == "expense" and e.data.get("status") == "recorded":
+                    if e.purpose is _UNSET:
+                        e.purpose = mod.purpose_line(e.body)
+                    recorded.append({**e.data, "_purpose": e.purpose})
+            recorded.sort(key=lambda x: (str(x.get("date") or ""), str(x.get("id") or "")), reverse=True)
+            return mod.suggest(recorded, merchant, biz_no, card, owner)
+        except Exception:
+            log.exception("suggest failed")
+            return {}
 
     def _search_modules(self, *names: str) -> list:
         mods = [self._script(n) for n in ("index", *names)]

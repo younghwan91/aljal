@@ -37,15 +37,37 @@ def load_schema(doc_type: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _deleted(folder: Path, prefix: str) -> list[str]:
-    """Ids with this prefix that git remembers as deleted. Their number stays taken: a card, a link or a message
-    that names the old record would otherwise mean the new one. Empty outside a git repository."""
+# repository -> (the commit read last, names of every file deleted up to it): a long-running caller (the bot) reads
+# the whole history once, then only what is new
+_gone: dict[str, tuple[str, frozenset[str]]] = {}
+
+
+def _git(folder: Path, *args: str) -> list[str] | None:
     try:
-        out = subprocess.run(["git", "-C", str(folder), "log", "--diff-filter=D", "--no-renames", "--name-only",
-                              "--format=", "--", f"{prefix}*.md"], capture_output=True, text=True, encoding="utf-8")
+        out = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, encoding="utf-8")
     except OSError:   # no git here
-        return []
-    return [Path(line).stem for line in out.stdout.splitlines() if line] if out.returncode == 0 else []
+        return None
+    return out.stdout.splitlines() if out.returncode == 0 else None
+
+
+def _deleted(folder: Path) -> frozenset[str]:
+    """Ids git remembers as deleted. Their number stays taken: a card, a link or a message that names the old
+    record would otherwise mean the new one. Empty outside a git repository."""
+    at = _git(folder, "rev-parse", "--show-toplevel", "HEAD")
+    if not at or len(at) != 2:
+        return frozenset()
+    top, head = at
+    seen, ids = _gone.get(top, ("", frozenset()))
+    if seen == head:
+        return ids
+    # no path given: git would compare every commit's folders with it, which takes twice as long
+    log = ("log", "--diff-filter=D", "--no-renames", "--name-only", "--format=")
+    lines = _git(folder, *log, f"{seen}..{head}") if seen else None
+    if lines is None:   # the first time, or a rebase left the commit behind and git dropped it
+        lines = _git(folder, *log, head) or []
+    ids |= {Path(line).stem for line in lines if line.endswith(".md")}
+    _gone[top] = (head, ids)
+    return ids
 
 
 def next_id(schema: dict, folder: Path, date: dt.date, handle: str) -> str:
@@ -58,9 +80,9 @@ def next_id(schema: dict, folder: Path, date: dt.date, handle: str) -> str:
     prefix = fmt.split("{seq")[0].format(**fields)
     used = []
     if folder.exists():
-        for name in [f.stem for f in folder.glob(f"{prefix}*.md")] + _deleted(folder, prefix):
-            tail = name[len(prefix):]
-            if tail.isdigit():
+        for name in {f.stem for f in folder.glob(f"{prefix}*.md")} | _deleted(folder):
+            tail = name.removeprefix(prefix)
+            if tail != name and tail.isdigit():
                 used.append(int(tail))
     return fmt.format(**fields, seq=max(used, default=0) + 1)
 

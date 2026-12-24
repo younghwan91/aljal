@@ -21,10 +21,8 @@ receipts does not wait behind long meeting-minute runs, and the other way round.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import logging
 import re
-import subprocess
 from pathlib import Path
 from typing import Callable, Literal, TypeVar
 
@@ -35,10 +33,9 @@ from . import cards, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
 from .calendars import with_purpose
 from .config import Settings
-from .expense_chase import suggest_args
 from .limits import WAIT_NOTICE, Gate
 from .llm import LLM, OutputInvalid, failure_kind, spent
-from .store import RecordStore, ScriptError
+from .store import RecordStore
 
 log = logging.getLogger(__name__)
 
@@ -348,24 +345,6 @@ def cards_prompt(root: Path) -> str:
         return "No company card is listed in INV-SAAS: payment_method only from the message, else null."
     return ("Cards INV-SAAS lists (payment_method when the receipt shows that card and the message says nothing): "
             + ", ".join(f"{last4} {method}" for last4, method in found))
-
-
-def suggestion(store: RecordStore, merchant: str | None, owner: str, card: str | None, biz_no: str | None) -> dict:
-    """scripts/suggest.py's JSON for this expense ({} when there is nothing to ask or it failed)."""
-    if not (merchant or card or biz_no) or not (store.scripts / "suggest.py").exists():
-        return {}
-    try:
-        proc = store.run_script("suggest.py", *suggest_args(merchant, owner, card, biz_no), timeout=60)
-    except (ScriptError, subprocess.TimeoutExpired) as e:
-        log.warning("suggest failed: %s", e)
-        return {}
-    if proc.returncode != 0:
-        log.warning("suggest failed: %s", (proc.stderr or proc.stdout).strip()[-500:])
-        return {}
-    try:
-        return json.loads(proc.stdout) or {}
-    except json.JSONDecodeError:
-        return {}
 
 
 def file_text(path: Path | None) -> str:

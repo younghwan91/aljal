@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import cards
-from .expense_chase import HANDLE, MAX_DRAFTS, suggest_args
+from .expense_chase import HANDLE, MAX_DRAFTS
 from .messenger import FileRef
 from .router import Route, file_kind
 from .store import Change, ScriptError, table_rows
@@ -521,8 +521,7 @@ class Invoices:
     def _draft(self, r: dict, owner: str, uploader: str, service: Service | None) -> tuple[str | None, list[str]]:
         """(EXP id or None, errors) for one tax invoice of the list: what it says, guesses marked (확인 필요)."""
         supplier = r["supplier"] or "공급자 미상"
-        args = suggest_args(supplier, owner, biz_no=r.get("supplier_biz_no"))
-        found = self.sec.chase._script_json("suggest.py", *args) or {}
+        found = self.sec.store.suggest(supplier, owner, biz_no=r.get("supplier_biz_no"))
         category = (found.get("category") or {}).get("value")
         purpose = (found.get("purpose") or {}).get("value")
         attendees = (found.get("attendees") or {}).get("value")

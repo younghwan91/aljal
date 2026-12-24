@@ -301,7 +301,7 @@ class Secretary:
         cfg = self.config()
         _, lines = l1.expense(self.toolbox(ctx), x, owner, approvals=l1.candidate_approvals(self.store, owner),
                               threshold=cfg.approval.threshold,
-                              suggest=lambda **kw: l1.suggestion(self.store, **kw))
+                              suggest=self.store.suggest)
         if ("owner" in answer.from_message and answer.owner not in (None, owner) and "owner" not in x.from_message
                 and ctx.created):
             lines.append(f"메시지에 다른 사람이 썼다는 말이 없어 {owner} 지출로 적었어요. 다르면 [고칠게요]를 눌러 주세요.")

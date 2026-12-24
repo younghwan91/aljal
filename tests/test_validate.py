@@ -773,6 +773,19 @@ class NewCreateTests(Base):
         made[1].unlink()
         git("commit", "-q", "--no-verify", "-am", "drop the second")
         self.assertEqual(new.create("task", title="y", owner="@jun", date="2026-12-07", root=self.root)[0], "TASK-0003")
+        # a long-running caller reads the history once, then only what is new, also after a rebase
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", "three")
+        (self.root / "tasks" / "TASK-0003.md").unlink()
+        git("commit", "-q", "--no-verify", "-am", "drop the third")
+        with mock.patch.object(new, "_git", wraps=new._git) as asked:
+            self.assertEqual(new.create("task", title="z", owner="@jun", date="2026-12-07", root=self.root)[0],
+                             "TASK-0004")
+        self.assertRegex(asked.call_args.args[-1], r"^[0-9a-f]{40}\.\.[0-9a-f]{40}$")
+        git("commit", "-q", "--no-verify", "--amend", "-m", "written again")
+        (self.root / "tasks" / "TASK-0004.md").unlink()
+        self.assertEqual(new.next_id(new.load_schema("task"), self.root / "tasks", dt.date(2026, 12, 7), "jun"),
+                         "TASK-0004")
 
     def test_create_raises_instead_of_exiting(self):
         for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
