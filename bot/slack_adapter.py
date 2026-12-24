@@ -27,6 +27,10 @@ SLACK_HOSTS = ("slack.com", "slack-gov.com")
 REPEAT = re.compile(r"\.\d+$")   # Slack wants unique action_ids in a block: repeats get ".1", ".2"
 
 
+TOKEN_ERRORS = ("invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired",
+                "not_allowed_token_type")
+
+
 def literal(text: str) -> str:
     """Text whose `<...>` stays text: a merchant or a mail subject could else be a disguised link
     (`<https://evil|홈택스>`) or call everyone (`<!channel>`). What the bot writes itself stays: a mention of one
@@ -396,10 +400,19 @@ def endpoint(settings, web=None):
     """The Slack side of hub.run: Socket Mode, so `serve` blocks and the webhook server is not used."""
     from slack_bolt import App
     from slack_bolt.adapter.socket_mode import SocketModeHandler
+    from slack_bolt.error import BoltError
+    from slack_sdk.errors import SlackApiError
 
-    from .hub import Endpoint
+    from .hub import Endpoint, StartError
 
-    app = App(token=settings.slack_bot_token)
+    def refused(name: str) -> StartError:
+        return StartError(f"Slack refused {name}. Copy it again from https://api.slack.com/apps into deploy/.env, then "
+                          "`docker compose up -d` again")
+
+    try:
+        app = App(token=settings.slack_bot_token)
+    except BoltError:   # its auth.test said no
+        raise refused("SLACK_BOT_TOKEN") from None
     messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
 
     def serve(inbox) -> None:
@@ -407,6 +420,11 @@ def endpoint(settings, web=None):
         inbox.bot.scheduler.start()
         log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model_in_use,
                  settings.git_push)
-        SocketModeHandler(app, settings.slack_app_token).start()
+        try:
+            SocketModeHandler(app, settings.slack_app_token).start()
+        except SlackApiError as e:
+            if e.response.get("error") in TOKEN_ERRORS:
+                raise refused("SLACK_APP_TOKEN") from None
+            raise
 
     return Endpoint(messenger, serve)

@@ -538,6 +538,10 @@ class Toolbox:
                 return _result(f"{fields['amount']:,} won is below the approval threshold "
                                f"{rules.threshold:,}: no approval needed, just record the receipt later", True)
             fields["approver"] = rules.chain(fields["amount"])[0]
+            if self._unknown_handles(fields["approver"]):   # the template's @minji, or someone who left
+                return _result(f"not created: aljal.toml [approval] names {fields['approver']} as the approver, who "
+                               "is not in INV-PEOPLE, so nobody could approve it. Tell the person to have the admin "
+                               "put the right handle there (or that person in INV-PEOPLE) and ask again", True)
         elif t == "task":
             fields.setdefault("requested_by", self.ctx.requester)
             fields.setdefault("source", self.ctx.platform)
@@ -621,11 +625,13 @@ class Toolbox:
             errors = [e for e in errors if "image" not in e]
             if errors:
                 return _result("not updated: " + "; ".join(errors), True)
-        if t == "approval" and "amount" in fields:
+        amount = fields.get("amount", doc.get("amount"))
+        # raised again: to who approves now, as aljal.toml may name somebody else since
+        if t == "approval" and isinstance(amount, int) and ("amount" in fields or fields.get("status") == "requested"):
             rules = self.config.approval
-            if fields["amount"] < rules.threshold:
-                return _result(f"{fields['amount']:,} won is below the approval threshold {rules.threshold:,}", True)
-            fields["approver"] = rules.chain(fields["amount"])[0]
+            if amount < rules.threshold:
+                return _result(f"{amount:,} won is below the approval threshold {rules.threshold:,}", True)
+            fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
         res = self.store.update(doc_id, fields, body=args.get("body"),

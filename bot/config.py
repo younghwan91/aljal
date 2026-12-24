@@ -246,7 +246,7 @@ def load_app_config(records_dir: Path) -> AppConfig:
     path = Path(records_dir) / "aljal.toml"
     if not path.exists():
         return AppConfig()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     a = data.get("approval", {})
     b = data.get("brief", {})
     defaults = ApprovalRules()

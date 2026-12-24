@@ -36,6 +36,14 @@ class ConfigTests(unittest.TestCase):
     def write(self, text):
         (self.dir / "aljal.toml").write_text(text, encoding="utf-8")
 
+    def test_a_file_saved_by_notepad(self):
+        path = self.dir / "aljal.toml"
+        path.write_bytes("\ufeff# 승인\n[approval]\nthreshold = 5\n".encode())
+        self.assertEqual(config.load(path)["approval"]["threshold"], 5)
+        path.write_bytes("# 승인\n".encode("cp949"))
+        with self.assertRaisesRegex(config.ConfigError, "UTF-8"):
+            config.load(path)
+
     def test_defaults_when_file_missing(self):
         self.assertIsNone(config.find(self.dir))
         self.assertEqual(config.load(start=self.dir), config.DEFAULTS)

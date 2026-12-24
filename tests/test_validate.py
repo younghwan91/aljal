@@ -89,6 +89,22 @@ class Base(unittest.TestCase):
         return {str(p.relative_to(self.root)): e for p, e in validate.run([str(self.root)]).items()}
 
 
+class FirstMistakeTests(Base):
+    def test_a_byte_order_mark_is_not_an_error(self):
+        self.write("decisions/DEC-0001.md", "\ufeff" + GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(self.errors(), {})
+
+    def test_a_number_in_quotes_says_to_remove_them(self):
+        errs = validate._check_value("amount", "54000", {"type": "integer"}, False)
+        self.assertEqual(errs, ["amount: remove the quotes around the number (amount: 54000)"])
+
+    def test_a_missing_register_comes_with_the_command_that_makes_it(self):
+        self.write("decisions/DEC-0001.md", GOOD_DECISION.replace("\nb\n", "\nINV-SAAS\n"))
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertIn("scripts/new.py saas-inventory", self.errors()["decisions/DEC-0001.md"][0])
+
+
 class FrontmatterTests(unittest.TestCase):
     def test_lists_inline_and_block(self):
         data, _, _ = validate.parse_frontmatter(GOOD_MEETING)
@@ -884,7 +900,7 @@ class ValidatorTests(Base):
         mem.write_bytes("- 메모 (@jun, 2026-12-07)\n".encode("cp949"))
         self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
         self.assertEqual(validate.run([str(self.records)]),
-                         {bad: ["file is not UTF-8"], mem: ["file is not UTF-8"]})
+                         {bad: ["file is not UTF-8: save it again as UTF-8"], mem: ["file is not UTF-8: save it again as UTF-8"]})
 
 
 GOOD_PROJECT = """---

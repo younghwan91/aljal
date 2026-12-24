@@ -14,6 +14,7 @@ from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import load_app_config
 from bot.llm import LLM
 from bot.people import People
+from bot.expense_checks import Checks
 from bot.tests import fakes
 from bot.tests import test_chase as tc
 from bot.tests import test_invoices as ti
@@ -102,6 +103,17 @@ class AnswerBoundsTests(unittest.TestCase):
         self.assertEqual(self.shape(invoice_no="2026-1209-0001-12").invoice_no, "2026-1209-0001-12")
         self.assertEqual(x.purpose, "계약 20261205-41000012-5d8e2a71 · 010-1234-5678 · 주문 1234567890123456")
         self.assertEqual((x.approval_no, x.invoice_no), ("30000003", "20261205-41000012-5d8e2a71"))
+
+
+class MissingFieldTests(Harness):
+    def test_the_answer_names_the_button_the_card_has(self):
+        self.photo()
+        self.assertIn("맞으면 [맞아요]를 눌러", self.said())
+        with mock.patch("bot.expense_checks.check", return_value=Checks(missing=("함께한 사람",))):
+            self.photo(name="s.png", ts="1796605300.000100", amount=9000)
+        last = self.said().split("9,000원")[1]
+        self.assertIn("확정하려면 필요한 것: 함께한 사람. [고칠게요]", last)
+        self.assertNotIn("[맞아요]", last)
 
 
 class WrongValueTests(unittest.TestCase):
