@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 
-from bot import cards, expense_chase
+from bot import cards, expense_chase, l1
 from bot.actions import Actions
 from bot.agent import PendingQuestions
 from bot.config import Settings, load_app_config
@@ -257,6 +257,13 @@ class SlackChaseTests(unittest.TestCase):
                                                                 url_private="https://files.example/other")])
         self.sec.on_message(self.messenger.incoming(other))
         self.assertEqual(self.l1.runs[-1][0], "receipt")
+
+    def test_the_purpose_sent_with_a_photo_keeps_the_rest_of_the_body(self):
+        body = ("# 택시\n\n## 용도\n\n모름\n부분취소된 1,000원을 뺀 금액이에요.\n영수증 없음: 분실\n\n"
+                "## 메모\n\n사람이 적은 말\n")
+        new = l1.with_purpose(body, "한빛정밀 미팅", receipt=True)
+        self.assertEqual(new, "# 택시\n\n## 용도\n\n한빛정밀 미팅\n부분취소된 1,000원을 뺀 금액이에요.\n\n"
+                              "## 메모\n\n사람이 적은 말\n")
 
     def test_a_photo_that_disagrees_with_the_statement_changes_nothing(self):
         self.upload(STATEMENT.encode("utf-8"))

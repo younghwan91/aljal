@@ -568,16 +568,17 @@ def filled(doc: dict, body: str, s: Suggestion) -> bool:
     return _line(s.event.title) in purpose_text(body) and set(s.handles) <= attendees
 
 
-def with_purpose(body: str, line: str) -> str:
-    """The body with `line` as '## 용도', keeping an `영수증 없음:` reason line (expense_chase.py)."""
-    from .expense_chase import NO_RECEIPT
+def with_purpose(body: str, line: str, receipt: bool = False) -> str:
+    """The body with `line` as '## 용도', keeping the lines code wrote there (expense_chase.py): what a partial
+    cancellation took off, and an `영수증 없음:` reason unless there is a `receipt` now."""
+    from .expense_chase import NO_RECEIPT, REFUNDED
     head = re.search(r"^## 용도[ \t]*$", body, re.M)
     if not head:
         return body.rstrip("\n") + f"\n\n## 용도\n\n{line}\n"
     start = head.end()
     nxt = re.search(r"^## ", body[start:], re.M)
     end = start + nxt.start() if nxt else len(body)
-    kept = [x.strip() for x in body[start:end].split("\n") if x.strip().startswith(NO_RECEIPT)]
+    kept = [x.strip() for x in body[start:end].split("\n") if x.strip().startswith(REFUNDED if receipt else (NO_RECEIPT, REFUNDED))]
     section = "\n".join([line] + kept)
     return body[:start] + "\n\n" + section + "\n" + ("\n" if nxt else "") + body[end:]
 

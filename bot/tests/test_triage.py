@@ -215,6 +215,24 @@ class SlackTriageTests(unittest.TestCase):
             t.join(30)
         self.assertEqual(sorted(self.store.read("MTG-20261207-01")[0]["tasks"]), ["TASK-0001", "TASK-0002"])
 
+    def test_a_stop_before_the_meeting_link_does_not_make_the_task_twice(self):
+        write, calls = self.store.write, []
+
+        def stops(changes, message):
+            calls.append(message)
+            if len(calls) == 2:            # the task is committed, the meeting does not name it yet
+                raise SystemExit("killed")
+            return write(changes, message)
+        self.store.write = stops
+        with self.assertRaises(SystemExit):
+            self.click(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11")
+        self.store.write = write
+        self.assertEqual([t["id"] for t in self.store.all_of("task")], ["TASK-0001"])
+        self.assertEqual(self.click(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11"), "ok")
+        self.assertEqual([t["id"] for t in self.store.all_of("task")], ["TASK-0001"])
+        self.assertEqual(self.store.read("MTG-20261207-01")[0]["tasks"], ["TASK-0001"])
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)
+
     def test_owner_and_deadline_make_a_linked_task(self):
         # item 1: the volunteer is preselected, so a deadline completes it
         self.assertEqual(self.click(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11"), "ok")

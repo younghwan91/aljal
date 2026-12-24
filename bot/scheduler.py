@@ -74,6 +74,7 @@ class Scheduler:
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
         self.routines = routines.RoutineDB(state.path)
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
+        self.recover: Callable[[], None] | None = None   # what a restart cut off, once the messenger is connected
         self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
         self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
@@ -340,6 +341,8 @@ class Scheduler:
                           next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=first))
         sched.add_job(self._safe(self.forget_old_text), IntervalTrigger(days=1, timezone=tz), id="retention",
                       misfire_grace_time=None, next_run_time=dt.datetime.now(tz))
+        if self.recover:
+            sched.add_job(self._safe(self.recover), id="recover", misfire_grace_time=None)   # now, once
         sched.start()
         self._scheduler = sched
         log.info("scheduler started: brief %s on weekdays to %s (DMs at each person's own time), due, overdue, "

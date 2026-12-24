@@ -255,6 +255,16 @@ class SlackThreadTests(unittest.TestCase):
         self.assertEqual(self.actions.on_form(submit(cards.VIEW_THREAD_FIX, "1", MINJI, "그대로", Ack())), "ok")
         self.assertEqual(self.actions.threads.book.get("1")["state"], "open")
 
+    def test_a_restart_during_the_correction_opens_the_preview_again(self):
+        self.ask()
+        self.actions.background = lambda job: None                          # the process ends before the redo
+        self.actions.on_form(submit(cards.VIEW_THREAD_FIX, "1", MINJI, "3번 빼 줘", Ack()))
+        self.assertEqual(self.buttons(), [])
+        again = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state.db"), self.config)
+        again.threads.recover()
+        self.assertEqual([e["text"]["text"] for e in self.buttons()], ["모두 만들기", "고치기", "버림"])
+        self.assertEqual(self.click(cards.THREAD_CREATE), "ok")
+
     def test_gaps_are_fixed_with_the_form(self):
         self.l1.answers["thread_tasks"] = propose(complete=False)
         self.ask()

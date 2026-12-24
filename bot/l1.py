@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import cards, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
+from .calendars import with_purpose
 from .config import Settings
 from .expense_chase import suggest_args
 from .limits import WAIT_NOTICE, Gate
@@ -559,8 +560,7 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
     fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
     args = {"id": doc_id, "fields": fields}
     if "purpose" in stated and x.purpose.strip():
-        title = re.search(r"^# .*$", body, re.M)
-        args["body"] = (title.group(0) if title else f"# {doc.get('title')}") + f"\n\n## 용도\n\n{x.purpose.strip()}\n"
+        args["body"] = with_purpose(body, x.purpose.strip(), receipt=True)   # the other sections may hold a person's words
     res = tb.update_record(args)
     text = "\n".join(c.get("text", "") for c in res.get("content", []))
     if res.get("is_error"):

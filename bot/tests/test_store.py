@@ -42,6 +42,11 @@ class FrontmatterTests(unittest.TestCase):
         self.assertEqual(format_value(["@a", "TASK-0001"]), '["@a", TASK-0001]')
         self.assertEqual(format_value(None), '""')
 
+    def test_a_list_with_a_comment_inside_is_replaced_whole(self):
+        doc = '---\nattendees:\n  - "@jun"\n  # 손님\n\n  - "@minji"\n# 상태\nstatus: draft\n---\n\n본문\n'
+        text = set_fields(doc, {"attendees": ["@jun"]})
+        self.assertEqual(text, '---\nattendees: ["@jun"]\n# 상태\nstatus: draft\n---\n\n본문\n')
+
     def test_parse_and_set_fields(self):
         data, body = parse(DOC)
         self.assertEqual(data["tags"], ["a", "b"])
