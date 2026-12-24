@@ -22,9 +22,11 @@
 ## 4. 띄우기
 
 ```bash
-cd <회사 레포>/deploy
-cp .env.example .env   # MESSENGER=telegram, TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY
-docker compose up -d
+cd <회사 레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"   # 봇이 커밋에 쓰는 이름
+cd deploy
+cp .env.example .env   # MESSENGER=telegram, TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_HOST_DIR=..
+docker compose up -d --build
 ```
 
 로그에 `aljal Telegram bot up`이 보이면 봇에게 영수증 사진을 한 장 보내 봅니다.

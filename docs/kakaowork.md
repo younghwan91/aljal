@@ -28,9 +28,11 @@ docker compose -f deploy/compose.yaml exec bot python -m bot.kakaowork_adapter f
 ## 3. 띄우기
 
 ```bash
-cd <회사 레포>/deploy
-cp .env.example .env   # MESSENGER=slack,kakaowork, KAKAOWORK_APP_KEY, KAKAOWORK_VERIFY_JWT=1
-docker compose up -d
+cd <회사 레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"   # 봇이 커밋에 쓰는 이름
+cd deploy
+cp .env.example .env   # MESSENGER=slack,kakaowork, KAKAOWORK_APP_KEY, KAKAOWORK_VERIFY_JWT=1, RECORDS_HOST_DIR=..
+docker compose up -d --build
 ```
 
 `MESSENGER` 순서가 중요합니다. 한 사람의 DM·카드·브리핑은 INV-PEOPLE에 ID가 있는 메신저 중 순서상 첫 번째로 갑니다. 대표가 카카오워크 ID만 적혀 있으면, 팀원이 Slack에서 올린 품의의 승인 카드는 대표의 카카오워크 DM으로 가고, 승인 결과는 요청한 사람에게 Slack으로 갑니다. 팀 브리핑(`[brief] channel`)은 첫 메신저에만 올리므로 카카오워크를 맨 앞에 두지 않는 것을 권합니다.

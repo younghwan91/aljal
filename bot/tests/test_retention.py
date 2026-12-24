@@ -219,13 +219,13 @@ class FinishedTextTests(Base):
         self.assertEqual(self.holding(), [])
         self.assertEqual(team_report.read_state(self.root), before)
 
-    def test_dm_context_goes_after_30_days(self):
+    def test_dm_context_goes_after_a_day(self):
         dms = RecentDMs(self.path, lambda: self.now.timestamp())
         dms.add("@minji", "D", text("ask"), text("answer"), [])
-        self.later(29)
+        self.later(0.9)
         self.sweep()
         self.assertEqual(self.sql("SELECT COUNT(*) FROM dm_exchanges"), [(1,)])
-        self.later(2)
+        self.later(0.2)
         self.sweep()
         self.assertEqual(self.sql("SELECT COUNT(*) FROM dm_exchanges"), [(0,)])
         self.assert_gone_from_disk()
