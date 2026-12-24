@@ -487,7 +487,7 @@ class Toolbox:
         owner = str(args.get("owner", "")).strip()
         date = str(args.get("date", "")).strip()
         asked_owner = owner
-        if t == "approval" and self.ctx.staff:   # whoever it names: the money is asked for by who gave the work
+        if t == "approval":   # whoever it names: the money is asked for by who wrote or gave the work
             owner = self.ctx.requester
         if not title or not DATE.match(date) or not re.match(r"^@[A-Za-z0-9_.-]+$", owner):
             return _result("title, owner (@handle) and date (YYYY-MM-DD) are required", True)
@@ -600,7 +600,7 @@ class Toolbox:
             fields["requested_by"] = self.ctx.requester
         if t == "decision" and self._staff_made() and "deciders" in fields:
             fields["deciders"] = self._deciders()
-        if t == "approval" and self.ctx.staff:
+        if t == "approval":
             if "owner" in fields:
                 del fields["owner"]
                 ignored.append("owner")

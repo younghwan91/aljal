@@ -62,6 +62,7 @@ mode, see below; never write one yourself), and two one-per-company registers in
   a readable copy and the brief tracks the TASK documents instead.
 - `approval` (품의서): a purchase that needs approval before money is spent. `owner` asks,
   `approver` comes from `scripts/config.py approver <amount>`, never from your judgment.
+  The bot writes the person whose message asks as `owner`; once `requested`, only that person's message changes it.
   Below the threshold, record only an `expense`.
 - `expense`: one payment, `owner` is who spent, `date` the payment day. Amounts are whole
   won (`54000`, not `"54,000원"`); quote `card_last4`, `approval_no` and `time`. Card numbers: last 4 only.
