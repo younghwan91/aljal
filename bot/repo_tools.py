@@ -6,7 +6,9 @@ Every function returns the Toolbox result shape and never raises.
 """
 from __future__ import annotations
 
+import itertools
 import os
+import stat
 import unicodedata
 from pathlib import Path, PurePosixPath
 
@@ -176,14 +178,27 @@ def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = ()):
     if start.is_file():
         yield start
         return
-    for dirpath, dirnames, filenames in os.walk(start):
+    for dirpath, dirnames, filenames in os.walk(start):   # follows no linked folder: every folder is inside start
+        here = Path(dirpath)
+        rel = here.relative_to(base)
+        if deny and _denied(rel, deny):
+            dirnames[:] = []
+            continue
         dirnames[:] = sorted(d for d in dirnames if not _blocked_part(d))
         for name in sorted(filenames):
             if _blocked_part(name):
                 continue
-            real = resolve(base, str(Path(dirpath) / name), deny)
-            if real is not None and real.is_file():
-                yield real
+            path = here / name
+            try:
+                mode = path.lstat().st_mode
+            except OSError:
+                continue
+            if stat.S_ISLNK(mode):   # only a link can lead out of the folder
+                real = resolve(base, str(path), deny)
+                if real is not None and real.is_file():
+                    yield real
+            elif stat.S_ISREG(mode) and not (deny and _denied(rel / name, deny)):
+                yield path
 
 
 def _rel(root: Path, p: Path) -> str:
@@ -244,7 +259,9 @@ def glob(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
             return _err("'..'은 쓸 수 없어요.")
         matches = _glob_matcher(pattern)
         found: list[str] = []
-        for top in ALLOWED_TOP:
+        # the folders before the first wildcard are where every match is
+        fixed = list(itertools.takewhile(lambda p: not set(p) & set("*?["), pattern.split("/")[:-1]))
+        for top in ["/".join(fixed)] if fixed else ALLOWED_TOP:
             start = resolve(base, top)
             if start is None:
                 continue

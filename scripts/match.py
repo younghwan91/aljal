@@ -33,6 +33,7 @@ import io
 import json
 import re
 import sys
+from collections import defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -229,6 +230,28 @@ def merge_overlaps(rows: list[CardRow]) -> list[CardRow]:
     return out
 
 
+class _Lookup:
+    """Rows by approval number and by amount, so that nobody has to look at every row of every past statement."""
+
+    def __init__(self, rows: list[CardRow]):
+        self._order = {id(r): i for i, r in enumerate(rows)}
+        self._by_no: dict[str, list[CardRow]] = defaultdict(list)
+        self._by_amount: dict[int, list[CardRow]] = defaultdict(list)
+        for r in rows:
+            if r.approval_no:
+                self._by_no[_norm_approval(r.approval_no)].append(r)
+            for amount in {r.amount, r.net}:
+                self._by_amount[amount].append(r)
+
+    def numbered(self, approval_no) -> list[CardRow]:
+        return self._by_no.get(_norm_approval(approval_no), []) if approval_no else []
+
+    def rows(self, approval_no, amount: int) -> list[CardRow]:
+        """The rows with this approval number or this amount, in the order given."""
+        found = {id(r): r for r in (*self.numbered(approval_no), *self._by_amount.get(amount, []))}
+        return sorted(found.values(), key=lambda r: self._order[id(r)])
+
+
 def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow]]:
     """(rows to match, rows left out). A negative row takes its amount off the payment with the same
     approval number; when one of the two has no number, off the payment with the same card, merchant and
@@ -236,6 +259,8 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
     with what was given back in `refunded`."""
     keep = [r for r in rows if r.amount > 0]
     out = [r for r in rows if r.amount <= 0]
+    left = {id(r) for r in keep}
+    near = _Lookup(keep)
     for neg in [r for r in rows if r.amount < 0]:
         def same(p: CardRow) -> bool:
             if neg.approval_no and p.approval_no:
@@ -243,13 +268,13 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
                         and (not p.card_last4 or not neg.card_last4 or p.card_last4 == neg.card_last4))
             return (p.amount == -neg.amount and p.merchant == neg.merchant and p.date <= neg.date
                     and p.card_last4 == neg.card_last4)
-        original = next((p for p in keep if same(p)), None)
+        original = next((p for p in near.rows(neg.approval_no, -neg.amount) if id(p) in left and same(p)), None)
         if original:
             original.refunded -= neg.amount
             if original.net <= 0:
-                keep.remove(original)
+                left.discard(id(original))
                 out.append(original)
-    return keep, out
+    return [r for r in keep if id(r) in left], out
 
 
 # --------------------------------------------------------------------------- matching
@@ -305,6 +330,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
     statements being matched, as match_ref names them; `rows` may hold rows of others, already taken."""
     by_ref = {ref: r for r in rows for ref in (r.ref, *r.also)}
     order = {id(r): i for i, r in enumerate(rows)}
+    near = _Lookup(rows)
     open_, moved = [], []
     for e in expenses:
         if e.data.get("payment_method") != "corp_card" or not isinstance(e.data.get("amount"), int):
@@ -320,7 +346,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             continue  # a candidate from another statement: leave it to that file
         open_.append(e)
     for e in moved:   # to the row that is surely its own; without one the match a person may have made stays
-        free_rows = [r for r in rows if not r.used_by]
+        free_rows = [r for r in near.rows(e.data.get("approval_no"), e.data["amount"]) if not r.used_by]
         sure = [r for r in free_rows if _same_approval(e, r)] or [
             r for r in free_rows if _still_its_row(e, r) and _days(e, r) is not None and _days(e, r) <= NEAR_DAYS
             and merchant_similarity(e.data.get("merchant", ""), r.merchant) >= SIMILAR]
@@ -332,7 +358,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             by_ref[e.ref].used_by = e.id
     for e in expenses:   # recorded and matched in a statement that is not here
         if e.state == "matched" and isinstance(e.data.get("amount"), int):
-            for r in rows:
+            for r in near.numbered(e.data.get("approval_no")):
                 if not r.used_by and _same_approval(e, r):
                     r.used_by = e.id
 
@@ -347,11 +373,10 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             e.rule = rule
 
     done: set = set()
-    free = [r for r in rows if not r.used_by]
     pairs1 = []
     for e in open_:
-        for r in free:
-            if _same_approval(e, r):
+        for r in near.numbered(e.data.get("approval_no")):
+            if not r.used_by and _same_approval(e, r):
                 pairs1.append((0, e.id, order[id(r)], e, r))
     assign(pairs1, "matched", "approval_no")
 
@@ -359,7 +384,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
     for e in open_:
         if e in done:
             continue
-        for r in free:
+        for r in near.rows(None, e.data["amount"]):
             if r.used_by or not _same_amount(e, r) or not _card_ok(e, r):
                 continue
             days = _days(e, r)

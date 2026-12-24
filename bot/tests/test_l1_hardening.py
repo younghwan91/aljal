@@ -528,40 +528,34 @@ class CardStatementTests(unittest.TestCase):
         self.assertIn("그사이 처리돼서", self.said("DU0MINJI"))
 
 
-class ScriptArgumentTests(unittest.TestCase):
-    """A merchant name comes out of a receipt, a statement or a list: scripts/suggest.py never reads it as an
-    option (`--root=<dir>` would answer from records outside the repo)."""
+class SuggestionTests(unittest.TestCase):
+    """A merchant name comes out of a receipt, a statement or a list: it is only a name, never an option of
+    scripts/suggest.py (`--root=<dir>` would answer from records outside the repo)."""
 
     def test_a_receipt_merchant_cannot_point_the_search_elsewhere(self):
         store = tm.RecordStore(fakes.real_repo())
         outside = fakes.real_repo()
         fakes.write_record(outside, "expenses", tc.expense("EXP-20261201-01", "@minji", "바깥 상점", "1234")[0])
-        found = l1.suggestion(store, merchant=f"--root={outside / 'records'}", owner="@minji", card="1234",
-                              biz_no=None)
+        found = store.suggest(f"--root={outside / 'records'}", "@minji", "1234")
         self.assertNotIn("@minji", json.dumps(found.get("card_owner") or {}))
 
-    def assert_merchant_is_only_a_value(self, run, word):
-        calls = [c.args for c in run.call_args_list if c.args[0] == "suggest.py" and any(word in a for a in c.args)]
-        self.assertTrue(calls)
-        for args in calls:
-            self.assertEqual(args[-2], "--", args)
-            self.assertIn(word, args[-1], args)
+    def test_the_answer_is_the_scripts_own(self):
+        store = tm.RecordStore(fakes.real_repo())
+        for i, (owner, name) in enumerate((("@minji", "카페 오후"), ("@jun", "카페 오후"), ("@minji", "(주)카페 오후")), 1):
+            fields, body = tc.expense(f"EXP-2026120{i}-01", owner, name, "4821")
+            fakes.write_record(store.root, "expenses", {**fields, "status": "recorded", "reviewed_by": owner}, body)
+        for args, kw in ((["카페 오후", "--owner=@minji", "--card=4821"],
+                          {"merchant": "카페 오후", "owner": "@minji", "card": "4821"}), (["--card=4821"], {"card": "4821"})):
+            with self.subTest(kw):
+                found = store.suggest(**kw)
+                self.assertTrue(found["card_owner"])
+                self.assertEqual(found, json.loads(store.run_script("suggest.py", *args).stdout))
 
-    def test_a_card_statement_merchant(self):
+    def test_a_statement_starts_no_process_per_line(self):
         tc.SlackChaseTests.setUp(self)
-        statement = tc.STATEMENT.replace("카카오T택시", "--root=/elsewhere")
-        self.assertNotEqual(statement, tc.STATEMENT)
         with mock.patch.object(self.store, "run_script", wraps=self.store.run_script) as run:
-            tc.SlackChaseTests.upload(self, statement.encode("utf-8"))
-        self.assert_merchant_is_only_a_value(run, "--root=/elsewhere")
-
-    def test_a_tax_list_supplier(self):
-        ti.SlackInvoiceTests.setUp(self)
-        self.answer = "@jun"
-        listed = ti.LIST.replace("새벽인쇄", "--root=/elsewhere")
-        with mock.patch.object(self.store, "run_script", wraps=self.store.run_script) as run:
-            ti.SlackInvoiceTests.upload(self, listed.encode("utf-8"), name="list.csv", mimetype="text/csv")
-        self.assert_merchant_is_only_a_value(run, "--root=/elsewhere")
+            tc.SlackChaseTests.upload(self, tc.STATEMENT.encode("utf-8"))
+        self.assertNotIn("suggest.py", [c.args[0] for c in run.call_args_list])
 
 
 if __name__ == "__main__":

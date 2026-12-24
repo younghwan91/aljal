@@ -174,7 +174,7 @@ class SecretaryTests(unittest.TestCase):
                                                    "match_state": "unmatched"})
         self.l1.answers["receipt"] = fakes.expense_answer(approval="APR-0099")
         found = {"latest": "EXP-20261201-01", "category": {"value": "복리후생비"}}
-        with mock.patch("bot.l1.suggestion", lambda store, **kw: found):
+        with mock.patch.object(self.store, "suggest", lambda **kw: found):
             self.on_event(dm_photo())
         doc, _ = self.store.read("EXP-20261207-01")
         self.assertEqual(doc["category"], "복리후생비")
