@@ -189,13 +189,13 @@ class RegisterTests(unittest.TestCase):
                                             "monthly": "약 20,000원"}])
 
     def test_slack_ids_by_header_name(self):
-        self.assertEqual(report.slack_ids(DOCS)["@jun"], "U01EXAMPLE2")
-        self.assertNotIn("@dohyun", report.slack_ids(DOCS))  # empty cell
+        self.assertEqual(report.chat_ids(DOCS)["@jun"], "U01EXAMPLE2")
+        self.assertNotIn("@dohyun", report.chat_ids(DOCS))  # empty cell
         moved = doc({"type": "people", "id": "INV-PEOPLE"},
                     "## 목록\n\n| Slack ID | 핸들 | 이름 |\n|---|---|---|\n| U9 | @a | 가 |\n")
         old = doc({"type": "people", "id": "INV-PEOPLE"}, "## 목록\n\n| 핸들 | 이름 |\n|---|---|\n| @a | 가 |\n")
-        self.assertEqual(report.slack_ids([moved]), {"@a": "U9"})
-        self.assertEqual(report.slack_ids([old]), {})  # a register without the column still reads
+        self.assertEqual(report.chat_ids([moved]), {"@a": "U9"})
+        self.assertEqual(report.chat_ids([old]), {})  # a register without the column still reads
 
     def test_discord_ids_by_header_name(self):
         ids = report.chat_ids(DOCS, "Discord ID")
@@ -211,17 +211,17 @@ class RegisterTests(unittest.TestCase):
 class FormatTests(unittest.TestCase):
     def test_slack_format(self):
         md = report.to_markdown(run(), MONDAY, None)
-        text = report.to_slack(md, {"@jun": "U01EXAMPLE2"})
+        text = report.to_chat(md, {"@jun": "U01EXAMPLE2"}, "*")
         self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
         self.assertIn("*아침 브리핑 2026-12-14*", text)
         self.assertIn("<@U01EXAMPLE2> TASK-0002", text)
         self.assertIn("@seoyeon", text)  # no Slack ID known: stays a plain handle
-        self.assertEqual(report.to_slack("<!channel> @jun A&B", {"@jun": "U1"}), "&lt;!channel> <@U1> A&amp;B")
-        self.assertEqual(report.to_slack("mail a@jun.kr, @jun.", {"@jun": "U1"}), "mail a@jun.kr, <@U1>.")
+        self.assertEqual(report.to_chat("<!channel> @jun A&B", {"@jun": "U1"}, "*"), "&lt;!channel> <@U1> A&amp;B")
+        self.assertEqual(report.to_chat("mail a@jun.kr, @jun.", {"@jun": "U1"}, "*"), "mail a@jun.kr, <@U1>.")
 
     def test_discord_format(self):
         md = report.to_markdown(run(), MONDAY, None)
-        text = report.to_discord(md, report.chat_ids(DOCS, "Discord ID"))
+        text = report.to_chat(md, report.chat_ids(DOCS, "Discord ID"), "**")
         self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
         self.assertIn("**아침 브리핑 2026-12-14**", text)
         self.assertIn("<@100000000000000002> TASK-0002", text)

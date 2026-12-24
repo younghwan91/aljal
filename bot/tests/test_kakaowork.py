@@ -7,6 +7,7 @@ Actions.on_click / on_form, the handlers every platform uses.
 import dataclasses
 import json
 import unittest
+from unittest import mock
 
 from bot import cards
 from bot.config import Settings, load_settings
@@ -15,7 +16,7 @@ from bot.kakaowork import render
 from bot.kakaowork.verify import Verifier
 from bot.kakaowork_adapter import (CALLBACK_PATH, REQUEST_PATH, KakaoWorkMessenger, Receiver, check_jwt, endpoint,
                                    main)
-from bot.messenger import Card
+from bot.messenger import Card, after_confirm
 from bot.people import People
 from bot.tests import fake_kakaowork as fk
 from bot.tests import fakes
@@ -96,6 +97,12 @@ class ApprovalTests(KakaoWorkBase):
         # the same button again: nothing to confirm any more, and the handler's note comes back in a modal
         view = self.modal(K_MINJI, msg, "승인")
         self.assertIn("이미 처리됐어요", view["blocks"][0]["text"])
+
+    def test_a_press_with_nothing_to_say_still_gets_an_answer(self):
+        msg = self.send_approval_card()
+        with mock.patch.object(self.receiver.inbox, "confirm_for", return_value=None), \
+                mock.patch.object(self.receiver.inbox, "click", return_value="ok"):
+            self.assertEqual(self.modal(K_MINJI, msg, "승인")["blocks"][0]["text"], after_confirm("ok"))
 
     def test_wrong_person_is_refused_by_actions(self):
         msg = self.send_approval_card()

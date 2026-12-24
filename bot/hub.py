@@ -164,6 +164,10 @@ class Routed(Messenger):
         target, native = self._target(channel)
         return (target or self.own).open_thread(native, message, name)
 
+    def edits_old(self, channel: str) -> bool:
+        target, native = self._target(channel)
+        return (target or self.own).edits_old(native)
+
     def update(self, channel: str, message: str, card: Card) -> None:
         target, native = self._target(channel)
         if target is not None:

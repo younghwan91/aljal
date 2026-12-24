@@ -49,7 +49,7 @@ log = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/hooks/naverworks"
 EDIT_WINDOW = 24 * 3600 - 300        # templates can be edited within 24 h of sending; keep 5 min to spare
-CHUNK = 1800                         # source characters per text message (the limit is 2000)
+CHUNK = 1500                         # source characters per text message: a mention grows by a quarter, the limit is 2000
 SPOOL_LIMIT = max(KIND_LIMITS.values())   # the largest attachment the core takes (audio)
 ID_COMMANDS = ("/id", "내 아이디", "내 id")
 TEMPLATE = "template"

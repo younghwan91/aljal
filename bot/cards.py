@@ -313,8 +313,7 @@ def cap_card(doc: dict, body: str, lines: tuple | list, number: int) -> Card:
 
 # --------------------------------------------------------------------------- approval
 
-def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",
-                  spend: str = "") -> Card:
+def approval_card(doc: dict, body: str = "", buttons: bool = True, spend: str = "") -> Card:
     """`spend`: "승인 64만 / 집행 42만 / 잔액 22만" (bot.approvals.spend_line) once the approval is decided."""
     i = doc.get("id", "")
     title = f"**품의 승인 요청** `{i}` {doc.get('title', '')}"
@@ -340,8 +339,6 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
     if buttons and doc.get("approved_amount") not in (None, "", amount):   # edited by hand: [승인] records this
         amount = doc["approved_amount"]
         lines.append(f"승인 금액: **{won(amount)}** (요청 금액과 달라요)")
-    if first_approval:
-        lines.append(first_approval)
     if spend:
         lines.append(f"집행 현황: {spend}")
     value = stamped(i, approval_fingerprint(doc, body))

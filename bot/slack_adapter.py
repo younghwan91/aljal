@@ -81,7 +81,7 @@ def blocks(card: Card) -> list[dict]:
     if card.buttons:
         out.append({"type": "actions", "elements": _elements(card.buttons)})
     if card.footer:
-        out.append(context(card.footer))
+        out.append(context(mrkdwn(card.footer)))
     return out
 
 
@@ -97,7 +97,7 @@ def home_view(card: Card) -> dict:
             paragraphs.append([])
     out += [_md(mrkdwn("\n".join(p))) for p in paragraphs if p]
     if card.footer:
-        out.append(context(card.footer))
+        out.append(context(mrkdwn(card.footer)))
     return {"type": "home", "blocks": out[:100]}
 
 

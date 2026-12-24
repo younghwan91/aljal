@@ -37,7 +37,7 @@ from .hub import Endpoint
 from .kakaowork import render
 from .kakaowork.api import KakaoWork, KakaoWorkError
 from .kakaowork.verify import AuthError, Verifier
-from .messenger import Capabilities, Card, Click, FileRef, Form, Messenger, Said, Sent, Submission
+from .messenger import Capabilities, Card, Click, FileRef, Form, Messenger, Said, Sent, Submission, after_confirm
 from .webhooks import Workers
 
 log = logging.getLogger(__name__)

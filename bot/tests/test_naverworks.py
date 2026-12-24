@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from bot import cards
-from bot.messenger import Button, Card, Confirm, Form
+from bot.messenger import Button, Card, Confirm
 from bot.naverworks import api, render, verify
 
 SECRET = "bot-secret-value"
@@ -133,13 +133,6 @@ class Render(unittest.TestCase):
         steps = [render.parse_payload(a["postback"])[0] for a in c["actions"]]
         self.assertEqual(steps, ["yes", "no"])
         self.assertEqual({render.parse_payload(a["postback"])[1] for a in c["actions"]}, {"k9"})
-
-    def test_form_is_a_question(self):
-        f = Form(cards.VIEW_APPROVAL_REJECT, "왜 반려하나요?", "APR-0003 반려 사유", "예: 예산 초과", {"id": "APR-0003"})
-        c = render.render_form(f)
-        self.assertEqual(c["type"], "text")
-        self.assertIn("APR-0003 반려 사유", c["text"])
-        self.assertIn("예: 예산 초과", c["text"])
 
 
 class FakeTransport:

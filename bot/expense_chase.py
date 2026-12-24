@@ -116,20 +116,6 @@ class ExpenseChase:
 
     # ---------------------------------------------------------------- scripts
 
-    def _script_json(self, name: str, *args: str) -> dict | None:
-        try:
-            proc = self.store.run_script(name, *args, timeout=120)
-        except (ScriptError, subprocess.TimeoutExpired) as e:
-            log.warning("%s failed: %s", name, e)
-            return None
-        if proc.returncode != 0:
-            log.warning("%s failed: %s", name, (proc.stderr or proc.stdout).strip()[-500:])
-            return None
-        try:
-            return json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            return None
-
     def _match(self, rel: str) -> dict | str:
         """match.py's result for the statement, or the reason it could not read it."""
         try:

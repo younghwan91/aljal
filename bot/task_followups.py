@@ -77,13 +77,13 @@ def resolve_due(text: str, base: dt.date) -> dt.date | None:
     """A due date from a date or the words of the table in skills/task/SKILL.md step 4, counted
     from `base` (today, KST). Weeks start on Monday. None when the words are not in the table."""
     t = _TIME.sub("", re.sub(r"\s+", "", text or "")).strip(".,!~")
-    t = re.sub(r"까지$", "", t)
+    t = re.sub(r"(전까지|까지|쯤)$", "", t)
     monday = base - dt.timedelta(days=base.weekday())
     if m := re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?", t):
         return _date(*map(int, m.groups()))
     if m := re.fullmatch(r"(\d{4})년(\d{1,2})월(\d{1,2})일", t):
         return _date(*map(int, m.groups()))
-    if m := (re.fullmatch(r"(\d{1,2})월(\d{1,2})일", t) or re.fullmatch(r"(\d{1,2})[/.](\d{1,2})", t)):
+    if m := (re.fullmatch(r"(\d{1,2})월(\d{1,2})일", t) or re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})", t)):
         return _next_month_day(base, int(m[1]), int(m[2]))
     if t in ("오늘", "오늘중"):
         return base
@@ -93,7 +93,9 @@ def resolve_due(text: str, base: dt.date) -> dt.date | None:
         return base + dt.timedelta(days=2)
     if m := re.fullmatch(r"(\d{1,3})일(안에|안|이내|뒤|후)", t):
         return base + dt.timedelta(days=int(m[1]))
-    if m := re.fullmatch(r"(이번주|다음주)?([월화수목금토일])요일", t):
+    if m := re.fullmatch(r"(이번주|다음주)?([월화수목금토일])(요일)?", t):
+        if not m[1] and not m[3] and m[2] == "일":   # a day of the month without its number
+            return None
         wd = WEEKDAYS.index(m[2])
         if not m[1]:
             return base + dt.timedelta(days=(wd - base.weekday()) % 7)

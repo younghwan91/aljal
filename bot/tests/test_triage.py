@@ -51,18 +51,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(triage.fridays(dt.date(2026, 12, 13)),                                # Sunday
                          [("다음 주 금 (12/18)", dt.date(2026, 12, 18)), ("다다음 주 금 (12/25)", dt.date(2026, 12, 25))])
 
-    def test_typed_deadlines(self):
-        cases = {"2026-12-24": "2026-12-24", "12/24까지": "2026-12-24", "12월 24일": "2026-12-24",
-                 "1/5": "2027-01-05", "2027.01.08": "2027-01-08", "내일": "2026-12-09", "오늘까지": "2026-12-08",
-                 "금요일": "2026-12-11", "금": "2026-12-11", "화요일": "2026-12-08", "다음 주 수요일": "2026-12-16",
-                 "이번 주 월": "2026-12-07"}
-        for text, want in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(triage.parse_due(text, TUESDAY), dt.date.fromisoformat(want))
-        for text in ("아무때나", "2/30", "일", "", "다음에"):
-            with self.subTest(text=text):
-                self.assertIsNone(triage.parse_due(text, TUESDAY))
-
     def test_action_item_copy(self):
         line = "- [ ] 경쟁사 가격 조사하기 (@jun, ~2026-12-11)"
         out = triage.add_action_item(MEETING_BODY, line)

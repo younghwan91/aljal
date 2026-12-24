@@ -257,6 +257,10 @@ class Messenger:
     card_field: str | None = None   # record field noting the card message, if the platform keeps one
     capabilities = Capabilities()
 
+    def edits_old(self, channel: str) -> bool:
+        """True when a card sent there days ago can still be edited (else `update` sends a second message)."""
+        return self.capabilities.edit and not self.capabilities.edit_within
+
     @property
     def home_tab(self) -> bool:
         """A per-person home view the bot publishes (Slack App Home); else a pinned DM (mywork.py)."""

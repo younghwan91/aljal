@@ -47,14 +47,15 @@ class ResolveDueTests(unittest.TestCase):
             "이번 주 목요일": "2026-12-10", "이번 주": "2026-12-11", "다음 주": "2026-12-18",
             "다음 주 수요일까지": "2026-12-16", "15일까지": "2026-12-15", "5일까지": "2027-01-05",
             "12/20": "2026-12-20", "1월 4일": "2027-01-04", "월말": "2026-12-31", "이번 달": "2026-12-31",
-            "연말 전": "2026-12-31",
+            "연말 전": "2026-12-31", "금": "2026-12-11", "다음 주 금": "2026-12-18", "이번 주 월": "2026-12-07",
+            "내일쯤": "2026-12-09", "금요일 전까지": "2026-12-11", "12-24": "2026-12-24", "2027.01.08": "2027-01-08",
         }
         for text, want in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(resolve_due(text, TODAY), dt.date.fromisoformat(want))
 
     def test_words_outside_the_table_are_not_guessed(self):
-        for text in ("빨리", "ASAP", "다음에", "주말", "", "2026-02-30", "13/40"):
+        for text in ("빨리", "ASAP", "다음에", "주말", "", "2026-02-30", "13/40", "일", "아무때나"):
             with self.subTest(text=text):
                 self.assertIsNone(resolve_due(text, TODAY))
 
