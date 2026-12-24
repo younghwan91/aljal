@@ -7,8 +7,9 @@
 For every tax invoice in the list:
   recorded   an expense already has its approval number (invoice_no): nothing to do
   link       exactly one expense without an invoice_no is the same payment: same amount, the same
-             supplier (business number, or name), dated within 31 days. Give it the invoice_no
-  candidate  more than one such expense, or one with the same amount within 3 days whose supplier
+             supplier (business number, or name), dated within 20 days. Give it the invoice_no
+  candidate  more than one such expense, or one dated 21 to 31 days away (a monthly fee's expense may
+             be last month's), or one with the same amount within 3 days whose supplier
              name does not match: a person checks; nothing is decided
   new        no expense yet: draft one (needs_info, evidence tax_invoice)
   skipped    a zero or negative amount (수정세금계산서), or the same approval number twice in the file
@@ -47,7 +48,7 @@ import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("date", "invoice_no", "amount", "supplier")
-LINK_DAYS, NEAR_DAYS = 31, 3
+LINK_DAYS, SURE_DAYS, NEAR_DAYS = 31, 20, 3
 NOT_A_LIST = 3
 MAX_XML_BYTES = 30 * 1024 * 1024   # one unpacked part of an .xlsx: a small file can unpack to gigabytes
 MAX_ROWS, MAX_COLS = 100_000, 1_000   # a cell may claim any position; the rows before it are filled in
@@ -271,7 +272,12 @@ def classify(rows: list[TaxRow], expenses: list[dict], recorded: list[dict]) -> 
     open_ = [e for e in expenses if not e.get("invoice_no") and isinstance(e.get("amount"), int)]
     used: set = set()
     seen: set = set()
-    out = []
+    out, unrecorded = [], []
+
+    def same_payment(r: TaxRow) -> list[dict]:
+        return [e for e in open_ if e.get("id") not in used and e["amount"] == r.amount and same_supplier(e, r)
+                and (_days(e, r) is not None and _days(e, r) <= LINK_DAYS)]
+
     for r in rows:
         d = r.as_dict()
         key = _key(r.invoice_no, r.supplier)
@@ -282,19 +288,21 @@ def classify(rows: list[TaxRow], expenses: list[dict], recorded: list[dict]) -> 
         elif key in known:
             d.update(state="recorded", expense=known[key])
         else:
-            same = [e for e in open_ if e.get("id") not in used and e["amount"] == r.amount and same_supplier(e, r)
-                    and (_days(e, r) is not None and _days(e, r) <= LINK_DAYS)]
-            near = [e for e in open_ if e.get("id") not in used and e["amount"] == r.amount
-                    and (_days(e, r) is not None and _days(e, r) <= NEAR_DAYS)]
-            if len(same) == 1:
-                d.update(state="link", expense=same[0].get("id"))
-                used.add(same[0].get("id"))
-            elif same or near:
-                d.update(state="candidate", candidates=[e.get("id") for e in (same or near)])
-            else:
-                d.update(state="new", past_owner=past_owner(recorded, r))
+            unrecorded.append((min((_days(e, r) for e in same_payment(r)), default=LINK_DAYS + 1), len(out), r, d))
         seen.add(key)
         out.append(d)
+    # the closest dates first: a monthly fee's December invoice must not take November's expense
+    for _, _, r, d in sorted(unrecorded, key=lambda x: x[:2]):
+        same = same_payment(r)
+        near = [e for e in open_ if e.get("id") not in used and e["amount"] == r.amount
+                and (_days(e, r) is not None and _days(e, r) <= NEAR_DAYS)]
+        if len(same) == 1 and _days(same[0], r) <= SURE_DAYS:
+            d.update(state="link", expense=same[0].get("id"))
+            used.add(same[0].get("id"))
+        elif same or near:
+            d.update(state="candidate", candidates=[e.get("id") for e in (same or near)])
+        else:
+            d.update(state="new", past_owner=past_owner(recorded, r))
     return out
 
 

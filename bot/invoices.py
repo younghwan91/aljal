@@ -576,7 +576,7 @@ class Invoices:
         if link_errors:
             lines.append(f"• 기존 지출에 번호를 잇지 못했어요: {link_errors[0]}")
         if by_state["candidate"]:
-            lines.append(f"• 맞는 지출이 여럿이거나 공급자가 달라 그대로 둔 {len(by_state['candidate'])}건 (사람이 확인해 주세요): "
+            lines.append(f"• 맞는 지출이 여럿이거나 공급자가 다르거나 날짜가 멀어 그대로 둔 {len(by_state['candidate'])}건 (사람이 확인해 주세요): "
                          + "; ".join(f"{row(r)} ↔ " + ", ".join(f"`{c}`" for c in r["candidates"])
                                      for r in by_state["candidate"][:5]))
         if made:

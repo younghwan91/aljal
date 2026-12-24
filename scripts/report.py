@@ -85,7 +85,7 @@ def load(root: Path) -> list[dict]:
             continue
         try:
             data, body, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
-        except validate.FrontmatterError:
+        except (validate.FrontmatterError, UnicodeDecodeError, OSError):   # validate.py names such a file
             continue
         if data.get("type"):
             docs.append({"path": f, "data": data, "body": body})

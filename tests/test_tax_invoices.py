@@ -227,6 +227,23 @@ class ClassifyTests(unittest.TestCase):
                      extra='merchant_biz_no: "999-99-99999"\n')
         self.assertEqual(self.result()[8]["state"], "new")
 
+    def test_a_monthly_fee_goes_to_its_own_month(self):
+        nov = self.monthly("2026-11-05")
+        for rows, want in ((["2026-12-05", "2026-11-05"], ["new", "link"]),   # Hometax lists the newest first
+                           (["2026-12-05"], ["candidate"])):                  # December alone: a person says
+            with self.subTest(rows=rows):
+                got = tax_invoices.classify([self.row(i, d) for i, d in enumerate(rows)], [nov], [])
+                self.assertEqual([r["state"] for r in got], want)
+
+    @staticmethod
+    def monthly(date: str) -> dict:
+        return {"id": "EXP-20261105-01", "date": date, "amount": 330000, "merchant": "클린오피스"}
+
+    @staticmethod
+    def row(n: int, date: str) -> tax_invoices.TaxRow:
+        return tax_invoices.TaxRow(row=n, date=tax_invoices.dt.date.fromisoformat(date), invoice_no=f"INV-{n}",
+                                   supplier="클린오피스", amount=330000)
+
     def test_text_output_and_exit_codes(self):
         code, out, _ = self.run_cli(str(EXAMPLE))
         self.assertEqual(code, 0)

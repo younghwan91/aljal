@@ -300,8 +300,11 @@ class ExpenseChase:
         if row.get("time"):
             fields["time"] = row["time"]
         title = f"{row['merchant'] or '가맹점 미상'} · 카드 결제"
+        text = purpose or PURPOSE_UNKNOWN
+        if row.get("refunded"):
+            text += f"\n부분취소된 {row['refunded']:,}원을 뺀 금액이에요."
         res = self.store.create("expense", title=title, owner=owner, date=row["date"], fields=fields,
-                                body=f"# {title}\n\n## 용도\n\n{purpose or PURPOSE_UNKNOWN}\n", by="agent",
+                                body=f"# {title}\n\n## 용도\n\n{text}\n", by="agent",
                                 message=f"records: add {{ids}} (expense) from card line {row['ref']} for {owner}, "
                                         f"statement from {uploader}")
         if not res.ok:
@@ -341,6 +344,12 @@ class ExpenseChase:
                          + ", ".join(f"`{i}`" for i in unsent))
         if result.get("cancelled"):
             lines.append(f"• 취소된 승인 {result['cancelled']}행은 뺐어요.")
+        if gone := result.get("cancelled_matched"):
+            lines.append(f"• 결제가 취소됐는데 지출로 남아 있는 {len(gone)}건 (사람이 확인해 주세요): "
+                         + ", ".join(f"`{c['id']}`" for c in gone[:10]))
+        if unread := result.get("unread"):
+            lines.append(f"• 금액을 원으로 읽지 못한 {len(unread)}건 (외화일 수 있어요, 직접 확인해 주세요): "
+                         + ", ".join(f"{r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)
 

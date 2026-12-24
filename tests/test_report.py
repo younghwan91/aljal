@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -249,6 +250,12 @@ class FormatTests(unittest.TestCase):
             with self.subTest(fmt=fmt):
                 self.assertIn("영수증 없는 카드 내역 (3)", buf.getvalue())
                 self.assertIn("승인 대기 품의 (1)", buf.getvalue())
+
+    def test_a_file_that_is_not_utf8_does_not_stop_the_brief(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "DEC-0001.md").write_bytes("---\ntype: decision\ntitle: 결정\n---\n".encode("cp949"))
+            Path(tmp, "TASK-0001.md").write_text("---\ntype: task\nid: TASK-0001\n---\n", encoding="utf-8")
+            self.assertEqual([d["data"]["id"] for d in report.load(Path(tmp))], ["TASK-0001"])
 
 
 if __name__ == "__main__":
