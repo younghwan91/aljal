@@ -60,6 +60,10 @@ def _aljal_toml(settings: Settings) -> None:
     except (ValueError, TypeError, AttributeError, OSError) as e:
         raise SystemExit(f"aljal.toml has an error, fix it and start again: {e}") from None
     people = People(settings.records_dir, platform=settings.platforms[0], order=settings.platforms)
+    try:
+        people.all()
+    except UnicodeDecodeError:
+        raise SystemExit("records/inventory/INV-PEOPLE.md is not UTF-8: save it again as UTF-8 and start again") from None
     for where, handle in (("aljal.toml [approval] approver", cfg.approval.approver),
                           ("aljal.toml [approval] second_approver", cfg.approval.second_approver),
                           ("GIT_ADMIN", settings.git_admin)):

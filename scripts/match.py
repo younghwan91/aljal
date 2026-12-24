@@ -423,7 +423,7 @@ def set_frontmatter(text: str, values: dict[str, str]) -> str:
     """Replace (or add) `key: value` lines in the frontmatter. Everything else stays byte-identical,
     line endings and trailing comments included. A missing key goes after the previous one."""
     lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":   # Notepad may put a byte order mark first
         raise ValueError("no frontmatter")
     end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
     anchor = None

@@ -56,6 +56,18 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.slack.posts_to("DU0SEO"), [])
         self.assertEqual(s.morning_brief(), 0)                      # once a day
 
+    def test_a_brief_due_while_aljal_toml_has_a_typo_goes_out_once_it_is_fixed(self):
+        good = load_app_config(self.root)
+        path = self.root / "aljal.toml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text("[approval]\napprover = @jun\n", encoding="utf-8")
+        s = self.scheduler(hour=8, minute=30)
+        s.config = lambda: good   # what the bot goes on with (main.build)
+        with self.assertLogs("bot.scheduler", "WARNING"):
+            self.assertEqual(s.morning_brief(), 0)
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(s.morning_brief(), 2)
+
     def test_without_a_channel_the_brief_goes_only_by_dm(self):
         cfg = self.root / "aljal.toml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace('channel = "#ops"', 'channel = ""'), encoding="utf-8")

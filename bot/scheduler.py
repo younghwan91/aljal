@@ -42,6 +42,7 @@ from .mywork import MyWork
 from .config import AppConfig
 from .messenger import Card, Messenger
 from .people import People
+from .staff import config_script
 from .store import RecordStore, ScriptError, State
 
 log = logging.getLogger(__name__)
@@ -98,6 +99,18 @@ class Scheduler:
     def _due(at: dt.datetime, now: dt.datetime) -> bool:
         return at <= now < at + BRIEF_LATE
 
+    def _settings_readable(self) -> bool:
+        """False while aljal.toml has an error: the bot keeps its last settings, but report.py reads the file
+        itself, so a due brief waits (until BRIEF_LATE) instead of being used up."""
+        path = self.store.root / "aljal.toml"
+        try:
+            if path.is_file():
+                config_script.load(path)
+        except (ValueError, TypeError, AttributeError, OSError) as e:
+            log.warning("the brief waits, aljal.toml has an error: %s", e)
+            return False
+        return True
+
     def morning_brief(self) -> int:
         """Weekdays: the team brief at [brief].time, and each person's DM at their own brief time once their
         quiet hours are over. Each goes out once a day. Returns the number of messages sent."""
@@ -114,7 +127,8 @@ class Scheduler:
         cfg = self.config()
         team_key = f"brief:{day.isoformat()}:team"
         team_at = dt.datetime.combine(day, dt.time(*cfg.brief.hour_minute), now.tzinfo)
-        if self.team_brief and cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now):
+        if self.team_brief and cfg.brief.channel and not self.state.was_sent(team_key) and self._due(team_at, now) \
+                and self._settings_readable():
             self.state.mark_sent(team_key)   # one try a day, also when the channel is wrong
             team = "\n".join(x for x in (self._report("--format", self.messenger.name), self._sync_line()) if x)
             if team:
@@ -130,7 +144,7 @@ class Scheduler:
                 continue
             prefs = self.prefs.get(person.handle)
             if not self._due(person_settings.brief_due(day, prefs, cfg.brief.time, now.tzinfo), now) \
-                    or prefs.quiet_at(now.time()):
+                    or prefs.quiet_at(now.time()) or not self._settings_readable():
                 continue
             self.state.mark_sent(key)   # one try a day, like the team post
             for job in ([self._weekly_dm] if day.weekday() == 0 else []) + [self._brief_dm, self._meeting_prep_dm]:

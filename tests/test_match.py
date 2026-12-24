@@ -396,6 +396,13 @@ class WriteTests(Base):
         self.assertEqual(self.run_match(csv)["changes"], [])
         self.assertEqual(p.read_bytes(), once)
 
+    def test_a_byte_order_mark_does_not_stop_the_others(self):
+        p = self.add(expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식"))
+        p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
+        self.add(expense("EXP-20261209-02", "2026-12-09", 4500, "카페"))
+        self.run_match(self.card(["2026-12-09,4821,정담한식,54000,1", "2026-12-09,4821,카페,4500,2"]))
+        self.assertEqual([self.state(f"EXP-20261209-0{i}")[0] for i in (1, 2)], ["matched", "matched"])
+
     def test_cli_text_lists_rows_without_receipt(self):
         csv = self.card(["2026-12-03,4821,AI업무도구,120000,1"])
         buf = io.StringIO()

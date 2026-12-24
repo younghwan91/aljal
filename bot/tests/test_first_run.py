@@ -114,6 +114,11 @@ class StartTests(unittest.TestCase):
         with self.assertNoLogs("bot.preflight", "WARNING"):
             self.start()
 
+    def test_a_register_that_is_not_utf8(self):
+        path = self.root / "records" / "inventory" / "INV-PEOPLE.md"
+        path.write_bytes(path.read_text(encoding="utf-8").encode("cp949"))
+        self.refused("INV-PEOPLE.md", "UTF-8")
+
     def test_slack_tokens_in_each_others_place(self):
         good = {"MESSENGER": "slack", "SLACK_BOT_TOKEN": "xoxb-1", "SLACK_APP_TOKEN": "xapp-1"}
         self.start(**good).assert_called_once()
