@@ -172,9 +172,7 @@ def full_card_number(cell: str) -> bool:
     return len(re.sub(r"\D", "", cell)) >= 12
 
 
-def _norm_approval(v) -> str:
-    # Excel drops leading zeros when it reads an approval number as a number
-    return re.sub(r"\s", "", str(v)).lstrip("0")
+_norm_approval = validate.norm_approval
 
 
 def _find_header(rows: list[list[str]], names: dict[str, list[str]]) -> tuple[int, dict[str, int]] | None:

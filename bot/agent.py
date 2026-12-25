@@ -52,7 +52,7 @@ from .dispatcher import TURN_COST_DEFAULT
 from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import cards, drafts, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
+from . import cards, drafts, expense_checks, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -409,9 +409,7 @@ class Toolbox:
                 errors.append(f"this receipt image is already recorded as {e.get('id')}")
             if invoices.same_invoice(fields, e):
                 errors.append(f"invoice {fields['invoice_no']} is already recorded as {e.get('id')}")
-            if (fields.get("approval_no") and fields.get("card_last4")
-                    and str(e.get("approval_no")) == str(fields["approval_no"])
-                    and str(e.get("card_last4")) == str(fields["card_last4"])):
+            if expense_checks.same_approval(fields, e):
                 errors.append(f"card approval number {fields['approval_no']} is already recorded as {e.get('id')}")
             elif (fields.get("amount") is not None and e.get("amount") == fields.get("amount")
                   and str(e.get("date")) == str(fields.get("date")) and e.get("merchant") == fields.get("merchant")):

@@ -259,6 +259,75 @@ class SlackChaseTests(unittest.TestCase):
         self.sec.on_message(self.messenger.incoming(other))
         self.assertEqual(self.l1.runs[-1][0], "receipt")
 
+    def receipt_after_the_statement(self, csv_no="01234567", more="", text="", **answer):
+        """(the bot's reply, the receipt's own expense or None): @jun's receipt sent without [사진 보낼게요]."""
+        self.answer = "@jun"
+        self.upload(("이용일자,이용카드,가맹점명,이용금액,승인번호\n"
+                     f"2026.12.03,****-****-****-4821,스타벅스코리아,12000,{csv_no}\n" + more).encode())
+        before = {e["id"] for e in self.store.all_of("expense")}
+        self.l1.answers["receipt"] = fakes.expense_answer(**{
+            "title": "스타벅스 · 커피", "date": "2026-12-03", "amount": 12000, "merchant": "스타벅스 강남점",
+            "card_last4": "4821", "approval_no": "01234567", "category": "복리후생비", "purpose": "커피", **answer})
+        self.files["https://files.example/late"] = b"a late receipt"
+        self.sec.on_message(self.messenger.incoming(
+            {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+             "text": text, "ts": "1796609999.000100",
+             "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                        "url_private": "https://files.example/late"}]}))
+        made = [e for e in self.store.all_of("expense") if e["id"] not in before]
+        return self.slack.posts_to("DU0JUN")[-1]["text"], made[0] if made else None
+
+    def test_the_same_approval_number_is_one_payment_however_it_is_written(self):
+        for name, args in {"zero dropped": {"csv_no": "1234567"}, "masked card": {"card_last4": None}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(**args)
+                self.assertIsNone(made)
+                self.assertIn("이미 `EXP-20261203-01`", reply)
+                self.assertIn("[사진 보낼게요]", reply)
+
+    def test_a_receipt_that_may_be_a_statement_payment_warns_on_the_card_and_in_the_reply(self):
+        for name, args in {"no number read": {}, "the day before, masked": {"card_last4": None, "date": "2026-12-02"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(approval_no=None, **args)
+                card = json.dumps(self.cards_to("DU0JUN")[-1]["blocks"], ensure_ascii=False)
+                for text in (reply, card):
+                    self.assertIn("`EXP-20261203-01`", text)
+                    self.assertIn("같은 결제일 수 있어요", text)
+                    self.assertIn("[사진 보낼게요]", text)
+                self.assertIn(made["id"], card)
+                self.assertIn(cards.EXPENSE_CONFIRM, self.buttons(self.cards_to("DU0JUN")[-1]))   # still recordable
+                self.assertFalse(self.doc("EXP-20261203-01").get("attachment"))
+
+    def test_another_payment_is_not_warned_about(self):
+        for name, args in {"another amount": {"amount": 12500}, "another card": {"card_last4": "1111"},
+                           "four days later": {"date": "2026-12-07"}, "cash": {"text": "현금으로 냈어요", "payment_method": "cash",
+                                                                              "from_message": ["payment_method"]},
+                           "another number": {"approval_no": "7654321"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(**{"approval_no": None, **args})
+                self.assertIsNotNone(made)
+                self.assertNotIn("같은 결제일 수 있어요", reply)
+
+    def test_two_equal_coffees_on_one_day_stay_two_payments(self):
+        self.receipt_after_the_statement(more="2026.12.03,****-****-****-4821,스타벅스코리아,12000,7654321\n",
+                                         approval_no="55555555")
+        same = [e for e in self.store.all_of("expense") if e["amount"] == 12000]
+        self.assertEqual(sorted(str(e["approval_no"]) for e in same), ["01234567", "55555555", "7654321"])
+
+    def test_a_payment_recorded_with_masked_card_digits_is_not_drafted_from_the_statement(self):
+        f, body = expense("EXP-20261205-07", "@jun", "새 가게 본점", "4821", amount=12000, method="personal_card",
+                          approval_no="030000002")
+        del f["card_last4"]
+        fakes.write_record(self.root, "expenses", f, body)
+        self.upload(STATEMENT.encode())
+        self.assertIsNone(self.store.read("EXP-20261205-01"))
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("이미 기록된 결제 2건", summary)
+        self.assertNotIn("기록하지 못한", summary)
+
     def test_the_purpose_sent_with_a_photo_keeps_the_rest_of_the_body(self):
         body = ("# 택시\n\n## 용도\n\n모름\n부분취소된 1,000원을 뺀 금액이에요.\n영수증 없음: 분실\n\n"
                 "## 메모\n\n사람이 적은 말\n")

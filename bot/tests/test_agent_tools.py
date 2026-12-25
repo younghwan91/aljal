@@ -82,6 +82,32 @@ class ToolboxTests(unittest.TestCase):
         self.assertNotIn("is_error", lookalike)
         self.assertIn("same date, amount and merchant", text_of(lookalike))
 
+    def test_a_card_approval_written_another_way_is_refused(self):
+        tb, _ = self.receipt_box()
+        tb.create_record(self.expense(approval_no="01234567", card_last4="1234"))
+        for name, fields in {"no leading zero": {"approval_no": "1234567", "card_last4": "1234"},
+                             "no card digits": {"approval_no": "01234567"}}.items():
+            with self.subTest(name):
+                self.assertIn("already recorded as", text_of(self.box().create_record(self.expense(**fields))))
+        for name, fields in {"another card": {"approval_no": "01234567", "card_last4": "9999"},
+                             "another amount, no card": {"approval_no": "01234567", "amount": 5000},
+                             "another number": {"approval_no": "7654321", "card_last4": "1234"},
+                             "no number": {}}.items():
+            with self.subTest(name):
+                self.assertNotIn("is_error", self.box().create_record(self.expense(**fields)))
+
+    def test_same_approval_is_validate_s_rule(self):
+        import sys
+        sys.path.insert(0, str(fakes.REPO / "scripts"))
+        import validate
+        from bot import expense_checks
+        made = [{"approval_no": n, "card_last4": c, "amount": a, "date": "2026-12-03"}
+                for n in ("01234567", "1234567", 1234567, "7654321", "000", "", None) for c in ("4821", "1111", None)
+                for a in (1000, 2000)]
+        for a in made:
+            for b in made:
+                self.assertEqual(expense_checks.same_approval(a, b), validate.same_approval(a, b), (a, b))
+
     def test_unknown_handles_refused(self):
         tb, _ = self.receipt_box()
         r = tb.create_record({**self.expense(), "owner": "@nobody"})

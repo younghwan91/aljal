@@ -188,11 +188,13 @@ class ExpenseChase:
             sec.say(route, "카드 내역을 맞추지 못했어요:\n" + "\n".join(f"• {e}" for e in res.errors[:5]))
             return
 
-        known = {(_approval(e.get("approval_no")), str(e.get("card_last4")))
-                 for e in self.store.all_of("expense") if e.get("approval_no") and e.get("card_last4")}
+        from .expense_checks import same_approval   # it imports this module
+        known = collections.defaultdict(list)
+        for e in self.store.all_of("expense"):
+            known[_approval(e.get("approval_no"))].append(e)
         rows, already = [], 0
         for r in result["no_receipt"]:
-            if r.get("approval_no") and r.get("card_last4") and (_approval(r["approval_no"]), r["card_last4"]) in known:
+            if any(same_approval(r, e) for e in known.get(_approval(r.get("approval_no")), ())):
                 already += 1     # recorded already (another statement, another payment method)
             else:
                 rows.append(r)

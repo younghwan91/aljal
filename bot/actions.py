@@ -456,7 +456,8 @@ class Actions:
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
             return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
-        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
+        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late,
+                                        twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
                 list(checks.missing))
 
     def confirmed_view(self, doc: dict, body: str) -> Card:
