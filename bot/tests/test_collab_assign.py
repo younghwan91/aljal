@@ -375,6 +375,8 @@ class HandOffTests(CollabBase):
             self.ask("@Casey 소개 글 부탁해요")
             self.settle()
         self.assertEqual(self.rows(), [(CASEY, "ask", "done"), (MIKA, "assign", "failed"), (CASEY, "result", "done")])
+        (handoff,) = self.collab._where("kind = 'assign'")
+        self.assertEqual(self.queue.get(handoff.turn).stop_reason, "code_error")   # why, through the turn link
         given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
         self.assertIn("상태: 실패", given)
         self.assertEqual(len(self.llm.of(CASEY)), 3)

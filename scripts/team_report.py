@@ -13,9 +13,11 @@ Sources, both under `<root>/.aljal/` (the records repo; `--root` defaults to the
     answer text
 
 Per (team, staff): `turns` (created since the date, `merged` ones left out: their text ran in another turn),
-`failed` (status `failed` or `interrupted`), `calls`, `cost_usd` (sum of the priced calls; `unpriced` counts the
-calls with no price, so the sum is a floor), `cache_read_ratio` = cache_read / (in + cache_read + cache_write),
-None when there were no input tokens. Dates are local dates; the bot stores turn times in UTC.
+`failed` (status `failed` or `interrupted`), `failed_by_reason` (the failed ones by the bot's stop code, `interrupted`,
+or `unknown` for a turn from before the bot stored one; the counts add up to `failed`), `calls`, `cost_usd`
+(sum of the priced calls; `unpriced` counts the calls with no price, so the sum is a floor), `cache_read_ratio` =
+cache_read / (in + cache_read + cache_write), None when there were no input tokens. Dates are local dates; the bot
+stores turn times in UTC.
 
 Per (team, project): the same numbers. A call or turn belongs to the project of its turn's job, so the calls a turn
 made before the project record was opened count there too; `prj` "" is work with no project record.
@@ -38,7 +40,7 @@ LOG = Path(".aljal") / "llm-usage.jsonl"
 DB = Path(".aljal") / "state-discord.db"
 FAILED = ("failed", "interrupted")
 # the columns read from each table of the state db; one a db from before lacks is left out
-TABLES = {"turns": ("id", "staff", "team", "status", "created_at", "job", "conversation"),
+TABLES = {"turns": ("id", "staff", "team", "status", "created_at", "job", "conversation", "stop_reason"),
           "job_projects": ("job", "prj"),
           "person_asks": ("job", "kind", "at", "answered_at"),
           "team_asks": ("job", "from_team", "to_team", "kind", "at")}
@@ -81,8 +83,8 @@ def _summed(meter_rows: list[dict], turns: list[dict], since: dt.date, names: tu
 
     def entry(key: tuple) -> dict:
         return out.setdefault(key, {
-            **dict(zip(names, key)), "turns": 0, "failed": 0, "calls": 0, "cost_usd": 0.0, "unpriced": 0,
-            "_in": 0.0, "_read": 0.0, "_write": 0.0})
+            **dict(zip(names, key)), "turns": 0, "failed": 0, "failed_by_reason": {}, "calls": 0,
+            "cost_usd": 0.0, "unpriced": 0, "_in": 0.0, "_read": 0.0, "_write": 0.0})
 
     for r in meter_rows:
         staff = r.get("staff")
@@ -104,12 +106,16 @@ def _summed(meter_rows: list[dict], turns: list[dict], since: dt.date, names: tu
             continue
         e = entry(turn_key(t))
         e["turns"] += 1
-        e["failed"] += t.get("status") in FAILED
+        if t.get("status") in FAILED:
+            e["failed"] += 1
+            reason = "interrupted" if t["status"] == "interrupted" else str(t.get("stop_reason") or "unknown")
+            e["failed_by_reason"][reason] = e["failed_by_reason"].get(reason, 0) + 1
     result = []
     for key in sorted(out):
         e = out[key]
         e["cache_read_ratio"] = _ratio_of(e["_read"], e["_in"], e["_write"])
         e["cost_usd"] = round(e["cost_usd"], 6)
+        e["failed_by_reason"] = dict(sorted(e["failed_by_reason"].items()))
         result.append(e)
     return result
 
@@ -277,6 +283,10 @@ def text(result: list[dict], since: dt.date, have_turns: bool, by_project: list[
         if by_project:
             lines += ["", f"{'팀':<10}{'프로젝트':<12}{head}"]
             lines += [f"{(r['team'] or '-'):<10}{(r['prj'] or '-'):<12}{_numbers(r)}" for r in by_project]
+    if any(r["failed"] for r in result):
+        lines += ["", "실패 까닭"]
+        lines += [f"  {r['team'] or '-'} {r['staff']}: "
+                  + ", ".join(f"{k} {n}" for k, n in r["failed_by_reason"].items()) for r in result if r["failed"]]
     if asks and asks[0]:
         rows_, total = asks
         lines += ["", f"사람에게 보낸 카드·DM: {_answers(total)}"]
