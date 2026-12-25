@@ -11,7 +11,7 @@ from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, MIKA, TAYLOR, CollabBase, assigns, calls, says)
 from bot.tests.test_collab_report import DECIDE
-from bot.tests.test_collab_requests import asks
+from bot.tests.test_collab_requests import MKT_NOTE, asks
 
 NO_MARKETING = BOTH_ON.replace('name = "Marketing"\nactive = true\n', 'name = "Marketing"\nactive = false\n')
 ONLY_JUN = BOTH_ON.replace('owners = ["@minji", "@jun"]', 'owners = ["@jun"]').replace('sponsor = "@minji"',
@@ -165,6 +165,22 @@ class LeaverTests(GoneBase):
         self.assertTrue(notice.startswith(f"<@{D_MINJI}>"), notice)    # Marketing's sponsor
         for part in ("퇴사해서", "Mika", "> 초안이에요."):
             self.assertIn(part, notice)
+
+    def test_the_notice_holds_no_team_note_line(self):
+        notes = self.root / "records" / "teams" / "Marketing" / "notes.md"
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        notes.write_text(f"# 팀 노트\n\n- {MKT_NOTE} (@mkt-lead, 2026-12-20)\n", encoding="utf-8")
+
+        def answer(kw):
+            self.leaves()
+            return says(f"초안이에요.\n{MKT_NOTE}")
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."))
+        self.llm.add(MIKA, answer)
+        msg = self.ask("@Casey 소개 글 부탁해요", user=D_JUN)
+        self.settle()
+        (notice,) = self.in_thread(self.thread_of(msg))
+        self.assertIn("> 초안이에요.", notice)
+        self.assertNotIn(MKT_NOTE, notice)
 
     def test_nothing_is_handed_out_in_a_leavers_name(self):
         def last(kw):

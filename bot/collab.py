@@ -874,7 +874,8 @@ class Collab(StateDB):
             # first: it is told at most once, and not when a person stopped the work meanwhile
             group = [h for h in group if self._update(h.id, was={"state": "done"}, state="delivered")]
             if turn is not None and group and not request:   # a request's own answer holds them, and is told
-                self.tell(requester, turn.team, (turn.channel, turn.thread, back), self._left_over(why, group))
+                self.tell(requester, turn.team, (turn.channel, turn.thread, back),
+                          self.scrub(turn.team, self._left_over(why, group)))   # as `forward`: no team-note lines
             if request:   # the reply so far was written before these results
                 self._update(request, answer="")
             return bool(request)
