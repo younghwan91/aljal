@@ -100,6 +100,49 @@ class RestartTests(GoneBase):
         self.assertIn("시작하지 않았어요", notice)
 
 
+class UnpostedTests(GoneBase):
+    """The thread takes no staff post (locked, or Discord times out), neither the answer nor the failure notice."""
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def dms(self) -> list[str]:
+        return [m.content for m in self.client.posts_to(fd.dm_of(D_MINJI))]
+
+    def test_an_answer_that_cannot_be_posted_goes_to_the_person_by_dm(self):
+        self.llm.add(CASEY, says(ANSWER))
+        with mock.patch.object(self.messenger, "post_as", side_effect=TimeoutError("slow")):
+            msg = self.ask("@Casey 출시 일정 알려줘")
+            self.settle()
+        (dm,) = self.dms()
+        self.assertIn(ANSWER, dm)
+        self.assertIn(f"<#{self.thread_of(msg)}>", dm)
+        self.assertEqual(self.rows("status, stop_reason"), [("failed", "post_failed")])
+
+    def test_a_failure_that_cannot_be_posted_is_told_by_dm(self):
+        self.llm.add(CASEY, RuntimeError("boom"))
+        with mock.patch.object(self.messenger, "post_as", side_effect=TimeoutError("slow")):
+            self.ask("@Casey 출시 일정 알려줘")
+            self.settle()
+        self.assertEqual(len(self.dms()), 1)
+
+    def test_a_members_answer_is_not_sent_by_dm(self):
+        real = self.messenger.post_as
+
+        def only_mika_fails(channel, persona, *args, **kw):
+            if persona.name.startswith("Mika"):
+                raise TimeoutError("slow")
+            return real(channel, persona, *args, **kw)
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("받았어요."))
+        self.llm.add(MIKA, says("초안이에요."))
+        with mock.patch.object(self.messenger, "post_as", side_effect=only_mika_fails):
+            self.ask("@Casey 소개 글 부탁해요")
+            self.settle()
+        self.assertEqual(self.dms(), [])   # Casey gets it as the result
+        self.assertIn("받았어요.", self.posts()[-1][2])
+
+
 class LeaverTests(GoneBase):
     def setUp(self):
         super().setUp()

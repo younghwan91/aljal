@@ -68,6 +68,7 @@ STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the tu
 CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal")},
                 "model_context_window_exceeded": "context_full", "failures": "tool_failures"}
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
+UNPOSTED = "스레드에 답을 올리지 못해서 DM으로 보내요."
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
 DISCUSSING = "(협의를 열었어요. 결론은 이 스레드에 올라와요.)"
 ASKED = "(이번 답에서 요청한 팀: {teams}. 답은 따로 와요.)"
@@ -218,6 +219,7 @@ class _Run:
     carded: bool = False
     answered: bool = False             # the reply of a hand-off turn was given to the collab
     heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
+    unposted: str = ""                 # the reply, when it could not be posted
     stop_reason: str = ""              # why the turn fails (dispatcher.STOP_CODES): the first reason stays
 
 
@@ -364,7 +366,7 @@ class StaffRunner:
             try:
                 retried(lambda: self.post(member, turn, reply))
             except Exception:
-                state.stop_reason = state.stop_reason or "post_failed"
+                state.stop_reason, state.unposted = state.stop_reason or "post_failed", reply
                 raise
         elif not self._speech(member, turn, reply):
             state.stop_reason = state.stop_reason or "post_failed"
@@ -630,6 +632,17 @@ class StaffRunner:
         except Exception:
             log.exception("turn %s: sending its cards failed", turn.id)
 
+    def _by_dm(self, turn: Turn, text: str) -> None:
+        """An answer its thread does not take, to the person. What answers a lead reaches them through the lead."""
+        if self.collab is None or turn.kind not in ("ask", "result") or self.collab.request_of(turn):
+            return
+        where = f" <#{turn.thread}>" if turn.thread else ""
+        try:
+            desk = self.collab.desk
+            desk.dm(desk.reader(turn.requester, turn.team), f"{UNPOSTED}{where}\n\n{text}")
+        except Exception:
+            log.exception("turn %s: could not DM its answer", turn.id)
+
     def _failed(self, turn: Turn, state: _Run, text: str) -> None:
         """The error path: keep what happened (records it made are in the history and get their cards), tell the
         person. Each step on its own: one failing does not skip the others."""
@@ -660,5 +673,6 @@ class StaffRunner:
                 self.refuse(turn, text)
         except Exception:
             log.exception("turn %s: could not tell the person it failed", turn.id)
+            self._by_dm(turn, state.unposted or text)
         if state.member is not None:
             self._cards(state.member, turn, state)
