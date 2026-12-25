@@ -604,6 +604,19 @@ class TurnQueue(StateDB):
             return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
                               "AND source = 'person' AND status = 'queued'", (job, job)).fetchone() is not None
 
+    def note(self, job: str, staff: str, text: str) -> bool:
+        """Put a line of code's under the person's message of the job that waits for `staff`. False: none waits."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id, inputs FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) AND "
+                             "staff = ? AND source = 'person' AND status = 'queued' ORDER BY rowid DESC LIMIT 1",
+                             (job, job, staff)).fetchone()
+            if row:
+                inputs = [Said(**s) for s in json.loads(row[1])]
+                line = Said("@봇", "code", "안내", text, at=inputs[-1].at)
+                db.execute("UPDATE turns SET inputs = ? WHERE id = ?", (_inputs([*inputs, line]), row[0]))
+        return row is not None
+
     def uncount_staff_turn(self, job: str) -> None:
         """A counted turn that a cap refused never ran: a [계속] gives all the turns it says."""
         with self._db() as db:

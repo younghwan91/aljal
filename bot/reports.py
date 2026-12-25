@@ -75,6 +75,11 @@ CUT_OFF = ("{prj} 보고를 올리는 중에 봇이 다시 시작됐어요. 보�
            "주세요.")
 STOPPED = ("a person stopped this work while you were answering, so it is not reported. Do not call report again: end "
            "your turn.")
+WROTE = "{prj} 완료 보고는 그 뒤에 새로 쓰신 글이 있어서 올리지 않았어요. "
+WROTE_READ = "팀장이 그 글부터 읽어요."
+WROTE_ASK = "보고가 필요하면 이 스레드에 '다시 보고해 줘'라고 말씀해 주세요."
+WROTE_LEAD = ("방금 낸 {prj} 완료 보고는 사람이 그 뒤에 쓴 글(위)이 있어서 올라가지 않았어요. 그 글을 먼저 처리하고, 보고가 "
+              "그대로 맞으면 report를 다시 부르세요.")
 GREW = "{prj} 완료 보고는 그 사이에 할 일이 더 생겨서 올리지 않았어요."
 
 
@@ -256,6 +261,7 @@ class Reports(StateDB):
             waiting = self._waiting(job)
         if waiting:
             raise ProjectError(waiting)
+        persons = self.collab.queue.times_said(job)
         if self.collab.queue.person_queued(job):
             raise ProjectError("the person has written again in this work and you have not read it. Do not call report "
                                "again now: end your turn. Their message comes to you next; report after it if it is "
@@ -276,8 +282,8 @@ class Reports(StateDB):
                 raise ProjectError(STOPPED)
             db.execute("UPDATE reports SET answer = 'superseded' WHERE job = ? AND kind <> ? AND state = 'new' AND "
                        "answer = ''", (job, CAP))
-            db.execute("INSERT INTO reports (job, prj, kind, turn, cells, web) VALUES (?, ?, ?, ?, ?, ?)",
-                       (job, prj, kind, turn.id, json.dumps(cells, ensure_ascii=False), int(web)))
+            db.execute("INSERT INTO reports (job, prj, kind, turn, cells, web, persons) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (job, prj, kind, turn.id, json.dumps(cells, ensure_ascii=False), int(web), persons))
         return prj
 
     def _waiting(self, job: str) -> str:
@@ -475,6 +481,12 @@ class Reports(StateDB):
         if row.kind == DONE and (self._waiting(row.job) or any(x.box == " " for x in work_lines(loaded[1]))):
             self._update(row.id, state="sent", answer="superseded")
             self._tell(row, GREW.format(prj=row.prj))
+            return
+        queue = self.collab.queue
+        if row.kind == DONE and (queue.times_said(row.job) > row.persons or queue.person_queued(row.job)):
+            self._update(row.id, state="sent", answer="superseded")
+            reads = queue.note(row.job, loaded[0].get("lead"), WROTE_LEAD.format(prj=row.prj))
+            self._tell(row, WROTE.format(prj=row.prj) + (WROTE_READ if reads else WROTE_ASK))
             return
         if not self._write(row, *loaded) and row.kind != CAP:
             self._update(row.id, state="sent", answer="superseded")

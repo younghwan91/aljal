@@ -162,7 +162,8 @@ Its 사람 결정 필요 becomes a `proposed` decision with a card to the person
 own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
 The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused
-while a hand-off, request or discussion has not been given back to the lead or a person's message waits, and a `완료`
+while a hand-off, request or discussion has not been given back to the lead or a person's message waits (a `완료` one
+filed just before they wrote is not posted, and the lead is told), and a `완료`
 one also while a work line is open, `validate.py` fails or an id or path in `done` does not exist. After the lead's
 turn the bot posts it under the lead where the person asked, adds a `## 보고` line, and sets `review` for 완료 (new
 work sets `active` again). Only an owner's [승인] on it sets `done` and `reviewed_by`; [수정 요청] sets `active`; a
