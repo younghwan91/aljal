@@ -6,6 +6,7 @@ Every function returns the Toolbox result shape and never raises.
 """
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import os
@@ -13,9 +14,12 @@ import re
 import stat
 import unicodedata
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator
+from typing import TYPE_CHECKING, Iterable, Iterator
 
 from . import cards
+
+if TYPE_CHECKING:
+    from .reach import Reach
 
 ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
                "aljal.toml", "policy.yaml", "AGENTS.md")
@@ -145,16 +149,20 @@ def fold(part: str) -> str:
     return unicodedata.normalize("NFC", part).casefold()
 
 
-def _denied(rel: PurePosixPath | Path, deny: tuple[str, ...]) -> bool:
+def _denied(rel: PurePosixPath | Path, deny: tuple[str, ...], reach: Reach | None = None) -> bool:
     """True when a repo-relative path is a denied prefix or inside one (compared by path components, ignoring case
-    and Unicode composition: a filesystem that does (macOS) opens the same file by either spelling)."""
+    and Unicode composition: a filesystem that does (macOS) opens the same file by either spelling), or one the
+    run's `reach` (reach.py) leaves out."""
+    if reach is not None and reach.hides(rel):
+        return True
     parts = tuple(map(fold, rel.parts))
     return any(parts[:len(d)] == d for d in (tuple(map(fold, PurePosixPath(x).parts)) for x in deny))
 
 
-def resolve(root: Path, path: str, deny: tuple[str, ...] = ()) -> Path | None:
+def resolve(root: Path, path: str, deny: tuple[str, ...] = (), reach: Reach | None = None) -> Path | None:
     """The resolved path if the model may read it, else None (also None when it does not exist).
-    `deny` lists repo-relative prefixes (another team's notes) that behave as missing."""
+    `deny` lists repo-relative prefixes (another team's notes) that behave as missing, and so does what `reach`
+    leaves out."""
     try:
         if not isinstance(path, str) or not path.strip() or "\x00" in path:
             return None
@@ -172,12 +180,12 @@ def resolve(root: Path, path: str, deny: tuple[str, ...] = ()) -> Path | None:
         return None
     if any(_blocked_part(p) for p in rel.parts):
         return None
-    if deny and (_denied(rel, deny) or _denied(Path(os.path.relpath(target, base)), deny)):
+    if _denied(rel, deny, reach) or _denied(Path(os.path.relpath(target, base)), deny, reach):
         return None
     return real
 
 
-def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = ()):
+def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = (), reach: Reach | None = None):
     """Yield allowed files under start (a resolved allowed file or directory), sorted."""
     base = root.resolve()
     if start.is_file():
@@ -186,7 +194,7 @@ def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = ()):
     for dirpath, dirnames, filenames in os.walk(start):   # follows no linked folder: every folder is inside start
         here = Path(dirpath)
         rel = here.relative_to(base)
-        if deny and _denied(rel, deny):
+        if _denied(rel, deny, reach):
             dirnames[:] = []
             continue
         dirnames[:] = sorted(d for d in dirnames if not _blocked_part(d))
@@ -199,10 +207,10 @@ def _walk_files(root: Path, start: Path, deny: tuple[str, ...] = ()):
             except OSError:
                 continue
             if stat.S_ISLNK(mode):   # only a link can lead out of the folder
-                real = resolve(base, str(path), deny)
+                real = resolve(base, str(path), deny, reach)
                 if real is not None and real.is_file():
                     yield real
-            elif stat.S_ISREG(mode) and not (deny and _denied(rel / name, deny)):
+            elif stat.S_ISREG(mode) and not _denied(rel / name, deny, reach):
                 yield path
 
 
@@ -210,11 +218,33 @@ def _rel(root: Path, p: Path) -> str:
     return p.relative_to(root.resolve()).as_posix()
 
 
-def read_file(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
+def _no_path(root: Path, path, what: str, reach: Reach | None) -> dict:
+    """Why `path` is not read: the same words for what `reach` leaves out, there or not."""
+    if reach is not None and reach.refuses(root, path):
+        return _err(reach.refusal)
+    return noted(_err(f"그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 {what})."), reach)
+
+
+def noted(result: dict, reach: Reach | None) -> dict:
+    """A listing with what `reach` leaves out of every listing said under it."""
+    if reach is not None and reach.note:
+        result["content"][0]["text"] += "\n" + reach.note
+    return result
+
+
+def _lines(real: Path, rel: str, reach: Reach | None) -> Iterable[bytes]:
+    """A file's lines, INV-PEOPLE's as `reach` shows them."""
+    with real.open("rb") as f:
+        if reach is not None and reach.is_register(rel):
+            f = io.BytesIO(reach.text(rel, f.read().decode("utf-8", errors="replace")).encode())
+        yield from f
+
+
+def read_file(root: Path, args: dict, deny: tuple[str, ...] = (), reach: Reach | None = None) -> dict:
     try:
-        real = resolve(root, args.get("path"), deny)
+        real = resolve(root, args.get("path"), deny, reach)
         if real is None:
-            return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 파일).")
+            return _no_path(root, args.get("path"), "파일", reach)
         if real.is_dir():
             return _err("디렉터리예요. glob으로 파일 목록을 보세요.")
         if real.suffix.lower() in BINARY_SUFFIXES:
@@ -224,19 +254,18 @@ def read_file(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         picked: list[str] = []
         size = 0
         truncated = False
-        with real.open("rb") as f:
-            for n, raw in enumerate(f):
-                if b"\x00" in raw:
-                    return _err("use the attached file")
-                if n < offset:
-                    continue
-                if limit and len(picked) >= limit:
-                    break
-                size += len(raw)
-                if size > MAX_READ_BYTES:
-                    truncated = True
-                    break
-                picked.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        for n, raw in enumerate(_lines(real, _rel(root, real), reach)):
+            if b"\x00" in raw:
+                return _err("use the attached file")
+            if n < offset:
+                continue
+            if limit and len(picked) >= limit:
+                break
+            size += len(raw)
+            if size > MAX_READ_BYTES:
+                truncated = True
+                break
+            picked.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
         out = "\n".join(picked)
         if truncated:
             out += (f"\n[... 200 KB에서 잘렸어요. 다음은 offset={offset + len(picked)}부터 "
@@ -246,7 +275,7 @@ def read_file(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         return _err(f"읽지 못했어요: {type(e).__name__}")
 
 
-def glob(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
+def glob(root: Path, args: dict, deny: tuple[str, ...] = (), reach: Reach | None = None) -> dict:
     try:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or not pattern.strip():
@@ -270,7 +299,7 @@ def glob(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
             start = resolve(base, top)
             if start is None:
                 continue
-            for f in _walk_files(base, start, deny):
+            for f in _walk_files(base, start, deny, reach):
                 rel = _rel(base, f)
                 # a symlinked file is listed (and matched) under its target's path, which resolve() allowed
                 if matches(rel):
@@ -280,12 +309,12 @@ def glob(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         out = "\n".join(found[:MAX_GLOB_PATHS]) or "(일치하는 파일 없음)"
         if more:
             out += f"\n[... {MAX_GLOB_PATHS}개까지만 보여요. 패턴을 좁히세요.]"
-        return _ok(out)
+        return noted(_ok(out), reach)
     except Exception as e:
         return _err(f"찾지 못했어요: {type(e).__name__}")
 
 
-def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
+def grep(root: Path, args: dict, deny: tuple[str, ...] = (), reach: Reach | None = None) -> dict:
     try:
         pattern = args.get("pattern")
         if not isinstance(pattern, str) or not pattern:
@@ -295,9 +324,9 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         needle = pattern.lower()  # literal, case-insensitive: a regex from the model could hang `re`
         base = root.resolve()
         if args.get("path"):
-            start = resolve(base, args["path"], deny)
+            start = resolve(base, args["path"], deny, reach)
             if start is None:
-                return _err("그 경로는 읽을 수 없어요 (허용 목록 밖이거나 없는 경로).")
+                return _no_path(root, args["path"], "경로", reach)
             starts = [start]
         else:
             starts = [s for s in (resolve(base, t) for t in ALLOWED_TOP) if s is not None]
@@ -308,7 +337,7 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         size = 0
         capped = False
         for start in starts:
-            for f in _walk_files(base, start, deny):
+            for f in _walk_files(base, start, deny, reach):
                 rel = _rel(base, f)
                 if name_glob and not (PurePosixPath(rel).match(name_glob) or PurePosixPath(f.name).match(name_glob)):
                     continue
@@ -320,6 +349,8 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
                     text = f.read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError):
                     continue
+                if reach is not None:
+                    text = reach.text(rel, text)
                 for n, line in enumerate(text.splitlines(), 1):
                     if len(line) <= MAX_GREP_LINE_CHARS and needle in line.lower():
                         hit = f"{rel}:{n}:{line}"
@@ -335,7 +366,7 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         text = "\n".join(out) or "(일치하는 줄 없음)"
         if capped:
             text += f"\n[... {len(out)}줄까지만 보여요 ({MAX_GREP_LINES}줄, 200 KB까지). 패턴이나 path를 좁히세요.]"
-        return _ok(text)
+        return noted(_ok(text), reach)
     except Exception as e:
         return _err(f"검색하지 못했어요: {type(e).__name__}")
 

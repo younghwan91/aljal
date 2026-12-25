@@ -134,7 +134,7 @@ def build(docs: list[dict], since: dt.datetime, owner: str | None,
             approvals.append({"doc": data.get("id"), "title": data.get("title"), "owner": data.get("owner"),
                               "amount": data.get("amount"), "needed_by": str(data.get("needed_by") or ""),
                               "date": day.isoformat()})
-        if owner and owner not in _people(data):
+        if owner and owner not in _people(data) or owner is None and t in report.PERSONAL:
             continue
         now = data.get("status")
         if before is not None:

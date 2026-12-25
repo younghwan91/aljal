@@ -128,7 +128,8 @@ class OutsideRecordTests(unittest.TestCase):
             self.assertTrue(self.marks("search", {"query": "한빛정밀"}))
             self.assertFalse(self.marks("search", {"query": "바다상사"}))
             self.assertTrue(self.marks("prep_meeting", {"counterpart": "한빛정밀"}))
-            self.assertTrue(self.sql("SELECT substr(body, 1, 40) AS b FROM docs"))
+            _, err = call_tool(self.box(), self.root, "search", {"sql": "SELECT substr(body, 1, 40) AS b FROM docs"})
+            self.assertTrue(err)   # its index holds INV-PEOPLE's chat ids too (reach.py)
 
     def test_a_brief_marks_for_a_meeting_it_only_counts(self):
         """Five older meetings are listed; the people of the others still show."""

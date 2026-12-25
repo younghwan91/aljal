@@ -215,7 +215,7 @@ class RequestTests(unittest.TestCase):
 
     def ctx(self, **kw) -> RunContext:
         return RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                          today=dt.date(2026, 12, 21), **kw)
+                          today=dt.date(2026, 12, 21), private=True, **kw)
 
     def run_once(self, ctx: RunContext, prompt: str) -> dict:
         llm = FakeLLM()

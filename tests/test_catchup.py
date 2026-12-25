@@ -70,6 +70,14 @@ class ExampleTests(unittest.TestCase):
         self.assertIn("- APR-0009 노트북 1,500,000원 (@jun 요청, 2026-12-20까지 필요)", text)
         self.assertEqual(catchup.build(docs, catchup.parse_since("2026-12-11", KST), "@minji")["approvals"], [])
 
+    def test_who_leaves_is_only_in_a_persons_own_catch_up(self):
+        docs = [{"path": Path("OFF-1.md"), "body": "", "data": {
+            "type": "offboarding", "id": "OFF-20261231-jun", "title": "@jun", "date": "2026-12-10", "owner": "@minji",
+            "status": "done", "done_at": "2026-12-10"}}]
+        for owner, listed in ((None, []), ("@minji", ["OFF-20261231-jun"])):
+            data = catchup.build(docs, catchup.parse_since("2026-12-08", KST), owner)
+            self.assertEqual([x["doc"] for x in data["changes"]], listed)
+
     def test_nothing_changed(self):
         text = run(str(EXAMPLES), "--owner", "@jun", "--since", "2027-06-01")
         self.assertIn("# 놓친 기록 6/1 이후 · @jun", text)

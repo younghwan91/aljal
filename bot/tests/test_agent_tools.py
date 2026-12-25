@@ -28,7 +28,7 @@ class ToolboxTests(unittest.TestCase):
 
     def box(self, flow="receipt", requester="@jun", slack="U0JUN", **kw) -> Toolbox:
         ctx = RunContext(flow=flow, requester=requester, requester_user=slack, channel="D1", thread=None,
-                         today=dt.date(2026, 12, 7), say=self.said.append, **kw)
+                         today=dt.date(2026, 12, 7), private=True, say=self.said.append, **kw)
         return Toolbox(self.store, self.people, self.config, ctx, PendingQuestions(), ask_timeout=1)
 
     def receipt_box(self):
