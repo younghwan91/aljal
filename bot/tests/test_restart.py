@@ -9,7 +9,6 @@ import unittest
 from unittest import mock
 
 from bot import cards, restart
-from bot.actions import Actions
 from bot.config import Settings
 from bot.main import build
 from bot.slack_adapter import SlackMessenger
@@ -123,12 +122,15 @@ class RestartTests(unittest.TestCase):
                 self.start()
                 self.actions.state.set_card("EXP-20261207-01", "DU0SEO", "111.1")
                 if view == cards.VIEW_NO_RECEIPT:
-                    self.store.update("EXP-20261207-01", {"category": "회의비", "attendees": None})
+                    res = self.store.update("EXP-20261207-01", {"match_state": "matched", "match_ref": "cards/a.csv#2"},
+                                            body="## 용도\n\n누구와 썼는지 (확인 필요)\n")   # left for the agent
+                    self.assertTrue(res.ok, res.errors)
 
                 def work():
-                    self.actions.background = Actions.background
+                    later = []
+                    self.actions.background = later.append   # the thread gets to run once the press is over
                     self.actions.on_form(submit(view, "EXP-20261207-01", SEO, text))
-                    time.sleep(10)
+                    later[0]()
                 self.cut(self.sec.agent, "run", work)
                 said = self.restart()
                 self.assertIn("[고칠게요]를 다시 눌러 주세요", str(said))

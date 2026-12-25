@@ -138,8 +138,10 @@ class TeamDesk:
 
     def _is_order(self, text: str) -> bool:
         """Whether the text can be no answer to the bot's question: a stop word, or it names staff (not `@aljal`,
-        who asked)."""
+        who asked). Nothing but handles and card numbers is an answer when a person has the same name."""
         named = [*self.org.leads_in(text), *self.org.members_in(text), *self.org.off_in(text)]
+        if not re.sub(r"@\S+|[\d\s,.]", "", text):
+            named = [s for s in named if self.sec.people.by_handle(s.name.casefold()) is None]
         return self.stop_word(text) or any(s.name.casefold() != "aljal" for s in named)
 
     def _for_staff(self, msg: Incoming) -> bool:
