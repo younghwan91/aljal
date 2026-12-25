@@ -26,6 +26,7 @@ from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
+from bot.team_flow import FILES_NOT_PASSED
 from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
@@ -331,6 +332,42 @@ class TeamModeTests(TeamBase):
         self.assertEqual(reply_.reference.message_id, photo.id)
         self.assertIn("EXP-20261207-01", reply_.content)
         self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+
+    def test_an_owners_file_without_a_mention_uses_todays_flow(self):
+        """In a team channel an owner writes without a mention, files too: docs/discord.md says they are answered."""
+        photo = fd.message(D_JUN, channel=OPS_CHANNEL, guild=True, attachments=[fd.attachment("r.png", "image/png")])
+        self.assertEqual(self.send(photo), "receipt")
+        (reply_,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("EXP-20261207-01", reply_.content)
+        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+
+    def test_a_file_in_a_staff_thread_says_the_lead_does_not_get_it(self):
+        self.llm.responses = [(reply(text("네, 볼게요")), usage())]
+        self.send(self.leads("@aljal 거래처 답장 준비하자"))
+        self.settle()
+        (thread,) = self.client.threads
+        for line in ("이 파일 참고해줘", "이것도요"):
+            self.assertEqual(self.send(fd.message(D_MINJI, line, channel=thread.id, guild=True, thread_of=LEADS,
+                                                  attachments=[fd.attachment("a.docx", "application/x-docx")])),
+                             "unsupported")
+        said = [m.content for m in self.client.posts_to(thread.id)]
+        self.assertEqual(sum(FILES_NOT_PASSED in s for s in said), 1, said)   # once in a conversation
+        self.assertEqual(sum("아직 다룰 수 없어요" in s for s in said), 2, said)
+        self.assertEqual(len(self.turns()), 1)
+
+    def test_a_file_without_a_mention_elsewhere_or_from_others_starts_nothing(self):
+        def photo(user, channel, line="", **kw):
+            return fd.message(user, line, channel=channel, guild=True,
+                              attachments=[fd.attachment("r.png", "image/png")], **kw)
+        for msg in (photo(D_HANA, OPS_CHANNEL), photo("123456789012345678", OPS_CHANNEL),
+                    photo(D_JUN, LEADS, "회의실 사진"), photo(D_JUN, "300000000000000998")):
+            self.assertNotEqual(self.send(msg), "receipt")
+        self.assertEqual((self.bot.secretary.l1.runs, self.turns(), self.llm.calls), ([], [], []))
+
+    def test_a_file_alone_is_read_while_a_question_waits(self):
+        self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
+        self.assertEqual(self.send(fd.message(D_JUN, channel=OPS_CHANNEL, guild=True,
+                                              attachments=[fd.attachment("r.png", "image/png")])), "receipt")
 
     def test_answers_and_calendar_addresses_stay_todays_flows(self):
         asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)   # a flow of today's bot asked @jun here

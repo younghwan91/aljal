@@ -14,7 +14,8 @@ to a question the bot asked):
 where a lead says its notes are full.
 
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
-pipeline and cards.
+pipeline and cards. An owner's file where their text would be claimed needs no mention of the bot either
+(`takes_file`); its text does not reach the lead, which the bot says once per conversation.
 
 A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
@@ -64,6 +65,7 @@ OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이
 LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
             "들어가요.")
 NOT_OPENED = "협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요."
+FILES_NOT_PASSED = "파일은 제가 읽고 팀장에게는 전하지 않아요. 팀장에게 맡길 일은 파일 없이 글로 적어 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
 NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
@@ -72,7 +74,7 @@ STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '�
 _STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
-TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
+TOLD = 2000        # (person, conversation, what) remembered as already told (`_first_notice`)
 
 
 def parent_of(conversation: str | None) -> str | None:
@@ -101,12 +103,25 @@ class TeamDesk:
         """A `team` route when team mode claims the message, else None."""
         return Route.of(msg, "team") if self.claims(msg) else None
 
+    def takes_file(self, msg: Incoming) -> bool:
+        """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
+        staff turn."""
+        return bool(msg.files) and not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+
+    def tell_file(self, route: Route) -> None:
+        """What was written with such a file goes to its flow, not to the lead: said once per conversation."""
+        if route.files and route.text.strip() and self._first_notice(route, "file"):
+            self.sec.say(route, FILES_NOT_PASSED)
+
     def claims(self, msg: Incoming) -> bool:
         """Whether the message is for the staff. No side effects: nobody is told anything here."""
         if msg.is_dm or msg.files or not msg.text.strip() or address_in(msg.text):
             return False
         if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
             return False
+        return self._for_staff(msg)
+
+    def _for_staff(self, msg: Incoming) -> bool:
         if msg.addressed and (team_notes.command(msg.text) or code_command(msg.text)):
             return False   # code only, for a person: memory, routines, `놓친 거`, ... also inside a staff thread
         parent = parent_of(msg.conversation)
@@ -243,10 +258,10 @@ class TeamDesk:
         self.sec._react(route)   # after it is kept, as for a turn
         self.collab.settle()     # queues the chair's turn
 
-    def _first_notice(self, route: Route) -> bool:
-        """True the first time this person is turned away in this conversation (a thread, or a channel's top
-        level): a notice on every message would drown the channel."""
-        key = (route.user, route.channel)
+    def _first_notice(self, route: Route, what: str = "") -> bool:
+        """True the first time this person is told this (`what`; "": turned away) in this conversation (a thread, or a
+        channel's top level): a notice on every message would drown the channel."""
+        key = (route.user, route.channel, what)
         with self._told_lock:
             if key in self._told:
                 return False

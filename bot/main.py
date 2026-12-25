@@ -489,8 +489,10 @@ class Secretary:
         if msg is None:
             return None
         route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
+        team_file = route is None and self.team is not None and self.team.takes_file(msg)
         if route is None:
-            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+            route = classify(dataclasses.replace(msg, addressed=True) if team_file else msg,
+                             waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
         if route is None or not self._first_time(route):
             return None
@@ -499,6 +501,8 @@ class Secretary:
             if route.skipped:
                 names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
                 self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
+            if team_file:
+                self.team.tell_file(route)
             getattr(self, f"flow_{route.kind}")(route)
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
