@@ -8,6 +8,9 @@ the project `review`; only an owner's [승인] sets `done` (`Buttons`).
 Refused while something is unread or unfinished, and a `완료` one while a work line is unchecked, validate.py fails or
 `done` names something that does not exist, so a lead cannot call work finished while it is not.
 
+A `완료` report opens with the person's words, and its card counts the files staff opened: both are written by code.
+The count is on the card because the bot posts it: the report goes out under the lead's name, like anything a lead says.
+
 A job that hit the turn cap or its budget gets a 상한 도달 report code writes from the project, with [계속] [멈춤]:
 one per cap. `settle` finds it from the paused job, so a restart between the pause and the row loses nothing.
 
@@ -27,9 +30,10 @@ from typing import TYPE_CHECKING, Callable
 
 from . import cards, textguard
 from . import dispatcher as limits
-from .collab import ANSWERED, NOT_GIVEN, STATES, retried
+from .collab import ANSWERED, NOT_GIVEN, STATES, quoted, retried
 from .discussion import KIND as DISCUSS
-from .projects import FINAL, ProjectError, work_lines
+from .projects import FILE_PATH, FINAL, ProjectError, work_lines
+from .projects import _content as section_lines   # a section's lines, without hidden comments
 from .statedb import StateDB
 
 if TYPE_CHECKING:
@@ -55,6 +59,10 @@ LINE_CHARS = 200            # a report's words on its 보고 line
 CARD_TEXT = 80              # a work line's text on a card: the lists must fit Discord's 4,096 characters
 CARD_LINES = 10             # work lines listed per heading on a card
 MAX_OPTIONS = 5
+REQUEST_CHARS = 300         # the person's words above a 완료 report; the project holds more of them
+REQUEST_LINES = 6
+READS_SHOWN = 3             # opened files named on a card, and cited ones nobody opened
+NAME_CHARS = 60
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 BY_CAP = (STATES["refused_cap"], STATES["refused_budget"])   # why a line was closed: the cap kept it from starting
 
@@ -104,6 +112,20 @@ def _options(value) -> list[str]:
     """The choices: a list, or one string with a choice on each line."""
     items = value.split("\n") if isinstance(value, str) else value if isinstance(value, list) else []
     return list(dict.fromkeys(x for v in items if _given(x := _cell(v))))[:MAX_OPTIONS]
+
+
+def _under(value: str) -> str:
+    """A cell in the report's list: its later lines are indented, so none reads as a line code wrote."""
+    return value.replace("\n", "\n  ")
+
+
+def _shown_names(names: list[str]) -> str:
+    """The first of `names`, each on one line in a code span (people and staff choose file names)."""
+    def one(name: str) -> str:
+        name = " ".join(textguard.redact(name).replace("`", "").split())
+        return f"`{name if len(name) <= NAME_CHARS else name[:NAME_CHARS] + '…'}`"
+    more = f" 외 {len(names) - READS_SHOWN}개" if len(names) > READS_SHOWN else ""
+    return ", ".join(map(one, names[:READS_SHOWN])) + more
 
 
 def _is_date(value: str) -> bool:
@@ -220,6 +242,7 @@ class Reports(StateDB):
         cells = self._scrubbed(member, cells)
         if kind == DONE:
             self._finished(job, member, body, cells)
+            cells["reads"] = self._reads(job, prj, body, cells["done"])   # as of now: a later press shows the same
         with self._db() as db:   # an earlier report that never went out is replaced by this one
             db.execute("BEGIN IMMEDIATE")
             # again, with the insert: the checks above take long enough for a person to stop the work meanwhile
@@ -317,6 +340,31 @@ class Reports(StateDB):
         if missing := self.collab.projects.missing(cells["done"]):
             raise ProjectError(f"done names what does not exist: {', '.join(missing)}. Call report again with only "
                                "ids and paths that exist.")
+
+    def _reads(self, job: str, prj: str, body: str, done: str) -> str:
+        """The card's line on what the job's staff opened, and what `done` cites that nobody opened, made or changed.
+        A clue for the person, so it refuses nothing: "" when it cannot be told."""
+        try:
+            queue, ids = self.collab.queue, self.collab.projects._id_regex()
+
+            def named(name: str) -> str:   # a record by its id, however it was named
+                name = textguard.visible(name)
+                stem = name.rsplit("/", 1)[-1].removesuffix(".md")
+                return stem if name.startswith("records/") and ids.fullmatch(stem) else name
+            opened, full = queue.read_in(job)
+            opened = list(dict.fromkeys(map(named, opened)))
+            line = f"직원이 열거나 검색해 본 자료 {len(opened)}개{' 이상' if full else ''}"
+            line += (f": {_shown_names(opened)}" if opened else "") + ". 내용을 확인했다는 뜻은 아니에요."
+            if full:   # what is missing from the list may have been opened
+                return line
+            # code gives every turn its project, and writes a discussion's decision into it
+            known = {*opened, *map(named, queue.wrote_in(job)), prj, *ids.findall("\n".join(section_lines(body, "결정")))}
+            cited = [*FILE_PATH.findall(done), *ids.findall(FILE_PATH.sub(" ", done))]
+            missing = [x for x in dict.fromkeys(map(named, cited)) if x not in known]
+            return line + (f" 보고에 적혔지만 열지 않은 자료: {_shown_names(missing)}" if missing else "")
+        except Exception:
+            log.warning("job %s: could not tell what its staff opened", job, exc_info=True)
+            return ""
 
     # ------------------------------------------------------------------ caps
 
@@ -457,14 +505,21 @@ class Reports(StateDB):
         limit = team.budget_usd_per_project + self.collab.queue.limits(row.job)[1]
         return max(self.collab.queue.spent_in(row.job) - limit, 0.0) + team.budget_usd_per_project
 
-    def lines(self, body: str) -> list[str]:
-        """The work lines on a report's card, with staff names."""
+    def reads_of(self, prj: str) -> str:
+        """The line on opened files of the project's last posted 완료 report."""
+        rows = self._rows("prj = ? AND kind = ? AND state <> 'new' AND answer = ''", (prj, DONE))
+        return rows[-1].cells.get("reads", "") if rows else ""
+
+    def lines(self, body: str, reads: str = "") -> list[str]:
+        """The work lines on a report's card, with staff names, and `reads` (`_reads`) above the lists: what a long
+        card loses is its end."""
         lines = work_lines(body)
         counted = [x for x in lines if x.box != "-"]
         out = [f"작업 줄 {sum(x.box == 'x' for x in counted)}/{len(counted)} 체크"]
         out += [*self._listed("남은 작업 줄", [x for x in lines if x.box == " "]),
                 *self._listed("닫은 작업 줄", [x for x in lines if x.box == "-"], why=True)]
-        return [self.collab.desk.named(x) for x in out]
+        out = [self.collab.desk.named(x) for x in out]
+        return [out[0], *([reads] if reads else []), *out[1:]]
 
     @staticmethod
     def _listed(head: str, lines: list, why: bool = False) -> list[str]:
@@ -488,10 +543,20 @@ class Reports(StateDB):
                  *(self._listed("남은 작업 줄", left) or ["남은 작업 줄 (0)"])]
         return cards.cap_card(doc, body, [self.collab.desk.named(x) for x in lines], row.id)
 
+    def _request(self, prj: str, body: str) -> list[str]:
+        """The person's words from the project's 요청, quoted and cut; they ping nobody a second time."""
+        words = "\n".join(x.removeprefix(">").strip() for x in section_lines(body, "요청")).replace("```", "")
+        handle = self.collab.desk.sec.people.handle_for
+        words = re.sub(r"<@!?(\d+)>", lambda m: handle(m[1]) or "@(알 수 없음)", words).strip()
+        shown = "\n".join(words.split("\n")[:REQUEST_LINES])[:REQUEST_CHARS].rstrip()
+        return quoted(shown + (f" … (줄임. 전체는 {prj}의 요청에 있어요)" if shown != words else ""))
+
     def _text(self, row: Row, doc: dict, body: str, where: str = "이 스레드") -> str:
-        """The seven cells as the person reads them, mentioning them once; `where`: where to answer a 결정 필요."""
-        c = row.cells
+        """The seven cells as the person reads them, mentioning them once, a 완료 report's under the person's words;
+        `where`: where to answer a 결정 필요."""
+        c = {k: [_under(x) for x in v] if isinstance(v, list) else _under(v) for k, v in row.cells.items()}
         lines = [f"{self.collab.desk.mention(doc.get('owner'))} **{row.prj} 보고 · {row.kind}**",
+                 *(self._request(row.prj, body) if row.kind == DONE else []),
                  f"- 상태 신호: {c['status']} — {self._facts(row, doc, body)}", f"- 한 일·산출물: {c['done']}",
                  f"- 하지 않은 것: {c['not_done']}", f"- 다음: {c['next']}", f"- 막힌 것·위험: {c['risks']}",
                  f"- 사람에게 묻는 것: {c['question']}"]
@@ -523,7 +588,7 @@ class Reports(StateDB):
         else:
             text = self._text(row, doc, body)
             if row.kind == DONE:
-                card = cards.report_card(doc, body, self.lines(body))
+                card = cards.report_card(doc, body, self.lines(body, row.cells.get("reads", "")))
         said, dmed = row.said or not text, False
         sent = []   # which cards and DMs reached the owner (scripts/team_report.py counts them)
         if not said and lead is not None:
@@ -664,7 +729,8 @@ class Buttons:
             log.warning("button on %s: could not update its card", click.value, exc_info=True)
 
     def _card(self, doc: dict, body: str) -> Card:
-        return cards.report_card(doc, body, self.collab.reports.lines(body))
+        reports = self.collab.reports
+        return cards.report_card(doc, body, reports.lines(body, reports.reads_of(doc.get("id", ""))))
 
     def _reported(self, prj: str, click: Click):
         """(outcome, None) when the press is not to be acted on, else (None, (doc, body, handle))."""

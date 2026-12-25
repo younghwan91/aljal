@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import json
 import logging
 import re
 import time
@@ -43,7 +44,7 @@ from typing import TYPE_CHECKING, Callable
 
 import anthropic
 
-from . import agent, team_notes
+from . import agent, repo_tools, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
 from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD, retried
 from .collab_tools import CollabTools
@@ -201,6 +202,27 @@ class _Run:
     answered: bool = False             # the reply of a hand-off turn was given to the collab
     heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
     stop_reason: str = ""              # why the turn fails (dispatcher.STOP_CODES): the first reason stays
+
+
+GREP_HIT = re.compile(r"(.+?):\d+:")                                # a line of grep's result: path:line:text
+SEARCH_HIT = re.compile(r'^    "path": ("(?:[^"\\]|\\.)*")', re.M)   # a hit's own field; a line break in a value is \n
+
+
+def names_read(root: Path, name: str, raw, out: str, deny: tuple[str, ...] = ()) -> list[str]:
+    """The repo-relative paths of the files whose text a read call that worked returned (`out`), as the tool found
+    them, not as the model wrote them. A `search` by SQL gives none: the model chooses what its columns say."""
+    if not out or not isinstance(raw, dict):
+        return []
+    if name == "read_file":
+        real = repo_tools.resolve(root, raw.get("path"), deny)
+        return [real.relative_to(root.resolve()).as_posix()] if real else []
+    if name == "grep":
+        found = [m[1] for line in out.split("\n") if (m := GREP_HIT.match(line))]
+    elif name == "search" and not raw.get("sql"):
+        found = [json.loads(path) for path in SEARCH_HIT.findall(out)]
+    else:
+        return []
+    return list(dict.fromkeys(found))
 
 
 class StaffRunner:
@@ -504,9 +526,20 @@ class StaffRunner:
             self._tag_project(turn, ctx.tags)   # a hand-off or discussion may just have opened it
             if ctx.created or ctx.updated or ctx.drafts:   # as they are saved: a restart may cut the turn off
                 self.queue.made(turn.id, ctx.created + ctx.updated + ctx.drafts, new={*ctx.created, *ctx.drafts})
+            if not is_error:
+                self._keep_reads(turn, names_read(root, name, raw, out, ctx.deny))
             self.queue.event(turn.id, "execute_tool", "error" if is_error else "end", label)
             return out, is_error
         return call
+
+    def _keep_reads(self, turn: Turn, names: list[str]) -> None:
+        """What this turn opened, for the job's report. A clue is never worth the turn: a failure is logged."""
+        if not names:
+            return
+        try:
+            self.queue.read(turn.id, names)
+        except Exception:
+            log.warning("turn %s: could not keep the names of the files it opened", turn.id, exc_info=True)
 
     def _tag_project(self, turn: Turn, tags: dict) -> None:
         """`prj` in the turn's meter tags, once the job has a project: the calls made from then on carry it. A tag

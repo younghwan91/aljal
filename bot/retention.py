@@ -62,7 +62,8 @@ BLANKED: dict[str, dict[str, str]] = {
     "triage_items": dict.fromkeys(("title", "detail", "quote", "volunteer", "due_text"), ""),   # from a transcript
 }
 DELETED = ("staff_turns", "staff_pins", "staff_summaries", "thread_lines", "thread_heard",   # staff memory
-           "job_words", "dm_exchanges")
+           "job_words", "dm_exchanges",
+           "turn_reads")   # file names, which people choose; only the report of an open job uses them
 # table -> the text columns that stay: ids, names, codes, times and addresses, nothing anybody wrote in a conversation
 KEPT: dict[str, str] = {
     "turns": "id staff team conversation channel thread source requester requester_user status merged_into "
@@ -317,6 +318,8 @@ class _Sweep:
         self.blank("turns", [t["rowid"] for t in turns if (t.get("job") or t["conversation"]) in done])
         self.blank("handoffs", [h["rowid"] for h in handoffs if h["job"] in done])
         self.delete("job_words", [r["rowid"] for r in words if r["job"] in done])
+        ended = {t["id"] for t in turns if (t.get("job") or t["conversation"]) in done}
+        self.delete("turn_reads", [r["rowid"] for r in _rows(db, "turn_reads", "turn") if r["turn"] in ended])
         closing = [d for d in discussions if d["job"] in done]
         self.blank("discussions", [d["rowid"] for d in closing])
         ids = {d["id"] for d in closing}

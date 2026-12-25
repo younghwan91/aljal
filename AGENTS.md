@@ -154,7 +154,12 @@ while a hand-off, request or discussion has not been given back to the lead or a
 one also while a work line is open, `validate.py` fails or an id or path in `done` does not exist. After the lead's
 turn the bot posts it under the lead where the person asked, adds a `## 보고` line, and sets `review` for 완료 (new
 work sets `active` again). Only an owner's [승인] on it sets `done` and `reviewed_by`; [수정 요청] sets `active`; a
-press after the project changed writes nothing and shows a new card. A 결정 필요 report has no buttons (the person
+press after the project changed writes nothing and shows a new card.
+Code puts the person's words (from 요청, cut) above a 완료 report's cells, and on its card how many files the job's
+staff opened (`read_file`, `grep` and word `search` hits; not `search` by SQL or `prep_meeting`) and which records or
+paths in `done` nobody in the job opened, made or changed (`열지 않은 자료`): a clue that refuses nothing and does not
+say the contents were checked.
+A 결정 필요 report has no buttons (the person
 answers in the thread) and is also sent to the owner by DM. Until a report, the bot writes the checked work lines
 under the lead's reply. An answered request also checks the lines the asked team handed out under it. When a job
 with a project reaches the 30 turns or its budget, the bot writes a 상한 도달 report itself, with no model call:

@@ -135,6 +135,8 @@ Decisions taken while building (each can be changed):
 - A member's answer is added under a lead's reply only when the reply is under half its length.
 - A request that was refused or failed leaves no open work line, so it is not visible as open on the project.
 - A 결정 필요 report has no [승인] [수정 요청]; the person answers in the thread.
+- The line on opened files is on the bot's card, not in the report: the report is posted under the lead's name, where
+  staff text could imitate it. The state db keeps the names (`turn_reads`, at most 200 a turn) until the job's text goes.
 - [멈춤] drops everything waiting for the job; held work must be asked again.
 - After a project is `done` or `dropped`, the next hand-off in the same thread opens a new one.
 
