@@ -487,8 +487,11 @@ class ExpenseChase:
             self._close(gone[0]["id"], cards.expense_card(*gone, buttons=False)
                         .closed(f"`{doc_id}`와(과) 같은 결제라 지웠어요 — {stamp}"))
             self.actions.state.forget_card(gone[0]["id"])
-        lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"] if x is None \
-            else l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
+        if x is None:
+            lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"]
+        else:
+            with store.doc_lock(doc_id):   # it puts the purpose into the body it reads
+                lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
         if gone:
             lines.insert(0, f"`{gone[0]['id']}`은(는) `{doc_id}`와(과) 같은 결제라서 지우고, 사진은 `{doc_id}`에 붙였어요.")
         lines += left

@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection
 
@@ -265,6 +266,12 @@ class ThreadBook(StateDB):
         out["items"] = json.loads(out["items"])
         return out
 
+    def tasks(self) -> set[str]:
+        """The TASKs previews have made."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created'").fetchall()
+        return {it["task"] for (items,) in rows for it in json.loads(items) if it.get("task")}
+
     def fixing(self) -> list[int]:
         with self._db() as db:
             return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
@@ -346,21 +353,43 @@ class ThreadTasks:
                                       quote=it["quote"], detail=it["detail"], source=self.a.messenger.name,
                                       date=today.isoformat(), clicker=clicker, outside=bool(it.get("outside")))
                    for it in items]
-        res = self.a.store.write(changes, f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
-                                          f"confirmed by {clicker}")
-        if not res.ok:
-            return self.a._invalid(click, res.errors)
-        for it, task in zip(items, res.ids):
-            it["task"] = task
-        self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
-        preview.update(state="created", items=items)
+        self._link_made(items, clicker)
+        todo = [(it, change) for it, change in zip(items, changes) if not it["task"]]
+        if todo:
+            res = self.a.store.write([change for _, change in todo],
+                                     f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
+                                     f"confirmed by {clicker}")
+            if not res.ok:
+                return self.a._invalid(click, res.errors)
+            for (it, _), task in zip(todo, res.ids):
+                it["task"] = task
         notes = []
-        for it in items:
-            sent = self.a.try_card(it["task"], new=True)
-            if self.a.not_sent(sent, it["owner"]):
-                notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
+        with self.a.work.during("cards", f"thread:{preview['id']}", user=click.user,
+                                docs=tuple(it["task"] for it in items)):
+            self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
+            preview.update(state="created", items=items)
+            for it in items:
+                sent = self.a.try_card(it["task"], new=True)
+                if self.a.not_sent(sent, it["owner"]):
+                    notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
+
+    def _link_made(self, items: list[dict], clicker: str) -> None:
+        """Put in each item the TASK an earlier press made for it when a stop, or a locked state db, kept that from
+        the preview: the clicker's, still proposed, on no other preview and never sent as a card."""
+        def key(title, owner, due, quote) -> tuple[str, ...]:   # quotation marks may be stored changed
+            return tuple(re.sub(r"[\s\"']", "", str(x or "")) for x in (title, owner, due, quote))
+        listed = self.book.tasks()
+        free = [t for t in self.a.store.all_of("task")
+                if t.get("status") == "proposed" and t.get("source") == self.a.messenger.name
+                and t.get("requested_by") == clicker and t["id"] not in listed and self.a.state.card(t["id"]) is None]
+        for it in items:
+            wanted = key(it["title"], it["owner"], it["due"], it["quote"])
+            task = next((t for t in free if key(*(t.get(k) for k in ("title", "owner", "due", "quote"))) == wanted), None)
+            if task:
+                free.remove(task)
+                it["task"] = str(task["id"])
 
     def drop(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))

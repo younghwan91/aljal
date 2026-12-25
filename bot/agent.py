@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import datetime as dt
 import io
 import json
@@ -53,7 +54,7 @@ from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, wi
 from .people import People
 from .progress import NullProgress, tool_step
 from . import cards, drafts, expense_checks, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
-from .store import QueryError, RecordStore, ScriptError
+from .store import NOT_STORED, QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
 log = logging.getLogger(__name__)
@@ -307,6 +308,7 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    made: Callable[[str], None] = lambda doc_id: None   # called with each record made (restart.py)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
@@ -331,6 +333,8 @@ class RunContext:
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
     discuss_turn: bool = False     # a speaking turn of a discussion: it writes nothing (call_tool)
+    bodies: dict[str, str] = field(default_factory=dict)   # record id -> its body as this conversation last read it
+                                   # whole or wrote it (Toolbox._body_moved); a staff member's outlives the turn
     decider: str = ""              # the owner of the job's project: who decides a decision a staff member records
 
 
@@ -386,6 +390,7 @@ class Toolbox:
         self.questions = questions or PendingQuestions()
         self.ask_timeout = ask_timeout
         self.unanswered = False   # a question in this run got no answer: no more are asked
+        self._at_start = store.bodies()   # what grep, search or the prompt can have shown, at the oldest
 
     # ---------------------------------------------------------------- shared checks
 
@@ -585,8 +590,10 @@ class Toolbox:
                                 extra_paths=self._commit_paths(), line=line)
         self._after_write(res)
         if not res.ok:
-            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+            return self._not_saved(res.errors)
         self.ctx.created.append(res.id)
+        self.ctx.made(res.id)
+        self._knows_body(res.id)
         notes = [f"created {res.id} ({res.paths[0]}), validated" + (" and committed." if res.committed else ".")]
         if ignored:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
@@ -608,6 +615,30 @@ class Toolbox:
         # read, check and write as one step: a button pressed meanwhile (approve, confirm) is seen, not overwritten
         with self.store.doc_lock(doc_id):
             return self._update_draft(doc_id, args)
+
+    def _body_moved(self, doc_id: str, body: str) -> bool:
+        """Whether someone else changed the record's body since this run last knew it: a body the model wrote from
+        the older one would erase their words (a [기한 변경]'s history line, an expense's reason)."""
+        return self.ctx.bodies.get(doc_id, self._at_start.get(doc_id, body)) != body
+
+    def _knows_body(self, doc_id: str) -> None:
+        if loaded := self.store.read(doc_id):
+            self.ctx.bodies[doc_id] = loaded[1]
+
+    def saw_file(self, path, text: str) -> None:
+        """After read_file: a record whose whole body is in `text` is known as it is now."""
+        path, loaded = Path(str(path)), None
+        with contextlib.suppress(ValueError, StopIteration):   # a file without frontmatter
+            loaded = self.store.read(path.stem) if path.suffix == ".md" else None
+        if loaded and loaded[1].strip() and loaded[1].strip() in text:
+            self.ctx.bodies[path.stem] = loaded[1]
+
+    @staticmethod
+    def _not_saved(errors: list[str]) -> dict:
+        if errors == [NOT_STORED]:   # not the model's mistake: trying again would fail again
+            return _result("nothing was saved: the server could not store it. Do not call again; tell the person: "
+                           + NOT_STORED, True)
+        return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(errors), True)
 
     def _update_draft(self, doc_id: str, args: dict) -> dict:
         loaded = self.store.read(doc_id)
@@ -667,12 +698,19 @@ class Toolbox:
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
+        moved = self._body_moved(doc_id, body)
+        if moved and args.get("body") is not None:
+            return _result(f"not updated: somebody changed the body of {doc_id} after you last read it. Read "
+                           f"{self.store.rel(self.store.path_of(doc_id))} again with read_file (the whole file), keep "
+                           "what they wrote, and send the new body", True)
         line = self._outside_line(t, body)
         res = self.store.update(doc_id, fields, body=self._own_body(args, line),
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}", line=line)
         if not res.ok:
-            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+            return self._not_saved(res.errors)
+        if not moved:   # else the model still has not seen what the other one wrote
+            self._knows_body(doc_id)
         if doc_id not in self.ctx.updated:
             self.ctx.updated.append(doc_id)
         notes = [f"updated {doc_id}, validated" + (" and committed." if res.committed else ".")]
@@ -1117,7 +1155,10 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         if collab is not None and name in collab.NAMES:
             result = getattr(collab, name)(args)
         elif name in REPO_TOOLS:
-            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
+            with toolbox.store.reading():   # not the remote's version of a file while the bot pulls
+                result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
+                if name == "read_file" and not result.get("is_error"):
+                    toolbox.saw_file(args.get("path"), result["content"][0]["text"])
             if not toolbox.ctx.outside_read and repo_tools.reads_outside(root, name, args, result):
                 toolbox.ctx.outside_read = True   # StaffRunner keeps it for the conversation, dm_context.py for a DM
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
