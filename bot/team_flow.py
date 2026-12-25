@@ -14,12 +14,16 @@ to a question the bot asked):
 where a lead says its notes are full.
 
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
-pipeline and cards.
+pipeline and cards. An owner's file where their text would be claimed needs no mention of the bot either
+(`takes_file`); its text does not reach the lead, which the bot says unless the file was recorded (`tell_file`).
 
 A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
 (`Collab.stop`), and where no job can be told it says to write it in the job's thread. It is claimed there also
 when nobody is named, and also when it is addressed to the bot.
+
+What someone who is no owner writes in a team's channel and no other flow takes is claimed last (`turns_away`), only
+for that one notice.
 
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
@@ -64,6 +68,7 @@ OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이
 LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
             "들어가요.")
 NOT_OPENED = "협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요."
+FILES_NOT_PASSED = "파일과 함께 쓴 글은 팀장에게 전하지 않았어요. 팀장에게 맡길 일이면 파일 없이 글만 다시 보내 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
 NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
@@ -101,12 +106,37 @@ class TeamDesk:
         """A `team` route when team mode claims the message, else None."""
         return Route.of(msg, "team") if self.claims(msg) else None
 
+    def takes_file(self, msg: Incoming) -> bool:
+        """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
+        staff turn (a stop word is not one: `claims` took it)."""
+        return bool(msg.files) and not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+
+    def turns_away(self, msg: Incoming) -> bool:
+        """Whether someone who is no owner wrote in a team's channel what no other flow takes."""
+        parent = parent_of(msg.conversation)
+        return (bool(msg.text.strip() or msg.files) and not msg.is_dm   # neither: a sticker
+                and self.org.leads_channel not in (msg.channel, parent) and not address_in(msg.text)
+                and self.org.team_of(msg.channel, parent) is not None and not self._is_owner(msg.user))
+
+    def tell_file(self, route: Route) -> None:
+        """After its flow: what was written with such a file did not reach the lead. Not said beside a recorded one,
+        whose words were its caption, unless they name staff."""
+        text = route.text
+        named = self.org.leads_in(text) or self.org.members_in(text) or self.org.off_in(text)
+        if route.files and text.strip() and (named or not route.made):
+            self.sec.say(route, FILES_NOT_PASSED)
+
     def claims(self, msg: Incoming) -> bool:
         """Whether the message is for the staff. No side effects: nobody is told anything here."""
-        if msg.is_dm or msg.files or not msg.text.strip() or address_in(msg.text):
+        if msg.is_dm or not msg.text.strip() or address_in(msg.text):
+            return False
+        if msg.files and not (self.stop_word(msg.text) and self._is_owner(msg.user)):   # a stop counts with a picture
             return False
         if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
             return False
+        return self._for_staff(msg)
+
+    def _for_staff(self, msg: Incoming) -> bool:
         if msg.addressed and (team_notes.command(msg.text) or code_command(msg.text)):
             return False   # code only, for a person: memory, routines, `놓친 거`, ... also inside a staff thread
         parent = parent_of(msg.conversation)
@@ -322,10 +352,23 @@ class TeamDesk:
         return re.sub(rf"(?<![A-Za-z0-9_.@-])(?:{handles})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
                       lambda m: names[m[0].casefold()], text, flags=re.I)
 
+    def has_left(self, handle: str) -> bool:
+        """Whether INV-PEOPLE marks this person as gone (`퇴사`): `Org.owners` is as aljal.toml was at the start."""
+        person = self.sec.people.by_handle(handle)
+        return person is not None and person.left(self.sec.people.today)
+
+    def reader(self, handle: str, team: str = "") -> str:
+        """Who is told what is meant for `handle`: they, or once they have left `team`'s sponsor, else another
+        current owner."""
+        if not self.has_left(handle):
+            return handle
+        sponsor = [self.org.teams[team].sponsor] if team in self.org.teams else []
+        return next((h for h in (*sponsor, *self.org.owners) if not self.has_left(h)), handle)
+
     def dm(self, handle: str, text: str) -> None:
         """A direct message to a person, with staff names and each record id's status as in a staff post."""
         if user := self.sec.people.user_for(handle):
-            self.sec.messenger.send_dm(user, self._with_statuses(self.named(text)))
+            self.sec.messenger.send_dm(user, self.shown(text))
         else:
             log.warning("no messenger account for %s: no DM sent", handle)
 
@@ -337,7 +380,11 @@ class TeamDesk:
 
     def post_to(self, member: Staff, channel: str, thread: str | None, text: str) -> Sent:
         """The one place staff text is posted."""
-        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(self.named(text)), thread)
+        return self.sec.messenger.post_as(channel, member.persona, self.shown(text), thread)
+
+    def shown(self, text: str) -> str:
+        """Text that may hold what staff said, as a person reads it."""
+        return self._with_statuses(self.named(text))
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
@@ -371,9 +418,12 @@ class TeamDesk:
     def refuse(self, turn: Turn, text: str) -> None:
         """A notice about the turn, as the bot, in its thread (or as a reply to the message), mentioning the
         requester."""
-        self.notice(turn.channel, turn.thread, turn.conversation, turn.requester_user, text)
+        who = self.reader(turn.requester, turn.team)
+        user = turn.requester_user if who == turn.requester else self.sec.people.user_for(who)
+        self.notice(turn.channel, turn.thread, turn.conversation, user, text)
 
-    def notice(self, channel: str, thread: str | None, conversation: str, user: str, text: str) -> None:
-        """A line as the bot where a person asked, mentioning them."""
+    def notice(self, channel: str, thread: str | None, conversation: str, user: str | None, text: str) -> None:
+        """A line as the bot where a person asked, mentioning them (`user` None: nobody to mention)."""
         reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
-        self.sec.messenger.post(thread or channel, f"{self.sec.messenger.mention(user)} {text}", reply_to)
+        text = f"{self.sec.messenger.mention(user)} {text}" if user else text
+        self.sec.messenger.post(thread or channel, text, reply_to)

@@ -321,6 +321,7 @@ class Secretary:
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
+        route.made += ctx.created + ctx.updated
         notes = self._send_cards(ctx)
         said = outcome.text if ctx.dm is None else self._by_dm(ctx, outcome)
         self._reply(route, ctx, "\n".join([said] + notes))
@@ -489,9 +490,13 @@ class Secretary:
         if msg is None:
             return None
         route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
+        team_file = route is None and self.team is not None and self.team.takes_file(msg)
         if route is None:
-            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+            route = classify(dataclasses.replace(msg, addressed=True) if team_file else msg,
+                             waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
+        if route is None and self.team is not None and self.team.turns_away(msg):
+            route = Route.of(msg, "team")   # `take` says once that only owners give work
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
@@ -506,6 +511,8 @@ class Secretary:
         finally:
             with self._seen_lock:
                 self._progress.pop((route.channel, route.id), None)
+        if team_file:
+            self.team.tell_file(route)
         return route.kind
 
     # ------------------------------------------------------------------ flows
@@ -1025,6 +1032,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     collab = Collab(settings.state_db, queue=queue, dispatcher=dispatcher, org=lambda: org, desk=desk)
     desk.collab = collab
     dispatcher.settle = collab.settle
+    dispatcher.barred = collab.barred
     dispatcher.capped = collab.reports.capped
     dispatcher.cards_turn_cap = collab.reports.cards_turn_cap
     secretary.actions.reports = Buttons(secretary.actions, collab)

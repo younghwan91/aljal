@@ -432,7 +432,7 @@ class CollabTools:
             if any(h.kind == "decision" for h in earlier):
                 return _refuse("you already asked the sponsor about this team in this work. Do not ask again: tell "
                                "the person and end your turn.")
-            sponsor = self.member.team.sponsor
+            sponsor = self.collab.desk.reader(self.member.team.sponsor)
             lines.insert(1, f"{self.collab.desk.mention(sponsor)} 결정이 필요해요.")
             thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
             hid = self.collab.hand_off(self.turn, lead, kind="decision", task=request, deliver=outcome,
