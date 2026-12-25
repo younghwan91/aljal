@@ -215,9 +215,9 @@ class Stress(TeamBase):
         dispatcher.run = tracked
         finish = dispatcher.queue.finish
 
-        def finish_step(turn, status, cost):
+        def finish_step(turn, status, cost, stop_reason=""):
             process.step()
-            finish(turn, status, cost)
+            finish(turn, status, cost, stop_reason)
 
         dispatcher.queue.finish = finish_step
         dispatcher.start()
