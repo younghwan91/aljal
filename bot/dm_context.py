@@ -50,22 +50,28 @@ class RecentDMs(StateDB):
 
     TABLES = (
         "CREATE TABLE IF NOT EXISTS dm_exchanges (id INTEGER PRIMARY KEY, handle TEXT NOT NULL, "
-        "channel TEXT NOT NULL, text TEXT NOT NULL, answer TEXT NOT NULL, ids TEXT NOT NULL, at REAL NOT NULL)",
+        "channel TEXT NOT NULL, text TEXT NOT NULL, answer TEXT NOT NULL, ids TEXT NOT NULL, at REAL NOT NULL, "
+        "outside INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX IF NOT EXISTS dm_exchanges_by_person ON dm_exchanges (handle, channel, id)",
     )
 
     def __init__(self, path: Path, clock: Callable[[], float] = time.time):
         self.clock = clock
         super().__init__(path)
+        with self._db() as db:   # a state db made before this column
+            if "outside" not in {row[1] for row in db.execute("PRAGMA table_info(dm_exchanges)")}:
+                db.execute("ALTER TABLE dm_exchanges ADD COLUMN outside INTEGER NOT NULL DEFAULT 0")
 
-    def add(self, handle: str, channel: str, text: str, answer: str, ids: list[str]) -> None:
-        """Keep one exchange, then drop what is past the turn limit for this DM and anything older than a day."""
+    def add(self, handle: str, channel: str, text: str, answer: str, ids: list[str], outside: bool = False) -> None:
+        """Keep one exchange, then drop what is past the turn limit for this DM and anything older than a day.
+        `outside`: the run had read outside text (RunContext.outside_read)."""
         now = self.clock()
         kept = " ".join(list(dict.fromkeys(ids))[:MAX_IDS])
         try:
             with self._db() as db:
-                db.execute("INSERT INTO dm_exchanges (handle, channel, text, answer, ids, at) VALUES (?,?,?,?,?,?)",
-                           (handle, channel, _cut(text), _cut(answer), kept, now))
+                db.execute("INSERT INTO dm_exchanges (handle, channel, text, answer, ids, at, outside) "
+                           "VALUES (?,?,?,?,?,?,?)",
+                           (handle, channel, _cut(text), _cut(answer), kept, now, int(outside)))
                 db.execute("DELETE FROM dm_exchanges WHERE handle=? AND channel=? AND id NOT IN (SELECT id FROM "
                            "dm_exchanges WHERE handle=? AND channel=? ORDER BY id DESC LIMIT ?)",
                            (handle, channel, handle, channel, DM_CONTEXT_TURNS))
@@ -80,6 +86,19 @@ class RecentDMs(StateDB):
             rows = db.execute("SELECT text, answer, ids, at FROM dm_exchanges WHERE handle=? AND channel=? AND at >= ? "
                               "ORDER BY id DESC LIMIT ?", (handle, channel, since, DM_CONTEXT_TURNS)).fetchall()
         return [Exchange(text, answer, tuple(ids.split()), at) for text, answer, ids, at in reversed(rows)]
+
+    def outside(self, handle: str, channel: str) -> bool:
+        """Whether an exchange `recent` gives was answered after outside text: its reader has read it too. A broken
+        state db gives no exchange, so nothing to mark."""
+        try:
+            with self._db() as db:
+                rows = db.execute("SELECT outside FROM dm_exchanges WHERE handle=? AND channel=? AND at >= ? "
+                                  "ORDER BY id DESC LIMIT ?",
+                                  (handle, channel, self.clock() - DM_CONTEXT_MINUTES * 60, DM_CONTEXT_TURNS)).fetchall()
+        except sqlite3.Error:
+            log.exception("could not read the DM exchanges of %s", handle)
+            return False
+        return any(o for (o,) in rows)
 
     def block(self, handle: str, channel: str, tz: dt.tzinfo) -> str:
         """The recent exchanges as the text block before a DM ask's request; "" when there are none."""

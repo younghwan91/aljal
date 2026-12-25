@@ -52,7 +52,7 @@ from .dispatcher import TURN_COST_DEFAULT
 from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import cards, drafts, invoices, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
+from . import cards, drafts, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
 from .store import QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -293,6 +293,9 @@ class RunContext:
     thread: str | None             # where a question to them waits for the answer
     today: dt.date
     say: Callable[[str], None] = lambda text: None
+    private: bool = False          # the answer goes to the requester's DM; else others may read it (reach.py)
+    dm: Callable[[str], str] | None = None   # a transcript uploaded in a channel: what the model writes goes to the
+                                   # uploader's DM through this (it returns the DM's channel), never to the channel
     platform: str = "slack"        # the chat platform: a task's `source`, commit wording
     attachment: str | None = None  # repo-relative receipt image / transcript
     sha256: str | None = None
@@ -317,7 +320,8 @@ class RunContext:
     only_doc: str | None = None    # [고칠게요]: the one record this run may change; it makes none
     outside_read: bool = False     # text from outside is in this conversation: the web, a file under attachments/ or
                                    # drafts/, or a record made after such text (call_tool, Toolbox._heard_from,
-                                   # staff_runner.py, team_notes.OutsideReads)
+                                   # staff_runner.py, team_notes.OutsideReads; main.py: a transcript, a DM's last
+                                   # exchanges)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
@@ -454,10 +458,11 @@ class Toolbox:
         """A team turn that no person's message made directly: it has less authority (money and people records)."""
         return self.ctx.staff is not None and self.ctx.source != "person"
 
-    def _outside_line(self, body: str = "") -> str:
-        """The line a record gets when a team turn writes it after outside text was read (RunContext.outside_read),
-        and keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
-        read = self.ctx.staff is not None and self.ctx.outside_read
+    def _outside_line(self, doc_type: str, body: str = "") -> str:
+        """The line a record gets when it is written after outside text was read (RunContext.outside_read), and keeps
+        once it has it (cards.outside; its card shows it). Nothing is refused for it. An expense a run outside the
+        team writes gets none: it is always made from a file, and a person confirms its amount."""
+        read = self.ctx.outside_read and (self.ctx.staff is not None or doc_type != "expense")
         return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
 
     @staticmethod
@@ -477,6 +482,21 @@ class Toolbox:
         if self.ctx.flow == "transcript" and doc_type not in TRANSCRIPT_TYPES:
             return _result(f"meeting notes make only {', '.join(TRANSCRIPT_TYPES)}; a purchase or an expense has to "
                            "be asked for by the person in their own message", True)
+        if self.ctx.flow == "transcript" and doc_id is not None and doc_id not in self.ctx.created:
+            return _result(f"meeting notes change only the records they made, and {doc_id} is not one: tell the person "
+                           "what to change there", True)
+        return None
+
+    def reach(self) -> reach.Reach | None:
+        return reach.of(self.ctx, self.store)
+
+    def _out_of_reach(self, doc_id: str) -> dict | None:
+        """Refuses a record this run may not read, in the same words when there is none of that id."""
+        if (r := self.reach()) is None or doc_id in self.ctx.created:
+            return None
+        path = self.store.path_of(doc_id)
+        if r.hides_id(doc_id) or path is not None and r.hides(path.relative_to(self.store.root)):
+            return _result(r.refusal, True)
         return None
 
     def create_record(self, args: dict) -> dict:
@@ -555,7 +575,7 @@ class Toolbox:
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
-        line = self._outside_line()
+        line = self._outside_line(t)
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=self._own_body(args, line),
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
@@ -580,6 +600,8 @@ class Toolbox:
         if refused := self._listing_only():
             return refused
         doc_id = str(args.get("id", "")).strip()
+        if refused := self._out_of_reach(doc_id):
+            return refused
         # read, check and write as one step: a button pressed meanwhile (approve, confirm) is seen, not overwritten
         with self.store.doc_lock(doc_id):
             return self._update_draft(doc_id, args)
@@ -642,7 +664,7 @@ class Toolbox:
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
-        line = self._outside_line(body)
+        line = self._outside_line(t, body)
         res = self.store.update(doc_id, fields, body=self._own_body(args, line),
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}", line=line)
@@ -736,6 +758,8 @@ class Toolbox:
                 return _result(f"with source {platform}, give name: a few lowercase English words joined by "
                                "hyphens (at most 40 characters), e.g. year-end-thanks", True)
             stem = f"{platform}-{self.ctx.today:%Y%m%d}-{name}"
+        elif refused := self._out_of_reach(source):
+            return refused
         elif self.store.read(source):
             stem = source
         else:
@@ -766,13 +790,14 @@ class Toolbox:
 
     def _heard_from(self, found, loose=(), refresh: bool = False) -> None:
         """Marks the conversation when a result the index gave (`found`, as data) comes from a record made after
-        outside text (repo_tools.found_outside). Only staff act on the mark, so other runs skip the check. It reads
-        the records in memory; `refresh` for a result a script read from disk."""
-        if self.ctx.staff is None or self.ctx.outside_read:
+        outside text (repo_tools.found_outside). It reads the records in memory; `refresh` for a result a script
+        read from disk."""
+        if self.ctx.outside_read:
             return
         if refresh:
             self.store.refresh()
-        records = ((p.relative_to(self.store.records.parent).as_posix(), e.data, e.text)
+        r = self.reach()   # the texts as the result showed them
+        records = ((rel := p.relative_to(self.store.records.parent).as_posix(), e.data, r.text(rel, e.text) if r else e.text)
                    for p, e in self.store.index.entries())
         self.ctx.outside_read = repo_tools.found_outside(found, records, loose)
 
@@ -795,18 +820,21 @@ class Toolbox:
             return _result("give query (words) or sql (one SELECT)", True)
         if not (self.store.scripts / "search.py").exists():
             return _result("search is not installed in this repo; use grep and read_file on records/ instead", True)
+        r = self.reach()
+        view = {"view": r.row} if r else {}
         try:   # the store's in-memory index (sql: index.db, which every write keeps current)
             if sql:
-                names, rows = self.store.search_sql(str(sql))
+                names, rows = self.store.search_sql(str(sql), **view)
                 hits = [dict(zip(names, r)) for r in rows]
             else:
-                hits = self.store.search(str(query), str(doc_type) if doc_type else None)
+                hits = self.store.search(str(query), str(doc_type) if doc_type else None, **view)
             self._heard_from(hits, hits if sql else ())
-            return _clip(json.dumps(hits, ensure_ascii=False, indent=2) if hits else "no results")
+            return repo_tools.noted(_clip(json.dumps(hits, ensure_ascii=False, indent=2) if hits else "no results"), r)
         except QueryError as e:
             return _result(f"search failed: {e}", True)
-        except ScriptError:
-            pass   # an older records repo: run its scripts
+        except ScriptError:   # an older records repo: run its scripts
+            if r and sql:     # they query the whole index
+                return _result("sql is not available here with this records repo's older scripts; search by words", True)
         try:
             if (self.store.scripts / "index.py").exists():
                 self.store.run_script("index.py", timeout=120)
@@ -817,13 +845,19 @@ class Toolbox:
             return _result(f"search failed: {e}", True)
         if proc.returncode != 0:
             return _result(f"search failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
-        self._heard_from_script(proc.stdout, loose=bool(sql))
-        out = proc.stdout.strip() or "no results"
-        return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
+        found = proc.stdout
+        if r:   # a hit on INV-PEOPLE may be on a chat id: none is shown
+            hits = [h for h in json.loads(found) if not r.hides(h["path"]) and not r.is_register(h["path"])]
+            found = json.dumps(hits, ensure_ascii=False, indent=2) if hits else "[]"
+        self._heard_from_script(found, loose=bool(sql))
+        out = found.strip() or "no results"
+        return repo_tools.noted(_result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else "")), r)
 
     # ---------------------------------------------------------------- suggest
 
     def suggest(self, args: dict) -> dict:
+        if self.ctx.flow == "transcript":   # it answers from expenses
+            return _result(reach.TRANSCRIPT_REFUSAL, True)
         merchant = str(args.get("merchant") or "").strip()
         card = str(args.get("card_last4") or "").strip()
         biz_no = str(args.get("merchant_biz_no") or "").strip()
@@ -865,10 +899,11 @@ class Toolbox:
             cmd += ["--days", str(days)]
         if not (self.store.scripts / "prep.py").exists():
             return _result("meeting prep is not installed in this repo; use search instead", True)
+        r = self.reach()
         try:
-            brief = self.store.prep(who, self.ctx.today, days if "--days" in cmd else None)
+            brief = self.store.prep(who, self.ctx.today, days if "--days" in cmd else None, **({"view": r.row} if r else {}))
             self._heard_from(brief, self._unlisted(brief))
-            return _clip(json.dumps(brief, ensure_ascii=False, indent=2))
+            return repo_tools.noted(_clip(json.dumps(brief, ensure_ascii=False, indent=2)), r)
         except QueryError as e:
             return _result(f"meeting prep failed: {e}", True)
         except ScriptError:
@@ -883,7 +918,7 @@ class Toolbox:
             return _result(f"meeting prep failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
         self._heard_from_script(proc.stdout)
         out = proc.stdout.strip() or "no brief"
-        return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
+        return repo_tools.noted(_result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else "")), r)
 
     # ---------------------------------------------------------------- ask_user
 
@@ -897,11 +932,15 @@ class Toolbox:
             return _result("the last question got no answer: do not ask again in this run. Keep what you saved and "
                            "tell the person what is still missing.", True)
         ctx = self.ctx
-        fut = self.questions.ask(ctx.channel, ctx.thread, ctx.requester_user)
+        channel, thread = ctx.channel, ctx.thread
+        if ctx.dm is not None:   # the answer is waited for in the DM the question went to
+            channel, thread = ctx.dm(f"올려 주신 녹취를 정리하다가 여쭤봐요. {question}"), None
+        fut = self.questions.ask(channel, thread, ctx.requester_user)
         try:
-            ctx.say(f"<@{ctx.requester_user}> {question}")
+            if ctx.dm is None:
+                ctx.say(f"<@{ctx.requester_user}> {question}")
         except Exception:   # nobody saw it: their next message is not its answer
-            self.questions.cancel(ctx.channel, ctx.thread)
+            self.questions.cancel(channel, thread)
             raise
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
@@ -909,7 +948,7 @@ class Toolbox:
             answer = None
         if answer is None:
             self.unanswered = True
-            self.questions.cancel(ctx.channel, ctx.thread)
+            self.questions.cancel(channel, thread)
             return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
                            "saved and tell the person what is still missing.")
         return _result(f"{ctx.requester} answered: {answer}")
@@ -1072,9 +1111,9 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         if collab is not None and name in collab.NAMES:
             result = getattr(collab, name)(args)
         elif name in REPO_TOOLS:
-            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
+            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
             if not toolbox.ctx.outside_read and repo_tools.reads_outside(root, name, args, result):
-                toolbox.ctx.outside_read = True   # staff only act on it (StaffRunner keeps it for the conversation)
+                toolbox.ctx.outside_read = True   # StaffRunner keeps it for the conversation, dm_context.py for a DM
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
             if allowed is None:
                 return "unknown tool", True
@@ -1225,9 +1264,9 @@ def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
     return {"role": "user", "content": content}
 
 
-def build_system(root: Path, rules: str, prompt: str) -> list[dict]:
+def build_system(root: Path, rules: str, prompt: str, memory: bool = True) -> list[dict]:
     """The cached system prompt of a run (L1 or L2): rules, the records repo's AGENTS.md, the skills the
-    prompt names, then the team memory (read again for every run)."""
+    prompt names, then the team memory (read again for every run; not without `memory`)."""
     agents_md = root / "AGENTS.md"
     agents = agents_md.read_text(encoding="utf-8") if agents_md.is_file() else ""
     skills = []
@@ -1237,7 +1276,7 @@ def build_system(root: Path, rules: str, prompt: str) -> list[dict]:
             skills.append((rel, path.read_text(encoding="utf-8")))
         else:
             log.warning("prompt names %s but it does not exist", rel)
-    return system_blocks(rules, skills, team_memory.prompt_block(root).strip(), agents)
+    return system_blocks(rules, skills, team_memory.prompt_block(root).strip() if memory else "", agents)
 
 
 @dataclass
@@ -1326,6 +1365,8 @@ class AgentRunner:
         system = self.system(prompt)
         tools = tool_defs(ctx.flow)
         toolbox = self.toolbox(ctx)
+        if not ctx.private and ctx.flow != "transcript":   # a transcript's answer goes by DM (RunContext.dm)
+            prompt += reach.CHANNEL_PROMPT
         messages = [first_message(prompt, ctx, root)]
         res = self.loop(system=system, tools=tools, messages=messages, ctx=ctx, model=model,
                         call=writes_once(lambda n, a: call_tool(toolbox, root, n, a)), deadline=deadline,
@@ -1364,7 +1405,8 @@ class AgentRunner:
 
             def on_text(delta: str, written=written) -> None:
                 written.append(delta)
-                ctx.progress.partial("".join(written))
+                if ctx.dm is None:
+                    ctx.progress.partial("".join(written))
             try:
                 message, usage = self.llm.stream(
                     model=model, system=system, messages=with_rolling_breakpoint(messages), tools=tools,
@@ -1411,7 +1453,7 @@ class AgentRunner:
                     # a question to the person waits no longer than the run has left (at least a minute)
                     toolbox.ask_timeout = int(min(self.settings.ask_timeout, max(deadline - time.monotonic(), 60)))
                 args = block.input if isinstance(block.input, dict) else None
-                ctx.progress.step(tool_step(block.name, args))
+                ctx.progress.step(tool_step(block.name, args if ctx.private else None))   # a file name says something
                 out, is_error = call(block.name, block.input)
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                 "is_error": is_error})

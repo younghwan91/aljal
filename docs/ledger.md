@@ -64,7 +64,7 @@ Fixed (#124): a card drawn before its record changed still approved the new cont
 second press moved a date again; a removed first approver skipped the second; a mail draft could be written as sent.
 
 Left open (policy choices): a requester who is the approver can approve their own request; someone marked 퇴사 who
-is still in INV-PEOPLE keeps their buttons; the agent can change `owner` or `approval` on a draft. Cards sent before
+is still in INV-PEOPLE keeps their buttons (closed 2026-12-25: bot/people.py); the agent can change `owner` or `approval` on a draft. Cards sent before
 #124 carry no fingerprint and are accepted.
 
 ### Hardening 7 and 8, live part (2026-12-23, Haiku 5.5)
@@ -315,6 +315,14 @@ bot tests, ruff and validate.
   teams, discussions, project records and reports), web research, the two hardening rounds and the security fixes.
   This replaces the decision of 2026-12-24 to keep staff collaboration on `develop` until it was used on the test bot.
   Live model runs so far are on Haiku 5.5 only, and no run in a real Discord server is recorded here.
+- 2026-12-25: v0.4.1 released after a review of who can get company data out through the bot. Someone marked `퇴사` is
+  now as unknown as a stranger (#177); a run answering in a channel reads no onboarding, offboarding, card or upload
+  data, and a transcript's summary goes by DM (#179); records made from a transcript or from a thread with an
+  unregistered author carry the outside-text line, and code writes the thread's answer (#176); the setup guides ask for
+  private channels, and on Discord the admin hears about one that everyone can read (#175). Checked with fake messengers
+  and scripted models that obey planted text. Left as they are: tasks and INV-PEOPLE's status column still show in
+  channels who joins or leaves; a NAVER WORKS confirm question can be cancelled by someone else in the room; a lead that
+  read outside text can still hand on a web search; KakaoWork's JWT audience is not checked against the real service.
 
 ## Open
 

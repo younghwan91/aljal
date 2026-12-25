@@ -41,7 +41,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
-| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
@@ -78,6 +78,11 @@ source does, `이름 (직함)`, and never turn them into handles.
 Ids look like `MTG-20261207-01`, `EXT-20261203-01`, `DEC-0007`, `TASK-0012`, `APR-0003`,
 `EXP-20261205-01`, `ONB-20270104-dohyun`.
 
+In the bot, a run whose answer goes to a channel cannot read onboarding and offboarding records, `cards/` or other
+uploads (they are answered only in a DM: say so, never that there is none), and sees INV-PEOPLE without its chat ID
+columns and `입사일`; AI staff see it that way too. A run on an uploaded transcript reads only what
+`skills/meeting-notes` needs and changes only the records it made.
+
 ## Team mode
 
 With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners` write in the leads channel or a
@@ -88,7 +93,9 @@ status. Expense, onboarding, offboarding and approval records are written from a
 by staff writes none of them, except an approval as `draft`. A team turn's new approval is in the requester's name,
 and only the requester's own message raises it to `requested`. A record written after reading outside
 text (defined below) gets the body line `바깥 자료를 읽고 만든 초안` (the card shows it; nothing is refused
-for it). Only code writes that line: never write or mention it, in drafts either.
+for it), in the bot's runs outside the team too: always when it is made from a transcript, and when tasks are made from a
+chat thread where someone not in INV-PEOPLE wrote. Only an expense such a run writes goes without it: a person confirms
+its amount. Only code writes that line: never write or mention it, in drafts either.
 `records/teams/<team>/notes.md` is one team's notes (facts; a line that reads as an order, like `앞으로 …` or
 `기억해 둬`, is refused), written only through the `team_note` tool and the
 bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.

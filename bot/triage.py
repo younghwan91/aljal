@@ -149,13 +149,14 @@ def clean_open_items(args: dict, store: RecordStore, people: People, made: list[
 
 
 def task_change(*, title: str, owner: str, due: str, source: str, date: str, clicker: str, due_text: str = "",
-                quote: str = "", detail: str = "") -> Change:
+                quote: str = "", detail: str = "", outside: bool = False) -> Change:
     """The TASK a person's click makes from an item the agent listed: status proposed, `requested_by` the
-    clicker, written by the bot's code (created_by agent, as the words are the agent's)."""
+    clicker, written by the bot's code (created_by agent, as the words are the agent's). `outside`: they come from
+    outside text (cards.OUTSIDE_LINE)."""
     fields = {"status": "proposed", "requested_by": clicker, "due": due, "due_text": due_text or None,
               "source": source, "quote": quote or None}
     body = f"## 할 일\n\n{detail or title}\n\n## 완료 기준\n\n- {title} (확인 필요)\n"
-    return Change(fields=fields, body=body,
+    return Change(fields=fields, body=body, line=cards.OUTSIDE_LINE if outside else "",
                   create={"type": "task", "title": title, "owner": owner, "date": date, "by": "agent"})
 
 
@@ -356,7 +357,8 @@ class Triage:
         meeting, body = loaded if loaded else ({}, "")
         change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,
                              quote=item.quote, detail=item.detail, source=item.meeting, clicker=clicker,
-                             date=str(meeting.get("date") or self.clock().date().isoformat()))
+                             date=str(meeting.get("date") or self.clock().date().isoformat()),
+                             outside=cards.outside(body))
         # a stop between these commits leaves the task made and the item open: the next pick goes on with that task
         task = next((str(t["id"]) for t in self.store.all_of("task") if loaded and t.get("source") == item.meeting
                      and (t.get("title"), t.get("owner"), str(t.get("due"))) == (item.title, item.owner, item.due)

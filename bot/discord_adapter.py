@@ -259,7 +259,7 @@ class DiscordMessenger(Messenger):
         self._hook_locks: dict[str, asyncio.Lock] = {}   # one per channel: find-or-create runs one at a time
         self._no_webhook: dict[str, float] = {}  # channel id -> when to try webhooks there again (Manage Webhooks missing)
         self._clock = time.monotonic
-        self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
+        self.confirm_for: Callable[[str, str, str], Confirm | None] = lambda action_id, value, user: None
 
     @property
     def lib(self):
@@ -578,7 +578,7 @@ class DiscordMessenger(Messenger):
         channel, message = str(interaction.channel_id), str(msg.id) if msg else ""
         answered = False
         if prefix == ASK:
-            confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
+            confirm = await asyncio.to_thread(self.confirm_for, action_id, value, user)
             if confirm:
                 await interaction.response.send_message(
                     f"**{confirm.title}**\n{confirm.text}", ephemeral=True, suppress_embeds=True,
@@ -619,6 +619,47 @@ class DiscordMessenger(Messenger):
 
 # --------------------------------------------------------------------------- discord.Client
 
+OPEN_CHANNELS = ("이 서버에 들어온 사람은 누구나 볼 수 있는 채널에서 제가 일하고 있어요: {names}\n"
+                 "제 답에는 회사 기록이 들어가요. 회사 밖 사람이 서버에 있거나 들어올 수 있으면 채널 편집 → 권한에서 "
+                 "비공개 채널로 바꾸고 직원과 저만 넣어 주세요.")
+
+
+def open_channels(client, ids) -> list:
+    """The channels among `ids` that every member of their server can see (@everyone has View Channel)."""
+    found = []
+    for cid in sorted({str(i) for i in ids if str(i).isdigit()}):
+        channel = client.get_channel(int(cid))   # None: not in a server the bot is in
+        guild = getattr(channel, "guild", None)
+        if guild is not None and channel.permissions_for(guild.default_role).view_channel:
+            found.append(channel)
+    return found
+
+
+def configured_channels(bot) -> set[str]:
+    """The channels aljal.toml and .env give the bot to post in."""
+    ids = {bot.scheduler.config().brief.channel, *bot.settings.receipt_channels, *bot.settings.proactive_channels}
+    if bot.secretary.team is not None:
+        org = bot.secretary.team.org
+        ids |= {org.leads_channel, *(team.channel for team in org.teams.values())}
+    return ids - {""}
+
+
+def warn_open_channels(bot, client) -> None:
+    """DM the admin once for each set of configured channels that everyone in the server can read."""
+    try:
+        channels = open_channels(client, configured_channels(bot))
+        if not channels:
+            return
+        log.warning("everyone in the server can read these channels: %s", ", ".join(str(c.id) for c in channels))
+        key = "open_channels:" + ",".join(str(c.id) for c in channels)
+        user = bot.people.user_for(bot.settings.git_admin or bot.scheduler.config().approval.approver)
+        if user and not bot.state.was_sent(key):
+            bot.actions.messenger.send_dm(user, OPEN_CHANNELS.format(names=", ".join(f"<#{c.id}>" for c in channels)))
+            bot.state.mark_sent(key)
+    except Exception:   # a warning only: the bot works without it
+        log.exception("could not check who can read the channels")
+
+
 def endpoint(settings, web=None):
     """The Discord side of hub.run: the Gateway, so `serve` blocks (client.run) and the webhook server is not used."""
     import discord
@@ -655,6 +696,9 @@ def endpoint(settings, web=None):
                 bot.scheduler.start()
                 log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
                          settings.records_dir, settings.model_in_use, settings.git_push)
+                # off the loop: it may send a DM, and Discord calls block
+                threading.Thread(target=warn_open_channels, args=(bot, client), daemon=True,
+                                 name="aljal-open-channels").start()
             if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
                 # on every on_ready: start does nothing once workers run, and tries again after a failed recovery;
                 # off the loop: it may post the "interrupted" notices, and Discord calls block

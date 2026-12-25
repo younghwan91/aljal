@@ -118,7 +118,7 @@ class Routed(Messenger):
             return text
 
         def sub(m: re.Match) -> str:
-            person = self.people.by_user(m.group(1))
+            person = self.people.who(m.group(1))
             if person is None:
                 return m.group(0)
             there = person.user_id(target.name)
@@ -268,8 +268,12 @@ class Inbox:
     def form(self, sub: Submission) -> str:
         return self.bot.actions.on_form(sub)
 
-    def confirm_for(self, action_id: str, value: str):
-        return self.bot.actions.confirm_for(action_id, value)
+    def confirm_for(self, action_id: str, value: str, user: str):
+        return self.bot.actions.confirm_for(action_id, value, user)
+
+    def knows(self, user: str) -> bool:
+        """Whether this is a current person of the register: an adapter asks before it fetches anything for them."""
+        return self.bot.people.by_user(user) is not None
 
 
 # --------------------------------------------------------------------------- wiring

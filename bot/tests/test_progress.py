@@ -358,7 +358,7 @@ class StreamMeterTests(unittest.TestCase):
         root = fakes.make_repo()
         rec = Recorder()
         ctx = RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                         today=dt.date(2026, 12, 14), progress=rec)
+                         today=dt.date(2026, 12, 14), private=True, progress=rec)
         runner = AgentRunner(Settings("x", "y", root), RecordStore(root), People(root), lambda: load_app_config(root),
                              PendingQuestions(), llm=LLMStub())
         out = runner.run("p", ctx)

@@ -395,7 +395,8 @@ class TeamModeTests(TeamBase):
             self.assertEqual(self.send(fd.message("123456789012345678", line, channel=OPS_CHANNEL, guild=True)),
                              "team")
         (notice,) = self.client.posts_to(OPS_CHANNEL)
-        self.assertIn("`Discord ID` 칸", notice.content)
+        self.assertIn("아직 몰라요", notice.content)
+        self.assertNotIn("INV-PEOPLE", notice.content)
         self.assertEqual((self.turns(), self.client.threads, self.llm.calls), ([], [], []))
 
     # ------------------------------------------------------------------ a note after reading the web

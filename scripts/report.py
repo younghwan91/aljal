@@ -16,6 +16,7 @@ Reads the records and lists, person by person:
   - card statement rows that no expense explains (scripts/match.py, read-only here)
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
+Without --owner (the team's brief, for a channel) onboarding and offboarding records are left out.
 
     python3 scripts/report.py                          # records/, markdown
     python3 scripts/report.py examples/records --today 2026-12-14
@@ -51,6 +52,7 @@ OPEN_DAYS = 7   # an approval's spending shows this long after the decision or i
 EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
+PERSONAL = {"onboarding", "offboarding"}   # who joins or leaves: only in a person's own brief, never the team's
 ID_COLUMNS = {"slack": "Slack ID", "discord": "Discord ID", "telegram": "Telegram ID",
               "kakaowork": "KakaoWork ID", "teams": "Teams ID", "naverworks": "NAVER WORKS ID"}   # INV-PEOPLE column per chat format
 
@@ -145,6 +147,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     for d in docs:
         data, body = d["data"], d["body"]
         doc_id, typ, status = data.get("id"), data.get("type"), data.get("status")
+        if owner is None and typ in PERSONAL:
+            continue
 
         if typ == "task":
             if status in OPEN_TASK and mine(data.get("owner")):

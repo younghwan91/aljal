@@ -66,6 +66,25 @@ class StoreTests(unittest.TestCase):
         self.assertIn("[14:02]", block)
         self.assertTrue(block.startswith("Earlier in this DM"))
 
+    def test_an_exchange_after_outside_text_is_known_as_long_as_it_is_shown(self):
+        self.db.add("@jun", "D1", "녹취 보여줘", "새 계좌래요", [], outside=True)
+        self.db.add("@jun", "D1", "고마워", "네", [])
+        self.assertTrue(self.db.outside("@jun", "D1"))
+        self.assertFalse(self.db.outside("@minji", "D1"))
+        self.now += DM_CONTEXT_MINUTES * 60 + 1
+        self.assertFalse(self.db.outside("@jun", "D1"))
+
+    def test_a_state_db_made_before_the_mark_gets_its_column(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TABLE dm_exchanges")
+            db.execute("CREATE TABLE dm_exchanges (id INTEGER PRIMARY KEY, handle TEXT NOT NULL, channel TEXT NOT NULL, "
+                       "text TEXT NOT NULL, answer TEXT NOT NULL, ids TEXT NOT NULL, at REAL NOT NULL)")
+            db.execute("INSERT INTO dm_exchanges (handle, channel, text, answer, ids, at) VALUES ('@jun','D1','a','b','',?)",
+                       (self.now,))
+        again = RecentDMs(self.path, clock=lambda: self.now)
+        self.assertEqual(len(again.recent("@jun", "D1")), 1)
+        self.assertFalse(again.outside("@jun", "D1"))
+
     def test_nothing_after_the_window(self):
         self.db.add("@jun", "D1", "노트북 품의 올려줘", "만들었어요", [])
         self.now += DM_CONTEXT_MINUTES * 60 + 1
@@ -147,6 +166,19 @@ class SecretaryTests(unittest.TestCase):
         self.assertNotIn("그거 금요일로 바꿔줘", earlier)   # the new message is the request, not the history
         self.assertIn("그거 금요일로 바꿔줘", self.agent.runs[-1][1])
 
+    def test_a_follow_up_to_an_answer_from_outside_text_starts_marked(self):
+        run = self.agent.run
+
+        def reads(prompt, ctx, model=None):
+            self.seen = ctx.outside_read
+            ctx.outside_read = True
+            return run(prompt, ctx, model)
+        self.agent.run = reads
+        self.on_event(dm("녹취에 뭐라고 했어?", "1.1"))
+        self.assertFalse(self.seen)
+        self.on_event(dm("그걸로 결정 기록 만들어줘", "1.2"))
+        self.assertTrue(self.seen)
+
     def test_no_earlier_exchange_after_the_window(self):
         self.on_event(dm("서연에게 견적서 맡겨줘", "1.1"))
         self.now += DM_CONTEXT_MINUTES * 60 + 1
@@ -215,7 +247,7 @@ class RequestTests(unittest.TestCase):
 
     def ctx(self, **kw) -> RunContext:
         return RunContext(flow="ask", requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                          today=dt.date(2026, 12, 21), **kw)
+                          today=dt.date(2026, 12, 21), private=True, **kw)
 
     def run_once(self, ctx: RunContext, prompt: str) -> dict:
         llm = FakeLLM()
