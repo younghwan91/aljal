@@ -183,6 +183,7 @@ def build_weekly(docs: list[dict], today: dt.date, owner: str | None) -> dict:
 # --------------------------------------------------------------------------- text
 
 def _task(x: dict, owner: str | None) -> str:
+    x = report.shown(x)
     line = report._task_line(x)
     if x.get("company"):
         line += f" · {x['company']}"
@@ -190,18 +191,21 @@ def _task(x: dict, owner: str | None) -> str:
 
 
 def _expense(x: dict, owner: str | None) -> str:
+    x = report.shown(x)
     what = x.get("check") or (f"영수증 없는 카드 결제, {x['days']}일 지남" if x.get("days") else "영수증 없는 카드 결제")
     who = "" if owner else f"{x['owner']} "
     return f"- {who}{x['doc']} {x['title']} {report._won(x['amount'])} ({x['date']}): {what}{report._marks(x)}"
 
 
 def _approval(x: dict, owner: str | None) -> str:
+    x = report.shown(x)
     who = "" if owner else f"{x['approver']} "
     return (f"- {who}{x['doc']} {x['title']} {report._won(x['amount'])} ({x['owner']} 요청"
             + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")")
 
 
 def _review(x: dict, owner: str | None) -> str:
+    x = report.shown(x)
     who = "" if owner else f"{x['owner']} "
     return f"- {who}{x['doc']} {x['title']} ({x['status']}, 검토 대기)"
 

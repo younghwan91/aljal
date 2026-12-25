@@ -448,10 +448,10 @@ class Actions:
         checks = expense_checks.check(self.store, doc.get("id", ""))
         # the owner's calendar event near the payment time, with [일정대로 채우기] (calendars.py)
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
+        late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings)), left
-        late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
         return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
                 list(checks.missing))
 
@@ -543,8 +543,9 @@ class Actions:
             return "ok"
         before = approvals.money(self.store, doc_id)
         bought = bool(before and before["recorded"])   # after the fact: the receipt is already confirmed
+        approved = doc.get("approved_amount")   # edited by hand, 0 too: what the card showed
         fields = {"status": "purchased" if bought else "approved", "decided_by": approver, "decided_at": stamp,
-                  "approved_amount": int(doc.get("approved_amount") or amount), "reviewed_by": approver}
+                  "approved_amount": approved if isinstance(approved, int) else amount, "reviewed_by": approver}
         res = self.store.update(doc_id, fields, message=f"records: {doc_id} approved by {approver}")
         if not res.ok:
             return self._invalid(click, res.errors)
@@ -593,6 +594,9 @@ class Actions:
         self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"반려됨 — {approver}, {stamp}: {reason}")
         self.notify(doc.get("owner"), f"`{doc_id}` 품의가 반려됐어요 ({approver}). 사유: {reason}\n"
                                       f"궁금한 점은 {approver}에게 물어봐 주세요.")
+        for x in self.store.all_of("expense"):   # an open card of its spending offers [사후 품의 올리기] again
+            if x.get("approval") == doc_id and x.get("status") in DRAFT and self.state.card(x["id"]):
+                self.try_card(x["id"])
         return "ok"
 
     # ------------------------------------------------------------------ task

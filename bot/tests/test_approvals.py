@@ -186,6 +186,27 @@ class SlackFollowupTests(unittest.TestCase):
         self.store.update("APR-0001", {"expenses": ["EXP-20261207-02"]})
         self.assertEqual(approvals.late_approver(self.store, rules, self.doc("EXP-20261207-02")), "")
 
+    def test_a_rejected_approval_lets_the_spender_ask_again(self):
+        self.assertEqual(self.actions.send_card("EXP-20261207-02"), "sent")
+        channel, ts = self.state.card("EXP-20261207-02")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-02", SEO, channel, ts)), "ok")
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0002", MINJI, "필요 없음")), "ok")
+        redrawn = [c for c in self.slack.named("chat_update") if c["ts"] == ts][-1]
+        self.assertEqual(self.card_buttons(redrawn),
+                         [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX, cards.EXPENSE_LATE_APPROVAL])
+        self.assertIn("연결된 품의가 반려되거나 취소됐어요", str(redrawn["blocks"]))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-02", SEO, channel, ts)), "ok")
+        self.assertEqual((self.doc("EXP-20261207-02")["approval"], self.doc("APR-0003")["status"]),
+                         ("APR-0003", "requested"))
+        self.store.update("APR-0003", {"status": "cancelled"})
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261207-02", SEO)), "ok")   # never a block
+
+    def test_zero_approved_by_hand_is_recorded_as_shown(self):
+        self.store.update("APR-0001", {"approved_amount": 0})
+        self.assertIn("승인 금액: **0원**", "\n".join(cards.approval_card(*self.store.read("APR-0001")).lines))
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        self.assertEqual(self.doc("APR-0001")["approved_amount"], 0)
+
     def test_reject_reason_is_refused_when_empty(self):
         from bot.tests.test_actions import Ack
         ack = Ack()
