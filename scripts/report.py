@@ -177,7 +177,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     # approved, spent and remaining per approval: the same numbers the bot's cards show
     money = spend.table([d["data"] for d in docs])
     asked = [d["data"] for d in docs if d["data"].get("type") == "approval"]
-    replaced = {d["data"].get("supersedes") for d in docs
+    replaced = {str(d["data"].get("supersedes")) for d in docs   # str: a list written by hand stops no brief
                 if d["data"].get("type") == "decision" and d["data"].get("status") != "rejected"}
 
     for d in docs:

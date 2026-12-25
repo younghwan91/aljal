@@ -178,6 +178,8 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(newer):
                 self.assertEqual(ids(run(docs=[dec(1), dec(2, newer, supersedes="DEC-0001")])["review"]), listed)
         self.assertEqual(run(docs=[dec(1, "superseded")])["review"], [])   # a person marked it already
+        for odd in (["DEC-0001"], {"DEC-0001": None}):   # a slip by hand stops no brief
+            self.assertIn("DEC-0001", ids(run(docs=[dec(1), dec(2, supersedes=odd)])["review"]))
 
     def test_the_section_says_how_an_item_leaves_it(self):
         def md(*docs):
