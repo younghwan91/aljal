@@ -53,7 +53,7 @@ from .dispatcher import TURN_COST_DEFAULT
 from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import cards, drafts, expense_checks, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
+from . import approvals, cards, drafts, expense_checks, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
 from .store import NOT_STORED, QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
@@ -701,6 +701,9 @@ class Toolbox:
             rules = self.config.approval
             if amount < rules.threshold:
                 return _result(f"{amount:,} won is below the approval threshold {rules.threshold:,}", True)
+            if fields.get("status") == "requested" and self.people.gone(doc.get("approver")) \
+                    and (why := approvals.settings_first(self.people, rules, amount)):
+                return _result(f"not raised, nobody could finish approving it. Tell the person: {why}", True)
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
@@ -710,7 +713,10 @@ class Toolbox:
                            f"{self.store.rel(self.store.path_of(doc_id))} again with read_file (the whole file), keep "
                            "what they wrote, and send the new body", True)
         line = self._outside_line(t, body)
-        res = self.store.update(doc_id, fields, body=self._own_body(args, line),
+        new_body = self._own_body(args, line)
+        if orphan and approvals.new_round(body) != body:
+            new_body = approvals.new_round(body)
+        res = self.store.update(doc_id, fields, body=new_body,
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}", line=line)
         if not res.ok:

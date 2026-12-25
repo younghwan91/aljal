@@ -1766,9 +1766,10 @@ class State(StateDB):
 
     def forget_card(self, doc_id: str) -> None:
         """The next card of this record is a new message: the record is gone and its id free again, or its card is in
-        the DM of someone who left."""
+        the DM of someone who left. What approvals.py told about that approver may be told again."""
         with self._db() as db:
             db.execute("DELETE FROM cards WHERE doc_id = ?", (doc_id,))
+            db.execute("DELETE FROM sent WHERE key LIKE ?", (f"approval-left:{doc_id}:%",))
 
     def card_sent_at(self, doc_id: str) -> dt.datetime | None:
         """When the record's current card went out (aware, UTC), or None."""

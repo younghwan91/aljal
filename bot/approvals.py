@@ -168,6 +168,23 @@ def remind_waiting(store: RecordStore, people: People, messenger: Messenger, sta
     return sent
 
 
+FIRST_APPROVAL = re.compile(r"\n*^> 1차 승인: @\S+ \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$", re.M)   # actions.approval_approve
+
+
+def settings_first(people: People, rules: ApprovalRules, amount) -> str:
+    """What to change before an approval of `amount` can be raised again: aljal.toml names an approver who left. Else ""."""
+    left = [h for h in rules.chain(amount if _whole(amount) else 0) if people.gone(h)]
+    if not left:
+        return ""
+    return (f"`aljal.toml`의 `[approval]`에 승인자로 적힌 {', '.join(left)}님이 지금 구성원이 아니에요. "
+            "먼저 봇을 관리하는 분에게 승인자를 바꿔 달라고 해 주세요.")
+
+
+def new_round(body: str) -> str:
+    """The body of an approval raised again: it starts over at the first approver, so an earlier first approval goes."""
+    return FIRST_APPROVAL.sub("", body)
+
+
 def _tell_left(store: RecordStore, people: People, messenger: Messenger, doc_id: str, rules: ApprovalRules) -> bool:
     loaded = store.read(doc_id)
     if not loaded or loaded[0].get("status") != "requested" or not people.gone(loaded[0].get("approver")):
@@ -177,11 +194,10 @@ def _tell_left(store: RecordStore, people: People, messenger: Messenger, doc_id:
     if not user:
         return False
     # Toolbox._update_draft: raised again, it goes to the first approver aljal.toml names now
-    settings_first = people.gone(rules.approver)
+    first = settings_first(people, rules, doc.get("amount"))
     messenger.send_dm(user, f"`{doc_id}` {doc.get('title', '')}: 승인자 {doc.get('approver')}님이 지금 구성원이 아니라 "
                             "승인할 사람이 없어요. "
-                      + ("먼저 봇을 관리하는 분에게 `aljal.toml`의 `[approval] approver`를 바꿔 달라고 하고, 그다음 "
-                         if settings_first else "")
+                      + (f"{first} 그다음 " if first else "")
                       + f"저에게 `{doc_id} 품의 다시 올려줘`라고 보내면 지금 승인자에게 다시 올릴게요.")
     return True
 

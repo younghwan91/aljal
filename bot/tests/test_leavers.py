@@ -1,11 +1,12 @@
 """Someone who left (상태 `퇴사 YYYY-MM-DD` in INV-PEOPLE) with their chat ids still in the register: named where they
 wrote or owned something, a stranger everywhere else (bot/people.py)."""
 import datetime as dt
+import re
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import cards, thread_tasks
+from bot import approvals, cards, thread_tasks
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import Settings, load_app_config
@@ -26,6 +27,7 @@ from bot.tests.test_team_mode import TeamBase
 MINJI, JUN, SEO, STRANGER = "U0MINJI", "U0JUN", "U0SEO", "U0STRANGER"
 TODAY = dt.date(2026, 12, 8)
 LEFT = "퇴사 2026-12-07"
+FIRST = "\n> 1차 승인: @minji (2026-12-07 10:00)\n"
 
 
 class PeopleTests(unittest.TestCase):
@@ -230,6 +232,42 @@ class ApproverLeftTests(LeaverBase):
         self.remind()
         self.assertIn("aljal.toml", self.told()[0])
 
+    def second_left(self, second="@jun"):
+        """5,000,000 won, approved by @minji, waits for the second approver @jun, who left."""
+        path = self.root / "aljal.toml"
+        path.write_text(re.sub('second_approver = ".*"', f'second_approver = "{second}"', path.read_text(encoding="utf-8")),
+                        encoding="utf-8")
+        self.store.update("APR-0001", {"approver": "@jun", "amount": 5000000}, body=APPROVAL_BODY + FIRST)
+
+    def test_a_second_approver_who_left_and_is_still_in_the_settings_comes_first(self):
+        self.second_left()
+        self.remind()
+        (text,) = self.told()
+        self.assertIn("aljal.toml", text)
+        r, notes = self.raise_again()
+        self.assertTrue(r.get("is_error"))
+        why = approvals.settings_first(self.people, self.config().approval, 5000000)
+        self.assertIn("@jun", why)
+        self.assertIn(why, text)
+        self.assertIn(why, r["content"][0]["text"])
+        doc, body = self.store.read("APR-0001")
+        self.assertEqual((doc["approver"], body.count("1차 승인"), self.slack.posts_to("DU0MINJI")), ("@jun", 1, []))
+
+    def test_a_new_round_has_its_own_first_approval_and_its_own_notice(self):
+        self.second_left()
+        self.remind()
+        self.second_left("@seoyeon")
+        self.assertNotIn("is_error", self.raise_again()[0])
+        doc, body = self.store.read("APR-0001")
+        self.assertEqual((doc["approver"], body.count("1차 승인")), ("@minji", 0))   # starts over
+        self.assertIn("개발용 노트북", body)
+        path = self.root / "aljal.toml"   # @jun is named again before the first approver presses
+        path.write_text(path.read_text(encoding="utf-8").replace('"@seoyeon"', '"@jun"'), encoding="utf-8")
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        self.assertEqual(self.store.read("APR-0001")[1].count("1차 승인"), 1)
+        self.state.set_card("APR-0001", "D", "1")
+        self.assertEqual(self.remind(day=11), ["approval-left:APR-0001:@jun"])
+
     def test_quiet_hours_of_the_requester_hold_it(self):
         SettingsDB(self.state.path).set("@seoyeon", "quiet_hours", "09:00-11:00")
         self.assertEqual(self.remind(), [])
@@ -260,7 +298,7 @@ class ApproverLeftTests(LeaverBase):
     def test_asking_again_works_for_one_the_agent_may_not_change(self):
         """[사후 품의 올리기] made it (created_by human), or its first approver has approved it."""
         for name, fields, body in (("late", {"created_by": "human"}, APPROVAL_BODY),
-                                   ("second", {}, APPROVAL_BODY + "\n> 1차 승인: @minji (2026-12-07 10:00)\n")):
+                                   ("second", {}, APPROVAL_BODY + FIRST)):
             with self.subTest(name):
                 self.store.update("APR-0001", {"approver": "@jun", "created_by": "agent", **fields}, body=body)
                 r, _ = self.raise_again(vendor="다른 곳")
@@ -269,8 +307,9 @@ class ApproverLeftTests(LeaverBase):
                 self.assertNotIn("is_error", r, r)
                 doc = self.store.read("APR-0001")[0]
                 self.assertEqual((doc["approver"], doc["vendor"], doc["status"], notes), ("@minji", "애플", "requested", []))
-                r, _ = self.raise_again()
-                self.assertTrue(r.get("is_error"))   # who it waits for now is here
+                before, cards_sent = self.store.read("APR-0001"), len(self.slack.posts_to("DU0MINJI"))
+                self.raise_again()   # who it waits for now is here: nothing changes
+                self.assertEqual((self.store.read("APR-0001"), len(self.slack.posts_to("DU0MINJI"))), (before, cards_sent))
 
 
 class TeamTests(TeamBase):
