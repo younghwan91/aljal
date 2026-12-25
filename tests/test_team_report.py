@@ -1,4 +1,5 @@
 """Tests for scripts/team_report.py (turns, failures, calls, cost and cache-read ratio per staff member)."""
+import contextlib
 import datetime as dt
 import io
 import json
@@ -88,6 +89,24 @@ class RowsTests(unittest.TestCase):
         rows = team_report.rows([], [turn()], SINCE)
         self.assertEqual((rows[0]["staff"], rows[0]["turns"], rows[0]["calls"], rows[0]["cost_usd"]),
                          ("@dao", 1, 0, 0.0))
+
+
+class FailureReasonTests(unittest.TestCase):
+    def test_reasons_add_up_to_the_failed_count(self):
+        turns = [turn(status="failed") | {"stop_reason": "cost_limit"},
+                 turn(status="failed") | {"stop_reason": "refusal"},
+                 turn(status="failed") | {"stop_reason": "cost_limit"},
+                 turn(status="failed") | {"stop_reason": ""},   # a row from before the column
+                 turn(status="failed"),                         # a db without it
+                 turn(status="interrupted"), turn(status="loop"), turn(),
+                 turn(staff="@bora", status="failed") | {"stop_reason": "api_busy"}, turn(staff="@min")]
+        rows = {r["staff"]: r for r in team_report.rows([], turns, SINCE)}
+        self.assertEqual(rows["@dao"]["failed_by_reason"],
+                         {"cost_limit": 2, "interrupted": 1, "refusal": 1, "unknown": 2})
+        self.assertEqual(rows["@bora"]["failed_by_reason"], {"api_busy": 1})
+        self.assertEqual(rows["@min"]["failed_by_reason"], {})
+        for r in rows.values():
+            self.assertEqual(sum(r["failed_by_reason"].values()), r["failed"])
 
 
 class CliTests(unittest.TestCase):
@@ -211,6 +230,21 @@ class CliTests(unittest.TestCase):
         self.assertEqual(out["staff"][0]["turns"], 1)
         self.assertEqual((out["person_asks"], out["ask_team"]), ([], []))
         self.assertEqual(out["person_asks_total"], {"asks": 0, "answered": 0, "median_wait_s": None})
+
+    def test_failures_by_reason_in_json_and_text(self):
+        path = self.root / ".aljal" / "state-discord.db"
+        make_db(path, [turn(id="T0", status="failed"), turn(id="T1", status="failed"), turn(id="T2"),
+                       turn(staff="@min", id="T3")])
+        (dao, _) = json.loads(self.run_cli("--json"))["staff"]       # no column yet: every failure is unknown
+        self.assertEqual((dao["failed"], dao["failed_by_reason"]), (2, {"unknown": 2}))
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute("ALTER TABLE turns ADD COLUMN stop_reason TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE turns SET stop_reason = 'max_tokens' WHERE id = 'T1'")
+            db.commit()
+        (dao, _) = json.loads(self.run_cli("--json"))["staff"]
+        self.assertEqual((dao["failed"], dao["failed_by_reason"]), (2, {"max_tokens": 1, "unknown": 1}))
+        lines = self.run_cli().splitlines()
+        self.assertEqual(lines[lines.index("실패 까닭") + 1:], ["  경영지원 @dao: max_tokens 1, unknown 1"])
 
     def test_never_writes(self):
         self.write_log([call()])

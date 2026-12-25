@@ -16,13 +16,14 @@ import httpx2 as httpx
 from bot import agent, meter, staff, team_memory, team_notes
 from bot.agent import AgentRunner, PendingQuestions
 from bot.config import Settings, load_app_config
-from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, Said, Turn, TurnQueue
+from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, STOP_CODES, Said, Turn, TurnQueue
 from bot.people import People
-from bot.llm import MAX_BREAKPOINTS, count_breakpoints, serialize
+from bot.llm import MAX_BREAKPOINTS, ConfigError, count_breakpoints, serialize
+from bot.llm import LLM as Gateway
 from bot.staff_memory import SUMMARY_HEAD, StaffTurns, estimate_tokens
 from bot.staff_runner import HEARD_HEAD, SIDE_EFFECT_FREE, StaffRunner
 from bot.store import RecordStore
-from bot.tests import fakes
+from bot.tests import fake_api, fakes
 from bot.tests.test_agent_loop import FakeLLM, cited, reply, server, text, tool_use, usage
 
 REPO = Path(__file__).resolve().parents[2]
@@ -801,6 +802,72 @@ class StaffRunnerTests(unittest.TestCase):
                 self.assertEqual((got.status, got.cost_usd), ("failed", 0.0))
                 self.assertEqual(self.posts, [(LEAD, t.id, agent.TIMED_OUT)])
                 self.assertEqual(self.events(t.id)[-1], ("invoke_agent", "error", ""))
+
+    # ------------------------------------------------------------------ why a turn stopped
+
+    def stopped_for(self, llm, name="th1", staff_=LEAD, **settings) -> tuple[str, str]:
+        """(status, stop reason) the queue holds after a turn answered by `llm`."""
+        t = self.turn(conversation=name, staff_=staff_)
+        self.runner(llm, **settings).run(t)
+        got = self.queue.get(t.id)
+        self.assertIn(got.stop_reason, STOP_CODES | {""})
+        return got.status, got.stop_reason
+
+    def test_a_stop_the_loop_reports_is_stored(self):
+        def looks(i):
+            return reply(tool_use(f"c{i}", "read_file", {"path": "aljal.toml", "offset": i}), stop="tool_use")
+        paused = reply(text("찾는 중"), server("server_tool_use"), stop="pause_turn")
+        searched = dataclasses.replace(usage(), web_searches=agent.WEB_TURN_LIMIT)
+        cases = {
+            "cost_limit": (LLM((looks(1), usage(inp=0, out=200_000))), {}),
+            "web_limit": (LLM((paused, searched)), {}),
+            "max_turns": (LLM(repeat=(paused, usage())), {"max_turns": 2}),
+            "max_tokens": (LLM((reply(text("쓰다가"), stop="max_tokens"), usage())), {}),
+            "context_full": (LLM((reply(text("쓰다가"), stop="model_context_window_exceeded"), usage())), {}),
+            "refusal": (LLM((reply(text("절반"), stop="refusal"), usage())), {}),
+            "other_stop": (LLM((reply(text("말"), stop="a stop reason of next year"), usage())), {}),
+        }
+        for code, (llm, settings) in cases.items():
+            with self.subTest(code):
+                self.assertEqual(self.stopped_for(llm, code, **settings), ("failed", code))
+        with self.subTest("output_limit"), mock.patch.object(agent, "TOOL_OUTPUT_LIMIT", 1):
+            self.assertEqual(self.stopped_for(LLM((looks(1), usage())), "output_limit"), ("failed", "output_limit"))
+        with self.subTest("tool_failures"), search_answers(is_error=True):
+            llm = LLM(*[(reply(tool_use(q, "search", {"query": q}), stop="tool_use"), usage()) for q in "abc"])
+            self.assertEqual(self.stopped_for(llm, "tool_failures"), ("failed", "tool_failures"))
+
+    def test_an_api_failure_is_stored_by_its_kind(self):
+        """The real client against a fake server, so the exceptions are the ones the bot meets."""
+        now = {"x-should-retry": "false"}
+        cases = {"api_busy": fake_api.status(529, "overloaded_error", headers=now),
+                 "api_rejected": fake_api.status(401, "authentication_error"),
+                 "api_failed": fake_api.status(500, "api_error", headers=now),
+                 "api_timeout": fake_api.status(504, "timeout_error", headers=now)}
+        for code, script in cases.items():
+            with self.subTest(code), fake_api.FakeAPI(script) as api, self.assertLogs("bot.staff_runner", "ERROR"):
+                self.assertEqual(self.stopped_for(Gateway(api.client()), code), ("failed", code))
+        with self.subTest("our own model setting"), self.assertLogs("bot.staff_runner", "ERROR"):
+            self.assertEqual(self.stopped_for(LLM(ConfigError("no such model")), "cfg"), ("failed", "api_rejected"))
+
+    def test_a_failure_outside_the_api_is_stored(self):
+        with self.assertLogs("bot.staff_runner", "ERROR"):
+            self.assertEqual(self.stopped_for(LLM(), "time", agent_timeout=0), ("failed", "time_limit"))
+            self.assertEqual(self.stopped_for(LLM(KeyError("SECRET text")), "bug"), ("failed", "code_error"))
+            self.assertEqual(self.stopped_for(LLM(), "gone", staff_="@ghost"), ("failed", "staff_gone"))
+
+    def test_a_reply_that_cannot_be_posted_is_stored_but_not_over_an_earlier_reason(self):
+        def refuse_post(member, turn, text_):
+            raise ConnectionResetError("lost")
+        self.post = refuse_post
+        cut = reply(text("쓰다가"), stop="max_tokens")
+        with mock.patch("bot.collab.POST_RETRY_WAIT", 0), self.assertLogs("bot.staff_runner", "ERROR"):
+            self.assertEqual(self.stopped_for(LLM((reply(text("네")), usage())), "a"), ("failed", "post_failed"))
+            self.assertEqual(self.stopped_for(LLM((cut, usage())), "b"), ("failed", "max_tokens"))
+
+    def test_a_turn_that_did_not_fail_has_no_stop_reason(self):
+        same = reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        self.assertEqual(self.stopped_for(LLM((reply(text("네")), usage())), "a"), ("done", ""))
+        self.assertEqual(self.stopped_for(LLM(repeat=(same, usage())), "b"), ("loop", ""))
 
     # ------------------------------------------------------------------ crashes and races
 
