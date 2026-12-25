@@ -42,6 +42,11 @@ class FrontmatterTests(unittest.TestCase):
         self.assertEqual(format_value(["@a", "TASK-0001"]), '["@a", TASK-0001]')
         self.assertEqual(format_value(None), '""')
 
+    def test_a_list_with_a_comment_inside_is_replaced_whole(self):
+        doc = '---\nattendees:\n  - "@jun"\n  # 손님\n\n  - "@minji"\n# 상태\nstatus: draft\n---\n\n본문\n'
+        text = set_fields(doc, {"attendees": ["@jun"]})
+        self.assertEqual(text, '---\nattendees: ["@jun"]\n# 상태\nstatus: draft\n---\n\n본문\n')
+
     def test_parse_and_set_fields(self):
         data, body = parse(DOC)
         self.assertEqual(data["tags"], ["a", "b"])
@@ -453,6 +458,29 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(self.store.sync.run_once())
         self.assertEqual(self.remote_log()[:2], ["records: add TASK-0001", "add TASK-0007"])
         self.assertEqual(sorted(t["id"] for t in self.store.all_of("task")), ["TASK-0001", "TASK-0007"])
+
+    def test_a_sync_waits_for_a_write_before_it_rebases(self):
+        other = self.clone()
+        fakes.write_record(other, "tasks", {**TASK, "id": "TASK-0007"})
+        git(other, "push", "-q")
+        fetched, done = threading.Event(), []
+        net = self.store.sync._net
+
+        def fetch(*args):
+            out = net(*args)
+            fetched.set()
+            return out
+        head = git(self.root, "rev-parse", "HEAD")
+        with mock.patch.object(self.store.sync, "_net", fetch):
+            worker = threading.Thread(target=lambda: done.append(self.store.sync._attempt()))
+            with self.store.writing():
+                worker.start()
+                self.assertTrue(fetched.wait(30))
+                worker.join(0.5)                     # without the lock the rebase would be over by now
+                self.assertEqual((done, git(self.root, "rev-parse", "HEAD")), ([], head))
+            worker.join(30)
+        self.assertEqual(done, ["ok"])
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), head)
 
     def clone(self):
         other = self.root.parent / (self.root.name + "-other")

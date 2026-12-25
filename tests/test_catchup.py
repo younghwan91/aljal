@@ -126,6 +126,15 @@ class GitTests(unittest.TestCase):
                          [("APR-0001", "requested", "approved"), ("TASK-0001", "open", "doing")])
         self.assertEqual([t["doc"] for t in out["tasks"]], ["TASK-0003"])     # new, not a status change
 
+    def test_a_record_written_up_later_is_new(self):
+        # Friday's meeting, minutes written on Monday: `date` is Friday
+        record(self.root / "records" / "decisions", {"type": "decision", "id": "DEC-0001", "title": "가격",
+                                                     "date": "2026-12-09", "status": "proposed"})
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "minutes", when="2026-12-12T09:00:00+09:00")
+        out = json.loads(run(str(self.root / "records"), "--since", "2026-12-10", "--format", "json"))
+        self.assertEqual([d["doc"] for d in out["decisions"]], ["DEC-0001"])
+
     def test_whole_team_and_markdown(self):
         text = run(str(self.root / "records"), "--since", "2026-12-10")
         self.assertIn("## 상태 바뀐 기록 (3)", text)

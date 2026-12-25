@@ -7,16 +7,21 @@ late/stuck card, task_followups.py), the uploader or the meeting owner for a mee
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
 [일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
-(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the author of
-a channel message or a person it mentions for its "기록할까요?" card (proactive.py). Anyone else gets a
+(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the person who
+gave a staff turn the work for a team note that turn wrote after outside text (team_notes.py), the author of
+a channel message or a person it mentions for its "기록할까요?" card (proactive.py), an owner in aljal.toml for an AI
+team's report and cap cards (reports.py). Anyone else gets a
 refusal only they can see, and nothing is written. The person who pressed becomes
 `reviewed_by`.
 
 Clicks and form submissions arrive as neutral `messenger.Click` / `messenger.Submission`;
 every platform goes through these same handlers.
 
+A button that decides something is stamped with what its card showed (cards.py): pressed after the record
+changed, it writes nothing and the card is redrawn. Every button and form of one record waits for the same lock.
+
 Handlers return a short outcome string ("ok", "denied", "stale", "invalid",
-"missing", "modal") so tests and logs can tell what happened.
+"missing", "modal", "busy") so tests and logs can tell what happened.
 """
 from __future__ import annotations
 
@@ -32,13 +37,15 @@ from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .proactive import Proactive
 from .store import Change, LockBusy, RecordStore, State
-from .task_followups import TaskFollowups, requester_buttons
+from .task_followups import TaskFollowups, requester_buttons, resolve_due
 from .thread_tasks import ThreadTasks
 
 log = logging.getLogger(__name__)
 
 FixHandler = Callable[[str, str, str, str, str], None]  # (doc_id, owner handle, user id, text, channel)
 DRAFT = ("needs_info",)     # an expense still waiting for its spender
+BUSY = "다른 요청을 처리하는 중이에요. 잠시 뒤에 다시 해 주세요."
+FAILED = "처리하다가 문제가 생겼어요. 저장됐을 수도 있으니 기록 상태를 먼저 확인해 주세요."
 
 
 class Actions:
@@ -53,7 +60,7 @@ class Actions:
         self.on_fix = on_fix
         self.clock = clock or (lambda: self.config().now())
         self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
-        self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.send_card)
+        self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.try_card)
         self.prefs = person_settings.SettingsDB(state.path)   # per-person settings, never in the records
         self.threads = ThreadTasks(self)       # a thread's tasks on one preview card (thread_tasks.py)
         self.mail = MailFollowups(self)        # [보냄] on mail drafts, then "답장 왔나요?" (mail_followup.py)
@@ -65,6 +72,7 @@ class Actions:
         self.routine_buttons = routines.RoutineButtons(self)
         self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
         self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
+        self.reports = None                    # [승인] [수정 요청] [계속] [멈춤] (reports.Buttons): team mode only
 
     @staticmethod
     def background(job: Callable[[], None]) -> None:
@@ -79,11 +87,17 @@ class Actions:
     # ------------------------------------------------------------------ sending
 
     def notify(self, handle: str | None, text: str) -> bool:
+        """Tell a person by DM. False when it did not reach them: their DMs may be closed, and what is told about
+        is written already, so it never stops the caller."""
         user = self.people.user_for(handle)
         if not user:
             log.info("cannot notify %s: no %s in INV-PEOPLE", handle, self.messenger.id_column)
             return False
-        self.messenger.send_dm(user, text)
+        try:
+            self.messenger.send_dm(user, text)
+        except Exception:
+            log.exception("could not tell %s", handle)
+            return False
         return True
 
     def card_for(self, doc: dict, body: str) -> tuple[str | None, Card] | None:
@@ -95,14 +109,18 @@ class Actions:
             return doc.get("approver"), cards.approval_card(doc, body)
         if t == "task" and status in ("proposed", "open", "doing", "blocked"):
             return doc.get("owner"), cards.task_card(doc, body)
+        if t == "project" and status == "review":
+            return doc.get("owner"), cards.report_card(doc, body)
         return None
 
     def confirm_for(self, action_id: str, doc_id: str) -> Confirm | None:
-        """The question a button asks before it counts, as the record's current card has it."""
-        loaded = self.store.read(doc_id)
+        """The question a button asks before it counts, as the record's current card has it. None for a card
+        drawn before the record changed: its handler then says so instead of asking."""
+        loaded = self.store.read(cards.record_of(doc_id))
         found = self.card_for(*loaded) if loaded else None
         buttons = (found[1].buttons if found else ()) + (requester_buttons(loaded[0]) if loaded else ())
-        return next((b.confirm for b in buttons if b.action_id == action_id), None)
+        return next((b.confirm for b in buttons if b.action_id == action_id
+                     and (cards.STAMP not in doc_id or b.value == doc_id)), None)
 
     def send_card(self, doc_id: str, new: bool = False) -> str:
         """Post (or refresh) the card for a record. Returns "sent", "updated", "none" or "no_id:@x"."""
@@ -131,6 +149,30 @@ class Actions:
                 log.warning("could not store %s on %s: %s", field, doc_id, res.errors)
         return "sent"
 
+    def try_card(self, doc_id: str, new: bool = False) -> str:
+        """`send_card` for a record just written: "failed" when the messenger refused it, never an exception."""
+        try:
+            return self.send_card(doc_id, new)
+        except Exception:
+            log.exception("card of %s failed", doc_id)
+            return "failed"
+
+    def not_sent(self, sent: str, who: str | None) -> str:
+        """Why a card did not reach `who`, from `try_card`'s result; "" when it did."""
+        if sent == "failed":
+            return f"{who}에게 카드를 보내지 못했어요. DM이 막혀 있을 수 있어요"
+        if sent.startswith("no_id:"):
+            return f"{who}의 {self.messenger.id_column}가 없어 카드를 보내지 못했어요"
+        return ""
+
+    def redraw(self, channel: str, message: str, card: Card) -> None:
+        """Edit a card in place. What it shows is written already: a failed edit is logged and changes nothing."""
+        if channel and message:
+            try:
+                self.messenger.update(channel, message, card)
+            except Exception:
+                log.warning("could not redraw the card %s", message, exc_info=True)
+
     # ------------------------------------------------------------------ helpers
 
     def _deny(self, click: Click, who: str | None, what: str) -> str:
@@ -139,6 +181,13 @@ class Actions:
 
     def _stale(self, click: Click, doc: dict) -> str:
         self.messenger.reply_private(click, f"`{doc.get('id')}`는 이미 처리됐어요 (지금 상태: {doc.get('status')}).")
+        return "stale"
+
+    def _outdated(self, click: Click, card: Card) -> str:
+        """A press on a card drawn before the record changed: nothing is written; `card` (current) replaces it."""
+        self.redraw(click.channel, click.message, card.noted(f"내용이 바뀌어 새로 보여드려요 — {self._stamp()}"))
+        self.messenger.reply_private(click, f"`{cards.record_of(click.value)}`는 이 카드를 보낸 뒤에 내용이 바뀌었어요. "
+                                            "바뀐 내용을 확인하고 다시 눌러 주세요.")
         return "stale"
 
     def _invalid(self, click: Click, errors: list[str]) -> str:
@@ -169,7 +218,7 @@ class Actions:
                     too_late: str):
         """The same check again for a submitted form (a form can be forged or outlive the card), refused in the
         form itself: "`field`만 `verb` 수 있어요.", and `too_late` (may name the `{status}`) once the record moved on."""
-        loaded = self.store.read(sub.meta.get("id", ""))
+        loaded = self.store.read(cards.record_of(sub.meta.get("id", "")))
         if not loaded or loaded[0].get("type") != doc_type:
             sub.reject("기록을 찾을 수 없어요.")
             return "missing", None
@@ -189,8 +238,7 @@ class Actions:
         return Click("", m.get("id", ""), sub.user, m.get("channel", ""), m.get("ts", ""), sub.handle)
 
     def _close_card(self, channel: str, message: str, card: Card, note: str) -> None:
-        if channel and message:
-            self.messenger.update(channel, message, card.closed(note))
+        self.redraw(channel, message, card.closed(note))
 
     def _stamp(self) -> str:
         return self.clock().strftime("%Y-%m-%d %H:%M")
@@ -201,6 +249,33 @@ class Actions:
     # ------------------------------------------------------------------ dispatch
 
     def on_click(self, click: Click) -> str:
+        """The outcome of a press. An error no handler expected is told to the person: "error"."""
+        try:
+            return self._click(click)
+        except Exception:
+            log.exception("button %s on %s failed", click.action_id, click.value)
+            self._tell_failed(click)
+            return "error"
+
+    def on_form(self, sub: Submission) -> str:
+        try:
+            return self._form(sub)
+        except Exception:
+            log.exception("form %s on %s failed", sub.form, sub.meta.get("id"))
+            try:
+                sub.accept()   # close it if it is still open; a second time does nothing
+            except Exception:
+                log.warning("could not close the form", exc_info=True)
+            self._tell_failed(self._card_click(sub))
+            return "error"
+
+    def _tell_failed(self, click: Click) -> None:
+        try:
+            self.messenger.reply_private(click, FAILED)
+        except Exception:
+            log.warning("could not tell %s that it failed", click.user, exc_info=True)
+
+    def _click(self, click: Click) -> str:
         aid, doc_id = click.action_id, click.value
         handler = {
             cards.EXPENSE_CONFIRM: self.expense_confirm,
@@ -218,41 +293,51 @@ class Actions:
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
             or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
-            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid)
+            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid) \
+            or (self.reports.clicks().get(aid) if self.reports else None)
         if handler is None:
+            if aid in cards.PROJECT_IDS:
+                self.messenger.reply_private(click, "지금은 AI 팀이 꺼져 있어요. aljal.toml의 [[team]] 설정을 확인해 주세요.")
             return "invalid"
+        record = cards.record_of(doc_id)
         try:
-            with self.store.doc_lock(doc_id):  # read, check and write as one step, so a double click acts once
-                outcome = handler(doc_id, click)
+            with self.store.doc_lock(record):  # read, check and write as one step, so a double click acts once
+                outcome = handler(record if aid in cards.STAMPED else doc_id, click)
         except LockBusy:
             log.warning("button %s on %s: the record stayed busy", aid, doc_id)
+            self.messenger.reply_private(click, BUSY)
             return "busy"
         log.info("button %s on %s by %s: %s", aid, doc_id, click.user, outcome)
+        if self.reports:
+            self.reports.after(aid, doc_id, outcome)
         return outcome
 
-    def on_form(self, sub: Submission) -> str:
+    def _form(self, sub: Submission) -> str:
         text = (sub.text or "").strip()
         if not text:
             sub.reject("내용을 적어 주세요.")
             return "invalid"
-        if sub.form == cards.VIEW_TASK_BLOCKED:
-            with self.store.doc_lock(sub.meta.get("id", "")):
-                return self.task_blocked_submit(sub, text)
-        if sub.form == cards.VIEW_EXPENSE_FIX:
-            return self.expense_fix_submit(sub, text)
-        if sub.form == cards.VIEW_NO_RECEIPT:
-            return self.expense_no_receipt_submit(sub, text)
-        if sub.form == cards.VIEW_APPROVAL_REJECT:
-            with self.store.doc_lock(sub.meta.get("id", "")):
-                return self.approval_reject_submit(sub, text)
-        if followup := self.followups.forms().get(sub.form):
-            with self.store.doc_lock(sub.meta.get("id", "")):
-                return followup(sub, text)
-        if sub.form == cards.VIEW_TRIAGE_DUE:
-            with self.store.doc_lock(sub.meta.get("id", "")):
-                return self.triage_due_submit(sub, text)
-        if thread_form := self.threads.forms().get(sub.form):
-            return thread_form(sub, text)   # the agent's run goes to the background, off the lock
+        record = cards.record_of(sub.meta.get("id", ""))
+        handler = {
+            cards.VIEW_TASK_BLOCKED: self.task_blocked_submit,
+            cards.VIEW_APPROVAL_REJECT: self.approval_reject_submit,
+            cards.VIEW_TRIAGE_DUE: self.triage_due_submit,
+            **self.followups.forms(),
+        }.get(sub.form)
+        try:
+            if handler:
+                with self.store.doc_lock(record):
+                    return handler(sub, text)
+            if sub.form == cards.VIEW_EXPENSE_FIX:
+                return self.expense_fix_submit(sub, text)   # no lock: the agent's run is inside
+            if sub.form == cards.VIEW_NO_RECEIPT:
+                return self.expense_no_receipt_submit(sub, text)   # locks its own write
+            if thread_form := self.threads.forms().get(sub.form):
+                return thread_form(sub, text)   # the agent's run goes to the background, off the lock
+        except LockBusy:
+            log.warning("form %s on %s: the record stayed busy", sub.form, record)
+            sub.reject(BUSY)
+            return "busy"
         sub.accept()
         return "invalid"
 
@@ -267,6 +352,8 @@ class Actions:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.expense_fingerprint(doc, body)):
+            return self._outdated(click, self.expense_view(doc, body)[0])
         owner = doc.get("owner")
         changes = [Change(doc_id=doc_id, fields={"status": "recorded", "reviewed_by": owner})]
         apr_id = doc.get("approval")
@@ -317,13 +404,9 @@ class Actions:
         link = self.store.update(doc_id, {"approval": apr_id}, message=f"records: link {doc_id} to {apr_id}")
         if not link.ok:   # the approval's `expenses` still names it, so the brief counts it either way
             log.warning("could not link %s to %s: %s", doc_id, apr_id, link.errors)
-        sent = self.send_card(apr_id, new=True)
-        note = f"사후 품의 `{apr_id}` 올림 — {approver} 승인 대기, {self._stamp()}"
-        if sent != "sent":
-            note += f" ({approver}의 {self.messenger.id_column}가 없어 승인 카드를 보내지 못했어요)"
-        if click.channel and click.message:
-            card = self.expense_view({**doc, "approval": apr_id} if link.ok else doc, body)[0]
-            self.messenger.update(click.channel, click.message, card.noted(note))
+        unsent = self.not_sent(self.try_card(apr_id, new=True), approver)
+        note = f"사후 품의 `{apr_id}` 올림 — {approver} 승인 대기, {self._stamp()}" + (f" ({unsent})" if unsent else "")
+        self.redraw(click.channel, click.message, self.expense_view(*self.store.read(doc_id))[0].noted(note))
         return "ok"
 
     def expense_fix(self, doc_id: str, click: Click) -> str:
@@ -370,9 +453,9 @@ class Actions:
         doc, body = loaded
         self.state.wait_photo(click.user, doc_id)
         found = self.card_for(doc, body)
-        if found and click.channel and click.message:
-            self.messenger.update(click.channel, click.message,
-                                  found[1].noted(f"사진을 기다려요 — 이 대화에 영수증 사진을 보내 주세요 ({self._stamp()})"))
+        if found:
+            self.redraw(click.channel, click.message,
+                        found[1].noted(f"사진을 기다려요 — 이 대화에 영수증 사진을 보내 주세요 ({self._stamp()})"))
         return "ok"
 
     def expense_no_receipt(self, doc_id: str, click: Click) -> str:
@@ -403,14 +486,14 @@ class Actions:
                                     message=f"records: {doc_id} has no receipt, reason from {owner}")
             if not res.ok:
                 return self._invalid(self._card_click(sub), res.errors)
-        doc = {**doc, "evidence": "none"}
+        doc, body = self.store.read(doc_id)
         card, left = self.expense_view(doc, body)
         if left and self.on_fix:
             self._close_card(channel, ts, card, f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
             self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
                         f"{', '.join(left)}을(를) 채워 주세요.", channel)
-        elif channel and ts:
-            self.messenger.update(channel, ts, card.noted(f"사유를 적었어요 — {self._stamp()}"))
+        else:
+            self.redraw(channel, ts, card.noted(f"사유를 적었어요 — {self._stamp()}"))
         return "ok"
 
     # ------------------------------------------------------------------ approval
@@ -424,12 +507,15 @@ class Actions:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.approval_fingerprint(doc, body)):
+            return self._outdated(click, cards.approval_card(doc, body))
         approver = doc.get("approver")
         amount = int(doc.get("amount") or 0)
         chain = self.config().approval.chain(amount)
         stamp = self._stamp()
-        if len(chain) > 1 and approver == chain[0]:
-            nxt = chain[1]
+        # anyone but the last of the chain passes it on, also a first approver aljal.toml no longer names
+        if len(chain) > 1 and approver != chain[-1]:
+            nxt = chain[-1]
             new_body = body.rstrip("\n") + f"\n\n> 1차 승인: {approver} ({stamp})\n"
             res = self.store.update(doc_id, {"approver": nxt}, body=new_body,
                                     message=f"records: {doc_id} first approval by {approver}")
@@ -437,10 +523,11 @@ class Actions:
                 return self._invalid(click, res.errors)
             card = cards.approval_card(doc, body, buttons=False)
             self._close_card(click.channel, click.message, card, f"1차 승인함 — {approver}, {stamp}. {nxt} 승인 대기")
-            sent = self.send_card(doc_id, new=True)
+            unsent = self.not_sent(self.try_card(doc_id, new=True), nxt)
             self.notify(doc.get("owner"), f"`{doc_id}` 품의가 1차 승인됐어요 ({approver}). {nxt}의 승인을 기다려요."
-                        + ("" if sent == "sent" else
-                           f" ({nxt}의 {self.messenger.id_column}가 없어 카드를 보내지 못했어요.)"))
+                        + (f" ({unsent}.)" if unsent else ""))
+            if unsent:   # the approver has just handed it on: they can tell the next one
+                self.messenger.reply_private(click, f"1차 승인은 기록했는데 {unsent}. 직접 알려 주세요.")
             return "ok"
         before = approvals.money(self.store, doc_id)
         bought = bool(before and before["recorded"])   # after the fact: the receipt is already confirmed
@@ -461,20 +548,26 @@ class Actions:
 
     def approval_reject(self, doc_id: str, click: Click) -> str:
         """[반려] asks for the reason first; the form's submission does the write."""
-        outcome, _ = self._requested(doc_id, click)
+        outcome, loaded = self._requested(doc_id, click)
         if outcome:
             return outcome
-        self.messenger.open_form(click, cards.reject_form(doc_id, click.channel, click.message))
+        if cards.changed(click.value, cards.approval_fingerprint(*loaded)):
+            return self._outdated(click, cards.approval_card(*loaded))
+        self.messenger.open_form(click, cards.reject_form(click.value, click.channel, click.message))
         return "modal"
 
     def approval_reject_submit(self, sub: Submission, text: str) -> str:
         meta = sub.meta
-        doc_id = meta.get("id", "")
+        doc_id = cards.record_of(meta.get("id", ""))
         outcome, loaded = self._check_form(sub, "approval", "approver", ("requested",), verb="반려할",
                                            too_late="이미 처리된 품의예요 (지금 상태: {status}).")
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(meta.get("id", ""), cards.approval_fingerprint(doc, body)):
+            sub.reject("반려 창을 연 뒤에 품의 내용이 바뀌었어요. 카드를 확인하고 [반려]를 다시 눌러 주세요.")
+            self.redraw(meta.get("channel", ""), meta.get("ts", ""), cards.approval_card(doc, body))
+            return "stale"
         approver = doc.get("approver")
         sub.accept()
         reason = " ".join(text.split())[:300]
@@ -505,8 +598,7 @@ class Actions:
         if not res.ok:
             return self._invalid(click, res.errors)
         new = {**doc, **{k: v for k, v in fields.items() if v is not None}}
-        if click.channel and click.message:
-            self.messenger.update(click.channel, click.message, cards.task_card(new, body).noted(note))
+        self.redraw(click.channel, click.message, cards.task_card(new, body).noted(note))
         return "ok"
 
     def task_accept(self, doc_id: str, click: Click) -> str:
@@ -594,7 +686,7 @@ class Actions:
         if outcome:
             return outcome
         today = self.clock().date()
-        due = triage.parse_due(text, today)
+        due = resolve_due(text, today)
         if due is None:
             sub.reject("날짜로 적어 주세요. 예: 2026-12-24, 12/24, 다음 주 수요일")
             return "invalid"
@@ -626,7 +718,7 @@ class Actions:
                 note = f"{person_settings.KEYS[key]}을(를) 지웠어요" if cleared else "이미 지워져 있어요"
                 card = person_settings.settings_card(handle, self.prefs.get(handle), default,
                                                      calendar=self.calendars.connected(handle))
-                self.messenger.update(click.channel, click.message, card.noted(f"{note} — {self._stamp()}"))
+                self.redraw(click.channel, click.message, card.noted(f"{note} — {self._stamp()}"))
             log.info("setting %s cleared for %s", key, handle)
             return "ok" if cleared else "stale"
         p = self.prefs.proposal(value)

@@ -9,10 +9,13 @@ import datetime as dt
 import hashlib
 import importlib
 import importlib.util
+import io
 import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from bot import cards
 from bot.actions import Actions
@@ -20,7 +23,7 @@ from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config
 from bot.hub import Routed
 from bot.main import Secretary
-from bot.messenger import Persona, Sent
+from bot.messenger import Card, Click, FileRef, Persona, Sent
 from bot.people import People
 from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
@@ -106,7 +109,7 @@ class MessageFlowTests(DiscordBase):
         card = self.client.posts_to(fd.dm_of(D_JUN))
         self.assertEqual(len(card), 1)
         self.assertIn("EXP-20261207-01", card[0].embed.title)
-        self.assertEqual([b.custom_id for b in card[0].view.children],
+        self.assertEqual([fakes.unstamped(b.custom_id) for b in card[0].view.children],
                          ["aljal:expense_confirm:EXP-20261207-01", "aljal:expense_fix:EXP-20261207-01"])
         self.assertEqual(self.client.reactions, [(int(DM), photo.id, "\N{EYES}")])
         reply = self.client.posts_to(DM)[-1]
@@ -200,11 +203,11 @@ class CardTests(DiscordBase):
         r = self.adapter.render(cards.approval_card(APPROVAL, APPROVAL_BODY))
         self.assertEqual(r["title"], "품의 승인 요청 APR-0001 노트북 구매")
         self.assertIn("금액: **1,500,000원**", r["description"])     # Discord bold, not Slack's *x*
-        self.assertEqual([(b["label"], b["style"], b["custom_id"]) for b in r["buttons"]],
+        self.assertEqual([(b["label"], b["style"], fakes.unstamped(b["custom_id"])) for b in r["buttons"]],
                          [("승인", "success", "aljal-ask:approval_approve:APR-0001"),
                           ("반려", "danger", "aljal:approval_reject:APR-0001")])   # opens the reason form
         task = self.adapter.render(cards.task_card(TASK).noted("수락함"))
-        self.assertEqual([b["custom_id"] for b in task["buttons"]],
+        self.assertEqual([fakes.unstamped(b["custom_id"]) for b in task["buttons"]],
                          ["aljal:task_accept:TASK-0001", "aljal:task_done:TASK-0001", "aljal:task_blocked:TASK-0001",
                           "aljal:task_postpone:TASK-0001", "aljal:task_due:TASK-0001", "aljal:task_handoff:TASK-0001"])
         self.assertEqual(task["footer"], "수락함")
@@ -289,6 +292,19 @@ class ButtonTests(DiscordBase):
         self.assertEqual(no.named("edit_message")[0]["content"], "취소했어요.")
         self.assertEqual(self.doc("APR-0001")["status"], "requested")
 
+    def test_private_notes_carry_no_link_previews(self):
+        """Ephemeral notes too: a confirm prompt and a refusal can quote what the model wrote in a record."""
+        ask = self.interact(fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_SEO, self.card_channel,
+                                               self.card_message))
+        yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO,
+                                               self.card_channel, 1))            # a refusal as a follow-up
+        channel, msg = self.state.card("TASK-0001") or ("1", "2")
+        forged = self.interact(fd.modal_submit(f"aljal-form:task_blocked_reason:TASK-0001:{channel}:{msg}",
+                                               D_MINJI, channel, "대기", msg))   # a refusal as the first answer
+        notes = [*ask.named("send_message"), *yes.named("followup"), *forged.named("send_message")]
+        self.assertEqual(len(notes), 3)
+        self.assertEqual([n.get("suppress_embeds") for n in notes], [True] * 3)
+
     def test_blocked_form_round_trip(self):
         self.assertEqual(self.actions.send_card("TASK-0001"), "sent")
         channel, msg = self.state.card("TASK-0001")
@@ -307,7 +323,7 @@ class ButtonTests(DiscordBase):
         self.assertEqual((str(self.client.edits[-1].id), self.client.edits[-1].embed.footer[:2]), (msg, "막힘"))
         told = self.client.posts_to(fd.dm_of(D_MINJI))[-1]   # the requester's card, with what to do about it
         self.assertIn("막힌 이유: 고객 답장 대기", told.embed.description)
-        self.assertEqual([c.custom_id for c in told.view.children],
+        self.assertEqual([fakes.unstamped(c.custom_id) for c in told.view.children],
                          ["aljal:task_extend:TASK-0001", "aljal:task_reassign:TASK-0001", "aljal-ask:task_drop:TASK-0001"])
 
     def test_busy_lock_still_answers_in_time(self):
@@ -482,6 +498,225 @@ class PersonaTests(DiscordBase):
         routed.post_as(self.CHANNEL, self.DAON, "안녕")
         self.assertEqual(len(self.client.webhook_sends), 1)
         self.assertTrue(routed.open_thread(self.CHANNEL, "300000000000000070", "요청"))
+
+
+class LimitTests(DiscordBase):
+    """What the real API and discord.py require (the fake refuses the same things)."""
+    CHANNEL, THREAD = "300000000000000050", "300000000000000060"
+    ROBIN = Persona("Robin (Secretary · Lead)")
+    ROUSING = "@everyone @here <@&123456789012345678> 확인해 주세요 <@200000000000000001>"
+
+    def test_model_text_is_sent_without_link_previews(self):
+        """A preview is fetched without anyone clicking, so a URL the model wrote would carry what is in it out.
+        A card is itself an embed and keeps it."""
+        link = "https://example.com/?d=1"
+        self.messenger.post(self.CHANNEL, link)
+        self.messenger.send_dm(D_JUN, link)
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, link, thread=self.THREAD)   # a webhook
+        self.client.webhooks_forbidden = True                                        # as the bot itself
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as("300000000000000051", self.ROBIN, link)
+        texts = [*self.client.sent, *self.client.webhook_sends]
+        self.assertEqual(len(texts), 4)
+        self.assertEqual([m.suppress_embeds for m in texts], [True] * 4)
+        self.messenger.post(self.CHANNEL, Card("알림", "카드", ("본문",)))
+        card = self.client.sent[-1]
+        self.assertEqual((card.embed.title, card.suppress_embeds), ("카드", False))
+
+    def test_model_output_never_pings_everyone_or_a_role(self):
+        self.messenger.post(self.CHANNEL, self.ROUSING)
+        self.messenger.send_dm(D_JUN, self.ROUSING)
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, self.ROUSING, thread=self.THREAD)   # a webhook
+        self.assertEqual(self.client.pings, [])
+        for m in self.client.sent:
+            self.assertTrue(m.allowed.users)   # a person named with <@id> is still told
+
+    def test_mentioning_the_bots_own_role_addresses_it(self):
+        """Typing @aljal offers the bot and the role Discord made for it: both mean the bot."""
+        role = "710000000000000001"
+        msg = self.messenger.incoming(fd.message(D_JUN, f"<@&{role}> 지난달 회의비?", guild=True, self_role=role))
+        self.assertEqual((msg.addressed, msg.text), (True, "지난달 회의비?"))
+        other = self.messenger.incoming(fd.message(D_JUN, "<@&999> 회의", guild=True, self_role=role))
+        self.assertEqual((other.addressed, other.text), (False, "<@&999> 회의"))
+
+    def test_a_persona_name_with_a_reserved_word_is_still_posted(self):
+        self.messenger.post_as(self.CHANNEL, Persona("Clyde (Discord · Lead)"), "안녕")
+        name = self.client.webhook_sends[0].username
+        self.assertNotIn("discord", name.lower())
+        self.assertNotIn("clyde", name.lower())
+        self.assertIn("Lead", name)
+
+    def test_a_channel_full_of_webhooks_falls_back_to_the_bot(self):
+        async def fill():
+            for n in range(15):
+                await fd.Channel(self.client, self.CHANNEL).create_webhook(name=f"other-{n}")
+        self.loop.run(fill())
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.ROBIN, "안녕")
+        self.assertEqual([m.content for m in self.client.sent], ["**Robin (Secretary · Lead)**\n안녕"])
+
+    def test_a_webhook_of_another_application_is_not_used(self):
+        async def theirs():
+            (await fd.Channel(self.client, self.CHANNEL).create_webhook(name="aljal-staff")).token = None
+        self.loop.run(theirs())
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, "안녕")
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["안녕"])
+
+    def test_a_locked_thread_does_not_turn_webhooks_off_for_the_channel(self):
+        self.client.thread_locked = True
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.ROBIN, "하나", thread=self.THREAD)
+        self.client.thread_locked = False
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, "둘", thread=self.THREAD)
+        self.assertEqual([m.content for m in self.client.webhook_sends], ["둘"])
+
+    def test_a_long_thread_is_read_to_its_newest_message(self):
+        parent, thread = self.CHANNEL, "300000000000000061"
+        starter = fd.message(D_JUN, "시작", channel=parent, guild=True)
+        starter.id = int(thread)
+        self.client.said(starter)
+        for n in range(1, 251):
+            self.client.said(fd.message(D_JUN, f"말 {n}", channel=thread, guild=True, thread_of=parent))
+        said = self.messenger.read_conversation(thread, f"thread:{parent}", limit=200)
+        self.assertEqual((len(said), said[0].text, said[1].text, said[-1].text), (200, "시작", "말 52", "말 250"))
+
+    def test_a_send_waits_out_a_rate_limit(self):
+        """discord.py sleeps through a 429; giving up after `timeout` reported a failure for a message that then
+        arrived."""
+        self.messenger.timeout, self.client.delay = 0.05, 0.2
+        self.messenger.post(self.CHANNEL, "하나")
+        self.messenger.send_dm(D_JUN, "둘")
+        self.messenger.post_as(self.CHANNEL, self.ROBIN, "셋")
+        self.assertEqual((len(self.client.sent), len(self.client.webhook_sends)), (2, 1))
+
+    def test_a_send_given_up_on_is_cancelled(self):
+        self.messenger.timeout = self.messenger.send_timeout = 0.05
+        self.client.delay = 0.3
+        with self.assertRaises(TimeoutError):
+            self.messenger.post(self.CHANNEL, "하나")
+        time.sleep(0.5)
+        self.assertEqual(self.client.sent, [])   # it must not arrive after the caller was told it failed
+
+    def test_a_card_over_the_embed_limits_is_cut_and_says_so(self):
+        card = Card("x", "제목" * 200, tuple(f"{n}. " + "가" * 90 for n in range(100)), footer="발" * 3000)
+        self.messenger.post(self.CHANNEL, card)
+        embed = self.client.sent[0].embed
+        self.assertLessEqual(len(embed.title) + len(embed.description) + len(embed.footer), 6000)
+        self.assertTrue(embed.description.startswith("0. 가"))
+        self.assertTrue(embed.description.endswith("(이하 생략)"), embed.description[-40:])
+
+    def test_a_long_private_note_is_cut_to_one_message(self):
+        inter = fd.FakeInteraction("aljal:task_done:TASK-0001", D_JUN, self.CHANNEL, 5)
+        reply = self.adapter._Reply(self.messenger, inter)
+        click = Click("task_done", "TASK-0001", D_JUN, self.CHANNEL, "5", handle=reply)
+        self.messenger.reply_private(click, "가" * 2500)
+        self.messenger.reply_private(click, "나" * 2500)   # the follow-up
+        self.assertEqual([len(c["content"]) for _, c in inter.calls], [2000, 2000])
+
+    def test_a_thread_name_is_one_line_and_never_empty(self):
+        self.messenger.open_thread(self.CHANNEL, "300000000000000070", "견적서\n\n보내 주세요")
+        self.messenger.open_thread(self.CHANNEL, "300000000000000071", " \n ")
+        self.assertEqual([t.name for t in self.client.threads], ["견적서 보내 주세요", "요청"])
+
+    def test_a_split_code_block_stays_a_code_block_in_every_message(self):
+        code = "\n".join(f"print({n})  # " + "x" * 40 for n in range(120))
+        self.messenger.post(self.CHANNEL, f"이렇게 하면 돼요.\n```python\n{code}\n```\n끝이에요.")
+        parts = [m.content for m in self.client.sent]
+        self.assertGreater(len(parts), 2)
+        for part in parts:
+            self.assertEqual(part.count("```") % 2, 0, part[:80])
+        self.assertTrue(all(p.startswith("```python\n") for p in parts[1:]))
+        self.assertTrue(parts[-1].endswith("\n끝이에요."))
+        lines = [x for p in parts for x in p.split("\n") if x.startswith("print(")]
+        self.assertEqual(lines, code.split("\n"))
+
+    def test_code_block_rest_after_a_webhook_refusal_reopens_the_fence(self):
+        code = "\n".join(f"print({n})  # " + "x" * 40 for n in range(120))
+        sends = fd.Webhook.send
+
+        async def second_is_forbidden(hook, **kw):
+            if self.client.webhook_sends:
+                raise fd.Forbidden(None, "send")
+            return await sends(hook, **kw)
+        fd.Webhook.send = second_is_forbidden
+        self.addCleanup(setattr, fd.Webhook, "send", sends)
+        with self.assertLogs("bot.discord_adapter", "WARNING"):
+            self.messenger.post_as(self.CHANNEL, self.ROBIN, f"```python\n{code}\n```")
+        parts = [m.content for m in self.client.webhook_sends + self.client.sent]
+        self.assertTrue(all(p.count("```") % 2 == 0 for p in parts))
+        self.assertIn("```python\n", self.client.sent[0].content)
+        lines = [x for p in parts for x in p.split("\n") if x.startswith("print(")]
+        self.assertEqual(lines, code.split("\n"))
+
+    def test_a_long_answer_with_a_blank_stretch_sends_no_empty_message(self):
+        self.messenger.post(self.CHANNEL, "  \n" + "가" * 2000)
+        self.assertEqual([m.content for m in self.client.sent], ["가" * 2000])
+
+    def test_a_download_names_itself_to_the_cdn(self):
+        """Discord's CDN sits behind Cloudflare, which refuses urllib's default User-Agent."""
+        messenger = self.adapter.DiscordMessenger(self.client, lib=fd.LIB)
+        seen = []
+
+        def urlopen(req, timeout=None):
+            seen.append(req.get_header("User-agent"))
+            response = io.BytesIO(b"data")
+            response.headers = {"Content-Type": "image/png"}
+            return response
+        file = FileRef(url="https://cdn.discordapp.com/a/b.png", size=4)
+        with mock.patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(messenger.download(file), b"data")
+            messenger.download_to(file, self.root / "b.png", 100)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(agent and agent.startswith("DiscordBot") for agent in seen), seen)
+
+
+@unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")
+class EndpointTests(unittest.TestCase):
+    def serve(self, run):
+        """endpoint().serve with a client whose `run` is `run(events)` instead of the Gateway."""
+        import discord
+
+        from bot import discord_adapter
+        events, clients = {}, []
+
+        class Client:
+            user = SimpleNamespace(id=int(BOT))
+
+            def __init__(self, *, intents):
+                clients.append(self)
+
+            def event(self, fn):
+                events[fn.__name__] = fn
+                return fn
+
+            def run(self, token, log_handler=None):
+                asyncio.run(run(events))
+
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=None,
+                              actions=SimpleNamespace(confirm_for=None))
+        with mock.patch.object(discord, "Client", Client):
+            settings = Settings("", "", fakes.REPO, messenger="discord", discord_bot_token="t")
+            endpoint = discord_adapter.endpoint(settings)
+            endpoint.serve(SimpleNamespace(bot=bot, message=lambda msg: None))
+        return endpoint.messenger, clients[0]
+
+    def test_the_client_never_pings_everyone_or_roles(self):
+        async def nothing(events):
+            pass
+        _, client = self.serve(nothing)
+        allowed = client.allowed_mentions.to_dict()   # edits and interaction answers use the client's default
+        self.assertEqual(allowed["parse"], ["users"])
+
+    def test_the_messenger_is_bound_before_the_first_event(self):
+        """Messages and clicks can arrive before on_ready (discord.py waits for the guilds first)."""
+        seen = []
+
+        async def log_in(events):
+            await events["setup_hook"]()
+
+        messenger, _ = self.serve(log_in)
+        seen.append((messenger.bot_user_id, messenger.loop is not None))
+        self.assertEqual(seen, [(BOT, True)])
 
 
 class WiringTests(unittest.TestCase):

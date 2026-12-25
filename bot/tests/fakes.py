@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import datetime as dt
+import re
 import shutil
 import subprocess
 import tempfile
@@ -371,6 +372,17 @@ def write_record(root: Path, folder: str, fields: dict, body: str = "# 제목\n\
     return path
 
 
+def refuse(client, call: str, channels: set[str] | None = None) -> None:
+    """Make `client.call` raise, as a messenger does for closed DMs (`channels`) or a deleted card (None: always)."""
+    real = getattr(client, call)
+
+    def fail(**kw):
+        if channels is None or kw.get("channel") in channels:
+            raise RuntimeError(f"{call} refused")
+        return real(**kw)
+    setattr(client, call, fail)
+
+
 class FakeSlack:
     """Records every Web API call the bot makes; returns just enough for the code to continue."""
 
@@ -449,6 +461,11 @@ def wait_until(cond, timeout: float = 10.0, step: float = 0.005) -> bool:
     raise AssertionError("condition not met within %.0fs" % timeout)
 
 
+def unstamped(value: str) -> str:
+    """A button id or value without the fingerprint of what its card showed (cards.stamped)."""
+    return re.sub(r"~[0-9a-f]{8}", "", value)
+
+
 def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):
     kst = dt.timezone(dt.timedelta(hours=9))
     return lambda: dt.datetime(year, month, day, hour, minute, tzinfo=kst)
@@ -463,7 +480,7 @@ def dedent(s: str) -> str:
 def expense_answer(**over) -> dict:
     """An L1 `Expense` answer: a readable card slip of 12,000 won at 카페, 회의비; `over` replaces fields."""
     answer = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
-              "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+              "amount": 12000, "currency": "KRW", "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
               "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
               "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
               "from_message": [], "approval": None, "purpose": "회의", "notes": []}

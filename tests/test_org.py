@@ -43,8 +43,8 @@ class RoleTests(unittest.TestCase):
         titles = {name: org.load_role(ROOT, name) for name in names}
         self.assertEqual({n: r["title"] for n, r in titles.items()}, {
             "account-manager": "Account Manager", "designer": "Designer", "engineer": "Engineer", "lead": "Lead",
-            "marketer": "Marketer", "product-manager": "Product Manager", "reviewer": "Reviewer", "sre": "SRE",
-            "support-agent": "Support Agent"})
+            "marketer": "Marketer", "product-manager": "Product Manager", "researcher": "Researcher",
+            "reviewer": "Reviewer", "sre": "SRE", "support-agent": "Support Agent"})
         skills = {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()}
         for name, role in titles.items():
             with self.subTest(role=name):
@@ -53,6 +53,13 @@ class RoleTests(unittest.TestCase):
                 self.assertLessEqual(set(role["skills"]), skills, name)
         used = {m["role"] for m in org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)["staff"]}
         self.assertEqual(used, set(names))   # no role folder ships unused
+        # the web tools (policy web-research) go only to the roles whose job is looking outside the company
+        web = {n for n, r in titles.items() if {"web_search", "web_fetch"} & set(r["tools"])}
+        self.assertEqual(web, {"researcher", "marketer", "account-manager"})
+        for name in web:
+            with self.subTest(role=name):
+                self.assertLessEqual({"web_search", "web_fetch"}, set(titles[name]["tools"]))
+                self.assertIn("검색어", titles[name]["text"])   # the job description says what a query may hold
 
     def test_tools_required_and_known(self):
         base = 'title = "t"\nmodel = "m"\n'
@@ -67,6 +74,13 @@ class RoleTests(unittest.TestCase):
         with self.assertRaises(org.OrgError) as cm:
             org.load_role(root, "writer")
         self.assertIn("assign", str(cm.exception))
+        self.assertIn("lead", str(cm.exception))
+
+    def test_only_a_lead_brings_a_member_into_a_discussion(self):
+        root = self.role('title = "t"\nmodel = "m"\ntools = ["search", "bring"]\n')
+        with self.assertRaises(org.OrgError) as cm:
+            org.load_role(root, "writer")
+        self.assertIn("bring", str(cm.exception))
         self.assertIn("lead", str(cm.exception))
 
     def test_unknown_key_and_bad_enum(self):
@@ -119,8 +133,9 @@ class OrgTests(unittest.TestCase):
             ("Secretary", True), ("Product", False), ("Dev", False), ("Infra", False), ("Marketing", False),
             ("Sales", False), ("Support", False)])
         self.assertEqual([(m["name"], m["role"], m["team"]) for m in o["staff"]], [
-            ("Robin", "lead", "Secretary"),
+            ("aljal", "lead", "Secretary"),
             ("Taylor", "lead", "Product"), ("Nora", "product-manager", "Product"), ("Iris", "designer", "Product"),
+            ("Vera", "researcher", "Product"),
             ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Ben", "engineer", "Dev"),
             ("Sam", "reviewer", "Dev"),
             ("Owen", "lead", "Infra"), ("Kai", "sre", "Infra"),
@@ -131,13 +146,14 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(o["teams"][0]["lead"], "@sec-lead")
         self.assertEqual(o["teams"][0]["budget_usd_per_day"], 5.0)
         self.assertEqual(o["teams"][0]["budget_usd_per_project"], 10.0)
+        self.assertEqual(o["budget_usd_per_day"], 10.0)
         self.assertEqual(o["staff"][0]["avatar"], "")
 
     def test_shipped_team_block_uncommented_is_the_example(self):
         """aljal.toml says to uncomment its team block: done for the first team, it must check clean and be
         examples/aljal.toml (so [company] keys never land in the table above them)."""
         lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
-        start = next(i for i, line in enumerate(lines) if line.startswith("# --- AI 팀"))
+        start = next(i for i, line in enumerate(lines) if line.startswith("## --- AI 팀"))
         stop = len(lines)   # the whole team section: teams that start off carry `active = false`
         toml_line = re.compile(r"^# (\[|[a-z_]+ = )")
         on = lines[:start] + [line[2:] if toml_line.match(line) else line for line in lines[start:stop]] + lines[stop:]
@@ -146,11 +162,29 @@ class OrgTests(unittest.TestCase):
         o = org.load(cfg, self.root)
         self.assertEqual(org.check(o, org.people(self.root)), ([], []))
         example = (EXAMPLES / "aljal.toml").read_text(encoding="utf-8")
-        self.assertEqual("".join(on).split("\n[company]\n", 1)[1], example.split("\n[company]\n", 1)[1])
+        self.assertEqual("".join(on).split("\n[company]\n", 1)[1].replace("\n## ", "\n# "), example.split("\n[company]\n", 1)[1])
         ex = config.load(EXAMPLES / "aljal.toml")
         for key in ("company", "team", "staff"):
             self.assertEqual(cfg[key], ex[key], key)
         self.assertEqual(cfg["expense_rules"], config.DEFAULTS["expense_rules"])
+
+    def test_team_channels_must_be_discord_ids(self):
+        """A channel name where an id belongs matched no message: the bot said nothing."""
+        t, s = self.team(), self.staff()
+        self.assertError(self.BASE + t.replace('channel = "2"', 'channel = "#secretary"') + s, "Secretary channel")
+        self.assertError(self.BASE + t.replace('channel = "2"\n', "") + s, "Secretary channel")
+        self.assertError(self.BASE.replace('leads_channel = "1"', 'leads_channel = "#leads"') + t + s, "leads_channel")
+        off = self.team(extra="active = false").replace('channel = "2"\n', "")
+        self.assertEqual(self.run_check(self.BASE + off + s), ([], []))   # a team that is off may wait for its channel
+
+    def test_uncommenting_every_line_of_the_team_block_gives_toml(self):
+        """"주석을 모두 풀고": removing one `# ` from each line of the block must not turn its prose into TOML."""
+        lines = (ROOT / "aljal.toml").read_text(encoding="utf-8").splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if "AI 팀 (팀 모드)" in line)
+        on = lines[:start] + [line.removeprefix("# ") for line in lines[start:]]
+        (self.root / "aljal.toml").write_text("".join(on), encoding="utf-8")
+        cfg = config.load(self.root / "aljal.toml")
+        self.assertEqual(cfg["staff"], config.load(EXAMPLES / "aljal.toml")["staff"])
 
     def test_label(self):
         self.assertEqual(org.label("Robin", "Secretary", "lead", "Lead"), "Robin (Secretary · Lead)")
@@ -197,6 +231,25 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertTrue(any("5" in w and "@minji" in w for w in warns), warns)
 
+    def test_a_lead_that_cannot_discuss_is_warned_about_only_with_another_team(self):
+        def company(teams, tools):
+            names = [f"T{i}" for i in range(teams)]
+            return {"owners": ["@minji"], "leads_channel": "1", "errors": [],
+                    "teams": [{"name": n, "lead": f"@{n}", "sponsor": "@minji", "channel": "2", "tools": [], "skills": [],
+                               "budget_usd_per_day": 5.0, "budget_usd_per_project": 10.0} for n in names],
+                    "staff": [{"handle": f"@{n}", "name": n, "role": "lead", "team": n, "avatar": ""} for n in names],
+                    "roles": {"lead": {"name": "lead", "title": "팀장", "tools": tools}}}
+
+        def warned(teams, tools):
+            errs, warns = org.check(company(teams, tools), {"@minji": "재직"})
+            self.assertEqual(errs, [])
+            return [w for w in warns if "discussion" in w]
+
+        self.assertEqual(len(warned(2, ["ask_team"])), 2)
+        self.assertEqual(len(warned(2, ["ask_team", "discuss"])), 2)   # it could open one and never close it
+        self.assertEqual(warned(2, ["ask_team", "discuss", "conclude"]), [])
+        self.assertEqual(warned(1, []), [])
+
     def test_too_many_tools_warning(self):
         o = {"owners": ["@minji"], "leads_channel": "1", "errors": [],
              "teams": [{"name": "T", "lead": "@l", "sponsor": "@minji", "channel": "2", "tools": [], "skills": [],
@@ -218,7 +271,9 @@ class OrgTests(unittest.TestCase):
         t, s = self.team(), self.staff()
         for company, key in (('company = "x"\n', "company"), ('[company]\nowners = "abc"\nleads_channel = "1"\n', "owners"),
                              ('[company]\nowners = [1]\nleads_channel = "1"\n', "owners"),
-                             ('[company]\nowners = ["@minji"]\nleads_channel = 5\n', "leads_channel")):
+                             ('[company]\nowners = ["@minji"]\nleads_channel = 5\n', "leads_channel"),
+                             (self.BASE + 'budget_usd_per_day = "x"\n', "company.budget_usd_per_day"),
+                             (self.BASE + "budget_usd_per_day = -1\n", "company.budget_usd_per_day")):
             (self.root / "aljal.toml").write_text(company + t + s, encoding="utf-8")
             o = org.load(config.load(self.root / "aljal.toml"), self.root)
             self.assertTrue(any(key in e for e in o["errors"]), (company, o["errors"]))
@@ -246,7 +301,7 @@ class OrgTests(unittest.TestCase):
     def test_table(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         row = org.table(o)[0]
-        self.assertEqual(row["이름"], "Robin (Secretary · Lead)")
+        self.assertEqual(row["이름"], "aljal (Secretary · Lead)")
         self.assertEqual(row["팀"], "Secretary")
         self.assertEqual(row["직원"], "@sec-lead")
         self.assertEqual(row["직무"], "Lead")

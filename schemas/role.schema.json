@@ -6,7 +6,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["title", "model", "tools"],
-  "x-lead-only": ["assign", "forward", "ask_team", "report", "discuss", "conclude"],
+  "x-lead-only": ["assign", "forward", "ask_team", "decline_request", "report", "discuss", "bring", "conclude", "agree"],
   "properties": {
     "title": {"type": "string"},
     "model": {"type": "string"},
@@ -15,7 +15,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "enum": ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting", "create_record", "update_record", "write_draft", "team_note"]
+        "enum": ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting", "create_record", "update_record", "write_draft", "team_note", "web_search", "web_fetch", "assign", "forward", "ask_team", "decline_request", "discuss", "bring", "conclude", "board_check", "agree", "report"]
       }
     },
     "skills": {"type": "array", "items": {"type": "string"}},
@@ -32,7 +32,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "recent_turns": {"type": "integer", "minimum": 1},
+        "recent_turns": {"type": "integer", "minimum": 1, "description": "Most messages of a conversation sent raw. Past it the oldest turns are summarized and about recent_turns // 2 newest messages stay, so the summary comes once every recent_turns // 2 messages."},
         "max_input_tokens": {"type": "integer", "minimum": 1000},
         "summary_model": {"type": "string"},
         "summary_schema": {"type": "array", "items": {"type": "string"}}

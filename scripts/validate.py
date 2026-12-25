@@ -120,7 +120,7 @@ def _split_flow(inner: str) -> list[str]:
 
 def parse_frontmatter(text: str) -> tuple[dict, str, int]:
     """Parse the flat YAML subset aljal uses. Returns (data, body, body_start_line)."""
-    lines = text.split("\n")
+    lines = text.removeprefix("\ufeff").split("\n")   # Notepad may put a byte order mark first
     if not lines or lines[0].strip() != "---":
         raise FrontmatterError("file must start with a '---' frontmatter block")
     try:
@@ -197,12 +197,22 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
 
 
 def id_regex(schemas: dict[str, Schema]) -> re.Pattern:
-    """One unanchored regex that finds any aljal id inside text."""
+    """One unanchored regex that finds any aljal id inside text. The name of a draft or an attachment is no id: the
+    handle at the end of an ONB or OFF id takes dots and hyphens, so it would take the rest of the file name too."""
     parts = [s.id_pattern.pattern.strip("^$") for s in schemas.values()]
-    return re.compile(r"(?<![A-Za-z0-9-])(?:" + "|".join(parts) + r")(?![A-Za-z0-9_-])")
+    return re.compile(r"(?<![A-Za-z0-9-])(?<!drafts/)(?<!attachments/)(?:" + "|".join(parts)
+                      + r")(?<!\.)(?<!\.md)(?![A-Za-z0-9_-])")
 
 
 # --------------------------------------------------------------------------- checks
+
+def is_date(text: str) -> bool:
+    """A real day written YYYY-MM-DD (fromisoformat alone also takes 20261124)."""
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) and dt.date.fromisoformat(text))
+    except ValueError:
+        return False
+
 
 def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
     if template and isinstance(value, str) and PLACEHOLDER.search(value):
@@ -221,11 +231,11 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
         if "pattern" in spec and not re.search(spec["pattern"], value):
             errs.append(f"{key}: {value!r} does not match {spec['pattern']}")
         if spec.get("format") == "date":
-            try:
-                dt.date.fromisoformat(value)
-            except ValueError:
+            if not is_date(value):
                 errs.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
     elif t == "integer":
+        if isinstance(value, str) and re.fullmatch(r"\d+", value):
+            return [f"{key}: remove the quotes around the number ({key}: {value})"]
         if isinstance(value, bool) or not isinstance(value, int):
             return [f"{key}: must be a whole number without commas or units (3780000), got {value!r}"]
         if "minimum" in spec and value < spec["minimum"]:
@@ -283,6 +293,8 @@ def check_sections(schema: Schema, body: str, template: bool) -> list[str]:
                     continue
                 if not pat.match(s.strip()):
                     errs.append(f"'## {name}': item does not match the required format: {s.strip()!r}")
+                elif (due := re.search(r", ~(\d{4}-\d{2}-\d{2})\)$", s)) and not is_date(due.group(1)):
+                    errs.append(f"'## {name}': {due.group(1)} is not a day in the calendar: {s.strip()!r}")
         if "table_header" in rule:
             errs += _check_table(name, rule, content, template)
     return errs
@@ -346,9 +358,20 @@ def is_template(path: Path) -> bool:
     return path.parent.name == "templates"
 
 
+# the registers a company makes once; templates name them
+MADE_ONCE = {"INV-SAAS": 'saas-inventory --title "SaaS 목록"', "INV-PEOPLE": 'people --title "구성원"'}
+
+
+def _unreadable(e: Exception) -> str:
+    return "file is not UTF-8: save it again as UTF-8" if isinstance(e, UnicodeDecodeError) else f"file cannot be read: {e}"
+
+
 def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list[str]]:
     template = is_template(path)
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:   # one bad file must not stop every other check
+        return None, [_unreadable(e)]
     try:
         data, body, _ = parse_frontmatter(text)
     except FrontmatterError as e:
@@ -533,15 +556,20 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
         text = json.dumps(d.data, ensure_ascii=False) + "\n" + _strip_html_comments(d.body)
         for ref in sorted(set(rx.findall(text))):
             if ref != own and ref not in known:
-                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the checked files")
+                make = MADE_ONCE.get(ref, "")
+                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the records" + (
+                    f"; make it: python3 scripts/new.py {make} --owner @<handle> --by human" if make else ""))
     return out
 
 
 def check_memory(path: Path) -> list[str]:
     """Errors of a team memory file (records/memory.md): one `- text (@handle, YYYY-MM-DD)` line per entry."""
     errs, entries = [], 0
-    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), path.read_text(encoding="utf-8"),
-                  flags=re.S)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return [_unreadable(e)]
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     for n, line in enumerate(text.split("\n"), start=1):
         line = line.rstrip()
         if not line.strip() or line.startswith("#"):
@@ -577,7 +605,8 @@ def collect(paths: list[str]) -> list[Path]:
 
 def check(paths: list[str], schemas: dict[str, Schema] | None = None
           ) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
-    """(errors, warnings) for every document under `paths`. Warnings never fail a run."""
+    """(errors, warnings) for every document under `paths`. Warnings never fail a run.
+    Ids and duplicates are checked against the whole records folder, even when `paths` names one file of it."""
     schemas = schemas or load_schemas()
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
@@ -592,11 +621,20 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
             errors[f] = errs
         if doc:
             docs.append(doc)
+    asked = {d.path.resolve() for d in docs}
+    for root in {records_root(d.path) for d in docs if not d.template} - {None}:
+        for f in collect([str(root)]):
+            if f.resolve() not in asked and not is_memory_file(f):
+                doc, _ = check_file(f, schemas)
+                if doc:
+                    docs.append(doc)
     for path, errs in check_references(docs, schemas).items():
-        errors.setdefault(path, []).extend(errs)
+        if path.resolve() in asked:
+            errors.setdefault(path, []).extend(errs)
     for records in _groups(docs):
         for path, warns in check_duplicate_expenses(records)[1].items():
-            warnings.setdefault(path, []).extend(warns)
+            if path.resolve() in asked:
+                warnings.setdefault(path, []).extend(warns)
     return errors, warnings
 
 

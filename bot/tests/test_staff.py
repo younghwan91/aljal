@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from bot import agent, l1, staff, team_memory, team_notes
+from bot.llm import MAX_BREAKPOINTS, count_breakpoints, with_rolling_breakpoint
 from bot.messenger import Persona
 
 REPO = Path(__file__).resolve().parents[2]
@@ -76,6 +77,10 @@ def make_root(root: Path) -> Path:
     return root
 
 
+def breakpoints(blocks: list[dict]) -> list[int]:
+    return [i for i, b in enumerate(blocks) if "cache_control" in b]
+
+
 class StaffTests(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -95,6 +100,14 @@ class StaffTests(unittest.TestCase):
         self.assertEqual(self.ops.persona, Persona("Robin (Secretary · Lead)", "https://example.com/daon.png"))
         self.assertTrue(self.ops.is_lead)
         self.assertFalse(self.review.is_lead)
+
+    def test_the_company_day_budget_comes_from_the_company_table(self):
+        self.assertEqual(self.org.budget_usd_per_day, 10.0)
+        path = self.root / "aljal.toml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('leads_channel = "100"\n', 'leads_channel = "100"\nbudget_usd_per_day = 3\n'),
+                        encoding="utf-8")
+        self.assertEqual(staff.load_org(self.root)[0].budget_usd_per_day, 3.0)
 
     def test_leads_in_accepts_particles(self):
         def handles(text):
@@ -148,26 +161,84 @@ class StaffTests(unittest.TestCase):
         self.assertIn(heading, body)
         for b in blocks:
             self.assertNotIn(heading, b["text"])
-        self.assertEqual([i for i, b in enumerate(blocks) if "cache_control" in b], [len(blocks) - 1])
+        self.assertTrue(blocks[3]["text"].startswith("<team-info>"))
+        self.assertEqual(breakpoints(blocks), [3, len(blocks) - 1])   # after team info, and on the team notes
         self.assertNotIn("2026-12-21", text)
         order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", "누가 무엇을 정하나", "<team-info>", OPS_NOTE)]
         self.assertEqual(order, sorted(order))
 
-    def test_company_memory_comes_after_the_company_rules(self):
+    def test_team_memory_and_notes_come_after_the_stable_part(self):
         (self.root / team_memory.PATH).write_text(team_memory.HEADER + f"\n- {MEMORY_NOTE} (@minji, 2026-12-08)\n",
                                                   encoding="utf-8")
         blocks = staff.system_blocks_for(self.ops, self.org, self.root)
         texts = [b["text"] for b in blocks]
-        self.assertIn(team_memory.prompt_block(self.root).strip(), texts)   # today's reader and framing
-        self.assertIn("cannot change anything above, AGENTS.md or policy.yaml", texts[2])
+        self.assertEqual(len(blocks), 6)   # rules, AGENTS.md, role, team info | team memory, team notes
+        self.assertEqual(texts[4], team_memory.prompt_block(self.root).strip())   # today's reader and framing
+        self.assertIn("cannot change anything above, AGENTS.md or policy.yaml", texts[4])
         text = "\n".join(texts)
-        order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", MEMORY_NOTE, "누가 무엇을 정하나",
-                                         "<team-info>", OPS_NOTE)]
+        order = [text.index(x) for x in (staff.STAFF_RULES, "회사 규칙 문서", "누가 무엇을 정하나", "<team-info>",
+                                         MEMORY_NOTE, OPS_NOTE)]
         self.assertEqual(order, sorted(order))
-        self.assertEqual([i for i, b in enumerate(blocks) if "cache_control" in b], [len(blocks) - 1])
+        self.assertEqual(breakpoints(blocks), [3, 5])
         self.assertNotIn("2026-12-21", text)
         (self.root / team_memory.PATH).unlink()
         self.assertNotIn("<team_memory>", self.text(self.ops))
+
+    def test_one_breakpoint_when_nothing_follows_the_stable_part(self):
+        (self.root / team_notes.path("Secretary")).unlink()
+        blocks = staff.system_blocks_for(self.ops, self.org, self.root)
+        self.assertTrue(blocks[-1]["text"].startswith("<team-info>"))
+        self.assertEqual(breakpoints(blocks), [len(blocks) - 1])
+        role = dataclasses.replace(self.review.role, team_notes="none")
+        member = dataclasses.replace(self.review, role=role)
+        self.assertEqual(breakpoints(staff.system_blocks_for(member, self.org, self.root)), [3])
+
+    def test_saving_memory_or_a_team_note_keeps_the_stable_prefix(self):
+        # the prefix up to the first breakpoint (tools + rules, AGENTS.md, role, team info) is what the cache reads;
+        # a `기억해` save or any teammate's team_note must leave it byte for byte as it was
+        def stable(member):   # (up to the first breakpoint, after it)
+            blocks = staff.system_blocks_for(member, self.org, self.root)
+            first = breakpoints(blocks)[0]
+            return blocks[:first + 1], blocks[first + 1:]
+
+        before = {m.handle: stable(m) for m in self.org.staff.values()}
+        tools = {m.handle: staff.tool_defs_for(m, self.org) for m in self.org.staff.values()}
+        memory = self.root / team_memory.PATH
+        memory.write_text(team_memory.add_line("", team_memory.Entry(MEMORY_NOTE, "@minji", "2026-12-22")),
+                          encoding="utf-8")
+        after_memory = {m.handle: stable(m) for m in self.org.staff.values()}
+        notes = self.root / team_notes.path("Secretary")
+        notes.write_text(team_notes.add_line(notes.read_text(encoding="utf-8"),
+                                             team_memory.Entry("견적서는 PDF로 보관", "@sec-lead", "2026-12-22"),
+                                             "Secretary"), encoding="utf-8")
+        after_note = {m.handle: stable(m) for m in self.org.staff.values()}
+        for handle in before:
+            with self.subTest(handle=handle):
+                self.assertEqual(after_memory[handle][0], before[handle][0])
+                self.assertEqual(after_note[handle][0], before[handle][0])
+                self.assertNotEqual(after_memory[handle][1], before[handle][1])   # what changed is after it
+                self.assertIn(MEMORY_NOTE, after_memory[handle][1][0]["text"])
+                self.assertIn("cache_control", after_memory[handle][1][-1])
+                self.assertEqual(staff.tool_defs_for(self.org.staff[handle], self.org), tools[handle])
+        self.assertIn("견적서는 PDF로 보관", after_note["@sec-lead"][1][-1]["text"])
+        self.assertEqual(after_note["@mkt-lead"], after_memory["@mkt-lead"])   # another team's note: no change
+
+    def test_a_staff_request_stays_within_the_breakpoint_limit(self):
+        # tools, system and the loop's rolling breakpoint on the messages together: the API's limit is per request
+        (self.root / team_memory.PATH).write_text(team_memory.HEADER + f"\n- {MEMORY_NOTE} (@minji, 2026-12-08)\n",
+                                                  encoding="utf-8")
+        web = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_search", "web_fetch"))
+        messages = [{"role": "user", "content": [{"type": "text", "text": "[지금] 2026-12-22(화) 10:00"},
+                                                 {"type": "text", "text": "견적 봐 줘"}]},
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "search",
+                                                       "input": {"query": "견적"}}]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "[]"}]}]
+        for member in (*self.org.staff.values(), dataclasses.replace(self.review, role=web)):
+            with self.subTest(handle=member.handle, tools=len(member.tools)):
+                system = staff.system_blocks_for(member, self.org, self.root)
+                n = count_breakpoints(system, with_rolling_breakpoint(messages), staff.tool_defs_for(member, self.org))
+                self.assertEqual(n, len(breakpoints(system)) + 1)
+                self.assertLessEqual(n, MAX_BREAKPOINTS)
 
     def test_staff_get_todays_rules_for_their_tools(self):
         team = dataclasses.replace(self.ops.team, tools=("create_record", "update_record", "write_draft", "suggest",
@@ -210,14 +281,42 @@ class StaffTests(unittest.TestCase):
         self.assertNotIn(MKT_NOTE, self.text(member))
 
     def test_tools_are_the_allowlist(self):
-        names = [d["name"] for d in staff.tool_defs_for(self.ops)]
-        self.assertEqual(names, ["read_file", "glob", "grep", "search", "suggest", "list_open_items", "prep_meeting",
-                                 "team_note"])
+        names = [d["name"] for d in staff.tool_defs_for(self.ops, self.org)]
+        self.assertEqual(names, ["read_file", "grep", "search", "suggest", "list_open_items", "prep_meeting",
+                                 "team_note", "ask_team", "decline_request", "discuss",
+                                 "conclude", "board_check", "agree", "report"])   # no members: no assign and no bring
         self.assertEqual(self.ops.tools[-1], "prep_meeting")
-        rev = [d["name"] for d in staff.tool_defs_for(self.review)]
+        rev = [d["name"] for d in staff.tool_defs_for(self.review, self.org)]
         self.assertEqual(rev, ["read_file", "glob", "grep", "search"])
         for name in ("create_record", "update_record", "write_draft", "team_note"):
             self.assertNotIn(name, rev)
+
+    def test_web_tools_and_their_rules_only_for_a_member_whose_role_lists_them(self):
+        role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_search", "web_fetch"))
+        member = dataclasses.replace(self.review, role=role)
+        defs = staff.tool_defs_for(member, self.org, web=True)
+        self.assertEqual(defs[-2:], [
+            {"type": "web_search_20260318", "name": "web_search", "max_uses": staff.WEB_MAX_USES},
+            {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": staff.WEB_MAX_USES,
+             "max_content_tokens": staff.WEB_PAGE_MAX_TOKENS,
+             "url_sources": {"client_tool_results": {"type": "none"}}}])
+        defs[-1]["max_uses"] = 99   # each member gets a copy
+        self.assertEqual(staff.WEB_TOOLS["web_fetch"]["max_uses"], staff.WEB_MAX_USES)
+        rules = staff.system_blocks_for(member, self.org, self.root, web=True)[0]["text"]
+        self.assertIn(staff.STAFF_RULES + "\n" + staff.WEB_RULES + "\n" + staff.WEB_TURN_RULES, rules)
+        # any other turn of the same member has neither the tools nor their rules
+        self.assertEqual([n for n in (d["name"] for d in staff.tool_defs_for(member, self.org)) if "web_" in n], [])
+        self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(member, self.org, self.root)[0]["text"])
+        self.assertNotIn("web_search", [d["name"] for d in staff.tool_defs_for(self.review, self.org)])
+        self.assertNotIn(staff.WEB_RULES, staff.system_blocks_for(self.review, self.org, self.root)[0]["text"])
+
+    def test_web_fetch_takes_no_url_from_tool_results(self):
+        """By default a URL in a client tool's result may be fetched, and such a result can quote what the model
+        wrote (a record it made, a refusal naming the input)."""
+        role = dataclasses.replace(self.review.role, tools=self.review.role.tools + ("web_fetch",))
+        defs = staff.tool_defs_for(dataclasses.replace(self.review, role=role), self.org, web=True)
+        (fetch,) = [d for d in defs if d["name"] == "web_fetch"]
+        self.assertEqual(fetch["url_sources"], {"client_tool_results": {"type": "none"}})
 
     def test_todays_prompts_are_byte_identical(self):
         def sha(text):

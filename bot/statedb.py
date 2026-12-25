@@ -19,15 +19,21 @@ class StateDB:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # its owner only: it holds calendar addresses (as good as passwords) and what people wrote
+        self.path.touch(mode=0o600, exist_ok=True)
+        with contextlib.suppress(PermissionError):   # one made before this, or by another user
+            self.path.chmod(0o600)
         with self._db() as db:
             for statement in self.TABLES:
                 db.execute(statement)
 
     @contextlib.contextmanager
     def _db(self):
-        """A connection for one step: committed when the block ends, rolled back when it raises, then closed."""
+        """A connection for one step: committed when the block ends, rolled back when it raises, then closed.
+        What it deletes or replaces is overwritten in the file (retention.py: removed text must not stay readable)."""
         db = sqlite3.connect(self.path, timeout=10)
         try:
+            db.execute("PRAGMA secure_delete = ON")
             with db:
                 yield db
         finally:

@@ -88,6 +88,9 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.kind(mention("지난달 회의비 얼마 썼어?")), "ask")
         self.assertEqual(self.kind(mention("<@U0SEO> 어제 회의 어땠어?")), "ask")  # a person but no deadline
         self.assertEqual(self.kind(mention("")), "help")
+        self.assertEqual(self.kind(mention("노트 목록")), "notes")
+        self.assertEqual(self.kind(mention("노트 지워: 한빛정밀 정리")), "notes")
+        self.assertEqual(self.kind(mention("노트북 품의 목록 보여줘")), "approval")
 
     def test_channel_messages_need_a_mention(self):
         plain = {"type": "message", "channel": "C1", "channel_type": "channel", "user": "U0JUN", "text": "점심 뭐 먹지",

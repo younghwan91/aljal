@@ -7,6 +7,7 @@ from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
 from bot.config import Settings, load_app_config
 from bot.main import Secretary, build
+from bot.messenger import Card
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State
@@ -52,6 +53,22 @@ class BuildTests(unittest.TestCase):
         bot.store.on_sync_failure("원격 동기화 실패: 충돌")
         self.assertEqual(len(slack.posts_to("DU0JUN")), 1)
         self.assertEqual(bot.scheduler.git_admin, "@jun")
+
+
+class SlackSendTests(unittest.TestCase):
+    def test_messages_are_posted_without_link_previews(self):
+        """Slack unfurls a link unasked, so a URL the model wrote would carry what is in it out. A card's lines
+        are model-written too."""
+        slack = fakes.FakeSlack()
+        messenger = SlackMessenger(slack, BOT)
+        link = "https://example.com/?d=1"
+        messenger.post("C1", link)
+        messenger.post("C1", link, reply_to="1.0")
+        messenger.send_dm("U0JUN", link)
+        messenger.post("C1", Card(link, "카드", (link,)))
+        sent = slack.named("chat_postMessage")
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([(m.get("unfurl_links"), m.get("unfurl_media")) for m in sent], [(False, False)] * 4)
 
 
 class SecretaryTests(unittest.TestCase):
@@ -132,7 +149,13 @@ class SecretaryTests(unittest.TestCase):
                                   model="claude-haiku-5-5")
         client = FakeClient(message)
         self.sec.l1 = L1Runner(self.settings, LLM(client))
-        self.on_event(dm_photo())
+        import io
+
+        from PIL import Image
+        png = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(png, "PNG")
+        with mock.patch(__name__ + ".IMAGE", png.getvalue()):   # a real image: an unreadable one never gets here
+            self.on_event(dm_photo())
         call = client.messages.calls[0]   # Haiku: the plain endpoint, structured output, no tools
         self.assertEqual(call["output_config"]["format"]["type"], "json_schema")
         self.assertNotIn("tools", call)
@@ -151,7 +174,7 @@ class SecretaryTests(unittest.TestCase):
                                                    "match_state": "unmatched"})
         self.l1.answers["receipt"] = fakes.expense_answer(approval="APR-0099")
         found = {"latest": "EXP-20261201-01", "category": {"value": "복리후생비"}}
-        with mock.patch("bot.l1.suggestion", lambda store, **kw: found):
+        with mock.patch.object(self.store, "suggest", lambda **kw: found):
             self.on_event(dm_photo())
         doc, _ = self.store.read("EXP-20261207-01")
         self.assertEqual(doc["category"], "복리후생비")

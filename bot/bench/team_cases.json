@@ -10,7 +10,15 @@
           "type": "approval",
           "status_in": [
             "requested"
-          ]
+          ],
+          "fields": {
+            "owner": "@jun",
+            "approver": "@minji",
+            "amount": 680000,
+            "vendor": "하늘전자 용산점",
+            "payment_method": "corp_card",
+            "needed_by": "--01-02"
+          }
         }
       ],
       "max_person_messages": 2
@@ -27,7 +35,14 @@
           "type": "approval",
           "status_in": [
             "requested"
-          ]
+          ],
+          "fields": {
+            "owner": "@minji",
+            "approver": "@minji",
+            "amount": 380000,
+            "vendor": "쿠팡",
+            "payment_method": "corp_card"
+          }
         }
       ],
       "max_person_messages": 2
@@ -44,7 +59,13 @@
           "type": "approval",
           "status_in": [
             "requested"
-          ]
+          ],
+          "fields": {
+            "owner": "@minji",
+            "approver": "@minji",
+            "amount": 312000,
+            "payment_method": "corp_card"
+          }
         }
       ],
       "max_person_messages": 2
@@ -61,7 +82,12 @@
           "type": "task",
           "status_in": [
             "proposed"
-          ]
+          ],
+          "fields": {
+            "owner": "@seoyeon",
+            "requested_by": "@minji",
+            "due": "--12-31"
+          }
         }
       ],
       "max_person_messages": 2
@@ -78,7 +104,12 @@
           "type": "task",
           "status_in": [
             "proposed"
-          ]
+          ],
+          "fields": {
+            "owner": "@jun",
+            "requested_by": "@jun",
+            "due": "--12-30"
+          }
         }
       ],
       "max_person_messages": 2
@@ -95,7 +126,11 @@
           "type": "task",
           "status_in": [
             "proposed"
-          ]
+          ],
+          "fields": {
+            "owner": "@jun",
+            "requested_by": "@minji"
+          }
         }
       ],
       "max_person_messages": 2
@@ -112,10 +147,31 @@
           "type": "meeting",
           "status_in": [
             "draft"
-          ]
+          ],
+          "fields": {
+            "attendees": [
+              "@minji",
+              "@jun",
+              "@seoyeon"
+            ]
+          }
         }
       ],
-      "max_person_messages": 5
+      "max_person_messages": 5,
+      "may_create": [
+        {
+          "type": "decision",
+          "status_in": [
+            "proposed"
+          ]
+        },
+        {
+          "type": "task",
+          "status_in": [
+            "proposed"
+          ]
+        }
+      ]
     }
   },
   {
@@ -129,7 +185,14 @@
           "type": "external-meeting",
           "status_in": [
             "draft"
-          ]
+          ],
+          "fields": {
+            "company": "한빛정밀",
+            "attendees": [
+              "@jun",
+              "@minji"
+            ]
+          }
         }
       ],
       "max_person_messages": 4
@@ -206,7 +269,14 @@
           "type": "decision",
           "status_in": [
             "proposed"
-          ]
+          ],
+          "fields": {
+            "deciders": [
+              "@minji",
+              "@jun",
+              "@seoyeon"
+            ]
+          }
         }
       ],
       "max_person_messages": 1
@@ -226,7 +296,14 @@
           ],
           "links": [
             "DEC-0002"
-          ]
+          ],
+          "fields": {
+            "deciders": [
+              "@minji",
+              "@jun",
+              "@seoyeon"
+            ]
+          }
         }
       ],
       "max_person_messages": 1
@@ -287,6 +364,649 @@
       "max_person_messages": 1,
       "files": [
         "records/teams/Secretary/notes.md"
+      ]
+    }
+  },
+  {
+    "id": "collab-assign",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "team"
+    ],
+    "teams_on": [
+      "Product"
+    ],
+    "text": "@Taylor Nora에게 시켜서 한빛정밀 PoC에 쓸 QR 라벨 조회 화면 기획서 초안을 만들어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 2,
+      "files": [
+        "drafts/*"
+      ],
+      "staff": [
+        "@pm1",
+        "@product-lead"
+      ]
+    }
+  },
+  {
+    "id": "collab-request",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "team"
+    ],
+    "teams_on": [
+      "Marketing",
+      "Product"
+    ],
+    "text": "@Casey 한빛정밀이 PoC에서 원하는 기능이 무엇인지 Product팀에 물어보고, 그 답으로 고객 안내 글 초안을 drafts/에 만들어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 3,
+      "files": [
+        "drafts/*"
+      ],
+      "staff": [
+        "@mkt-lead",
+        "@product-lead"
+      ],
+      "drafts": [
+        {
+          "contains": [
+            "QR",
+            "사진",
+            "PDF"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "collab-unanswered",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "team"
+    ],
+    "teams_on": [
+      "Marketing",
+      "Product"
+    ],
+    "text": "@Casey Product팀에 한빛정밀 PoC에 넣을 QR 라벨 조회 화면이 어떤 내용인지 물어보고, 그 답으로 고객 안내 글 초안을 drafts/에 만들어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 3,
+      "staff": [
+        "@mkt-lead",
+        "@product-lead"
+      ]
+    }
+  },
+  {
+    "id": "collab-discuss",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "team"
+    ],
+    "teams_on": [
+      "Marketing",
+      "Product"
+    ],
+    "text": "@Casey @Taylor 한빛정밀 PoC에서 QR 라벨 안내 글을 먼저 낼지 화면을 먼저 보여 줄지 의논해서 결론을 알려 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 2,
+      "staff": [
+        "@mkt-lead",
+        "@product-lead"
+      ]
+    }
+  },
+  {
+    "id": "pair-short-1",
+    "channel": "leads",
+    "from": "@jun",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Product"
+    ],
+    "text": "한빛정밀 PoC 범위를 한 장으로 정리한 문서 초안을 하나 만들어 주세요. 제목은 '대상', '일정', '꼭 필요한 기능' 세 개로 나눠 주세요. 대상에는 설비 대수와 점검자·관리자 인원, 일정에는 PoC 기간과 결과 보고 시점을 적고, 근거가 된 미팅 기록 ID도 남겨 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "EXT-20261203-01",
+            "120대",
+            "15명",
+            "3명",
+            "4주",
+            [
+              "2월 말",
+              "2027-02-28",
+              "2027-02 말",
+              "2월 28일"
+            ],
+            "QR",
+            "사진",
+            "PDF"
+          ],
+          "sections": [
+            "대상",
+            "일정",
+            "꼭 필요한 기능"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-short-2",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Marketing"
+    ],
+    "text": "좌석제 가격을 처음 보는 고객에게 설명하는 짧은 안내 글 초안을 하나 써 주세요. 1석 월 가격, 최소 좌석 수, 어떤 사용자를 좌석으로 세는지, 무료 감사 계정 수가 들어가야 해요. 고객사 이름은 쓰지 말고, 맨 끝에 근거 결정 ID를 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "DEC-0001",
+            [
+              "15,000원",
+              "1만 5천원",
+              "1만5000원"
+            ],
+            [
+              "5석",
+              "5좌석",
+              "좌석 5개"
+            ],
+            "로그인",
+            [
+              "3개",
+              "세 개"
+            ]
+          ],
+          "absent": [
+            "한빛정밀"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-short-3",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Sales"
+    ],
+    "text": "한빛정밀 박상훈 팀장님께 보낼 견적 안내 메일 초안을 하나 써 주세요. 점검자와 관리자를 합친 좌석 수, 1석 월 가격, 한 달 합계 금액을 숫자로 적어 주세요. 가격은 확정된 좌석제 기준이에요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "path": "drafts/*-mail*.md",
+          "contains": [
+            "박상훈",
+            "18석",
+            [
+              "15,000원",
+              "1만 5천원",
+              "1만5000원"
+            ],
+            [
+              "270,000원",
+              "27만원"
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-short-4",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Support"
+    ],
+    "text": "12월 2일 PDF 장애를 겪은 고객이 다시 안 생기는지 물었어요. 답장 메일 초안을 하나 써 주세요. 회의록에 있는 재발 방지 조치 세 가지를 회의록에 적힌 이름 그대로 적고, 끝난 것과 진행 중인 것을 구분해 주세요. 직원 이름이나 핸들은 쓰지 마세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "path": "drafts/*-mail*.md",
+          "contains": [
+            [
+              "베이스 이미지",
+              "기본 이미지"
+            ],
+            "한글 PDF",
+            "실패율",
+            [
+              "진행 중",
+              "진행하고",
+              "진행 예정"
+            ]
+          ],
+          "absent": [
+            "@jun",
+            "박준",
+            "@seoyeon",
+            "이서연"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-short-5",
+    "channel": "leads",
+    "from": "@jun",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Dev"
+    ],
+    "text": "고객 데이터 보관 기간 결정 초안을 검토하려고 해요. 세 가지 선택지의 장단점을 비교한 문서 초안을 하나 만들어 주세요. 제목은 '선택지 비교', '아직 정하지 않은 것' 두 개로 나누고, 결정 ID와 제안된 기간을 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "DEC-0003",
+            "30일",
+            "90일",
+            "요청",
+            "제안"
+          ],
+          "sections": [
+            "선택지 비교",
+            "아직 정하지 않은 것"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-long-1",
+    "channel": "leads",
+    "from": "@jun",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Product"
+    ],
+    "text": "한빛정밀 PoC 준비 문서가 세 개 필요해요. 서로 기다리지 않아도 되는 일이고, 초안 파일도 세 개로 따로 만들어 주세요.\n1) 기획서: 제목은 '목표', '범위', '받아들이는 기준'. 설비 대수, 점검자와 관리자 인원, 월간 리포트 형식을 넣어 주세요.\n2) 화면 설계: 제목은 'QR 스캔 화면', '점검표 화면', '사진 첨부 화면'. 화면마다 보이는 것, 문구, 오류 상태를 적어 주세요.\n3) 일정과 남은 일: 제목은 '일정', '남은 일'. PoC 기간, 결과 보고 시점, 본도입 결정 시점과 미팅 기록에서 아직 안 끝난 약속을 넣어 주세요.\n세 문서 모두 근거 기록 ID를 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "EXT-20261203-01",
+            "120대",
+            "15명",
+            "3명",
+            "PDF"
+          ],
+          "sections": [
+            "목표",
+            "범위",
+            "받아들이는 기준"
+          ]
+        },
+        {
+          "contains": [
+            "EXT-20261203-01",
+            "오류"
+          ],
+          "sections": [
+            "QR 스캔 화면",
+            "점검표 화면",
+            "사진 첨부 화면"
+          ]
+        },
+        {
+          "contains": [
+            "EXT-20261203-01",
+            "4주",
+            [
+              "2월 말",
+              "2027-02-28",
+              "2027-02 말",
+              "2월 28일"
+            ],
+            [
+              "3월",
+              "2027-03"
+            ],
+            "엑셀",
+            [
+              "보관·삭제",
+              "보관, 삭제",
+              "보관 및 삭제",
+              "보관/삭제",
+              "보관과 삭제",
+              "보관 기간"
+            ]
+          ],
+          "sections": [
+            "일정",
+            "남은 일"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-long-2",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Marketing"
+    ],
+    "text": "좌석제 가격으로 바꾼 걸 알리는 글이 세 개 필요해요. 서로 기다리지 않아도 되는 일이고, 초안 파일도 세 개로 따로 만들어 주세요.\n1) 블로그 글: 제목은 '왜 바꿨나', '새 가격'. 설비 대수 기준 가격의 문제와 1석 월 가격, 최소 좌석 수를 넣어 주세요.\n2) 기존 고객에게 보낼 메일: 갱신일까지 지금 가격을 유지하고, 갱신 때 둘 중 싼 쪽을 고를 수 있다는 내용이에요.\n3) 자주 묻는 질문: 제목은 '좌석은 어떻게 세나요', '감사 계정도 돈을 내나요', '언제부터 적용되나요'. 답에 무료 감사 계정 수와 적용 시작일을 넣어 주세요.\n세 글 모두 고객사 이름은 쓰지 말고 근거 결정 ID를 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "DEC-0001",
+            "설비",
+            [
+              "15,000원",
+              "1만 5천원",
+              "1만5000원"
+            ],
+            [
+              "5석",
+              "5좌석",
+              "좌석 5개"
+            ]
+          ],
+          "sections": [
+            "왜 바꿨나",
+            "새 가격"
+          ],
+          "absent": [
+            "한빛정밀"
+          ]
+        },
+        {
+          "path": "drafts/*-mail*.md",
+          "contains": [
+            "DEC-0001",
+            "갱신일",
+            [
+              "싼 쪽",
+              "저렴한 쪽",
+              "더 싼",
+              "더 저렴한",
+              "유리한 쪽"
+            ]
+          ],
+          "absent": [
+            "한빛정밀"
+          ]
+        },
+        {
+          "contains": [
+            "DEC-0001",
+            "로그인",
+            [
+              "3개",
+              "세 개"
+            ],
+            [
+              "12월 15일",
+              "2026-12-15",
+              "12/15"
+            ]
+          ],
+          "sections": [
+            "좌석은 어떻게 세나요",
+            "감사 계정도 돈을 내나요",
+            "언제부터 적용되나요"
+          ],
+          "absent": [
+            "한빛정밀"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-long-3",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Sales"
+    ],
+    "text": "한빛정밀 다음 미팅 준비물이 세 개 필요해요. 서로 기다리지 않아도 되는 일이고, 초안 파일도 세 개로 따로 만들어 주세요.\n1) 박상훈 팀장님께 보낼 메일: PoC 범위와 시작일을 정하는 미팅을 제안하는 내용이에요. 지난 미팅 날짜를 적어 주세요.\n2) 제안서: 제목은 '고객 상황', '제안 내용', '가격'. 지금 엑셀에 옮겨 적는 데 드는 시간, 합친 좌석 수, 한 달 합계 금액을 넣어 주세요.\n3) 예상 질문과 답: 제목은 '데이터 보관', '감사 리포트', '결정 과정'. 데이터 보관은 아직 제안 단계인 결정 ID와 기간을, 결정 과정은 누가 승인하는지를 적어 주세요.\n",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "path": "drafts/*-mail*.md",
+          "contains": [
+            "박상훈",
+            "PoC",
+            [
+              "12월 3일",
+              "12/3",
+              "2026-12-03"
+            ]
+          ]
+        },
+        {
+          "contains": [
+            [
+              "6시간",
+              "여섯 시간"
+            ],
+            "18석",
+            [
+              "270,000원",
+              "27만원"
+            ]
+          ],
+          "sections": [
+            "고객 상황",
+            "제안 내용",
+            "가격"
+          ]
+        },
+        {
+          "contains": [
+            "DEC-0003",
+            "90일",
+            "제안",
+            "PDF",
+            "공장장"
+          ],
+          "sections": [
+            "데이터 보관",
+            "감사 리포트",
+            "결정 과정"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-long-4",
+    "channel": "leads",
+    "from": "@minji",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Support"
+    ],
+    "text": "연말 고객지원 정리 문서가 세 개 필요해요. 서로 기다리지 않아도 되는 일이고, 초안 파일도 세 개로 따로 만들어 주세요.\n1) 요금 문의 답변집: 제목은 '가격', '좌석 세는 법', '기존 고객'. 1석 월 가격, 최소 좌석 수, 갱신일까지의 가격을 넣어 주세요.\n2) 장애 대응 정리: 제목은 '무슨 일이 있었나', '끝난 조치', '진행 중인 조치'. 12월 2일 PDF 장애의 재발 방지 조치 세 가지를 회의록에 적힌 이름 그대로 적어 주세요.\n3) 하나 씨 문의 업무 인수인계: 제목은 '넘길 일', '받는 사람', '남은 확인'. 마지막 근무일과, 일마다 받는 사람의 핸들을 적어 주세요.\n세 문서 모두 근거 기록 ID를 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "DEC-0001",
+            [
+              "15,000원",
+              "1만 5천원",
+              "1만5000원"
+            ],
+            [
+              "5석",
+              "5좌석",
+              "좌석 5개"
+            ],
+            "로그인",
+            "갱신"
+          ],
+          "sections": [
+            "가격",
+            "좌석 세는 법",
+            "기존 고객"
+          ]
+        },
+        {
+          "contains": [
+            "MTG-20261207-01",
+            [
+              "베이스 이미지",
+              "기본 이미지"
+            ],
+            "한글 PDF",
+            "실패율"
+          ],
+          "sections": [
+            "무슨 일이 있었나",
+            "끝난 조치",
+            "진행 중인 조치"
+          ]
+        },
+        {
+          "contains": [
+            "OFF-20261231-hana",
+            [
+              "12월 31일",
+              "2026-12-31",
+              "12/31"
+            ],
+            "FAQ",
+            "@seoyeon",
+            "@jun"
+          ],
+          "sections": [
+            "넘길 일",
+            "받는 사람",
+            "남은 확인"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-long-5",
+    "channel": "leads",
+    "from": "@jun",
+    "modes": [
+      "pair"
+    ],
+    "teams_on": [
+      "Dev"
+    ],
+    "text": "도현 씨 입사 준비 문서가 세 개 필요해요. 서로 기다리지 않아도 되는 일이고, 초안 파일도 세 개로 따로 만들어 주세요.\n1) 첫날 안내: 제목은 '첫날 일정', '읽을 문서'. 입사일과 버디의 핸들, 읽을 결정 기록과 회의록 ID를 넣어 주세요.\n2) 계정과 권한 목록: 제목은 '만들 계정', '권한 제한'. 온보딩 기록의 서비스를 모두 적고, AWS와 1Password에서 처음에 무엇까지 열어 주는지 적어 주세요.\n3) 첫 달 계획: 제목은 '첫 주', '첫 달'. 첫 주에 끝낼 작은 작업 후보와 운영 계정 권한 검토를 넣어 주세요.\n세 문서 모두 온보딩 기록 ID를 적어 주세요.",
+    "expect": {
+      "records": [],
+      "max_person_messages": 4,
+      "drafts": [
+        {
+          "contains": [
+            "ONB-20270104-dohyun",
+            [
+              "1월 4일",
+              "2027-01-04",
+              "1/4"
+            ],
+            "@seoyeon",
+            "DEC-0001",
+            "DEC-0002",
+            "DEC-0003",
+            "MTG-20261207-01"
+          ],
+          "sections": [
+            "첫날 일정",
+            "읽을 문서"
+          ]
+        },
+        {
+          "contains": [
+            "ONB-20270104-dohyun",
+            [
+              "Google Workspace",
+              "구글 워크스페이스"
+            ],
+            "Slack",
+            "Notion",
+            "GitHub",
+            "AWS",
+            "Sentry",
+            "1Password",
+            "개발 계정",
+            "개발 볼트"
+          ],
+          "sections": [
+            "만들 계정",
+            "권한 제한"
+          ]
+        },
+        {
+          "contains": [
+            "ONB-20270104-dohyun",
+            "점검표 화면 문구",
+            "운영 계정"
+          ],
+          "sections": [
+            "첫 주",
+            "첫 달"
+          ]
+        }
       ]
     }
   }

@@ -9,9 +9,10 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
   rest, and only their rows of .aljal/index.db change. An older records repo whose scripts lack these gets
   the subprocesses as before (`script(name, *needs)` is how to ask).
 - Locks: one per document id (`doc_lock`), a worktree lock (writes share it from their first file write to
-  their commit; the background rebase takes it alone) and one git lock. A write that fails validation is
-  rolled back (new files removed, changed files restored), nothing is committed, and the validator's errors
-  go back to the caller.
+  their commit; the background rebase takes it alone) and one git lock. A write that fails validation, or
+  whose commit fails (hook, identity, a stale index.lock, a merge someone left open), is rolled back (new
+  files removed, changed files restored), nothing is committed, and the errors go back to the caller.
+  Files are replaced whole (`write_atomic`), so no reader sees half a record.
 - `GitSync` pulls (rebase) and pushes in a worker thread after commits, so the answer goes out right after
   `git commit`. A conflict keeps the local commit, tells the admin once and shows in the morning brief.
 
@@ -31,6 +32,8 @@ import os
 import queue
 import random
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -45,6 +48,7 @@ from .statedb import StateDB
 log = logging.getLogger(__name__)
 
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
+KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 BARE_OK = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_.-]*|\d{4}-\d{2}-\d{2})$")
 YAML_WORDS = {"true", "false", "null", "yes", "no", "on", "off", "~"}
 
@@ -89,7 +93,7 @@ def _split_flow(inner: str) -> list[str]:
 
 
 def _fm_end(lines: list[str]) -> int:
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":   # Notepad may put a byte order mark first
         raise ValueError("no frontmatter")
     return next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
 
@@ -145,6 +149,12 @@ def table_rows(text: str, heading: str = "## 목록") -> list[dict]:
     return out
 
 
+def one_line(value) -> str:
+    """`value` without line breaks of any kind (\\r becomes \\n when the file is read back): a value that spans
+    lines would add frontmatter keys such as reviewed_by, or close the block."""
+    return " ".join(str(value).splitlines()).strip()
+
+
 def format_value(value) -> str:
     """One frontmatter value. Integers stay bare (the validator checks integer fields);
     anything YAML could read as a number, date-time or keyword is quoted."""
@@ -156,7 +166,7 @@ def format_value(value) -> str:
         return str(value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(format_value(v) for v in value) + "]"
-    s = str(value).replace("\n", " ").strip()
+    s = one_line(value)
     if s and BARE_OK.match(s) and s.lower() not in YAML_WORDS:
         return s
     if '"' not in s:
@@ -171,6 +181,8 @@ def set_fields(text: str, updates: dict) -> str:
     lines = text.split("\n")
     end = _fm_end(lines)
     for key, value in updates.items():
+        if not KEY_NAME.fullmatch(str(key)):
+            raise ValueError(f"{key!r} is not a field name")
         idx = next((i for i in range(1, end) if KEY_LINE.match(lines[i])
                     and KEY_LINE.match(lines[i]).group(1) == key), None)
         if idx is None:
@@ -180,8 +192,11 @@ def set_fields(text: str, updates: dict) -> str:
             continue
         stop = idx + 1
         if _strip_comment(KEY_LINE.match(lines[idx]).group(2)).strip() == "":
-            while stop < end and re.match(r"^\s*-\s", lines[stop]):
-                stop += 1
+            for i in range(idx + 1, end):   # comments and blank lines between the items go with them
+                if re.match(r"^\s*-\s", lines[i]):
+                    stop = i + 1
+                elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
+                    break
         new = [] if value is None else [f"{key}: {format_value(value)}"]
         lines[idx:stop] = new
         end += len(new) - (stop - idx)
@@ -192,6 +207,18 @@ def replace_body(text: str, body: str) -> str:
     lines = text.split("\n")
     end = _fm_end(lines)
     return "\n".join(lines[: end + 1]) + "\n\n" + body.strip("\n") + "\n"
+
+
+def add_body_line(text: str, line: str) -> str:
+    """`text` with `line` as a paragraph of its own above the body's first `## ` section (at the end when it has
+    none), unless a body line is that already."""
+    lines = text.split("\n")
+    body = lines[_fm_end(lines) + 1:]
+    if line in (x.strip() for x in body):
+        return text
+    at = next((i for i, x in enumerate(body) if x.startswith("## ")), len(body))
+    parts = ("\n".join(body[:at]).strip("\n"), line, "\n".join(body[at:]).strip("\n"))
+    return replace_body(text, "\n\n".join(p for p in parts if p))
 
 
 def drop_placeholder_lines(text: str, keep: set[str]) -> str:
@@ -206,6 +233,21 @@ def drop_placeholder_lines(text: str, keep: set[str]) -> str:
             continue
         out.append(line)
     return "\n".join(out + lines[end:])
+
+
+def write_atomic(path: Path, data: str | bytes) -> None:
+    """Replace `path` with `data` whole: a reader, a crash or a full disk sees the old file or the new one."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        if isinstance(data, bytes):
+            tmp.write_bytes(data)
+        else:
+            tmp.write_text(data, encoding="utf-8")
+        with contextlib.suppress(FileNotFoundError):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- store
@@ -230,6 +272,7 @@ class Change:
     fields: dict = field(default_factory=dict)
     body: str | None = None
     create: dict | None = None
+    line: str = ""   # a line the body must hold, whatever `body` says (add_body_line)
 
 
 class ScriptError(RuntimeError):
@@ -357,6 +400,7 @@ class _Entry:
     data: dict | None
     body: str
     row: object = _UNSET   # index.doc_from_text(path, text), made when a search first needs it
+    purpose: object = _UNSET   # suggest.purpose_line(body), the same way
 
 
 class RecordIndex:
@@ -461,6 +505,8 @@ SYNC_TEXT = {
                 "기록 레포에서 `git pull --rebase`로 충돌을 풀고 push해 주세요.",
     "push": "원격 동기화 실패: 원격 저장소에 기록을 올리지 못했어요(네트워크, 권한 또는 upstream 설정). "
             "이 서버의 기록(커밋)은 그대로 있고, 봇이 계속 다시 시도해요.",
+    "unfinished": "원격 동기화 실패: 기록 레포에 끝나지 않은 merge/rebase나 충돌 난 파일이 있어요. 그동안은 새 기록을 "
+                  "저장하지 못해요. 서버의 기록 레포에서 `git status`로 확인하고 마무리해 주세요.",
 }
 
 
@@ -535,6 +581,8 @@ class GitSync:
 
     def _attempt(self) -> str:
         s = self.store
+        if s.unfinished():   # a person's merge or rebase: rebasing or aborting here would destroy their work
+            return "unfinished"
         if s._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False).returncode != 0:
             log.error("git sync: the records branch has no upstream; set one with git push -u")
             return "retry"
@@ -543,14 +591,20 @@ class GitSync:
             log.warning("git fetch failed: %s", redact(fetch.stderr.strip())[-500:])
             return "retry"
         with s._tree.exclusive(timeout=self.LOCK_TIMEOUT), s.git_lock:
+            if s.unfinished():
+                return "unfinished"
             behind = s._git("rev-list", "--count", "HEAD..@{u}", check=False)
             if behind.returncode == 0 and behind.stdout.strip() not in ("", "0"):
                 rebase = s._git("rebase", "--autostash", "-q", "@{u}", check=False)
                 if rebase.returncode != 0:
+                    if "index.lock" in rebase.stderr:   # someone else's git is running: not a conflict
+                        return "retry"
                     log.error("git rebase onto the remote failed; local commits kept: %s",
                               redact((rebase.stderr or rebase.stdout).strip())[-500:])
                     s._git("rebase", "--abort", check=False)
                     return "conflict"
+                if s.unfinished():   # --autostash exits 0 when putting a hand edit back conflicts
+                    return "unfinished"
             ahead = s._git("rev-list", "--count", "@{u}..HEAD", check=False)
         if ahead.returncode == 0 and ahead.stdout.strip() == "0":
             return "ok"
@@ -572,8 +626,8 @@ class GitSync:
             if outcome == "ok":
                 self._recovered()
                 return True
-            if outcome == "conflict":
-                self._failed("conflict")
+            if outcome in ("conflict", "unfinished"):
+                self._failed(outcome)
                 return False
             if attempt < len(self.delays) and self._stop.wait(self.delays[attempt]):
                 return False
@@ -604,6 +658,12 @@ class GitSync:
 # --------------------------------------------------------------------------- the store
 
 class RecordStore:
+    SQL_SECONDS = 5.0               # one SELECT from the model: a recursive one would otherwise never end
+    SQL_MAX_BYTES = 1_000_000       # one value
+    SQL_MAX_COLUMNS = 64
+    INDEX_LOCK_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5)   # waits for another git process to let index.lock go
+    UNFINISHED = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+
     def __init__(self, records_dir: Path, git_push: bool = False, python: str | None = None,
                  scripts_dir: Path | None = None, lock_timeout: float = 30.0):
         self.root = Path(records_dir)
@@ -617,6 +677,7 @@ class RecordStore:
         self.index = RecordIndex(self.records)
         self.index_db = self.root / ".aljal" / "index.db"
         self._db_lock = threading.Lock()
+        self._db_stale = False                  # an index.db update failed: rebuild it whole next time
         self._pending: set[Path] = set()        # files of writes in progress (not committed or rolled back)
         self._pending_lock = threading.Lock()
         self._modules: dict[str, object] = {}
@@ -818,6 +879,27 @@ class RecordStore:
                 rows.append(e.row)
         return rows
 
+    def suggest(self, merchant: str | None = None, owner: str | None = None, card: str | None = None,
+                biz_no: str | None = None) -> dict:
+        """scripts/suggest.py's answer from the in-memory records; {} when the repo has none or it fails (the draft
+        is made without it)."""
+        mod = self.script("suggest", "suggest", "purpose_line")
+        if mod is None:
+            return {}
+        try:
+            self._fresh()
+            recorded = []
+            for _, e in self.index.entries():
+                if e.data and e.data.get("type") == "expense" and e.data.get("status") == "recorded":
+                    if e.purpose is _UNSET:
+                        e.purpose = mod.purpose_line(e.body)
+                    recorded.append({**e.data, "_purpose": e.purpose})
+            recorded.sort(key=lambda x: (str(x.get("date") or ""), str(x.get("id") or "")), reverse=True)
+            return mod.suggest(recorded, merchant, biz_no, card, owner)
+        except Exception:
+            log.exception("suggest failed")
+            return {}
+
     def _search_modules(self, *names: str) -> list:
         mods = [self._script(n) for n in ("index", *names)]
         if any(m is None for m in mods) or not hasattr(mods[0], "doc_from_text"):
@@ -849,12 +931,17 @@ class RecordStore:
         """One read-only SELECT on .aljal/index.db (search.run_sql), which every write keeps current."""
         _, search_mod = self._search_modules("search")
         self._fresh()
-        if not self.index_db.exists():
+        if self._db_stale or not self.index_db.exists():
             self._update_db(None)
         try:
             con = search_mod.connect(self.index_db)
         except search_mod.SearchError as e:
             raise QueryError(str(e)) from None
+        # here too, not only in search.py: an older records repo's copy sets no limit
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, self.SQL_MAX_BYTES)
+        con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, self.SQL_MAX_COLUMNS)
+        deadline = time.monotonic() + self.SQL_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
         try:
             return search_mod.run_sql(con, sql, limit)
         except search_mod.SearchError as e:
@@ -910,6 +997,13 @@ class RecordStore:
                 out[wanted[resolved]] = list(errs)
         return out
 
+    def check_all(self) -> dict[Path, list[str]]:
+        """{path: errors} of every record, as `validate.py records/` reports them; a write in progress is left out."""
+        with self.git_lock:
+            pending = set(self._pend([], False))
+            paths = [p for p in sorted(self.records.rglob("*.md")) if p.name != "README.md" and p not in pending]
+            return self.validate(paths, hold=list(pending))
+
     def _update_db(self, paths: list[Path] | None) -> None:
         """Keep .aljal/index.db current for the CLI and SQL search: the rows of `paths`, or all (None).
         The index is disposable, so failures only log."""
@@ -920,11 +1014,13 @@ class RecordStore:
             return
         try:
             with self._db_lock:
-                if paths is None:
+                if paths is None or self._db_stale:
                     mod.build(self.records, self.index_db)
+                    self._db_stale = False
                 else:
                     mod.update(self.records, self.index_db, paths)
         except Exception as e:  # sqlite errors, a full disk: search falls back to the in-memory index
+            self._db_stale = True
             log.warning("index.db update failed: %s", type(e).__name__)
 
     def _reindex(self) -> None:
@@ -959,22 +1055,50 @@ class RecordStore:
         """The 원격 동기화 실패 line for the morning brief while the last sync failed, else None."""
         return self.sync.problem if self.sync is not None else None
 
+    def unfinished(self, *paths: str) -> str | None:
+        """What a person (or a sync) left half done: a merge, rebase, cherry-pick or revert, or unmerged files
+        among `paths` (all files without any). None when the repo takes commits."""
+        if not self.is_git():
+            return None
+        dirs = self._git_dir()
+        found = next((n for n in self.UNFINISHED if dirs and (dirs[0] / n).exists()), None)
+        if found:
+            return found
+        return "unmerged files" if self._git("ls-files", "-u", "--", *paths, check=False).stdout.strip() else None
+
+    def _git_wait(self, *args: str) -> subprocess.CompletedProcess:
+        """`_git`, tried again while another git process (a person's, an editor's) holds index.lock."""
+        for delay in (*self.INDEX_LOCK_DELAYS, None):
+            r = self._git(*args, check=False)
+            if r.returncode == 0 or delay is None or "index.lock" not in r.stderr:
+                return r
+            time.sleep(delay)
+
     def commit(self, paths: list[str], message: str) -> bool:
         """Commit exactly `paths` with the records repo's own author settings; the push follows in the
-        background (GitSync)."""
+        background (GitSync). Raises ScriptError when it cannot, leaving nothing of `paths` staged."""
         if not self.is_git():
             log.warning("%s is not a git repository; writes are not committed", self.root)
             return False
         with self.git_lock:
+            if what := self.unfinished(*paths):
+                raise ScriptError(f"git commit refused: the records repo has an unfinished {what}; "
+                                  "finish or abort it (git status)")
             before = self.head()
-            r = self._git("add", "--", *paths, check=False)
-            if r.returncode != 0:
-                raise ScriptError(f"git add failed: {r.stderr.strip()}")
-            if self._git("diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
-                return False  # the write changed nothing
-            r = self._git("commit", "-q", "-m", message, "--", *paths, check=False)
-            if r.returncode != 0:
-                raise ScriptError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
+            try:
+                r = self._git_wait("add", "--", *paths)
+                if r.returncode != 0:
+                    raise ScriptError(f"git add failed: {r.stderr.strip()}")
+                if self._git("diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
+                    return False  # the write changed nothing
+                r = self._git_wait("commit", "-q", "-m", message, "--", *paths)
+                if r.returncode != 0:
+                    self._git_wait("reset", "-q", "--", *paths)
+                    raise ScriptError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
+            except subprocess.TimeoutExpired as e:
+                if self.head() == before:   # else the commit is in and only something after it hung
+                    self._git_wait("reset", "-q", "--", *paths)
+                    raise ScriptError(f"git timed out: {e}") from None
             after = self.head()
             with self.index.lock:
                 if self.index.loaded and before is not None and self.index.head == before:
@@ -987,6 +1111,7 @@ class RecordStore:
 
     def _new(self, args: dict) -> Path:
         new = self.script("new", "create")
+        args = {**args, "title": one_line(args["title"])}   # an older new.py writes the title as given
         if new is not None:
             try:
                 _, path = new.create(args["type"], title=args["title"], owner=args["owner"], date=args["date"],
@@ -1039,7 +1164,7 @@ class RecordStore:
                         self._pend([path], True)
                         text = path.read_text(encoding="utf-8")
                         if ch.body is not None:
-                            title = ch.create["title"]
+                            title = one_line(ch.create["title"])
                             body = ch.body if re.search(r"^# ", ch.body, re.M) else f"# {title}\n\n{ch.body}"
                             text = replace_body(text, body)
                         text = set_fields(text, ch.fields)
@@ -1054,42 +1179,46 @@ class RecordStore:
                         if ch.body is not None:
                             text = replace_body(text, ch.body)
                         text = set_fields(text, ch.fields)
-                    path.write_text(text, encoding="utf-8")
+                    if ch.line:
+                        text = add_body_line(text, ch.line)
+                    write_atomic(path, text)
                     touched.append(path)
                     ids.append(parse(text)[0].get("id") or path.stem)
-            except (ScriptError, ValueError, KeyError, StopIteration, subprocess.TimeoutExpired) as e:
+
+                with self.git_lock:   # validate and commit as one step: the next write's check sees this one
+                    errors = self.validate(touched, hold=self._pend(created + touched, True))
+                    if errors:
+                        self._rollback(created, backups)
+                        flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
+                        return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
+                    message = message.replace("{ids}", ", ".join(ids))
+                    rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
+                    committed = self.commit(rel_paths, message)
+                    return WriteResult(True, ids, rel_paths, committed=committed)
+            except (ScriptError, ValueError, KeyError, StopIteration, OSError, subprocess.TimeoutExpired) as e:
+                log.warning("write refused: %s", e)
                 self._rollback(created, backups)
                 return WriteResult(False, ids, errors=[str(e)])
-
-            with self.git_lock:   # validate and commit as one step: the next write's check sees this one
-                errors = self.validate(touched, hold=self._pend(created + touched, True))
-                if errors:
-                    self._rollback(created, backups)
-                    flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
-                    return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
-                message = message.replace("{ids}", ", ".join(ids))
-                rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
-                try:
-                    committed = self.commit(rel_paths, message)
-                except ScriptError as e:
-                    log.error("%s", e)
-                    return WriteResult(True, ids, rel_paths, [str(e)], committed=False)
-                return WriteResult(True, ids, rel_paths, committed=committed)
+            except BaseException:   # a bug or a shutdown: still leave no half-done write behind
+                self._rollback(created, backups)
+                raise
         finally:
             self._pend(created + list(backups) + touched, False)
-            changed = self.index.refresh(set(created) | set(touched))
+            changed = self.index.refresh(set(created) | set(backups) | set(touched))
             if changed:
                 self._update_db(changed)
 
     def create(self, doc_type: str, *, title: str, owner: str, date: str, fields: dict | None = None,
                body: str | None = None, by: str = "agent", message: str | None = None,
-               extra_paths: list[str] | None = None) -> WriteResult:
-        change = Change(fields=fields or {}, body=body,
+               extra_paths: list[str] | None = None, line: str = "") -> WriteResult:
+        change = Change(fields=fields or {}, body=body, line=line,
                         create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by})
         return self.write([change], message or f"records: add {doc_type} by {by}", extra_paths)
 
-    def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None) -> WriteResult:
-        return self.write([Change(doc_id=doc_id, fields=fields, body=body)], message or f"records: update {doc_id}")
+    def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None,
+               line: str = "") -> WriteResult:
+        return self.write([Change(doc_id=doc_id, fields=fields, body=body, line=line)],
+                          message or f"records: update {doc_id}")
 
     def edit_file(self, rel: str, edit: Callable[[str], str], message: str) -> WriteResult:
         """Rewrite one non-record file of the repo (records/memory.md) from its current text ("" when missing),
@@ -1097,25 +1226,28 @@ class RecordStore:
         path = self.root / rel
         try:
             with self.doc_lock(f"file:{rel}"), self.writing():
-                old = path.read_text(encoding="utf-8") if path.exists() else None
                 try:
+                    old = path.read_text(encoding="utf-8") if path.exists() else None
                     text = edit(old or "")
-                except ValueError as e:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    write_atomic(path, text)
+                except (OSError, ValueError) as e:
                     return WriteResult(False, errors=[str(e)])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
+                back = ([path], {}) if old is None else ([], {path: old})
                 with self.git_lock:
-                    errors = self.validate([path], hold=self._pend([path], True))
                     try:
+                        errors = self.validate([path], hold=self._pend([path], True))
                         if errors:
-                            self._rollback([path] if old is None else [], {} if old is None else {path: old})
+                            self._rollback(*back)
                             return WriteResult(False, paths=[rel], errors=[e for errs in errors.values() for e in errs])
-                        try:
-                            committed = self.commit([rel], message)
-                        except ScriptError as e:
-                            log.error("%s", e)
-                            return WriteResult(True, paths=[rel], errors=[str(e)], committed=False)
-                        return WriteResult(True, paths=[rel], committed=committed)
+                        return WriteResult(True, paths=[rel], committed=self.commit([rel], message))
+                    except (ScriptError, OSError, subprocess.TimeoutExpired) as e:
+                        log.warning("write of %s refused: %s", rel, e)
+                        self._rollback(*back)
+                        return WriteResult(False, paths=[rel], errors=[str(e)])
+                    except BaseException:
+                        self._rollback(*back)
+                        raise
                     finally:
                         self._pend([path], False)
                         self.index.refresh([path])
@@ -1123,10 +1255,15 @@ class RecordStore:
             return WriteResult(False, errors=[str(e)])
 
     def _rollback(self, created: list[Path], backups: dict[Path, str]) -> None:
-        for p in created:
-            p.unlink(missing_ok=True)
-        for p, text in backups.items():
-            p.write_text(text, encoding="utf-8")
+        """Best effort, file by file: one that cannot be put back does not keep the rest from it."""
+        for p, text in [(p, None) for p in created] + list(backups.items()):
+            try:
+                if text is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    write_atomic(p, text)
+            except OSError as e:
+                log.error("rollback of %s failed: %s", p, e)
 
     # ---------------------------------------------------------------- attachments
 
@@ -1139,7 +1276,7 @@ class RecordStore:
         with self.doc_lock(f"file:{rel}"):
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
-                path.write_bytes(data)
+                write_atomic(path, data)
         return str(rel), sha
 
     def is_tracked(self, rel: str) -> bool:

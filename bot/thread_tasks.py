@@ -188,6 +188,10 @@ class ThreadBook(StateDB):
         out["items"] = json.loads(out["items"])
         return out
 
+    def fixing(self) -> list[int]:
+        with self._db() as db:
+            return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
+
     def set(self, pid: str | int, **changes) -> None:
         if "items" in changes:
             changes["items"] = json.dumps(changes["items"], ensure_ascii=False)
@@ -247,8 +251,8 @@ class ThreadTasks:
         """Redraw the preview where it was posted (never where a click or form says it is)."""
         if preview["card_channel"] and preview["card_message"]:
             card = self.card(preview)
-            self.a.messenger.update(preview["card_channel"], preview["card_message"],
-                                    card.closed(footer) if close else card.noted(footer))
+            self.a.redraw(preview["card_channel"], preview["card_message"],
+                          card.closed(footer) if close else card.noted(footer))
 
     def create_all(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
@@ -268,14 +272,15 @@ class ThreadTasks:
                                           f"confirmed by {clicker}")
         if not res.ok:
             return self.a._invalid(click, res.errors)
-        notes = []
         for it, task in zip(items, res.ids):
             it["task"] = task
-            sent = self.a.send_card(task, new=True)
-            if sent.startswith("no_id:"):
-                notes.append(triage.sent_note(task, it["owner"], sent, self.a.messenger.id_column))
-        self.book.set(preview["id"], state="created", items=items)
+        self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
         preview.update(state="created", items=items)
+        notes = []
+        for it in items:
+            sent = self.a.try_card(it["task"], new=True)
+            if self.a.not_sent(sent, it["owner"]):
+                notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
 
@@ -311,6 +316,12 @@ class ThreadTasks:
         self._redraw(preview, f"고치는 중: {words[:200]}")
         self.a.background(lambda: self._redo(preview, sub.user, words))
         return "ok"
+
+    def recover(self) -> None:
+        """At start: a preview whose correction a restart cut off opens again, with its buttons."""
+        for pid in self.book.fixing():
+            self.book.set(pid, state="open")
+            self._redraw(self.book.get(pid), "고치는 중에 봇이 다시 시작됐어요. [고치기]를 다시 눌러 주세요.")
 
     def _redo(self, preview: dict, user: str, words: str) -> None:
         items, note = None, "고치지 못했어요. 다시 [고치기]를 눌러 주세요."

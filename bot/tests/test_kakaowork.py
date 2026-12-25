@@ -7,6 +7,7 @@ Actions.on_click / on_form, the handlers every platform uses.
 import dataclasses
 import json
 import unittest
+from unittest import mock
 
 from bot import cards
 from bot.config import Settings, load_settings
@@ -15,7 +16,7 @@ from bot.kakaowork import render
 from bot.kakaowork.verify import Verifier
 from bot.kakaowork_adapter import (CALLBACK_PATH, REQUEST_PATH, KakaoWorkMessenger, Receiver, check_jwt, endpoint,
                                    main)
-from bot.messenger import Card
+from bot.messenger import Card, after_confirm
 from bot.people import People
 from bot.tests import fake_kakaowork as fk
 from bot.tests import fakes
@@ -77,7 +78,7 @@ class ApprovalTests(KakaoWorkBase):
         self.assertIn("APR-0001", fk.texts(msg))
         self.assertEqual([b["text"] for b in fk.buttons(msg)], ["승인", "반려"])
         for b in fk.buttons(msg):   # values are ids only (their length limit is not documented)
-            self.assertEqual(json.loads(b["action"]["value"])["v"], "APR-0001")
+            self.assertEqual(fakes.unstamped(json.loads(b["action"]["value"])["v"]), "APR-0001")
             self.assertLess(len(b["action"]["value"]), 64)
 
     def test_confirm_via_modal_approves_and_closes_the_card(self):
@@ -96,6 +97,12 @@ class ApprovalTests(KakaoWorkBase):
         # the same button again: nothing to confirm any more, and the handler's note comes back in a modal
         view = self.modal(K_MINJI, msg, "승인")
         self.assertIn("이미 처리됐어요", view["blocks"][0]["text"])
+
+    def test_a_press_with_nothing_to_say_still_gets_an_answer(self):
+        msg = self.send_approval_card()
+        with mock.patch.object(self.receiver.inbox, "confirm_for", return_value=None), \
+                mock.patch.object(self.receiver.inbox, "click", return_value="ok"):
+            self.assertEqual(self.modal(K_MINJI, msg, "승인")["blocks"][0]["text"], after_confirm("ok"))
 
     def test_wrong_person_is_refused_by_actions(self):
         msg = self.send_approval_card()
@@ -221,6 +228,11 @@ class WiringTests(unittest.TestCase):
         self.assertEqual((s.platforms, s.kakaowork_app_key, s.kakaowork_verify_jwt),
                          (("slack", "kakaowork"), "kw-secret", True))
         self.assertNotIn("KAKAOWORK_APP_KEY", env)
+        base = {"MESSENGER": "kakaowork", "KAKAOWORK_APP_KEY": "k", "ANTHROPIC_API_KEY": "k", "RECORDS_DIR": str(root)}
+        for given, want in ((None, True), ("", True), ("0", False)):   # refused unless switched off by name
+            with self.subTest(given=given):
+                extra = {} if given is None else {"KAKAOWORK_VERIFY_JWT": given}
+                self.assertEqual(load_settings({**base, **extra}).kakaowork_verify_jwt, want)
         self.assertEqual(dataclasses.replace(s, messenger="kakaowork").state_db.name, "state-kakaowork.db")
         with self.assertRaises(SystemExit):
             load_settings({"MESSENGER": "kakaowork", "RECORDS_DIR": str(root)})
@@ -236,7 +248,8 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(web.routes), {CALLBACK_PATH, REQUEST_PATH})
         self.assertTrue(web.routes[REQUEST_PATH].reply)
         self.assertFalse(web.routes[CALLBACK_PATH].reply)
-        self.assertTrue(web.routes[CALLBACK_PATH].verify({}, b"{}"))             # JWT not required: no header passes
+        self.assertFalse(web.routes[CALLBACK_PATH].verify({}, b"{}"))            # else anyone could press [승인]
+        self.assertFalse(web.routes[REQUEST_PATH].verify({}, b"{}"))
         self.assertFalse(web.routes[CALLBACK_PATH].verify({"Authorization": "Basic x"}, b"{}"))
         required = check_jwt(Verifier(lambda: [], required=True))
         self.assertFalse(required({}, b"{}"))

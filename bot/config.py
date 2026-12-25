@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .llm import only_model
+
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
 SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
@@ -67,8 +69,13 @@ class Settings:
     webhook_host: str = "0.0.0.0"      # the shared webhook server (webhooks.py), only started when a platform needs it
     webhook_port: int = 8080
     kakaowork_app_key: str = ""        # KakaoWork bot App Key (notifications and approvals only; kakaowork_adapter.py)
-    kakaowork_verify_jwt: bool = False  # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=1)
+    kakaowork_verify_jwt: bool = True   # refuse KakaoWork callbacks without a signed JWT (KAKAOWORK_VERIFY_JWT=0: accept)
     teams_env: tuple[tuple[str, str], ...] = ()   # the TEAMS_* variables (ids and file paths, no secrets; teams_adapter.py)
+
+    @property
+    def model_in_use(self) -> str:
+        """The agent model requests really go to (ALJALTTAK_ONLY_MODEL forces it)."""
+        return only_model() or self.model
 
     @property
     def platforms(self) -> tuple[str, ...]:
@@ -110,6 +117,13 @@ def _channels(value: str | None) -> frozenset[str]:
     return frozenset(c.strip() for c in (value or "").split(",") if c.strip())
 
 
+def _int(env, name: str, default: int) -> int:
+    try:
+        return int(env.get(name) or default)
+    except ValueError:
+        raise SystemExit(f"{name} must be a whole number, not {env[name]!r} (deploy/.env)") from None
+
+
 def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
     env = os.environ if environ is None else environ
     names = tuple(dict.fromkeys(m.strip().lower() for m in (env.get("MESSENGER") or "slack").split(",")
@@ -135,7 +149,8 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         raise SystemExit(f"GIT_ADMIN must be an @handle from INV-PEOPLE, not {git_admin!r}")
     records = Path(env["RECORDS_DIR"]).expanduser().resolve()
     if not (records / "scripts" / "validate.py").exists():
-        raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py)")
+        raise SystemExit(f"RECORDS_DIR={records} is not an aljal records repo (no scripts/validate.py). In Docker "
+                         "it is the folder RECORDS_HOST_DIR in deploy/.env names: the clone of the company's repo")
     settings = Settings(
         slack_bot_token=env.get("SLACK_BOT_TOKEN", ""),
         slack_app_token=env.get("SLACK_APP_TOKEN", ""),
@@ -144,15 +159,15 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         git_admin=git_admin,
         model=env.get("AGENT_MODEL") or DEFAULT_MODEL,
         receipt_model=env.get("RECEIPT_MODEL") or DEFAULT_RECEIPT_MODEL,
-        max_turns=int(env.get("AGENT_MAX_TURNS") or 30),
-        agent_timeout=int(env.get("AGENT_TIMEOUT") or 1200),
-        ask_timeout=int(env.get("ASK_TIMEOUT") or 900),
+        max_turns=_int(env, "AGENT_MAX_TURNS", 30),
+        agent_timeout=_int(env, "AGENT_TIMEOUT", 1200),
+        ask_timeout=_int(env, "ASK_TIMEOUT", 900),
         receipt_channels=_channels(env.get("RECEIPT_CHANNELS")),
         proactive_channels=_channels(env.get("PROACTIVE_CHANNELS")),
         whisper_model=env.get("WHISPER_MODEL") or "small",
-        agent_concurrency=max(1, int(env.get("AGENT_CONCURRENCY") or 4)),
-        l1_concurrency=max(1, int(env.get("L1_CONCURRENCY") or 8)),
-        download_concurrency=max(1, int(env.get("DOWNLOAD_CONCURRENCY") or 4)),
+        agent_concurrency=max(1, _int(env, "AGENT_CONCURRENCY", 4)),
+        l1_concurrency=max(1, _int(env, "L1_CONCURRENCY", 8)),
+        download_concurrency=max(1, _int(env, "DOWNLOAD_CONCURRENCY", 4)),
         messenger=names[0],
         discord_bot_token=env.get("DISCORD_BOT_TOKEN", ""),
         messengers=names,
@@ -166,9 +181,9 @@ def load_settings(environ: dict | None = None, scrub: bool = True) -> Settings:
         naverworks_service_account=env.get("NAVERWORKS_SERVICE_ACCOUNT", "").strip(),
         naverworks_private_key=env.get("NAVERWORKS_PRIVATE_KEY", ""),
         webhook_host=env.get("WEBHOOK_HOST") or "0.0.0.0",
-        webhook_port=int(env.get("WEBHOOK_PORT") or 8080),
+        webhook_port=_int(env, "WEBHOOK_PORT", 8080),
         kakaowork_app_key=env.get("KAKAOWORK_APP_KEY", ""),
-        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT")),
+        kakaowork_verify_jwt=_flag(env.get("KAKAOWORK_VERIFY_JWT") or "1"),
         teams_env=tuple(sorted((k, v) for k, v in env.items() if k.startswith("TEAMS_") and v)),
     )
     if scrub:
@@ -231,7 +246,7 @@ def load_app_config(records_dir: Path) -> AppConfig:
     path = Path(records_dir) / "aljal.toml"
     if not path.exists():
         return AppConfig()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     a = data.get("approval", {})
     b = data.get("brief", {})
     defaults = ApprovalRules()

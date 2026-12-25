@@ -181,7 +181,7 @@ def _remind_one(store: RecordStore, people: People, messenger: Messenger, state:
     old = state.card(doc_id)
     new = messenger.send_dm(user, card)
     state.set_card(doc_id, new.channel, new.message, at=now)
-    if old and old != (new.channel, new.message):
+    if old and old != (new.channel, new.message) and messenger.edits_old(old[0]):
         try:
             closed = cards.approval_card(doc, body, buttons=False).closed(
                 f"{now:%m-%d} 다시 보냈어요. 아래 새 카드에서 눌러 주세요.")

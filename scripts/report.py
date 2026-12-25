@@ -85,7 +85,7 @@ def load(root: Path) -> list[dict]:
             continue
         try:
             data, body, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
-        except validate.FrontmatterError:
+        except (validate.FrontmatterError, UnicodeDecodeError, OSError):   # validate.py names such a file
             continue
         if data.get("type"):
             docs.append({"path": f, "data": data, "body": body})
@@ -101,10 +101,6 @@ def chat_ids(docs: list[dict], column: str = "Slack ID") -> dict[str, str]:
                 if r.get("핸들", "").startswith("@") and r.get(column):
                     out[r["핸들"]] = r[column]
     return out
-
-
-def slack_ids(docs: list[dict]) -> dict[str, str]:
-    return chat_ids(docs, "Slack ID")
 
 
 def waits_for_receipt(data: dict) -> bool:
@@ -155,8 +151,9 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 add_task({"doc": doc_id, "what": data.get("title"), "owner": data.get("owner"),
                           "due": str(data.get("due")), "status": status,
                           "blocked_reason": data.get("blocked_reason")})
-        elif not (typ == "meeting" and data.get("tasks")):
-            # documents without TASK documents: their unchecked action lines are the tasks
+        elif typ != "project" and not (typ == "meeting" and data.get("tasks")):
+            # documents without TASK documents: their unchecked action lines are the tasks (a project's work lines
+            # are the AI staff's, not a person's to do)
             for line in validate._strip_html_comments(body).split("\n"):
                 m = ACTION.match(line.strip())
                 if m and mine(m["who"]):
@@ -205,6 +202,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
                 and (typ not in OWN_SECTION or (typ == "approval" and status == "draft"))
+                and (typ != "project" or status == "review")   # an active project is work going on, not a draft
                 and mine(data.get("owner"))):
             out["review"].append({"doc": doc_id, "type": typ, "title": data.get("title"),
                                   "owner": data.get("owner"), "status": status})
@@ -315,17 +313,12 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def to_slack(markdown: str, mentions: dict[str, str] | None = None) -> str:
-    """Slack mrkdwn has no headings: `#` lines become bold. Known @handles become <@U…> mentions."""
-    return to_chat(markdown, mentions, bold="*")
-
-
-def to_discord(markdown: str, mentions: dict[str, str] | None = None) -> str:
-    """Discord: `#` lines become **bold** (a heading is too loud for a DM); known @handles become <@id>."""
-    return to_chat(markdown, mentions, bold="**")
-
-
 def to_chat(markdown: str, mentions: dict[str, str] | None, bold: str) -> str:
+    """The brief as a chat message: `#` lines become bold (`bold`: "*" for Slack, "**" elsewhere), known @handles
+    become <@id>. In Slack `<` of a record stays text: `<!channel>` in a title would call everyone."""
+    if bold == "*":
+        markdown = re.sub(r"&(?!(?:amp|lt|gt);)", "&amp;", markdown).replace("<", "&lt;")
+
     def mention(m: re.Match) -> str:
         handle = m.group(0)
         uid = (mentions or {}).get(handle) or (mentions or {}).get(handle.rstrip("."))

@@ -48,7 +48,7 @@ def _fake_messenger_class():
     class FakeMessenger(Messenger):
         """Records every call with the time it was made, so "acknowledged after X seconds" can be read off."""
         name, label, id_column = "slack", "Slack", "Slack ID"
-        card_field = "slack_card"
+        card_field = "slack_ts"
 
         def __init__(self):
             self.events: list[tuple[float, str]] = []
@@ -197,7 +197,7 @@ def flow_click(w: World) -> float:
 
 # the L1 answer for a receipt photo: a readable card slip (bot/l1.py Expense)
 RECEIPT = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
-           "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+           "amount": 12000, "currency": "KRW", "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
            "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
            "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
            "from_message": [], "approval": None, "purpose": "회의", "notes": []}
@@ -256,13 +256,14 @@ FLOWS: dict[str, Callable[[World], float]] = {
 # --------------------------------------------------------------------------- run and compare
 
 def make_template(tmp: Path) -> Path:
-    """The example company as a git repo with the real scripts, schemas and templates."""
+    """The example company as a git repo with the real scripts, schemas, templates, skills and rules."""
     import subprocess
     root = tmp / "template"
-    for d in ("scripts", "schemas", "templates"):
+    for d in ("scripts", "schemas", "templates", "skills"):
         shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(REPO / "examples" / "records", root / "records")
-    shutil.copy(REPO / "aljal.toml", root / "aljal.toml")
+    for name in ("aljal.toml", "AGENTS.md", "policy.yaml"):
+        shutil.copy(REPO / name, root / name)
     (root / ".gitignore").write_text(".aljal/\n__pycache__/\n", encoding="utf-8")
     def conf(key: str, default: str) -> str:   # commit as whoever commits here, so local identity hooks accept it
         r = subprocess.run(["git", "-C", str(REPO), "config", "--get", key], capture_output=True, text=True)

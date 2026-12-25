@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -155,6 +156,24 @@ class ReviewTests(unittest.TestCase):
                  "created_by": "agent", "reviewed_by": ""}
         self.assertEqual(ids(run(docs=[doc(draft)])["review"]), ["APR-0003"])
 
+    def test_a_project_is_a_draft_to_review_only_in_review(self):
+        for status, listed in (("active", []), ("review", ["PRJ-0002"]), ("done", [])):
+            with self.subTest(status):
+                project = {"type": "project", "id": "PRJ-0002", "title": "x", "owner": "@jun", "status": status,
+                           "created_by": "agent", "reviewed_by": ""}
+                self.assertEqual(ids(run(docs=[doc(project)])["review"]), listed)
+
+
+class ProjectTests(unittest.TestCase):
+    def test_work_lines_of_a_project_are_not_tasks(self):
+        body = "## 작업\n\n- [ ] 블로그 글 (@mkt1, ~2026-12-01)\n- [ ] 오늘 할 것 (@mkt1, ~2026-12-14)\n"
+        for status in ("active", "review", "done", "dropped"):
+            with self.subTest(status):
+                project = {"type": "project", "id": "PRJ-0002", "title": "x", "owner": "@jun", "status": status,
+                           "created_by": "agent", "reviewed_by": ""}
+                out = run(docs=[doc(project, body)])
+                self.assertEqual(out["tasks_overdue"] + out["tasks_today"] + out["tasks_week"], [])
+
 
 class RegisterTests(unittest.TestCase):
     def test_renewal_cell_with_note_is_parsed(self):
@@ -170,13 +189,13 @@ class RegisterTests(unittest.TestCase):
                                             "monthly": "약 20,000원"}])
 
     def test_slack_ids_by_header_name(self):
-        self.assertEqual(report.slack_ids(DOCS)["@jun"], "U01EXAMPLE2")
-        self.assertNotIn("@dohyun", report.slack_ids(DOCS))  # empty cell
+        self.assertEqual(report.chat_ids(DOCS)["@jun"], "U01EXAMPLE2")
+        self.assertNotIn("@dohyun", report.chat_ids(DOCS))  # empty cell
         moved = doc({"type": "people", "id": "INV-PEOPLE"},
                     "## 목록\n\n| Slack ID | 핸들 | 이름 |\n|---|---|---|\n| U9 | @a | 가 |\n")
         old = doc({"type": "people", "id": "INV-PEOPLE"}, "## 목록\n\n| 핸들 | 이름 |\n|---|---|\n| @a | 가 |\n")
-        self.assertEqual(report.slack_ids([moved]), {"@a": "U9"})
-        self.assertEqual(report.slack_ids([old]), {})  # a register without the column still reads
+        self.assertEqual(report.chat_ids([moved]), {"@a": "U9"})
+        self.assertEqual(report.chat_ids([old]), {})  # a register without the column still reads
 
     def test_discord_ids_by_header_name(self):
         ids = report.chat_ids(DOCS, "Discord ID")
@@ -192,16 +211,17 @@ class RegisterTests(unittest.TestCase):
 class FormatTests(unittest.TestCase):
     def test_slack_format(self):
         md = report.to_markdown(run(), MONDAY, None)
-        text = report.to_slack(md, {"@jun": "U01EXAMPLE2"})
+        text = report.to_chat(md, {"@jun": "U01EXAMPLE2"}, "*")
         self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
         self.assertIn("*아침 브리핑 2026-12-14*", text)
         self.assertIn("<@U01EXAMPLE2> TASK-0002", text)
         self.assertIn("@seoyeon", text)  # no Slack ID known: stays a plain handle
-        self.assertEqual(report.to_slack("mail a@jun.kr, @jun.", {"@jun": "U1"}), "mail a@jun.kr, <@U1>.")
+        self.assertEqual(report.to_chat("<!channel> @jun A&B", {"@jun": "U1"}, "*"), "&lt;!channel> <@U1> A&amp;B")
+        self.assertEqual(report.to_chat("mail a@jun.kr, @jun.", {"@jun": "U1"}, "*"), "mail a@jun.kr, <@U1>.")
 
     def test_discord_format(self):
         md = report.to_markdown(run(), MONDAY, None)
-        text = report.to_discord(md, report.chat_ids(DOCS, "Discord ID"))
+        text = report.to_chat(md, report.chat_ids(DOCS, "Discord ID"), "**")
         self.assertFalse(any(line.startswith("#") for line in text.split("\n")))
         self.assertIn("**아침 브리핑 2026-12-14**", text)
         self.assertIn("<@100000000000000002> TASK-0002", text)
@@ -231,6 +251,12 @@ class FormatTests(unittest.TestCase):
             with self.subTest(fmt=fmt):
                 self.assertIn("영수증 없는 카드 내역 (3)", buf.getvalue())
                 self.assertIn("승인 대기 품의 (1)", buf.getvalue())
+
+    def test_a_file_that_is_not_utf8_does_not_stop_the_brief(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "DEC-0001.md").write_bytes("---\ntype: decision\ntitle: 결정\n---\n".encode("cp949"))
+            Path(tmp, "TASK-0001.md").write_text("---\ntype: task\nid: TASK-0001\n---\n", encoding="utf-8")
+            self.assertEqual([d["data"]["id"] for d in report.load(Path(tmp))], ["TASK-0001"])
 
 
 if __name__ == "__main__":

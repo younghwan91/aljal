@@ -10,27 +10,32 @@ schema validation (scripts/validate.py) before the commit. Confirming stays with
 An answer that is not the schema's shape (a refusal, a cut-off answer, a value its validators reject) gives
 the person one clear message and writes nothing.
 
+A file is untrusted, and so is what the model read in it. The code bounds it here: free text is one short line
+with no secret in it (textguard.py), an impossible, foreign-currency or non-positive payment is not
+recorded, odd dates and VAT are said, people are INV-PEOPLE handles, and "the message says so" counts only when
+the message does (`as_said`). A file that cannot be attached is never read from its name and message alone.
+
 L1 calls have their own concurrency gate (`L1_CONCURRENCY`, default 8), apart from the agent's (4): a burst of
 receipts does not wait behind long meeting-minute runs, and the other way round.
 """
 from __future__ import annotations
 
-import json
+import datetime as dt
 import logging
 import re
-import subprocess
 from pathlib import Path
 from typing import Callable, Literal, TypeVar
 
 import anthropic
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cards, flows, invoices
+from . import cards, expense_chase, expense_checks, flows, invoices, textguard
 from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
+from .calendars import with_purpose
 from .config import Settings
 from .limits import WAIT_NOTICE, Gate
-from .llm import LLM, OutputInvalid
-from .store import RecordStore, ScriptError
+from .llm import LLM, OutputInvalid, failure_kind, spent
+from .store import RecordStore
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +46,13 @@ INVALID = ("읽은 내용이 정해진 형식에 맞지 않아서 아무것도 �
 BUSY = "지금 요청이 많아서 처리하지 못했어요. 잠시 뒤에 다시 보내 주세요."
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 잠시 뒤에 다시 해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
+UNREADABLE = ("이 파일은 열어 읽지 못해서 아무것도 기록하지 않았어요. 사진은 JPG·PNG로, 문서는 암호 없는 PDF로 "
+              "저장해서 다시 보내 주세요.")
+# the API answers 400 both for a file it will not take and for an account without credit
+FILE_REFUSED = UNREADABLE + " 파일이 멀쩡한데 계속 이러면 관리자에게 알려 주세요."
+REFUSED = "AI가 처리할 수 없는 내용이라고 답해서 아무것도 기록하지 않았어요. 직접 적어 주세요."
+REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요. 다시 해도 같을 수 있으니 관리자에게 알려 주세요."
+MAX_AMOUNT = 10_000_000_000   # won; more on one receipt is a number read from the wrong place
 MAX_TOKENS = {"catchup": 4000, "thread_tasks": 6000, "thread_tasks_fix": 6000}   # else DEFAULT_MAX_TOKENS
 DEFAULT_MAX_TOKENS = 8000
 MAX_SOURCE_CHARS = 200_000   # a record or transcript put in a mail-draft request; more is cut with a note
@@ -147,6 +159,15 @@ dates; no pressure, no blame, no new facts, prices or promises. Nothing is sent.
 }
 
 
+# --------------------------------------------------------------------------- what may be written
+
+def one_line(value, limit: int) -> str:
+    """Text from a file or the model as one bounded line: no line breaks (a purpose cannot open a section of the
+    record), nothing invisible and no secret (textguard.py)."""
+    text = textguard.redact(" ".join(textguard.visible(str(value or "")).split()))
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 # --------------------------------------------------------------------------- answer shapes
 
 Evidence = Literal["card_slip", "tax_invoice", "cash_receipt", "invoice", "simple", "none"]
@@ -168,7 +189,9 @@ class Expense(_Shape):
     title: str = Field(description="'<가맹점> · <무엇>' without the amount")
     date: str | None = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="payment day YYYY-MM-DD")
     time: str | None = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$", description="payment time HH:MM")
-    amount: int | None = Field(description="total in won, VAT included")
+    amount: int | None = Field(description="total in won, VAT included; never converted from another currency")
+    currency: str = Field(description="ISO 4217 code of the money the total is in: KRW when a won total is printed "
+                                      "or the message states one, else the document's currency (amount null)")
     vat: int | None
     merchant: str | None
     merchant_biz_no: str | None = Field(pattern=r"^\d{3}-\d{2}-\d{5}$")
@@ -186,6 +209,26 @@ class Expense(_Shape):
     approval: str | None = Field(pattern=r"^APR-\d{4}$")
     purpose: str = Field(description="the one '용도' line")
     notes: list[str] = Field(description="at most 3 short Korean lines for the person to check")
+
+    @field_validator("title", "merchant", "counterparty", "service", "reason")
+    @classmethod
+    def _short(cls, v):
+        return None if v is None else one_line(v, 100)
+
+    @field_validator("purpose")
+    @classmethod
+    def _purpose(cls, v):
+        return one_line(v, 300)
+
+    @field_validator("notes")
+    @classmethod
+    def _notes(cls, v):
+        return [n for n in (one_line(x, 200) for x in v[:3]) if n]
+
+    @field_validator("approval_no", "invoice_no")
+    @classmethod
+    def _not_a_card(cls, v):
+        return None if v is not None and textguard.holds_secret(v) else v
 
 
 class Summary(_Shape):
@@ -233,6 +276,8 @@ class L1Runner:
         root = self.settings.records_dir
         system = build_system(root, SYSTEM.format(platform=PLATFORM_LABELS[ctx.platform]), prompt)
         messages = [first_message(prompt, ctx, root)]
+        if ctx.attachment and not any(b.get("type") in ("image", "document") for b in messages[0]["content"]):
+            raise L1Error(UNREADABLE)   # HEIC, a broken or huge file: with no image the model would make one up
 
         def notice():
             if not getattr(ctx, "_wait_told", False):
@@ -247,19 +292,18 @@ class L1Runner:
         except OutputInvalid as e:
             log.warning("l1 %s: answer not in shape (%s) cost=%s", flow, e, e.usage.cost_usd())
             self._metered(flow, e.usage, ctx)
-            raise L1Error(INVALID) from e
-        except anthropic.APITimeoutError as e:
-            log.error("l1 %s timed out", flow)
-            raise L1Error(TIMED_OUT) from e
-        except (anthropic.RateLimitError, anthropic.OverloadedError) as e:
-            log.warning("l1 %s: %s", flow, type(e).__name__)
-            raise L1Error(BUSY) from e
-        except anthropic.APIError as e:
-            log.exception("l1 %s failed: API error", flow)
-            raise L1Error(FAILED) from e
-        except Exception as e:  # a bug or a missing credential: the person still gets an answer, nothing is half-written
-            log.exception("l1 %s failed", flow)
-            raise L1Error(FAILED) from e
+            raise L1Error(REFUSED if e.stop == "refusal" else INVALID) from e
+        except Exception as e:  # an API failure or a bug: the person still gets an answer, nothing is half-written
+            if spent(e) is not None:   # a call that broke off was still paid for
+                self._metered(flow, spent(e), ctx)
+            kind = failure_kind(e)
+            if kind in ("busy", "timeout"):
+                log.warning("l1 %s: %s", flow, type(e).__name__)
+            else:
+                log.exception("l1 %s failed", flow)
+            if isinstance(e, anthropic.BadRequestError) and ctx.attachment:   # "try later" would never work
+                raise L1Error(FILE_REFUSED) from e
+            raise L1Error({"timeout": TIMED_OUT, "busy": BUSY, "rejected": REJECTED, "failed": FAILED}[kind]) from e
         finally:
             self.gate.leave()
         log.info("l1 %s model=%s cost=%s", flow, usage.model, usage.cost_usd())
@@ -303,26 +347,6 @@ def cards_prompt(root: Path) -> str:
             + ", ".join(f"{last4} {method}" for last4, method in found))
 
 
-def suggestion(store: RecordStore, merchant: str | None, owner: str, card: str | None, biz_no: str | None) -> dict:
-    """scripts/suggest.py's JSON for this expense ({} when there is nothing to ask or it failed)."""
-    if not (merchant or card or biz_no) or not (store.scripts / "suggest.py").exists():
-        return {}
-    args = ([merchant] if merchant else []) + (["--card", card] if card else []) + \
-        (["--biz-no", biz_no] if biz_no else []) + ["--owner", owner]
-    try:
-        proc = store.run_script("suggest.py", *args, timeout=60)
-    except (ScriptError, subprocess.TimeoutExpired) as e:
-        log.warning("suggest failed: %s", e)
-        return {}
-    if proc.returncode != 0:
-        log.warning("suggest failed: %s", (proc.stderr or proc.stdout).strip()[-500:])
-        return {}
-    try:
-        return json.loads(proc.stdout) or {}
-    except json.JSONDecodeError:
-        return {}
-
-
 def file_text(path: Path | None) -> str:
     """A file's text for a prompt, cut at MAX_SOURCE_CHARS with a note ("" when there is none)."""
     if path is None or not path.is_file():
@@ -346,17 +370,94 @@ def _value(found: dict, key: str):
     return item.get("value") if isinstance(item, dict) else None
 
 
+def _named(said: str, person) -> bool:
+    """True when the message names this person: the handle, the name, or what INV-PEOPLE says they are called."""
+    if re.search(re.escape(person.handle) + r"(?![A-Za-z0-9_.-])", said):
+        return True
+    words = [person.name, *(re.sub(r"\s*(?:님|씨)$", "", c) for c in person.called)]
+    return any(len(w) >= 2 and w in said for w in words)
+
+
+def as_said(x: Expense, said: str, people) -> Expense:
+    """`from_message` as the message bears it out (`said`: its text with mentions as handles). A file can tell the
+    model that the person said something: with no message nothing was said, and an owner the message does not
+    name was not stated."""
+    stated = list(x.from_message) if said.strip() else []
+    if "owner" in stated:
+        person = people.by_handle(x.owner) if x.owner else None
+        if person is None or not _named(said, person):
+            stated.remove("owner")
+    return x.model_copy(update={"from_message": stated})
+
+
+def unusable(x: Expense) -> str | None:
+    """Why this answer makes no expense record (a Korean line), else None."""
+    if not x.is_expense:
+        return x.reason or "영수증이나 인보이스가 아니라서 아무것도 기록하지 않았어요."
+    currency = x.currency.strip().upper()
+    if currency not in ("KRW", "WON", "원", "₩", ""):
+        return (f"원화 금액이 없는 외화({one_line(currency, 10)}) 문서라서 기록하지 않았어요. 카드 내역의 원화 청구액을 "
+                "`원화 29,000원`처럼 적어 다시 보내 주세요.")
+    if x.amount is None or not x.date or not x.merchant:
+        missing = [k for k, v in (("금액", x.amount), ("결제일", x.date), ("가맹점", x.merchant)) if not v]
+        return f"{'·'.join(missing)}을(를) 읽지 못해서 기록하지 않았어요. 잘 보이게 다시 찍어 보내 주세요."
+    try:
+        dt.date.fromisoformat(x.date)
+    except ValueError:
+        return f"결제일 `{x.date}`은(는) 달력에 없는 날짜라서 기록하지 않았어요. 잘 보이게 다시 찍어 보내 주세요."
+    if x.amount <= 0:
+        return f"금액이 {x.amount:,}원이라서 기록하지 않았어요. 취소 전표라면 처음 결제한 지출을 확인해 주세요."
+    if x.amount > MAX_AMOUNT:
+        return f"금액이 {x.amount:,}원으로 읽혀서 기록하지 않았어요. 금액을 확인하고 직접 적어 주세요."
+    return None
+
+
+def _checks(x: Expense, today: dt.date) -> tuple[int | None, list[str]]:
+    """(the VAT to keep, lines about an odd date or VAT) of a usable answer."""
+    notes = []
+    day = dt.date.fromisoformat(x.date)
+    if day > today + dt.timedelta(days=1):
+        notes.append(f"결제일 {x.date}이 오늘보다 뒤예요. 날짜를 확인해 주세요 (확인 필요).")
+    elif day < today - dt.timedelta(days=365):
+        notes.append(f"결제일 {x.date}이 1년보다 전이에요. 연도를 확인해 주세요 (확인 필요).")
+    vat = x.vat
+    if vat is not None and not 0 <= vat < x.amount:
+        notes.append(f"부가세가 {vat:,}원으로 읽혀 적지 않았어요 (확인 필요).")
+        vat = None
+    elif vat is not None and vat > x.amount // 11 + 10:
+        notes.append(f"부가세 {vat:,}원이 합계의 1/11보다 커요 (확인 필요).")
+    return vat, notes
+
+
+def _known(people, handles) -> tuple[list[str], int]:
+    """(the INV-PEOPLE handles among these, how many others there were)."""
+    handles = list(dict.fromkeys(handles))
+    known = [h for h in handles if people.by_handle(h)]
+    return known, len(handles) - len(known)
+
+
+def _refusal(tb: Toolbox, text: str) -> str:
+    """create_record's error (written for the agent) as a line for the person."""
+    found = re.search(r"already recorded as (EXP-\d{8}-\d+)", text)
+    if not found:
+        return "기록 검사에 걸려서 저장하지 않았어요: " + one_line(text.removeprefix("not created: "), 500)
+    doc_id = found.group(1)
+    what = ("같은 파일" if "receipt image" in text else "같은 인보이스 번호" if "invoice " in text
+            else "같은 카드 승인번호")
+    loaded = tb.store.read(doc_id)
+    hint = (f" 카드 내역으로 만든 지출이면 그 카드의 [사진 보낼게요]를 누르고 다시 보내 주세요."
+            if loaded and loaded[0].get("match_state") == "matched" and not loaded[0].get("attachment") else "")
+    return f"이미 `{doc_id}`(으)로 기록된 지출이에요 ({what}). 다시 기록하지 않았어요.{hint}"
+
+
 def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], threshold: int,
             suggest: Callable[..., dict] | None = None) -> tuple[str | None, list[str]]:
     """Create the expense draft from the answer. Returns (EXP id or None, Korean lines for the person)."""
-    if not x.is_expense:
-        return None, [x.reason or "영수증이나 인보이스가 아니라서 아무것도 기록하지 않았어요."]
-    if x.amount is None or not x.date or not x.merchant:
-        missing = [k for k, v in (("금액", x.amount), ("결제일", x.date), ("가맹점", x.merchant)) if not v]
-        return None, [f"{'·'.join(missing)}을(를) 읽지 못해서 기록하지 않았어요. 잘 보이게 다시 찍어 보내 주세요."]
+    if why := unusable(x):
+        return None, [why]
     stated = set(x.from_message)
     category, attendees, purpose, payment = x.category, list(x.attendees), x.purpose.strip(), x.payment_method
-    notes: list[str] = []
+    vat, notes = _checks(x, tb.ctx.today)
     found = (suggest or (lambda **kw: {}))(merchant=x.merchant, owner=owner, card=x.card_last4,
                                             biz_no=x.merchant_biz_no) or {}
     filled = []
@@ -370,6 +471,9 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
         purpose = str(_value(found, "purpose"))
     if _value(found, "payment_method") and "payment_method" not in stated:
         payment = _value(found, "payment_method")
+    attendees, strangers = _known(tb.people, attendees)
+    if strangers:
+        notes.append(f"함께한 사람 중 INV-PEOPLE에 없는 {strangers}명은 적지 않았어요 (확인 필요).")
     if filled and found.get("latest"):
         notes.append(f"지난번(`{found['latest']}`)처럼 {', '.join(filled)}(으)로 적었어요. 다르면 확인 카드에서 "
                      "[고칠게요]를 눌러 주세요.")
@@ -382,7 +486,7 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
         approval = None
     if x.amount >= threshold and not approval:
         notes.append(f"{cards.won(threshold)} 이상인데 이을 품의가 없어요 (품의 없이 기준 이상 지출).")
-    fields = {"amount": x.amount, "vat": x.vat, "merchant": x.merchant, "merchant_biz_no": x.merchant_biz_no,
+    fields = {"amount": x.amount, "vat": vat, "merchant": x.merchant, "merchant_biz_no": x.merchant_biz_no,
               "card_last4": x.card_last4, "approval_no": x.approval_no, "invoice_no": x.invoice_no, "time": x.time,
               "evidence": x.evidence, "payment_method": payment, "category": category,
               "attendees": attendees or None, "counterparty": x.counterparty, "service": x.service,
@@ -390,19 +494,21 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
     dups = [e.get("id") for e in tb.store.all_of("expense") if e.get("amount") == x.amount
             and str(e.get("date")) == x.date and e.get("merchant") == x.merchant]
-    title = re.sub(r"\s+", " ", x.title).strip() or x.merchant
+    title = x.title or x.merchant
     res = tb.create_record({"type": "expense", "title": title, "owner": owner, "date": x.date, "fields": fields,
                             "body": f"# {title}\n\n## 용도\n\n{purpose or '(확인 필요)'}\n"})
     text = "\n".join(c.get("text", "") for c in res.get("content", []))
     if res.get("is_error"):
-        return None, ["기록하지 못했어요: " + text.removeprefix("not created: ")]
+        return None, [_refusal(tb, text)]
     doc_id = tb.ctx.created[-1]
     pay = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}[payment]
     pay += f" {x.card_last4}" if x.card_last4 else ""
+    missing = expense_checks.check(tb.store, doc_id).missing   # the card then has no [맞아요]
     head = (f"`{doc_id}` {x.merchant} {x.amount:,}원 ({x.date}, {category}, {pay})을 확인 대기로 기록했어요. "
-            "맞으면 [맞아요]를 눌러 주세요.")
+            + (f"확정하려면 필요한 것: {', '.join(missing)}. [고칠게요]로 알려 주세요." if missing
+               else "맞으면 [맞아요]를 눌러 주세요."))
     notes += [f"같은 날 같은 금액·가맹점의 `{d}`이 있어요. 중복인지 확인해 주세요." for d in dups if d]
-    return doc_id, [head, *notes, *x.notes[:3]]
+    return doc_id, [head, *notes, *x.notes]
 
 
 def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
@@ -413,31 +519,39 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
     doc, body = loaded
     if not x.is_expense:
         return [x.reason or "영수증이 아니라서 아무것도 바꾸지 않았어요."]
+    foreign = x.currency.strip().upper() not in ("KRW", "WON", "원", "₩", "")   # the statement's won stands
     differ = []
-    if x.amount is not None and doc.get("amount") not in (None, "") and x.amount != doc.get("amount"):
+    # a partly refunded payment: the record holds what is left, the receipt says what was paid
+    refund = re.search(rf"^{expense_chase.REFUNDED} ([\d,]+)원", body, flags=re.M)
+    before_refund = bool(refund and x.amount and isinstance(doc.get("amount"), int)
+                         and x.amount == doc["amount"] + int(refund.group(1).replace(",", "")))
+    if not foreign and x.amount is not None and doc.get("amount") not in (None, "") and x.amount != doc.get("amount") \
+            and not before_refund:
         differ.append(f"금액 {x.amount:,}원 (카드 내역 {int(doc['amount']):,}원)")
     if x.date and doc.get("date") and x.date != str(doc.get("date")):
         differ.append(f"날짜 {x.date} (카드 내역 {doc['date']})")
+    if x.card_last4 and doc.get("card_last4") and x.card_last4 != str(doc["card_last4"]):
+        differ.append(f"카드 끝 {x.card_last4} (카드 내역 {doc['card_last4']})")
     if differ:
-        return [f"영수증이 카드 내역과 달라서 `{doc_id}`은(는) 바꾸지 않았어요: {', '.join(differ)}. 맞는 영수증인지 "
-                "확인해 주세요."]
+        return [f"영수증이 카드 내역과 달라서 사진만 붙이고 `{doc_id}`의 내용은 바꾸지 않았어요: {', '.join(differ)}. "
+                "맞는 영수증인지 확인해 주세요."]
     stated = set(x.from_message)
-    fields = {"evidence": x.evidence, "vat": x.vat, "merchant_biz_no": x.merchant_biz_no,
+    vat = None if foreign or before_refund or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
+    fields = {"evidence": x.evidence, "vat": vat, "merchant_biz_no": x.merchant_biz_no,
               "approval_no": x.approval_no, "time": x.time}
     if "category" in stated:
         fields["category"] = x.category
     if "attendees" in stated and x.attendees:
-        fields["attendees"] = list(x.attendees)
+        fields["attendees"] = _known(tb.people, x.attendees)[0]
     fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
     args = {"id": doc_id, "fields": fields}
     if "purpose" in stated and x.purpose.strip():
-        title = re.search(r"^# .*$", body, re.M)
-        args["body"] = (title.group(0) if title else f"# {doc.get('title')}") + f"\n\n## 용도\n\n{x.purpose.strip()}\n"
+        args["body"] = with_purpose(body, x.purpose.strip(), receipt=True)   # the other sections may hold a person's words
     res = tb.update_record(args)
     text = "\n".join(c.get("text", "") for c in res.get("content", []))
     if res.get("is_error"):
         return [f"`{doc_id}`에 반영하지 못했어요: {text}"]
-    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes[:3]]
+    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes]
 
 
 def propose(tb: Toolbox, x: TaskList) -> str:

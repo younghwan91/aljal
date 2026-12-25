@@ -67,7 +67,7 @@ SEP = "|"                                      # inside button values (Discord c
 URL = re.compile(r"(?i)\b(?:https?|webcal)://[^\s<>|\"'`]+")
 EMAIL = re.compile(r"^[^@\s]+@([^@\s]+\.[^@\s]+)$")
 ROLE = re.compile(r"\s*\(.*$")                 # '박상훈 (팀장)' -> '박상훈'
-COMPANY_NOISE = re.compile(r"\(주\)|㈜|주식회사|[\W_]+")
+COMPANY_NOISE = re.compile(r"\(주\)|㈜|주식회사|유한회사|\(유\)|[\W_]+")
 # a calendar on one of these is personal mail: its domain says nothing about who is in the company
 PUBLIC_MAIL = frozenset({"gmail.com", "googlemail.com", "naver.com", "daum.net", "hanmail.net", "kakao.com",
                          "nate.com", "outlook.com", "hotmail.com", "live.com", "icloud.com", "me.com", "yahoo.com",
@@ -187,7 +187,7 @@ def fetch(url: str, opener=None, timeout: float = TIMEOUT, limit: int = MAX_BYTE
         with (opener or urllib.request.build_opener(_HttpsOnly())).open(req, timeout=timeout) as resp:
             if urllib.parse.urlsplit(resp.geturl()).scheme.lower() != "https":
                 raise CalendarError("redirect")
-            while chunk := resp.read(64 * 1024):
+            while chunk := resp.read1(64 * 1024):   # what has arrived: read() would wait past the deadline
                 size += len(chunk)
                 if size > limit:
                     raise CalendarError("size")
@@ -302,12 +302,23 @@ def _event(comp, tz: dt.tzinfo) -> Event | None:
     return Event(key, title, start, max(end, start), all_day, tuple(people))
 
 
+def _too_often(comp) -> bool:
+    """A rule that repeats every minute or second: no meeting does, and expanding it would fill the memory."""
+    rules = comp.get("RRULE") or []
+    for rule in rules if isinstance(rules, list) else [rules]:
+        if (str((rule.get("FREQ") or [""])[0]).upper() in ("SECONDLY", "MINUTELY") or len(rule.get("BYSECOND") or []) > 1
+                or len(rule.get("BYMINUTE") or []) > 4):
+            return True
+    return False
+
+
 def parse(data: bytes, start: dt.datetime, end: dt.datetime, tz: dt.tzinfo) -> Feed:
     """The events between `start` and `end`, recurring ones expanded, cancelled ones left out, times in `tz`."""
     import icalendar
     import recurring_ical_events
     try:
         cal = icalendar.Calendar.from_ical(data)
+        cal.subcomponents = [c for c in cal.subcomponents if not _too_often(c)]
         found = recurring_ical_events.of(cal).between(start, end)
     except Exception:  # whatever the file holds, say only that it is not a calendar
         raise CalendarError("format") from None
@@ -406,7 +417,7 @@ class Calendars:
         self.ticks: Callable[[], float] = time.monotonic
         self._cache: BoundedCache = BoundedCache(CACHE_MAX)   # handle -> (ticks, digest, day, feed)
         self._lock = threading.Lock()
-        self._fetching = threading.Lock()
+        self._fetching: dict[str, threading.Lock] = {}   # one per person: a slow server holds up only its owner
 
     # ---------------------------------------------------------------- connection
 
@@ -460,9 +471,10 @@ class Calendars:
 
         with self._lock:
             hit = cached()
+            fetching = self._fetching.setdefault(handle, threading.Lock())
         if hit:
             return hit[3]
-        with self._fetching:            # one download at a time; a second caller finds the first one's result
+        with fetching:                  # one download at a time; a second caller finds the first one's result
             with self._lock:
                 hit = cached()
             if hit:
@@ -556,16 +568,17 @@ def filled(doc: dict, body: str, s: Suggestion) -> bool:
     return _line(s.event.title) in purpose_text(body) and set(s.handles) <= attendees
 
 
-def with_purpose(body: str, line: str) -> str:
-    """The body with `line` as '## 용도', keeping an `영수증 없음:` reason line (expense_chase.py)."""
-    from .expense_chase import NO_RECEIPT
+def with_purpose(body: str, line: str, receipt: bool = False) -> str:
+    """The body with `line` as '## 용도', keeping the lines code wrote there (expense_chase.py): what a partial
+    cancellation took off, and an `영수증 없음:` reason unless there is a `receipt` now."""
+    from .expense_chase import NO_RECEIPT, REFUNDED
     head = re.search(r"^## 용도[ \t]*$", body, re.M)
     if not head:
         return body.rstrip("\n") + f"\n\n## 용도\n\n{line}\n"
     start = head.end()
     nxt = re.search(r"^## ", body[start:], re.M)
     end = start + nxt.start() if nxt else len(body)
-    kept = [x.strip() for x in body[start:end].split("\n") if x.strip().startswith(NO_RECEIPT)]
+    kept = [x.strip() for x in body[start:end].split("\n") if x.strip().startswith(REFUNDED if receipt else (NO_RECEIPT, REFUNDED))]
     section = "\n".join([line] + kept)
     return body[:start] + "\n\n" + section + "\n" + ("\n" if nxt else "") + body[end:]
 
@@ -779,9 +792,9 @@ class Buttons:
         if not res.ok:
             return self.a._invalid(click, res.errors)
         if click.channel and click.message:
-            card = self.a.expense_view({**doc, **fields}, new_body)[0]
-            self.a.messenger.update(click.channel, click.message,
-                                    card.noted(f"일정대로 채웠어요. 확인하고 확정해 주세요 — {self.a._stamp()}"))
+            card = self.a.expense_view(*self.a.store.read(doc_id))[0]
+            self.a.redraw(click.channel, click.message,
+                          card.noted(f"일정대로 채웠어요. 확인하고 확정해 주세요 — {self.a._stamp()}"))
         log.info("calendar fill on %s by %s", doc_id, owner)
         return "ok"
 
@@ -793,5 +806,5 @@ class Buttons:
             card = person_settings.settings_card(handle, self.a.prefs.get(handle), self.a.config().brief.time,
                                                  calendar=False)
             note = "캘린더 연결을 끊었어요. 주소도 지웠어요" if gone else "이미 끊겨 있어요"
-            self.a.messenger.update(click.channel, click.message, card.noted(f"{note} — {self.a._stamp()}"))
+            self.a.redraw(click.channel, click.message, card.noted(f"{note} — {self.a._stamp()}"))
         return "ok" if gone else "stale"

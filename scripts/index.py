@@ -2,9 +2,9 @@
 """Build the SQLite index of every record: .aljal/index.db.
 
 The Markdown records in git are the source of truth; this index is a cache that
-can be deleted and rebuilt at any time. Each run builds a fresh database in a
-temporary file and swaps it in, so a reader never sees a half-built index and
-running it twice gives the same database.
+can be deleted and rebuilt at any time. Each run replaces the whole content in one
+SQLite transaction, so a reader never sees a half-built index, runs at the same
+time take turns, and running it twice gives the same content.
 
 Tables and views:
   docs       id, type, title, date, owner, status, path, frontmatter (JSON), body
@@ -25,8 +25,8 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
-import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -36,7 +36,7 @@ import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / ".aljal" / "index.db"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -67,7 +67,9 @@ CREATE VIEW tasks AS SELECT id, title, date, owner, status,
 CREATE VIEW approvals AS SELECT id, title, date, owner, status,
     json_extract(frontmatter, '$.approver') AS approver,
     json_extract(frontmatter, '$.amount') AS amount,
-    coalesce(json_extract(frontmatter, '$.approved_amount'), json_extract(frontmatter, '$.amount')) AS approved_amount,
+    CASE WHEN status IN ('approved', 'purchased') THEN
+        coalesce(json_extract(frontmatter, '$.approved_amount'), json_extract(frontmatter, '$.amount'))
+    END AS approved_amount,
     json_extract(frontmatter, '$.vendor') AS vendor,
     json_extract(frontmatter, '$.payment_method') AS payment_method,
     json_extract(frontmatter, '$.needed_by') AS needed_by,
@@ -173,19 +175,34 @@ def _insert(con: sqlite3.Connection, fts: str, d: dict) -> None:
                     (cur.lastrowid, str(x["id"]), x.get("title") or "", _fields_text(x), d["body"]))
 
 
-def _leave_wal(db: Path) -> None:
-    """Check an existing index out of WAL mode (update() turns it on), so swapping the file in place
-    leaves no -wal file of the old database next to the new one."""
-    if not db.exists():
-        return
+def _replace_content(db: Path, root: Path, tokenizer: str | None) -> tuple[int, str, list[str]]:
+    """Drop and refill every table of `db` in one write transaction. Never swaps the file: a new file next to
+    the -wal of an open reader corrupts the index."""
+    con = sqlite3.connect(db, timeout=30, isolation_level=None)
     try:
-        con = sqlite3.connect(db, timeout=10)
-        try:
+        con.execute("BEGIN IMMEDIATE")   # before reading the records, so an update() meanwhile comes after us
+        docs, warnings = load_docs(root)
+        old = con.execute("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+        # virtual tables first (their shadow tables go with them), then views, then what is left
+        old.sort(key=lambda r: (not str(r[2]).startswith("CREATE VIRTUAL"), r[0] != "view"))
+        for kind, name, _ in old:
+            if kind in ("table", "view"):
+                con.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
+        for statement in SCHEMA.split(";"):
+            if statement.strip():
+                con.execute(statement)
+        fts = create_fts(con, tokenizer)
+        con.executemany("INSERT INTO meta VALUES (?, ?)", [
+            ("schema_version", SCHEMA_VERSION), ("fts", fts), ("root", _rel(root))])
+        for d in docs:
+            _insert(con, fts, d)
+        con.execute("COMMIT")
+        with contextlib.suppress(sqlite3.OperationalError):   # open readers: it stays in WAL mode
+            con.execute("PRAGMA busy_timeout=0")
             con.execute("PRAGMA journal_mode=DELETE")
-        finally:
-            con.close()
-    except sqlite3.DatabaseError:
-        pass   # not a database we can open: replacing it is all that is left
+    finally:
+        con.close()   # an open transaction is rolled back
+    return len(docs), fts, warnings
 
 
 def build(root: Path, db: Path = DEFAULT_DB, tokenizer: str | None = "trigram") -> dict:
@@ -193,25 +210,17 @@ def build(root: Path, db: Path = DEFAULT_DB, tokenizer: str | None = "trigram") 
     root = Path(root)
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a folder")
-    docs, warnings = load_docs(root)
     db = Path(db)
     db.parent.mkdir(parents=True, exist_ok=True)
-    tmp = db.with_name(db.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    con = sqlite3.connect(tmp)
     try:
-        con.executescript(SCHEMA)
-        fts = create_fts(con, tokenizer)
-        con.executemany("INSERT INTO meta VALUES (?, ?)", [
-            ("schema_version", SCHEMA_VERSION), ("fts", fts), ("root", _rel(root))])
-        for d in docs:
-            _insert(con, fts, d)
-        con.commit()
-    finally:
-        con.close()
-    _leave_wal(db)
-    os.replace(tmp, db)
-    return {"db": str(db), "docs": len(docs), "fts": fts, "warnings": warnings}
+        count, fts, warnings = _replace_content(db, root, tokenizer)
+    except sqlite3.DatabaseError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            raise
+        for suffix in ("", "-wal", "-shm", "-journal"):   # not a database any more: start over
+            db.with_name(db.name + suffix).unlink(missing_ok=True)
+        count, fts, warnings = _replace_content(db, root, tokenizer)
+    return {"db": str(db), "docs": count, "fts": fts, "warnings": warnings}
 
 
 def update(root: Path, db: Path = DEFAULT_DB, paths: list[Path] = ()) -> dict:

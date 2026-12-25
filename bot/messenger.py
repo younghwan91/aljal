@@ -144,6 +144,13 @@ class Submission:
     handle: Any = None            # the adapter's own handle for answering this submission
 
 
+def after_confirm(outcome: str) -> str:
+    """What a confirm prompt says once its button's handler has ended."""
+    if outcome == "error":   # the handler may have written before it failed (actions.on_click tells the person)
+        return "처리하다가 문제가 생겼어요."
+    return "처리했어요." if outcome == "ok" else "처리하지 않았어요."
+
+
 @dataclass(frozen=True)
 class Sent:
     channel: str
@@ -173,9 +180,8 @@ def chunks(text: str, limit: int) -> list[str]:
             buf = line
         else:
             buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out
+    out.append(buf)
+    return [piece for piece in out if piece.strip()]   # no platform takes a blank message
 
 
 class History:
@@ -250,6 +256,10 @@ class Messenger:
     id_column = ""       # INV-PEOPLE column holding this platform's user ids
     card_field: str | None = None   # record field noting the card message, if the platform keeps one
     capabilities = Capabilities()
+
+    def edits_old(self, channel: str) -> bool:
+        """True when a card sent there days ago can still be edited (else `update` sends a second message)."""
+        return self.capabilities.edit and not self.capabilities.edit_within
 
     @property
     def home_tab(self) -> bool:

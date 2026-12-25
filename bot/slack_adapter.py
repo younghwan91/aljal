@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import urllib.parse
+import urllib.request
 
 from . import cards, limits
 from .messenger import (BOLD, MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Said, Sent, Submission, fetch_url)
+                        Messenger, Said, Sent, Submission)
 
 log = logging.getLogger(__name__)
 
@@ -21,12 +23,25 @@ IGNORED_SUBTYPES = {"bot_message", "message_changed", "message_deleted", "channe
                     "channel_topic", "channel_purpose", "channel_name", "pinned_item", "unpinned_item",
                     "group_join", "group_leave", "ekm_access_denied", "tombstone"}
 SLACK_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+SLACK_HOSTS = ("slack.com", "slack-gov.com")
 REPEAT = re.compile(r"\.\d+$")   # Slack wants unique action_ids in a block: repeats get ".1", ".2"
+
+
+TOKEN_ERRORS = ("invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired",
+                "not_allowed_token_type")
+
+
+def literal(text: str) -> str:
+    """Text whose `<...>` stays text: a merchant or a mail subject could else be a disguised link
+    (`<https://evil|홈택스>`) or call everyone (`<!channel>`). What the bot writes itself stays: a mention of one
+    person (`<@U…>`), a link to a channel (`<#C…>`), an address shown as it is. Escaping twice changes nothing."""
+    text = re.sub(r"&(?!(?:amp|lt|gt);)", "&amp;", text)
+    return re.sub(r"<(?!@[UW][A-Z0-9]+>|#C[A-Z0-9]+>|https?://[^\s<>|]+>)", "&lt;", text)
 
 
 def mrkdwn(text: str) -> str:
     """Neutral markup to Slack mrkdwn: **bold** becomes *bold*; `code`, > quotes and bullets stay."""
-    return BOLD.sub(r"*\1*", text)
+    return BOLD.sub(r"*\1*", literal(text))
 
 
 # --------------------------------------------------------------------------- Block Kit
@@ -70,7 +85,7 @@ def blocks(card: Card) -> list[dict]:
     if card.buttons:
         out.append({"type": "actions", "elements": _elements(card.buttons)})
     if card.footer:
-        out.append(context(card.footer))
+        out.append(context(mrkdwn(card.footer)))
     return out
 
 
@@ -86,7 +101,7 @@ def home_view(card: Card) -> dict:
             paragraphs.append([])
     out += [_md(mrkdwn("\n".join(p))) for p in paragraphs if p]
     if card.footer:
-        out.append(context(card.footer))
+        out.append(context(mrkdwn(card.footer)))
     return {"type": "home", "blocks": out[:100]}
 
 
@@ -180,9 +195,38 @@ def submission(body: dict, ack) -> Submission:
                       reject=lambda message: ack(response_action="errors", errors={"text": message}))
 
 
+def slack_host(url: str) -> bool:
+    """True for an https address of Slack itself, the only place the bot token may go: a file shared from another
+    service carries that service's address."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == h or host.endswith("." + h) for h in SLACK_HOSTS)
+
+
+class _SlackOnly(urllib.request.HTTPRedirectHandler):
+    """urllib repeats the Authorization header at the address a redirect names."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not slack_host(newurl):
+            raise PermissionError("Slack sent the download on to another site")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_file(url: str, token: str, timeout: int = 60):
+    """The response for a Slack url_private, asked for with the bot token (needs the files:read scope)."""
+    if not slack_host(url):
+        raise PermissionError("the file is not stored in Slack (shared from another service); upload it itself")
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    return urllib.request.build_opener(_SlackOnly).open(req, timeout=timeout)
+
+
 def download(url: str, token: str, limit: int = MAX_FILE_BYTES) -> bytes:
-    """Fetch a Slack url_private with the bot token (needs the files:read scope)."""
-    data, ctype = fetch_url(url, {"Authorization": f"Bearer {token}"}, limit)
+    """Fetch a Slack url_private with the bot token."""
+    with open_file(url, token) as resp:
+        ctype = resp.headers.get("Content-Type", "")
+        data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
     if "text/html" in ctype:
         raise PermissionError("Slack returned a web page instead of the file (is files:read granted?)")
     return data
@@ -213,7 +257,9 @@ class SlackMessenger(Messenger):
         if isinstance(content, Card):
             kwargs["blocks"] = blocks(content)
             content = content.text
-        resp = self.client.chat_postMessage(channel=channel, text=content, **kwargs)
+        # no link previews: Slack fetches them unasked, so a URL the model wrote would leave by itself
+        resp = self.client.chat_postMessage(channel=channel, text=literal(content), unfurl_links=False, unfurl_media=False,
+                                            **kwargs)
         return Sent(channel, resp["ts"])
 
     def send_dm(self, user: str, content: str | Card) -> Sent:
@@ -224,13 +270,13 @@ class SlackMessenger(Messenger):
         return self._post(channel, content, reply_to)
 
     def update(self, channel: str, message: str, card: Card) -> None:
-        self.client.chat_update(channel=channel, ts=message, text=card.text, blocks=blocks(card))
+        self.client.chat_update(channel=channel, ts=message, text=literal(card.text), blocks=blocks(card))
 
     def edit_text(self, channel: str, message: str, text: str) -> None:
-        self.client.chat_update(channel=channel, ts=message, text=text)
+        self.client.chat_update(channel=channel, ts=message, text=literal(text))
 
     def reply_private(self, click: Click, text: str) -> None:
-        self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=text)
+        self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=literal(text))
 
     def open_form(self, click: Click, form: Form) -> None:
         self.client.views_open(trigger_id=click.handle, view=modal_view(form))
@@ -262,7 +308,7 @@ class SlackMessenger(Messenger):
                 raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
             dest.write_bytes(data)
             return
-        ctype = limits.stream_url(url, dest, limit, {"Authorization": f"Bearer {self.token}"})
+        ctype = limits.stream_to_file(lambda: open_file(url, self.token), dest, limit)
         if "text/html" in ctype:
             dest.unlink(missing_ok=True)
             raise PermissionError("Slack returned a web page instead of the file (is files:read granted?)")
@@ -354,17 +400,31 @@ def endpoint(settings, web=None):
     """The Slack side of hub.run: Socket Mode, so `serve` blocks and the webhook server is not used."""
     from slack_bolt import App
     from slack_bolt.adapter.socket_mode import SocketModeHandler
+    from slack_bolt.error import BoltError
+    from slack_sdk.errors import SlackApiError
 
-    from .hub import Endpoint
+    from .hub import Endpoint, StartError
 
-    app = App(token=settings.slack_bot_token)
+    def refused(name: str) -> StartError:
+        return StartError(f"Slack refused {name}. Copy it again from https://api.slack.com/apps into deploy/.env, then "
+                          "`docker compose up -d` again")
+
+    try:
+        app = App(token=settings.slack_bot_token)
+    except BoltError:   # its auth.test said no
+        raise refused("SLACK_BOT_TOKEN") from None
     messenger = SlackMessenger(app.client, app.client.auth_test()["user_id"], settings.slack_bot_token)
 
     def serve(inbox) -> None:
         register(app, inbox.bot, messenger)
         inbox.bot.scheduler.start()
-        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model,
+        log.info("aljal Slack bot up: records %s, model %s, push %s", settings.records_dir, settings.model_in_use,
                  settings.git_push)
-        SocketModeHandler(app, settings.slack_app_token).start()
+        try:
+            SocketModeHandler(app, settings.slack_app_token).start()
+        except SlackApiError as e:
+            if e.response.get("error") in TOKEN_ERRORS:
+                raise refused("SLACK_APP_TOKEN") from None
+            raise
 
     return Endpoint(messenger, serve)

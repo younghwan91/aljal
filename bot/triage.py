@@ -77,34 +77,6 @@ def fridays(today: dt.date) -> list[tuple[str, dt.date]]:
     return [(f"{names[0]} ({friday.month}/{friday.day})", friday), (f"{names[1]} ({nxt.month}/{nxt.day})", nxt)]
 
 
-def parse_due(text: str, today: dt.date) -> dt.date | None:
-    """A typed deadline: 2026-12-24, 12/24, 12월 24일, 오늘, 내일, 모레, 금요일, 이번 주 금, 다음 주 수요일."""
-    s = re.sub(r"\s+", "", text or "")
-    s = re.sub(r"(전까지|까지|쯤)$", "", s)
-    if s in ("오늘", "내일", "모레"):
-        return today + dt.timedelta(days=("오늘", "내일", "모레").index(s))
-    try:
-        m = re.fullmatch(r"(\d{4})[-./년](\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        m = re.fullmatch(r"(\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            month, day = int(m.group(1)), int(m.group(2))
-            d = dt.date(today.year, month, day)
-            return d if d >= today else dt.date(today.year + 1, month, day)
-    except ValueError:
-        return None
-    m = re.fullmatch(r"(이번주|다음주)?([월화수목금토일])(요일)?", s)
-    if m and (m.group(1) or m.group(3) or m.group(2) != "일"):
-        wd = WEEKDAYS.index(m.group(2))
-        monday = today - dt.timedelta(days=today.weekday())
-        if m.group(1) == "이번주":
-            return monday + dt.timedelta(days=wd)
-        if m.group(1) == "다음주":
-            return monday + dt.timedelta(days=7 + wd)
-        return today + dt.timedelta(days=(wd - today.weekday()) % 7)
-    return None
-
 
 def add_action_item(body: str, line: str) -> str:
     """The meeting body with `line` appended to `## 액션아이템` (a lone '- 없음' goes)."""
@@ -188,9 +160,11 @@ def task_change(*, title: str, owner: str, due: str, source: str, date: str, cli
 
 
 def sent_note(task: str, owner: str, sent: str, id_column: str) -> str:
-    """What happened to the owner's task card, from `Actions.send_card`'s result."""
+    """What happened to the owner's task card, from `Actions.try_card`'s result."""
     if sent.startswith("no_id:"):
         return f"`{task}`를 만들었어요. {owner}의 {id_column}가 INV-PEOPLE에 없어 업무 카드는 보내지 못했어요."
+    if sent == "failed":
+        return f"`{task}`를 만들었어요. {owner}에게 업무 카드를 보내지 못했어요 (DM이 막혀 있을 수 있어요). 직접 알려 주세요."
     return f"`{task}`를 만들어 {owner}에게 보냈어요."
 
 
@@ -337,7 +311,10 @@ class Triage:
     def refresh(self, meeting_id: str, channel: str, message: str, note: str = "") -> None:
         where = (channel, message) if channel and message else self.book.card(meeting_id)
         if where:
-            self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            try:
+                self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            except Exception:   # the pick is saved; the card shows it at the next one
+                log.warning("could not redraw the triage card of %s", meeting_id, exc_info=True)
 
     def apply(self, item: Item, action: str, choice: str, clicker: str, channel: str, message: str,
               due_text: str = "") -> tuple[str, list[str]]:
@@ -380,11 +357,16 @@ class Triage:
         change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,
                              quote=item.quote, detail=item.detail, source=item.meeting, clicker=clicker,
                              date=str(meeting.get("date") or self.clock().date().isoformat()))
-        res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
-                                         f"by {clicker}")
-        if not res.ok:
-            return res.errors, ""
-        task = res.id
+        # a stop between these commits leaves the task made and the item open: the next pick goes on with that task
+        task = next((str(t["id"]) for t in self.store.all_of("task") if loaded and t.get("source") == item.meeting
+                     and (t.get("title"), t.get("owner"), str(t.get("due"))) == (item.title, item.owner, item.due)
+                     and t.get("status") == "proposed" and t["id"] not in (meeting.get("tasks") or [])), None)
+        if task is None:
+            res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
+                                             f"by {clicker}")
+            if not res.ok:
+                return res.errors, ""
+            task = res.id
         notes = []
         if loaded:
             tasks = [t for t in (meeting.get("tasks") or []) if t] + [task]

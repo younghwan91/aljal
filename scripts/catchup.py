@@ -7,6 +7,7 @@
     python3 scripts/catchup.py examples/records --since 2026-12-01 --today 2026-12-14 --format json
 
 Since `--since` (a day, or a moment with its UTC offset; default 7 days before today):
+  (since then: by their `date`, or first committed after --since, as minutes written up on Monday are)
   새 결정          decisions recorded since then, team-wide, with what each replaces (supersedes) or
                    changes in part (amends)
   내게 온 업무     tasks given to --owner since then (their `date`), with who asked and the due date
@@ -113,7 +114,8 @@ def build(docs: list[dict], since: dt.datetime, owner: str | None,
     for d in docs:
         data = d["data"]
         t, day = data.get("type"), report._date(data.get("date"))
-        new = bool(day and day >= start)
+        key = Path(d["path"]).resolve()
+        new = bool(day and (day >= start or (before is not None and key in before and before[key] is None)))
         if t == "decision" and new:
             links = []
             if data.get("supersedes"):
@@ -136,7 +138,6 @@ def build(docs: list[dict], since: dt.datetime, owner: str | None,
             continue
         now = data.get("status")
         if before is not None:
-            key = Path(d["path"]).resolve()
             if key in before and before[key] is not None and before[key] != now:
                 changes.append({"doc": data.get("id"), "type": t, "title": data.get("title"), "from": before[key],
                                 "to": now})
@@ -145,9 +146,9 @@ def build(docs: list[dict], since: dt.datetime, owner: str | None,
             if when and when >= start:
                 changes.append({"doc": data.get("id"), "type": t, "title": data.get("title"), "from": None,
                                 "to": now})
-    key = lambda x: (x["date"], x["doc"] or "")  # noqa: E731
-    return {"decisions": sorted(decisions, key=key), "tasks": sorted(tasks, key=key),
-            "approvals": sorted(approvals, key=key), "changes": sorted(changes, key=lambda x: x["doc"] or ""),
+    by_day = lambda x: (x["date"], x["doc"] or "")  # noqa: E731
+    return {"decisions": sorted(decisions, key=by_day), "tasks": sorted(tasks, key=by_day),
+            "approvals": sorted(approvals, key=by_day), "changes": sorted(changes, key=lambda x: x["doc"] or ""),
             "source": "git" if before is not None else "fields"}
 
 

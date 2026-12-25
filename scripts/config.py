@@ -133,7 +133,9 @@ def load(path: Path | str | None = None, start: Path | None = None) -> dict:
     if tomllib is None:
         raise ConfigError(f"{path}: reading it needs Python 3.11 or newer (tomllib)")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))   # -sig: Notepad may put a byte order mark first
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: not UTF-8. Save it again as UTF-8") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from None
     return _check(_merge(DEFAULTS, data))

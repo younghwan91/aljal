@@ -28,21 +28,23 @@ docker compose -f deploy/compose.yaml exec bot python -m bot.kakaowork_adapter f
 ## 3. 띄우기
 
 ```bash
-cd <회사 레포>/deploy
-cp .env.example .env   # MESSENGER=slack,kakaowork, KAKAOWORK_APP_KEY, KAKAOWORK_VERIFY_JWT=1
-docker compose up -d
+cd <회사 레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"   # 봇이 커밋에 쓰는 이름
+cd deploy
+cp .env.example .env   # MESSENGER=slack,kakaowork, KAKAOWORK_APP_KEY, KAKAOWORK_VERIFY_JWT=1, RECORDS_HOST_DIR=..
+docker compose up -d --build
 ```
 
 `MESSENGER` 순서가 중요합니다. 한 사람의 DM·카드·브리핑은 INV-PEOPLE에 ID가 있는 메신저 중 순서상 첫 번째로 갑니다. 대표가 카카오워크 ID만 적혀 있으면, 팀원이 Slack에서 올린 품의의 승인 카드는 대표의 카카오워크 DM으로 가고, 승인 결과는 요청한 사람에게 Slack으로 갑니다. 팀 브리핑(`[brief] channel`)은 첫 메신저에만 올리므로 카카오워크를 맨 앞에 두지 않는 것을 권합니다.
 
 ## 4. 수신 요청 확인(JWT)
 
-카카오워크는 Request URL과 Callback URL로 보내는 요청에 `Authorization: Bearer <JWT>`를 붙일 수 있습니다. 이 헤더는 선택이고, 봇 설정에서 켜야 붙습니다. 토큰은 RS256으로 서명되고, 공개 키는 `GET https://api.kakaowork.com/v1/auth.jwks`(App Key로 호출)가 돌려줍니다.
+카카오워크는 Request URL과 Callback URL로 보내는 요청에 `Authorization: Bearer <JWT>`를 붙일 수 있습니다. 봇 설정에서 켜야 붙고, 봇은 기본으로 이 헤더가 없는 요청을 거절합니다. 토큰은 RS256으로 서명되고, 공개 키는 `GET https://api.kakaowork.com/v1/auth.jwks`(App Key로 호출)가 돌려줍니다.
 
 1. 관리자 페이지의 봇 설정에서 요청 인증(JWT) 항목을 켭니다. 화면 이름은 버전마다 다를 수 있어 확인하지 못했습니다.
 2. `deploy/.env`에 `KAKAOWORK_VERIFY_JWT=1`을 적고 봇을 다시 띄웁니다.
 
-켜면 봇은 토큰이 없는 요청을 거절하고(401), 서명이 틀리거나 만료된 토큰도 거절합니다. 키는 `kid`로 고르며, 처음 보는 `kid`가 오면 `auth.jwks`를 다시 읽습니다(키 교체 대응, 30초에 한 번까지). 끄면 토큰이 없는 요청은 받되, 토큰을 붙여 보낸 요청은 항상 검증합니다. 공개 주소를 쓴다면 켜는 것을 권합니다. 문서에 JWT 클레임(발급자, 대상)은 정의되어 있지 않아 서명과 `exp`만 봅니다. JWT를 끈 채로 두면 Callback URL을 아는 누구나 버튼 클릭을 흉내 낼 수 있습니다. 그래도 누른 사람의 ID가 승인자인지는 코드가 확인합니다.
+켜면 봇은 토큰이 없는 요청을 거절하고(401), 서명이 틀리거나 만료된 토큰도 거절합니다. 키는 `kid`로 고르며, 처음 보는 `kid`가 오면 `auth.jwks`를 다시 읽습니다(키 교체 대응, 30초에 한 번까지). `0`으로 끄면 토큰이 없는 요청도 받되, 토큰을 붙여 보낸 요청은 항상 검증합니다. 문서에 JWT 클레임(발급자, 대상)은 정의되어 있지 않아 서명과 `exp`만 봅니다. JWT를 끄면 Callback URL과 승인자의 카카오워크 ID를 아는 누구나 승인자 이름으로 [승인]을 누를 수 있습니다. 누른 사람의 ID가 그 요청 안에 적혀 오기 때문입니다. 끄지 않는 것을 권합니다.
 
 ## Slack과 다른 점
 

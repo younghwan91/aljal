@@ -130,7 +130,7 @@ class SlackCatchupTests(Base, unittest.TestCase):
         self.slack.channels["C1"] = [{"ts": self.ask_ts, "user": MINJI, "text": "<@UBOT> 놓친 거"}]
         self.ask()
         self.assertEqual(self.l1.runs, [])
-        self.assertIn("새 대화가 없어요", self.dm_card())
+        self.assertIn("사람이 새로 쓴 말은 없어요", self.dm_card())
         self.assertIn("놓친 기록", self.dm_card())
 
     def test_an_unreadable_channel_still_gets_the_records(self):
@@ -155,7 +155,17 @@ class SlackCatchupTests(Base, unittest.TestCase):
     def test_unknown_person(self):
         self.ask(user="U0STRANGER", at=ts(3))
         self.assertIn("아직 몰라요", self.slack.posts_to("C1")[-1]["text"])
+        self.assertIn("칸에 `U0STRANGER`를 적어 주면", self.slack.posts_to("C1")[-1]["text"])
         self.assertEqual(self.slack.named("conversations_history"), [])
+
+    def test_a_person_whose_row_has_a_mistake_and_no_register_at_all(self):
+        path = self.root / "records" / "inventory" / "INV-PEOPLE.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("| @jun |", "| jun |"), encoding="utf-8")
+        self.ask(user=JUN, at=ts(3))
+        self.assertIn("그 줄을 읽지 못했어요", self.slack.posts_to("C1")[-1]["text"])
+        path.unlink()
+        self.ask(user=JUN, at=ts(2))
+        self.assertIn("scripts/new.py people", self.slack.posts_to("C1")[-1]["text"])
 
     def test_router(self):
         def route(text, **kw):

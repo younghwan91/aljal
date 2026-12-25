@@ -1,9 +1,14 @@
 """Cards: expense check, approval decision, task status. Buttons carry the record id.
 
 Cards and forms are neutral (`messenger.Card`, `messenger.Form`); each platform adapter draws them.
+
+A button that decides something carries "<record id>~<fingerprint of what the card showed>" (`stamped`), so
+a press on a card drawn before the record changed is caught (`changed`).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 
 from .messenger import Button, Card, Confirm, Form
@@ -37,6 +42,19 @@ ACTION_IDS = (EXPENSE_CONFIRM, EXPENSE_FIX, APPROVAL_APPROVE, APPROVAL_REJECT,
 FORM_ACTIONS = (EXPENSE_FIX, TASK_BLOCKED, APPROVAL_REJECT,   # these answer the click with a form, not a write
                 TASK_DUE, TASK_HANDOFF, TASK_REASSIGN, TRIAGE_DUE_ASK)
 
+# these buttons' values are stamped; the handler gets the record id and compares the stamp
+# the AI team's report and cap cards (reports.py). [승인] [수정 요청]: value "PRJ-…~<fingerprint>";
+# [계속] [멈춤]: value "PRJ-…|<number of the cap>"
+PROJECT_APPROVE = "project_approve"
+PROJECT_CHANGES = "project_changes"
+JOB_CONTINUE = "job_continue"
+JOB_STOP = "job_stop"
+PROJECT_IDS = (PROJECT_APPROVE, PROJECT_CHANGES, JOB_CONTINUE, JOB_STOP)
+ACTION_IDS += PROJECT_IDS
+STAMPED = (EXPENSE_CONFIRM, APPROVAL_APPROVE, APPROVAL_REJECT, TASK_POSTPONE, TASK_EXTEND, PROJECT_APPROVE,
+           PROJECT_CHANGES)
+STAMP = "~"
+
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"
 VIEW_EXPENSE_FIX = "expense_fix_text"
@@ -52,6 +70,75 @@ EVIDENCE = {"card_slip": "카드전표", "tax_invoice": "세금계산서", "cash
             "invoice": "인보이스", "simple": "간이영수증", "none": "증빙 없음"}
 TASK_STATUS = {"proposed": "수락 대기", "open": "진행 전", "doing": "진행 중", "blocked": "막힘",
                "done": "완료", "dropped": "취소"}
+
+
+# the body line of a record made after material from outside the company (the web, attachments/, drafts/) was read
+# (agent.py): its card shows it, so the person who decides knows
+OUTSIDE_LINE = "바깥 자료를 읽고 만든 초안"
+
+
+def outside(body: str) -> bool:
+    return any(line.strip() == OUTSIDE_LINE for line in (body or "").splitlines())
+
+
+def without_outside(text: str, start: bool = False) -> str:
+    """`text` without the lines `outside` looks for (`start`: also those that go on after its words): in a model's
+    text they are no mark, as only code knows what was read."""
+    def said(line: str) -> bool:
+        return line.strip().startswith(OUTSIDE_LINE) if start else outside(line)
+    return "".join(x for x in text.splitlines(keepends=True) if not said(x))
+
+
+def _outside_lines(body: str) -> list[str]:
+    return [OUTSIDE_LINE] if outside(body) else []
+
+
+def record_of(value: str) -> str:
+    """What a button or form value is about: "EXP-…|<event>" and "APR-0001~<stamp>" both name one record,
+    and every button of it queues on that lock."""
+    return re.split(r"[|~]", value or "", maxsplit=1)[0]
+
+
+def _fingerprint(*shown) -> str:
+    plain = ["" if v in (None, "", []) else v for v in shown]
+    return hashlib.sha256(json.dumps(plain, ensure_ascii=False, default=str).encode()).hexdigest()[:8]
+
+
+def stamped(record_id: str, fingerprint: str) -> str:
+    return f"{record_id}{STAMP}{fingerprint}"
+
+
+def changed(value: str, fingerprint: str) -> bool:
+    """True when `value` was stamped on a card that showed something else. A card from before stamps
+    existed carries the bare id and passes."""
+    _, stamp, seen = (value or "").partition(STAMP)
+    return bool(stamp) and seen != fingerprint
+
+
+def approval_fingerprint(doc: dict, body: str) -> str:
+    """What an approver decides on: who asks, how much, for what (not who approves: checked on its own)."""
+    return _fingerprint(*(doc.get(k) for k in ("owner", "title", "amount", "approved_amount", "payment_method",
+                                               "vendor", "needed_by")),
+                        section(body, "목적", 100000), section(body, "품목", 100000))
+
+
+def expense_fingerprint(doc: dict, body: str) -> str:
+    """What the spender confirms."""
+    return _fingerprint(*(doc.get(k) for k in ("owner", "amount", "vat", "merchant", "date", "payment_method",
+                                               "card_last4", "evidence", "category", "approval", "attendees",
+                                               "counterparty", "service", "invoice_no")),
+                        section(body, "용도", 100000))
+
+
+def task_fingerprint(doc: dict) -> str:
+    """The due date [하루 미루기] and [3일 연장] count from: a second press of the same button finds it moved."""
+    return _fingerprint(doc.get("due"))
+
+
+def project_fingerprint(doc: dict, body: str) -> str:
+    """What a person approves: the project as it was when the report was posted."""
+    return _fingerprint(*(doc.get(k) for k in ("status", "title", "owner", "team", "lead", "appetite_usd",
+                                               "appetite_due")), body.strip())
 
 
 def won(v) -> str:
@@ -99,6 +186,7 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
     vat = f" (부가세 {won(doc['vat'])})" if doc.get("vat") not in (None, "") else ""
     title = f"**영수증을 이렇게 적었어요** `{i}`"
     lines = [
+        *_outside_lines(body),
         f"가맹점: **{doc.get('merchant', '-')}**   금액: **{won(doc.get('amount'))}**{vat}",
         f"결제일: {doc.get('date', '-')}   결제: {pay}   증빙: {EVIDENCE.get(doc.get('evidence'), doc.get('evidence') or '-')}",
         f"계정: {doc.get('category', '-')}" + (f"   품의: `{doc['approval']}`" if doc.get("approval") else ""),
@@ -119,9 +207,10 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
     if warnings:
         lines.append(rule_line(warnings))
     late = buttons and bool(late_approval)
+    confirm = stamped(i, expense_fingerprint(doc, body))
     if late:
         lines.append("품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요.")
-    row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, i, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
+    row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, confirm, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
            if buttons else ())
     if late:
         row += (Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, i, None,
@@ -148,6 +237,7 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
     card = f"법인카드 ({doc['card_last4']})" if doc.get("card_last4") else PAYMENT.get(doc.get("payment_method"), "-")
     title = f"**영수증이 없는 카드 결제예요** `{i}`"
     lines = [
+        *_outside_lines(body),
         f"가맹점: **{doc.get('merchant', '-')}**   금액: **{won(doc.get('amount'))}**",
         f"결제일: {doc.get('date', '-')}   결제: {card}",
         f"계정: {doc.get('category', '-')}",
@@ -168,7 +258,8 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
         lines.append("맞으면 [이대로 확정], 영수증이 있으면 [사진 보낼게요]를 눌러 주세요.")
     row: tuple = ()
     if buttons:
-        row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, i, "primary"),))
+        confirm = stamped(i, expense_fingerprint(doc, body))
+        row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, confirm, "primary"),))
                + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i)))
     return Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
                 row)
@@ -190,14 +281,54 @@ SETTING_IDS = (SETTING_SAVE, SETTING_SKIP, SETTING_RESET)
 ACTION_IDS += SETTING_IDS
 
 
+# --------------------------------------------------------------------------- decision
+
+def decision_card(doc: dict, body: str = "", thread: str | None = None) -> Card:
+    """A decision that waits for a person (bot/projects.py). No buttons: a person decides it by hand."""
+    i = doc.get("id", "")
+    lines = [*_outside_lines(body), f"정하는 사람: {', '.join(doc.get('deciders') or []) or '-'}"]
+    for name, limit in (("배경", 400), ("선택지", 900)):
+        if part := section(body, name, limit):
+            lines.append(f"{name}: {part}")
+    if thread:
+        lines.append(f"협의 스레드: <#{thread}>")
+    lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
+                 "reviewed_by에 본인 핸들을 적어 주세요.")
+    return Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines))
+
+
+# --------------------------------------------------------------------------- AI team: report and cap (reports.py)
+
+def report_card(doc: dict, body: str, lines: tuple | list = ()) -> Card:
+    """[승인] [수정 요청] under a 완료 report. A project that is not in `review` has no report to approve. The card
+    says what the question [승인] asks first does not: that nothing goes out with it."""
+    i, title = doc.get("id", ""), doc.get("title", "")
+    value = stamped(i, project_fingerprint(doc, body))
+    row = (Button("승인", PROJECT_APPROVE, value, "primary",
+                  Confirm("승인할까요?", f"`{i}`을(를) 끝난 일(done)로 확정합니다.", "승인")),
+           Button("수정 요청", PROJECT_CHANGES, value)) if doc.get("status") == "review" else ()
+    hint = ["맞으면 [승인], 고칠 것이 있으면 [수정 요청]을 눌러 주세요.",
+            "[승인]은 이 일을 닫기만 해요. 무엇을 보내거나 게시하거나 결제하지 않아요."] if row else []
+    return Card(f"완료 보고: {i} {title}", f"**완료 보고** `{i}` {title}",
+                (*_outside_lines(body), *lines, *hint), row)
+
+
+def cap_card(doc: dict, body: str, lines: tuple | list, number: int) -> Card:
+    """[계속] [멈춤] under the 상한 도달 report code writes; `number` names this cap."""
+    i, title = doc.get("id", ""), doc.get("title", "")
+    value = f"{i}|{number}"
+    return Card(f"상한 도달: {i} {title}", f"**상한 도달 보고** `{i}` {title}", (*_outside_lines(body), *lines),
+                (Button("계속", JOB_CONTINUE, value, "primary"), Button("멈춤", JOB_STOP, value, "danger")))
+
+
 # --------------------------------------------------------------------------- approval
 
-def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approval: str = "",
-                  spend: str = "") -> Card:
+def approval_card(doc: dict, body: str = "", buttons: bool = True, spend: str = "") -> Card:
     """`spend`: "승인 64만 / 집행 42만 / 잔액 22만" (bot.approvals.spend_line) once the approval is decided."""
     i = doc.get("id", "")
     title = f"**품의 승인 요청** `{i}` {doc.get('title', '')}"
     lines = [
+        *_outside_lines(body),
         f"요청: {doc.get('owner', '-')}   금액: **{won(doc.get('amount'))}**   결제: "
         f"{PAYMENT.get(doc.get('payment_method'), doc.get('payment_method') or '-')}",
     ]
@@ -214,21 +345,25 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, first_approva
     items = table_lines(section(body, "품목", 1500))
     if items:
         lines += items[:8]
-    if first_approval:
-        lines.append(first_approval)
+    amount = doc.get("amount")
+    if buttons and doc.get("approved_amount") not in (None, "", amount):   # edited by hand: [승인] records this
+        amount = doc["approved_amount"]
+        lines.append(f"승인 금액: **{won(amount)}** (요청 금액과 달라요)")
     if spend:
         lines.append(f"집행 현황: {spend}")
+    value = stamped(i, approval_fingerprint(doc, body))
     row = (
-        Button("승인", APPROVAL_APPROVE, i, "primary",
-                Confirm("승인할까요?", f"`{i}` {won(doc.get('amount'))}을 승인합니다.", "승인")),
-        Button("반려", APPROVAL_REJECT, i, "danger"),   # opens the reason form, which is its confirmation
+        Button("승인", APPROVAL_APPROVE, value, "primary",
+                Confirm("승인할까요?", f"`{i}` {won(amount)}을 승인합니다.", "승인")),
+        Button("반려", APPROVAL_REJECT, value, "danger"),   # opens the reason form, which is its confirmation
     ) if buttons else ()
     return Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row)
 
 
 # --------------------------------------------------------------------------- task
 
-def task_buttons(status: str, i: str) -> list[Button]:
+def task_buttons(status: str, i: str, postpone: str) -> list[Button]:
+    """`postpone`: the stamped value of [하루 미루기]."""
     if status == "proposed":
         row = [Button("수락", TASK_ACCEPT, i, "primary"), Button("완료", TASK_DONE, i),
                Button("막힘", TASK_BLOCKED, i, "danger")]
@@ -238,7 +373,7 @@ def task_buttons(status: str, i: str) -> list[Button]:
         row = [Button("다시 시작", TASK_RESUME, i, "primary"), Button("완료", TASK_DONE, i)]
     else:
         return []
-    return row + [Button("하루 미루기", TASK_POSTPONE, i), Button("기한 변경", TASK_DUE, i),
+    return row + [Button("하루 미루기", TASK_POSTPONE, postpone), Button("기한 변경", TASK_DUE, i),
                   Button("넘기기", TASK_HANDOFF, i)]
 
 
@@ -250,6 +385,7 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
         due = f"{due} ({doc['due_text']})"
     title = f"**{header}** `{i}` {doc.get('title', '')}"
     lines = [
+        *_outside_lines(body),
         f"담당: {doc.get('owner', '-')}   요청: {doc.get('requested_by', '-')}   기한: **{due}**   "
         f"상태: {TASK_STATUS.get(status, status)}",
     ]
@@ -261,7 +397,7 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
     if status == "blocked" and doc.get("blocked_reason"):
         lines.append(f"막힌 이유: {doc['blocked_reason']}")
     return Card(f"{header}: {i} {doc.get('title', '')} (기한 {doc.get('due', '-')})", title, tuple(lines),
-                tuple(task_buttons(status, i)))
+                tuple(task_buttons(status, i, stamped(i, task_fingerprint(doc)))))
 
 
 # --------------------------------------------------------------------------- forms
@@ -271,9 +407,10 @@ def blocked_form(doc_id: str, channel: str, ts: str) -> Form:
                 {"id": doc_id, "channel": channel, "ts": ts})
 
 
-def reject_form(doc_id: str, channel: str, ts: str) -> Form:
-    return Form(VIEW_APPROVAL_REJECT, "왜 반려하나요?", f"{doc_id} 반려 사유 (요청자에게 전해요)",
-                "예: 다음 분기 예산으로 미뤄 주세요", {"id": doc_id, "channel": channel, "ts": ts})
+def reject_form(value: str, channel: str, ts: str) -> Form:
+    """`value`: the pressed button's, so the reason is also checked against what the card showed."""
+    return Form(VIEW_APPROVAL_REJECT, "왜 반려하나요?", f"{record_of(value)} 반려 사유 (요청자에게 전해요)",
+                "예: 다음 분기 예산으로 미뤄 주세요", {"id": value, "channel": channel, "ts": ts})
 
 
 def fix_form(doc_id: str, channel: str, ts: str) -> Form:

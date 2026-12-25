@@ -1,8 +1,12 @@
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from bot.llm import LLM, Usage, count_breakpoints, system_blocks, with_rolling_breakpoint
+from bot import llm as llm_module
+from bot.tests.test_agent_loop import cited, server, text
+from bot.llm import (ONLY_MODEL_ENV, LLM, Usage, answer_text, cited_sources, count_breakpoints, serialize, sources_text,
+                     system_blocks, with_rolling_breakpoint)
 
 
 def _message(inp=1000, out=200, read=800, write=0, model=None):
@@ -47,6 +51,22 @@ class FakeClient:
 def _call(llm, model):
     return llm.call(model=model, system=[{"type": "text", "text": "s"}],
                     messages=[{"role": "user", "content": "hi"}], tools=[])
+
+
+class OnlyModelTest(unittest.TestCase):
+    def test_every_request_is_forced_to_the_one_model(self):
+        client = FakeClient()
+        with mock.patch.dict(os.environ, {ONLY_MODEL_ENV: "claude-haiku-5-5"}):
+            _call(LLM(client), "claude-opus-5-5")
+        self.assertEqual([c["model"] for c in client.messages.calls], ["claude-haiku-5-5"])
+        self.assertEqual(client.beta.messages.calls, [])
+
+    def test_an_unknown_forced_model_sends_nothing(self):
+        client = FakeClient()
+        with mock.patch.dict(os.environ, {ONLY_MODEL_ENV: "claude-haiku"}):
+            with self.assertRaises(ValueError):
+                _call(LLM(client), "claude-sonnet-5-5")
+        self.assertEqual((client.messages.calls, client.beta.messages.calls), ([], []))
 
 
 class SystemBlocksTest(unittest.TestCase):
@@ -173,6 +193,74 @@ class MeterTagsTest(unittest.TestCase):
             self.assertEqual(row[k], v)
         self.assertNotIn("bad", row)
         self.assertNotIn("prj", row)
+
+
+class WebToolTests(unittest.TestCase):
+    def test_each_search_costs_a_cent_on_top_of_the_tokens(self):
+        base = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5)
+        searched = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5, web_searches=3)
+        self.assertAlmostEqual(searched.cost_usd() - base.cost_usd(), 0.03)
+        self.assertIsNone(Usage("unknown-model", 1, 1, 0, 0, 5, web_searches=1).cost_usd())
+
+    def test_usage_counts_the_searches_of_the_call(self):
+        message = _message()
+        message.usage.server_tool_use = SimpleNamespace(web_search_requests=2, web_fetch_requests=1)
+        _, usage = _call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")
+        self.assertEqual((usage.web_searches, usage.web_fetches), (2, 1))
+        for none in (None, SimpleNamespace(web_search_requests=None, web_fetch_requests=None)):
+            message.usage.server_tool_use = none
+            got = _call(LLM(client=FakeClient(message)), "claude-sonnet-5-5")[1]
+            self.assertEqual((got.web_searches, got.web_fetches), (0, 0))
+        got = _call(LLM(client=FakeClient()), "claude-sonnet-5-5")[1]
+        self.assertEqual((got.web_searches, got.web_fetches), (0, 0))
+        fetched = Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5, web_fetches=4)
+        self.assertEqual(fetched.cost_usd(), Usage("claude-sonnet-5-5", 1000, 100, 0, 0, 5).cost_usd())   # tokens only
+
+    def test_the_container_is_sent_only_when_there_is_one(self):
+        client = FakeClient()
+        llm = LLM(client=client)
+        llm.stream(model="claude-sonnet-5-5", system=[{"type": "text", "text": "s"}],
+                   messages=[{"role": "user", "content": "hi"}], tools=[], container="cntr_1")
+        self.assertEqual(client.beta.messages.calls[-1]["container"], "cntr_1")
+        _call(llm, "claude-sonnet-5-5")
+        self.assertNotIn("container", client.beta.messages.calls[-1])
+
+    def test_answer_text_joins_a_passage_and_puts_passages_on_lines(self):
+        blocks = [{"type": "text", "text": "찾아볼게요. "}, {"type": "server_tool_use", "id": "s", "name": "web_search"},
+                  {"type": "web_search_tool_result", "tool_use_id": "s", "content": []},
+                  {"type": "text", "text": "시장은 "}, {"type": "text", "text": "1조 원", "citations": [
+                      {"type": "web_search_result_location", "url": "https://a.example", "title": " A "}]},
+                  {"type": "text", "text": "입니다."}]
+        self.assertEqual(answer_text(blocks), "찾아볼게요.\n시장은 1조 원입니다.\n\n출처\n- A <https://a.example>")
+        self.assertEqual(answer_text([{"type": "text", "text": "  "}]), "")
+        self.assertEqual(cited_sources(blocks), [("https://a.example", "A")])
+        self.assertEqual(cited_sources([{"type": "text", "text": "x", "citations": None}]), [])
+
+    def test_sources_past_the_cap_are_counted(self):
+        pages = [(f"https://p{i}.example", f"P{i}") for i in range(llm_module.MAX_SOURCES + 2)]
+        lines = sources_text(pages).splitlines()
+        self.assertEqual(lines[0], "출처")
+        self.assertEqual(lines[1], "- P0 <https://p0.example>")
+        self.assertEqual(len(lines), 1 + llm_module.MAX_SOURCES + 1)
+        self.assertEqual(lines[-1], "- 외 2곳")
+
+    def test_serialize(self):
+        out = serialize([
+            SimpleNamespace(type="thinking", thinking="hmm"),
+            SimpleNamespace(type="text", text="hello"),
+            SimpleNamespace(type="tool_use", id="t1", name="grep", input={"q": 1}),
+        ])
+        self.assertEqual(out, [{"type": "text", "text": "hello"},
+                               {"type": "tool_use", "id": "t1", "name": "grep", "input": {"q": 1}}])
+        self.assertEqual(serialize("plain"), [{"type": "text", "text": "plain"}])
+        self.assertEqual(serialize([{"type": "tool_result", "tool_use_id": "t1", "content": "r"}]),
+                         [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}])
+
+    def test_serialize_drops_the_web_blocks_and_keeps_the_cited_pages(self):
+        out = serialize([text("찾아볼게요."), server("server_tool_use"), server("web_search_tool_result"),
+                         text("시장은 "), cited("1조 원입니다.", ("https://a.example", "A"))])
+        self.assertEqual(out, [{"type": "text", "text": "찾아볼게요."},
+                               {"type": "text", "text": "시장은 1조 원입니다.\n\n출처\n- A <https://a.example>"}])
 
 
 if __name__ == "__main__":

@@ -51,18 +51,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(triage.fridays(dt.date(2026, 12, 13)),                                # Sunday
                          [("다음 주 금 (12/18)", dt.date(2026, 12, 18)), ("다다음 주 금 (12/25)", dt.date(2026, 12, 25))])
 
-    def test_typed_deadlines(self):
-        cases = {"2026-12-24": "2026-12-24", "12/24까지": "2026-12-24", "12월 24일": "2026-12-24",
-                 "1/5": "2027-01-05", "2027.01.08": "2027-01-08", "내일": "2026-12-09", "오늘까지": "2026-12-08",
-                 "금요일": "2026-12-11", "금": "2026-12-11", "화요일": "2026-12-08", "다음 주 수요일": "2026-12-16",
-                 "이번 주 월": "2026-12-07"}
-        for text, want in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(triage.parse_due(text, TUESDAY), dt.date.fromisoformat(want))
-        for text in ("아무때나", "2/30", "일", "", "다음에"):
-            with self.subTest(text=text):
-                self.assertIsNone(triage.parse_due(text, TUESDAY))
-
     def test_action_item_copy(self):
         line = "- [ ] 경쟁사 가격 조사하기 (@jun, ~2026-12-11)"
         out = triage.add_action_item(MEETING_BODY, line)
@@ -214,6 +202,24 @@ class SlackTriageTests(unittest.TestCase):
         for t in threads:
             t.join(30)
         self.assertEqual(sorted(self.store.read("MTG-20261207-01")[0]["tasks"]), ["TASK-0001", "TASK-0002"])
+
+    def test_a_stop_before_the_meeting_link_does_not_make_the_task_twice(self):
+        write, calls = self.store.write, []
+
+        def stops(changes, message):
+            calls.append(message)
+            if len(calls) == 2:            # the task is committed, the meeting does not name it yet
+                raise SystemExit("killed")
+            return write(changes, message)
+        self.store.write = stops
+        with self.assertRaises(SystemExit):
+            self.click(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11")
+        self.store.write = write
+        self.assertEqual([t["id"] for t in self.store.all_of("task")], ["TASK-0001"])
+        self.assertEqual(self.click(cards.TRIAGE_DUE, "MTG-20261207-01|1|2026-12-11"), "ok")
+        self.assertEqual([t["id"] for t in self.store.all_of("task")], ["TASK-0001"])
+        self.assertEqual(self.store.read("MTG-20261207-01")[0]["tasks"], ["TASK-0001"])
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)
 
     def test_owner_and_deadline_make_a_linked_task(self):
         # item 1: the volunteer is preselected, so a deadline completes it

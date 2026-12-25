@@ -39,7 +39,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+MAX_DRAFTS = 100                          # drafts from one statement or list; the same file again does the rest
 NO_RECEIPT = "영수증 없음:"                       # the 용도 line holding the owner's reason
+REFUNDED = "부분취소된"                          # the 용도 line saying why the amount is not the receipt's
 PURPOSE_UNKNOWN = "누구와, 무슨 일로 썼는지 아직 몰라요 (확인 필요)."
 SPREADSHEET = {"xlsx", "xls"}
 HANDLE = re.compile(r"@[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
@@ -114,20 +116,6 @@ class ExpenseChase:
 
     # ---------------------------------------------------------------- scripts
 
-    def _script_json(self, name: str, *args: str) -> dict | None:
-        try:
-            proc = self.store.run_script(name, *args, timeout=120)
-        except (ScriptError, subprocess.TimeoutExpired) as e:
-            log.warning("%s failed: %s", name, e)
-            return None
-        if proc.returncode != 0:
-            log.warning("%s failed: %s", name, (proc.stderr or proc.stdout).strip()[-500:])
-            return None
-        try:
-            return json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            return None
-
     def _match(self, rel: str) -> dict | str:
         """match.py's result for the statement, or the reason it could not read it."""
         try:
@@ -172,6 +160,15 @@ class ExpenseChase:
         except (OSError, ValueError, PermissionError) as e:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return
+        sha = hashlib.sha256(data).hexdigest()
+        with sec.claim(sha) as mine:   # sent twice at once, its rows would be drafted twice
+            if not mine:
+                sec.say(route, "같은 카드 내역을 지금 맞춰 보고 있어요.")
+                return
+            self._read_statement(route, person, data)
+
+    def _read_statement(self, route: Route, person, data: bytes) -> None:
+        sec = self.sec
         rel = self._save(data, sec.config().today())
         result = self._match(rel)
         if isinstance(result, str):
@@ -194,6 +191,8 @@ class ExpenseChase:
                 already += 1     # recorded already (another statement, another payment method)
             else:
                 rows.append(r)
+        later = len(rows[MAX_DRAFTS:])
+        rows = rows[:MAX_DRAFTS]
         owners = self._owners(route, rows) if rows else {}
 
         made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
@@ -213,9 +212,13 @@ class ExpenseChase:
         for owner, items in made.items():
             self._introduce(owner, items, person.handle)
             for doc_id, _ in items:
-                if self.actions.send_card(doc_id).startswith("no_id:"):
+                if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
-        sec.say(route, self._summary(rel, result, len(rows) + already, made, already, left, failed, unsent))
+        summary = self._summary(rel, result, len(rows) + already + later, made, already, left, failed, unsent)
+        if later:
+            summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 파일을 다시 보내면 "
+                        "이어서 물어볼게요.")
+        sec.say(route, summary)
 
     # ---------------------------------------------------------------- owners
 
@@ -224,7 +227,7 @@ class ExpenseChase:
         counts = collections.Counter(r.get("card_last4") for r in rows)
         owners, unknown = {}, {}
         for card in counts:
-            found = (self._script_json("suggest.py", "--card", card) or {}).get("card_owner") if card else None
+            found = self.store.suggest(card=card).get("card_owner") if card else None
             value = (found or {}).get("value")
             if value and self.people.by_handle(value):
                 owners[card] = value
@@ -247,7 +250,11 @@ class ExpenseChase:
         """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
         q = self.sec.questions
         fut = q.ask(route.channel, route.thread, route.user)
-        self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        try:
+            self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        except Exception:   # nobody saw it: their next message is not its answer
+            q.cancel(route.channel, route.thread)
+            raise
         try:
             answer = fut.result(timeout=self.sec.settings.ask_timeout)
         except concurrent.futures.TimeoutError:
@@ -261,8 +268,7 @@ class ExpenseChase:
     def _draft(self, row: dict, owner: str, uploader: str) -> tuple[str | None, bool, list[str]]:
         """(EXP id or None, filled from a confirmed expense, errors) for one card line."""
         card = row.get("card_last4")
-        args = [row["merchant"]] + (["--card", card] if card else []) + ["--owner", owner]
-        found = self._script_json("suggest.py", *args) or {}
+        found = self.store.suggest(row["merchant"], owner, card)
         category = (found.get("category") or {}).get("value")
         attendees = (found.get("attendees") or {}).get("value")
         purpose = (found.get("purpose") or {}).get("value")
@@ -279,8 +285,11 @@ class ExpenseChase:
         if row.get("time"):
             fields["time"] = row["time"]
         title = f"{row['merchant'] or '가맹점 미상'} · 카드 결제"
+        text = purpose or PURPOSE_UNKNOWN
+        if row.get("refunded"):
+            text += f"\n{REFUNDED} {row['refunded']:,}원을 뺀 금액이에요."
         res = self.store.create("expense", title=title, owner=owner, date=row["date"], fields=fields,
-                                body=f"# {title}\n\n## 용도\n\n{purpose or PURPOSE_UNKNOWN}\n", by="agent",
+                                body=f"# {title}\n\n## 용도\n\n{text}\n", by="agent",
                                 message=f"records: add {{ids}} (expense) from card line {row['ref']} for {owner}, "
                                         f"statement from {uploader}")
         if not res.ok:
@@ -316,10 +325,16 @@ class ExpenseChase:
         if failed:
             lines.append(f"  - 기록하지 못한 결제 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
         if unsent:
-            lines.append(f"  - {self.messenger.id_column}가 INV-PEOPLE에 없어 카드를 보내지 못했어요: "
+            lines.append(f"  - 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))
         if result.get("cancelled"):
             lines.append(f"• 취소된 승인 {result['cancelled']}행은 뺐어요.")
+        if gone := result.get("cancelled_matched"):
+            lines.append(f"• 결제가 취소됐는데 지출로 남아 있는 {len(gone)}건 (사람이 확인해 주세요): "
+                         + ", ".join(f"`{c['id']}`" for c in gone[:10]))
+        if unread := result.get("unread"):
+            lines.append(f"• 금액을 원으로 읽지 못한 {len(unread)}건 (외화일 수 있어요, 직접 확인해 주세요): "
+                         + ", ".join(f"{r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)
 
@@ -329,38 +344,78 @@ class ExpenseChase:
         return self.actions.state.photo_wait(user)
 
     def attach_photo(self, route: Route, person, doc_id: str, f: FileRef) -> bool:
-        """The owner pressed [사진 보낼게요]: this photo is that draft's receipt. False: not for it after all."""
+        """The owner pressed [사진 보낼게요]: this photo is that draft's receipt. False: not for it after all.
+        The wait is taken first (two photos at once must not both attach) and put back whenever this photo did
+        not become the receipt: the next one must not turn into a second expense for the same payment."""
         sec, store = self.sec, self.store
-        self.actions.state.clear_photo_wait(route.user)
+        state = self.actions.state
+        state.clear_photo_wait(route.user)
         loaded = store.read(doc_id)
         if not loaded:
             return False
         doc, body = loaded
-        if (doc.get("type") != "expense" or doc.get("status") != "needs_info" or doc.get("owner") != person.handle
-                or doc.get("attachment")):
+        if not self._waits_for_photo(doc, person):
             return False
         try:
             data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError) as e:
+            state.wait_photo(route.user, doc_id)
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return True
         sha = hashlib.sha256(data).hexdigest()
-        dup = sec.find_expense_by_sha(sha)
-        if dup:
-            sec.say(route, f"이미 등록된 영수증이에요 (`{dup}`). `{doc_id}`에는 다른 사진을 보내 주세요.")
-            return True
+        with sec.claim(sha) as mine:
+            dup = sec.find_expense_by_sha(sha) if mine else None
+            if dup or not mine:
+                state.wait_photo(route.user, doc_id)
+                sec.say(route, f"이미 등록된 영수증이에요 (`{dup}`). `{doc_id}`에는 다른 사진을 보내 주세요." if dup
+                        else "같은 사진을 지금 읽고 있어요.")
+                return True
+            self._read_photo(route, person, doc_id, doc, f, data, sha)
+        return True
+
+    def _waits_for_photo(self, doc: dict, person) -> bool:
+        return (doc.get("type") == "expense" and doc.get("status") == "needs_info"
+                and doc.get("owner") == person.handle and not doc.get("attachment"))
+
+    def _read_photo(self, route: Route, person, doc_id: str, doc: dict, f: FileRef, data: bytes, sha: str) -> None:
+        sec, store = self.sec, self.store
         try:
             day = dt.date.fromisoformat(str(doc.get("date")))
         except ValueError:
             day = sec.config().today()
         ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
         rel, _ = store.save_attachment(data, ext, "receipts", day)
-        res = store.write([Change(doc_id=doc_id, fields={"attachment": rel, "sha256": sha})],
-                          f"records: receipt for {doc_id} from {person.handle}", extra_paths=[rel])
+        from . import l1
+        from .l1 import L1Error
+        ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
+        said = sec._handles(route.text)
+        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id,
+                             record=l1.file_text(store.path_of(doc_id)), text=said or "(없음)")
+        x, failed = None, None
+        try:
+            x = l1.as_said(sec.l1.run("receipt_attach", prompt, ctx, l1.Expense), said, self.people)
+        except L1Error as e:   # the photo is kept all the same; only reading it failed
+            failed = e
+        if x is not None and not x.is_expense:
+            store.discard_attachment(rel)
+            self.actions.state.wait_photo(route.user, doc_id)
+            sec.say(route, f"{x.reason or '영수증이 아니에요.'} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
+                           "보내 주세요.")
+            return
+        with store.doc_lock(doc_id):   # the card was open while the model read: confirmed meanwhile?
+            now = store.read(doc_id)
+            if not now or not self._waits_for_photo(now[0], person):
+                store.discard_attachment(rel)
+                sec.say(route, f"`{doc_id}`은(는) 그사이 처리돼서 사진을 붙이지 않았어요.")
+                return
+            doc, body = now
+            res = store.write([Change(doc_id=doc_id, fields={"attachment": rel, "sha256": sha})],
+                              f"records: receipt for {doc_id} from {person.handle}", extra_paths=[rel])
         if not res.ok:
             store.discard_attachment(rel)
+            self.actions.state.wait_photo(route.user, doc_id)
             sec.say(route, "사진을 붙이지 못했어요:\n" + "\n".join(f"• {e}" for e in res.errors[:5]))
-            return True
+            return
         known = self.actions.state.card(doc_id)
         if known:
             stamp = sec.config().now().strftime("%Y-%m-%d %H:%M")
@@ -369,16 +424,8 @@ class ExpenseChase:
                                       .closed(f"사진 받음 — {stamp}"))
             except Exception:  # an old card that cannot be edited is cosmetic
                 log.debug("could not close the card of %s", doc_id, exc_info=True)
-        from . import l1
-        from .l1 import L1Error
-        ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
-        prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id,
-                             record=l1.file_text(store.path_of(doc_id)), text=sec._handles(route.text) or "(없음)")
-        try:
-            lines = l1.receipt_onto(sec.toolbox(ctx), sec.l1.run("receipt_attach", prompt, ctx, l1.Expense), doc_id)
-        except L1Error as e:   # the photo is attached already; only reading it failed
-            lines = [f"사진은 `{doc_id}`에 붙였어요. {e}"]
+        lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"] if x is None \
+            else l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
         sec.say(route, "\n".join(lines) + note)
-        return True

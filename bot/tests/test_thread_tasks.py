@@ -239,6 +239,32 @@ class SlackThreadTests(unittest.TestCase):
         self.assertIsNone(self.store.read("TASK-0004"))
         self.assertEqual(fakes.git_status(self.root), "")
 
+    def test_a_closed_dm_does_not_make_the_tasks_twice(self):
+        self.ask()
+        fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})             # the first task's owner
+        self.assertEqual(self.click(cards.THREAD_CREATE), "ok")
+        self.assertEqual(len(self.slack.posts_to("DU0SEO")), 1)              # the next owner still gets a card
+        self.assertIn("@jun에게 업무 카드를 보내지 못했어요", self.footer())
+        self.assertEqual(self.click(cards.THREAD_CREATE), "stale")
+        self.assertIsNone(self.store.read("TASK-0004"))
+
+    def test_the_correction_runs_when_the_card_cannot_be_redrawn(self):
+        self.ask()
+        fakes.refuse(self.slack, "chat_update")
+        self.l1.answers["thread_tasks_fix"] = propose()
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_THREAD_FIX, "1", MINJI, "그대로", Ack())), "ok")
+        self.assertEqual(self.actions.threads.book.get("1")["state"], "open")
+
+    def test_a_restart_during_the_correction_opens_the_preview_again(self):
+        self.ask()
+        self.actions.background = lambda job: None                          # the process ends before the redo
+        self.actions.on_form(submit(cards.VIEW_THREAD_FIX, "1", MINJI, "3번 빼 줘", Ack()))
+        self.assertEqual(self.buttons(), [])
+        again = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state.db"), self.config)
+        again.threads.recover()
+        self.assertEqual([e["text"]["text"] for e in self.buttons()], ["모두 만들기", "고치기", "버림"])
+        self.assertEqual(self.click(cards.THREAD_CREATE), "ok")
+
     def test_gaps_are_fixed_with_the_form(self):
         self.l1.answers["thread_tasks"] = propose(complete=False)
         self.ask()

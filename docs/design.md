@@ -92,7 +92,7 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 | needed_by | `YYYY-MM-DD` | | 필요한 날 |
 | decided_by | `@핸들` | | 승인·반려한 사람. approved/rejected면 필수이고 approver와 같아야 한다 |
 | decided_at | `YYYY-MM-DD HH:MM` | | 결정 시각 |
-| approved_amount | 정수 | | 승인 금액 (기본 amount) |
+| approved_amount | 정수 | | 승인 금액 (승인할 때 기본 amount) |
 | expenses | `[EXP-…]` | | 연결된 지출 |
 | slack_ts | 문자열 | | 승인 카드 ts |
 
@@ -102,10 +102,10 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 
 품의 후속 (`bot/approvals.py`, 모두 LLM 없이 코드로):
 
-- **승인·집행·잔액**: 승인 금액은 `approved_amount`(없으면 `amount`), 집행은 연결된 지출(지출의 `approval`이나 품의의 `expenses` 중 한쪽만 이어도 된다, 한 건은 한 번만)의 합, 잔액은 그 차이다. 집행 중 `needs_info`(쓴 사람 확인 전)는 따로 센다. 계산은 `scripts/spend.py` 한 곳에 있고 아침 브리핑과 봇 카드가 같이 쓴다. 표시는 "승인 64만 / 집행 42만 / 잔액 22만"(넘으면 "초과 6만", 확인 전이 있으면 "(확인 전 12만 포함)").
+- **승인·집행·잔액**: 승인 금액은 `approved`·`purchased` 품의의 `approved_amount`(없으면 `amount`)이고 그 전에는 승인된 금액이 없다("승인 전 (요청 110만)"). 집행은 연결된 지출(지출의 `approval`이나 품의의 `expenses` 중 한쪽만 이어도 된다, 한 건은 한 번만)의 합, 잔액은 그 차이다. 집행 중 `needs_info`(쓴 사람 확인 전)는 따로 센다. 계산은 `scripts/spend.py` 한 곳에 있고 아침 브리핑과 봇 카드가 같이 쓴다. 표시는 "승인 64만 / 집행 42만 / 잔액 22만"(넘으면 "초과 6만", 확인 전이 있으면 "(확인 전 12만 포함)").
   - 승인된 품의 카드(승인자 DM)에 "집행 현황" 줄을 붙이고, 연결된 영수증을 [맞아요]로 확인할 때마다 그 카드를 새 숫자로 고친다. 영수증 카드의 "확인됨" 줄에도 같은 숫자가 붙는다.
   - 아침 브리핑: 집행이 승인 금액의 110%를 넘으면 "재승인 필요 품의"(승인자·요청자), 아니고 잔액이 남았으면 "집행 중 품의"(요청자)에 같은 줄로 나온다. "집행 중"은 승인일이나 마지막 지출일에서 7일 동안만 보인다.
-- **승인 대기 리마인드**: `requested` 카드가 지금 승인자에게 간 지 24시간이 지나도 그대로면, 평일 08:00~21:00에 승인 카드를 다시 보낸다(품의 하나에 하루 한 번). 다시 보낸 카드가 살아 있는 카드가 되고 이전 카드는 버튼이 빠진다. 보낸 기록과 카드 시각은 `.aljal/state.db`에 남아 재시작해도 반복하지 않는다. 승인·반려되면 멈춘다. 카드 기록이 없으면(상태 DB를 지운 경우) 요청한 날 자정부터 24시간을 센다.
+- **승인 대기 리마인드**: `requested` 카드가 지금 승인자에게 간 지 24시간이 지나도 그대로면, 평일 08:00~21:00에 승인 카드를 다시 보낸다(품의 하나에 하루 한 번). 다시 보낸 카드가 살아 있는 카드가 되고 이전 카드는 버튼이 빠진다(보낸 지 하루가 지난 카드를 고칠 수 없는 네이버웍스에서는 그대로 남는다). 보낸 기록과 카드 시각은 `.aljal/state.db`에 남아 재시작해도 반복하지 않는다. 승인·반려되면 멈춘다. 카드 기록이 없으면(상태 DB를 지운 경우) 요청한 날 자정부터 24시간을 센다.
 - **요청자에게 결과**: 승인·1차 승인·반려되면 요청자에게 DM이 간다. [반려]는 사유를 적는 폼을 열고(사유 필수, 폼이 확인을 대신한다), 사유는 요청자 DM과 품의 본문 끝 `> 반려: @승인자 (시각) 사유` 줄에 남는다.
 - **사후 품의**: `needs_info` 지출이 `approval.threshold` 이상인데 이어진 품의가 없으면, 쓴 사람의 확인 카드에 [사후 품의 올리기] 버튼이 붙는다(쓴 사람만 누를 수 있다). 누르면 봇 코드가 그 지출로 품의를 만든다: 제목 "<지출 제목> (사후 품의)", 금액·구매처·결제 방법은 지출 그대로, 승인자는 회사 규칙(`aljal.toml`), `expenses: [EXP-…]`, 품목 한 줄, `## 목적`은 지출의 용도에 "사후 품의: <결제일>에 이미 결제했다"를 붙인다. `created_by: human`, `requested`로 저장(validate 통과 뒤 커밋)하고, 지출의 `approval`도 잇고, 승인자에게 승인 카드를 보낸다. 이미 확인된 영수증이 있는 품의를 승인하면 바로 `purchased`가 된다.
 
@@ -168,7 +168,7 @@ Claude Code ── 같은 skills/·scripts/ 를 그대로 사용 (봇 없이도 
 4. **카드**: owner가 올린 사람이 아니면 "<올린 사람>님이 보낸 증빙으로 지출 초안을 만들었어요" DM이 먼저 가고, 보통 확인 카드([맞아요][고칠게요])가 owner에게 간다. 카드에는 "서비스: …   문서 번호: …" 줄이 붙는다. invoice_no가 이미 있으면 `create_record`가 거부한다.
 5. **홈택스 목록**: 홈택스 전자세금계산서 목록(매입) 내보내기(CSV UTF-8·CP949, 또는 .xlsx)를 DM으로 보내면 카드 내역 흐름이 먼저 `scripts/tax_invoices.py --json`에 넘겨 본다(종료 코드 3이면 세금계산서 목록이 아니라서 카드 내역으로 처리, 받은 파일은 다시 받지 않는다). 열 이름은 `[tax_invoice_csv]`. LLM 없이 행마다:
    - `recorded`(그 번호가 이미 있음)와 `skipped`(0원 이하, 파일 안 중복)는 건너뛴다.
-   - `link`: 번호 없는 지출 하나가 같은 결제(같은 금액, 같은 공급자(사업자번호, 없으면 이름), 31일 안)면 그 지출에 `invoice_no`만 쓴다(한 커밋).
+   - `link`: 번호 없는 지출 하나가 같은 결제(같은 금액, 같은 공급자(사업자번호, 없으면 이름), 20일 안)면 그 지출에 `invoice_no`만 쓴다(한 커밋).
    - `candidate`: 그런 지출이 여럿이거나, 3일 안의 같은 금액인데 공급자가 다르면 아무것도 바꾸지 않고 요약에 적는다.
    - `new`: 지출 초안(needs_info, created_by agent, evidence tax_invoice, 합계·세액·공급자·사업자번호·승인번호, date는 작성일자). owner는 INV-SAAS(공급자 이름, 안 되면 품목명으로 찾음)의 관리자, 아니면 이 공급자의 확정 지출이 모두 한 사람 것일 때 그 사람(`past_owner`), 둘 다 아니면 올린 사람에게 한 번 묶어 묻는다(`1 @jun, 2 @minji`, 한 사람이면 `@minji`). 모르면 남긴다. 결제수단은 INV-SAAS 결제수단(없으면 계좌이체), 계정은 `suggest.py`(없으면 서비스면 지급수수료, 아니면 기타)이고, 추측한 것마다 '용도'에 (확인 필요). 영수/청구 구분과 공급가액·세액도 '용도'에 그대로 옮긴다.
    - owner마다 DM 한 줄과 초안마다 확인 카드. 올린 사람에게 상태별 요약. 목록 파일은 저장하지 않는다(다시 보내면 기록된 번호는 건너뛰고 남은 것만 이어서 처리). 매출 목록이면 거절한다. 오래된 .xls는 CSV나 .xlsx로 저장해 달라고 한다.
@@ -303,7 +303,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/slack_adapter.py` | Bolt(Socket Mode) 리스너, Slack 이벤트 → 중립 메시지, 중립 카드 → Block Kit, 앱 홈 탭(`app_home_opened` → `views.publish`) |
 | `bot/discord_adapter.py` | discord.py(Gateway) 리스너, Discord 메시지 → 중립 메시지, 중립 카드 → 임베드와 버튼(`aljal:<action_id>:<id>` 고정 custom_id, 재시작 뒤에도 동작), 폼 → Modal. [승인]·[사후 품의 올리기]·업무 [취소]는 누른 사람에게만 보이는 확인을 한 번 더 받고, [반려]는 사유 폼을 연다. 설정은 `docs/discord.md` |
 | `bot/telegram_adapter.py` | Bot API(HTTPS) 웹훅(`X-Telegram-Bot-Api-Secret-Token`) 또는 롱 폴링, 중립 카드 → HTML과 inline keyboard(`callback_data` 64바이트, 넘으면 상태 DB 토큰), `answerCallbackQuery` 알림으로 누른 사람에게만 안내, `editMessageText`, 반응, 고정, `getFile`(20MB). 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/telegram.md` |
-| `bot/kakaowork_adapter.py` | 카카오워크는 알림·승인 채널: Web API(`bot/kakaowork/api.py`)로 DM·카드·브리핑을 블록킷으로 보내고 `messages.update`로 고친다. 받는 것은 버튼 클릭과 모달뿐이라 웹훅 두 경로(Callback URL `/hooks/kakaowork/callback`, Request URL `/hooks/kakaowork/request`, `reply=True`)와 선택 JWT(RS256, `auth.jwks`). 확인·폼이 필요한 버튼은 `call_modal`(값은 동작과 기록 id만): 모달을 열 때 `Inbox.confirm_for`로 확인 모달을, 폼 버튼은 처리기를 돌려 폼 모달이나 거절 안내 모달을 돌려준다. 누른 사람에게만 보이는 안내는 DM. 글·파일이 필요한 버튼은 "다른 메신저로" 안내. 설정은 `docs/kakaowork.md` |
+| `bot/kakaowork_adapter.py` | 카카오워크는 알림·승인 채널: Web API(`bot/kakaowork/api.py`)로 DM·카드·브리핑을 블록킷으로 보내고 `messages.update`로 고친다. 받는 것은 버튼 클릭과 모달뿐이라 웹훅 두 경로(Callback URL `/hooks/kakaowork/callback`, Request URL `/hooks/kakaowork/request`, `reply=True`)와 JWT(RS256, `auth.jwks`, 기본으로 필수). 확인·폼이 필요한 버튼은 `call_modal`(값은 동작과 기록 id만): 모달을 열 때 `Inbox.confirm_for`로 확인 모달을, 폼 버튼은 처리기를 돌려 폼 모달이나 거절 안내 모달을 돌려준다. 누른 사람에게만 보이는 안내는 DM. 글·파일이 필요한 버튼은 "다른 메신저로" 안내. 설정은 `docs/kakaowork.md` |
 | `bot/teams_adapter.py` | Bot Framework 커넥터, 웹훅 `/hooks/teams`(`reply=True`, Bearer JWT·serviceUrl·테넌트 확인은 `bot/teams/verify.py`). 중립 카드 → Adaptive Card(`bot/teams/render.py`), 확인·폼 버튼은 대화상자(task/fetch)라 HTTP 응답 안에서 답하고(최대 4.5초, 넘으면 DM), 대화상자 밖의 '누른 사람에게만' 안내는 DM. 대화 위치(serviceUrl, 1:1 대화)와 카드 메시지는 상태 DB에. 반응·고정·홈 탭 없음, 파일은 1:1에서만, 대화 기록 API가 없어 본 메시지만 메모리에(상한). 설정은 `docs/teams.md` |
 | `bot/naverworks_adapter.py`, `bot/naverworks/` | NAVER WORKS Bot API 2.0: `/hooks/naverworks` 콜백(`X-WORKS-Signature` HMAC), 서비스 계정 JWT 토큰(`api.py`), 카드 → 버튼 템플릿(postback 값을 실은 message 동작, `render.py`). 콜백에 메시지 ID가 없어 버튼마다 카드 키(상태 DB `naverworks_cards`), 확인은 두 번째 템플릿, 폼은 다음 메시지, 수정은 템플릿만 24시간 안(아니면 새 메시지), 파일은 먼저 내려받아 이름·종류를 안 뒤 분류. 설정은 `docs/naverworks.md` |
 | `bot/router.py` | 메시지 분류 (LLM 없음). `기억해:`·`잊어:`·`기억 목록` → `memory`(team_memory.py). .pdf·.eml → 세금계산서·인보이스, .csv(또는 엑셀) → 카드 내역(홈택스 세금계산서 목록이면 invoices.py), 캘린더 주소(.ics, webcal://) → 맨 먼저 `calendar`(calendars.py) |
@@ -316,7 +316,8 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
 | `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |
 | `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
-| `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음)은 여기 한 곳에만 |
+| `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음, `secure_delete`로 지운 내용은 덮어씀)은 여기 한 곳에만 |
+| `bot/retention.py` | 끝난 지 30일 지난 대화 글을 상태 DB에서 지운다 (아래 '대화 글 보관'). 표마다 지울 열과 남길 열의 목록도 여기 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
 | `bot/expense_checks.py` | 확인 카드에 붙일 회사 규칙 경고와 빠진 필수 칸 (`scripts/expense_rules.py`를 프로세스 안에서 부름. 예전 scripts면 하위 프로세스로 돌림) |
 | `bot/cards.py` | 중립 카드 (품의 승인, 지출 확인, 영수증 없는 카드 결제 소명, 업무 수락·완료·미루기·넘기기, 회의 할 일 정리). 그리기는 어댑터가 한다 |
@@ -330,12 +331,13 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/drafts.py` | `drafts/` 아래 메일·문자 초안 쓰기(경로·`source`·`status: draft`·`owner`는 코드가 정함), DM용 요약, 초안 상태 값과 영업일 계산. 보내는 코드는 없다 |
 | `bot/mail_followup.py` | 메일 초안 카드의 [보냄], N영업일 뒤 "답장 왔나요?"와 [왔어요]·[후속 초안] (§5) |
 | `bot/person_settings.py` | 사람별 설정 세 가지(브리핑 시간, 조용한 시간, 메일 말투)를 상태 DB에 두고, 에이전트가 제안한 설정의 [저장] [건너뛰기] 카드와 `내 설정` 카드를 만든다 (아래) |
+| `bot/dm_context.py` | DM의 짧은 기억: DM `ask`마다 그 사람의 말, 비서의 마지막 답, 만들거나 고친 기록 id를 상태 DB `dm_exchanges` 표에 두고(DM 하나에 최근 3번, 하루 지난 것은 지움), 같은 DM에서 30분 안에 다시 물으면 요청 앞에 따로 붙인다(시스템 프롬프트에는 넣지 않아 캐시가 그대로). 채널과 그 스레드의 물음, 도구 호출은 두지 않는다 |
 | `bot/team_memory.py` | 팀 기억: `기억해: …`·`잊어: …`·`기억 목록`(LLM 없음), [저장]·[지우기]를 누른 사람의 클릭으로만 `records/memory.md`에 한 줄을 더하거나 빼고 커밋, 에이전트 프롬프트에 넣을 줄 (아래) |
 | `bot/calendars.py` | 캘린더 읽기(읽기 전용): 사람마다 보낸 iCal 비밀 주소를 상태 DB에 두고, 영수증 확인 카드의 일정 제안과 [일정대로 채우기], 아침 브리핑의 미팅 전 브리프 (아래) |
 | `bot/routines.py` | 반복 요청: "매주 월요일 9시에 …"의 일정을 코드로 읽고, [등록] [취소] 카드, 상태 DB `routines` 표, `반복 목록`·`반복 취소 N` (아래) |
 | `bot/mywork.py` | '내 할 일'과 주간 정리를 보낸다(계산은 `scripts/mywork.py`): Slack 홈 탭, Discord DM 고정 메시지(메시지 ID는 상태 DB `home_messages`), `내 할 일` 한마디 (아래) |
 | `bot/catchup.py` | `놓친 거`: 채널을 읽어(`Messenger.read_channel`) 그 사람이 마지막으로 말한 뒤의 대화를 L1이 요약하고, `scripts/catchup.py`의 바뀐 기록을 붙여 DM 카드 한 장 (아래) |
-| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`, Teams는 `state-teams.db`)에 남겨 중복 방지 |
+| `bot/scheduler.py` | APScheduler. 평일 브리핑(매분 확인, 사람마다 자기 시각에, 월요일은 주간 정리 먼저), 30분마다 마감 확인, Discord 고정 메시지 갱신, 기한 지남 알림(밤 제외), 승인 대기 확인(평일 낮), 보낸 메일 답장 확인(평일 낮), 매분 반복 요청 실행(읽기 전용 에이전트), 시작할 때와 하루 한 번 지난 대화 글 삭제(`retention.py`). 사람의 조용한 시간에는 DM을 미룬다. 보낸 알림은 `.aljal/state.db`(Discord는 `state-discord.db`, Telegram은 `state-telegram.db`, Teams는 `state-teams.db`)에 남겨 중복 방지 |
 | `deploy/` | Dockerfile, compose.yaml, slack-manifest.yaml, .env.example |
 
 ### 실행 계층 (`bot/flows.py`)
@@ -406,7 +408,19 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 모든 모델 호출(`LLM.call`/`LLM.stream`)이 끝나면 레코드 저장소의 `.aljal/llm-usage.jsonl`(gitignore 대상)에 한 줄을 더한다: `ts`, `flow`, `tier`(L1/L2), `model`(서버 쪽 대체 모델이 답했으면 그 모델), `in`, `out`, `cache_read`, `cache_write`, `ms`(전체), `first_ms`(첫 글이나 도구 호출까지), `cost_usd`(가격표에 없는 모델은 null). 프롬프트와 답의 글은 남기지 않는다. 파일이 2MB를 넘으면 `.1`로 옮기므로 디스크에는 많아야 두 파일. 메신저가 여럿이어도 한 프로세스는 파일 하나를 같이 쓴다.
 
+AI 직원의 차례에서 나온 호출에는 `staff`, `team`, `turn`, `owner`(일을 맡긴 사람), `span`이 더 붙고, 그 일에 프로젝트가 생긴 뒤의 호출에는 `prj`도 붙는다. `scripts/team_report.py`는 이 로그와 상태 DB를 읽기 전용으로 읽어 직원별, 팀·프로젝트별 차례·실패·호출·비용·캐시 읽기 비율을 낸다. 실패는 까닭별로도 세는데, 까닭은 `turns.stop_reason`에 정해진 코드(`bot/dispatcher.py`의 `STOP_CODES`)로만 남고 오류 글은 남지 않는다. 프로젝트가 생기기 전의 호출은 그 차례의 일로 프로젝트를 찾는다. 상태 DB의 `person_asks`(job, kind `report`·`cap`·`sponsor`, person, at, answered_at)는 협업이 사람에게 보낸 카드·DM 한 건마다 한 행이고(둘 다 못 보내고 멘션 글만 올린 경우도 한 행), 카드 버튼을 누르거나 그 사람이 그 일에서 다음 메시지를 쓰면 답한 것으로 적는다. `team_asks`는 `ask_team` 호출마다 한 행이다. 두 표에는 본문이 없다.
+
 평일 팀 브리핑(`[brief] channel`) 끝에 어제(회사 시간대) 합계 한 줄: `어제 AI 사용: 23건, $0.41, 평균 2.1초`(건 = 모델 호출 수, 평균 = 호출당 지연). 호출이 없던 날은 줄을 넣지 않는다. 사람별 DM 브리핑에는 넣지 않는다.
+
+### 대화 글 보관 (`bot/retention.py`)
+
+상태 DB의 대화 글(사람과 직원의 말, 답, 직원의 기억, 넘긴 일·요청·협의·보고의 글, 버튼 카드에 담아 둔 글)은 끝난 지 30일이 지나면 지운다. DM의 짧은 기억(`dm_exchanges`)은 하루가 지나면 지운다. 두 기간은 코드의 상수이고 설정은 없다. 시작할 때와 하루 한 번, `.aljal/`의 모든 `state*.db`를 훑는다(지금 끈 메신저나 팀 모드의 것도). 실패는 로그만 남기고 다음 날 다시 한다. 기록(`records/`, git)은 건드리지 않는다.
+
+- 일(job)은 열린 것이 하나도 없어야 끝난 것이다: 대기·실행 중인 차례, 열린 넘긴 일·요청·협의, 아직 읽지 않은 결과, 프로젝트 기록에 못 쓴 줄, 못 올린 보고, 아직 답이 없는 결정 필요(보고와 `ask_team`. 그 뒤에 사람이 그 일에 글을 쓰면 답한 것), 사람을 기다리는 일시 정지([멈춤]은 끝난 것), 누를 수 있는 카드(상한 도달 카드, `review` 프로젝트의 보고 카드). 사람이 `done`·`dropped`로 닫은 프로젝트는 일시 정지, 결정 필요, 상한 카드를 붙잡지 않는다. 직원의 대화 기억은 그 대화를 쓴 일이 모두 끝나야 지운다.
+- 제안·미리보기·기억·반복 요청·회의 할 일 카드는 열려 있는 동안 남는다. DM의 짧은 기억은 답한 때부터 센다.
+- 30일은 끝난 때부터 센다. 끝난 시각이 남는 것은 DM 기억과 마지막 차례로 끝난 일뿐이다. 카드, 프로젝트가 있는 일, [멈춤]한 일은 끝난 것을 처음 본 때(`retention_marks`)부터 센다. 그래서 첫 삭제 직전에 닫은 것도 바로 지우지 않는다. 열려 있는 것을 본 적이 있으면 그때보다 이르게 세지 않는다.
+- `scripts/team_report.py`가 읽는 행(차례, 비용, 보낸 카드 수)은 남기고 글 열만 비운다. 직원 기억처럼 글뿐인 행은 지운다. 지운 글이 파일에 남지 않게 `secure_delete`로 덮어쓰고, 훑을 때마다 `VACUUM`과 WAL 비우기를 한다.
+- 새 표나 글 열을 더하면 `retention.py`의 세 목록(`BLANKED`, `DELETED`, `KEPT`) 중 하나에 적어야 테스트가 통과한다.
 
 ### 사람별 설정
 
@@ -422,7 +436,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - 배우기: 사람이 "나 아침 9시 반에 브리핑 줘", "밤 10시 이후엔 연락하지 마", "메일은 간결하게 써줘"처럼 말하면 에이전트가 `propose_setting` 도구로 제안한다(한 번에 세 개까지). 실행이 끝나면 봇이 그 사람에게 DM으로 카드를 보낸다: 바뀔 값, 지금 값, [저장] [건너뛰기]. 제안은 `setting_proposals` 표에 두고, 버튼 값은 제안 번호다.
 - 저장: [저장]은 그 사람 본인만 누를 수 있다(`actions.py`가 누른 사람을 확인). 다른 사람이 누르면 거절하고 아무것도 바꾸지 않는다. 한 제안은 한 번만 처리된다.
 - 보기·지우기: `내 설정`이라고 하면(채널에서 부르면 DM으로) 세 가지의 지금 값과, 정해 둔 것마다 [… 지우기] 버튼이 담긴 카드가 온다. 지우면 기본으로 돌아간다. 이것도 본인만 누를 수 있다. 캘린더는 "캘린더: 연결됨"(주소는 보여 주지 않는다)과 [캘린더 끊기], 연결 전이면 "연결 안 됨"이 한 줄 붙는다(아래 캘린더).
-- 브리핑 시각: 스케줄러가 평일 매분 확인한다. 그 사람의 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면 보낸다(`brief:<날짜>:<핸들>`, 하루 한 번). 팀 채널 브리핑은 `brief:<날짜>:team`.
+- 브리핑 시각: 스케줄러가 평일 매분 확인한다. 그 사람의 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면 보낸다(`brief:<날짜>:<핸들>`, 하루 한 번). 자정을 넘겨도 같다. 조용한 시간이 밤새 미룬 브리핑은 다음 날 아침에 간다(금요일 것은 토요일에). 팀 채널 브리핑은 `brief:<날짜>:team`.
 
 ### 반복 요청 (읽기 전용)
 

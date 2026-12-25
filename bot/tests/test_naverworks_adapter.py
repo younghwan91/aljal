@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from bot import cards
+from bot import approvals, cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, system_prompt
 from bot.config import Settings, load_app_config, load_settings
@@ -129,6 +129,12 @@ class MessageTests(WorksBase):
         self.assertTrue(all(len(p) <= 2000 for p in parts))
         self.assertEqual("\n".join(parts), text)
 
+    def test_a_list_full_of_mentions_loses_nothing(self):
+        lines = [f"- <@{N_SEO}> TASK-{i:04d} 확인" for i in range(120)]
+        self.sec.say(ROOM, "\n".join(lines))
+        sent = "\n".join(c["text"] for c in self.api.sent_to(ROOM))
+        self.assertEqual(sent, "\n".join(lines).replace(f"<@{N_SEO}>", f'<m userId="{N_SEO}">'))
+
     def test_mentions_become_native(self):
         self.sec.say(ROOM, f"<@{N_SEO}> 확인해 주세요 **꼭**")
         self.assertEqual(self.api.sent_to(ROOM)[-1]["text"], f'<m userId="{N_SEO}"> 확인해 주세요 꼭')
@@ -148,7 +154,7 @@ class FileTests(WorksBase):
         card = self.api.sent_to(N_JUN)[-2]
         self.assertEqual(card["type"], "button_template")
         self.assertIn("EXP-20261207-01", card["contentText"])
-        self.assertEqual([p.split(":", 2)[2] for p in self.api.postbacks(card)],
+        self.assertEqual([fakes.unstamped(p.split(":", 2)[2]) for p in self.api.postbacks(card)],
                          ["expense_confirm:EXP-20261207-01", "expense_fix:EXP-20261207-01"])
 
     def test_file_type_is_known_only_after_download(self):
@@ -183,8 +189,8 @@ class ButtonTests(WorksBase):
     def approve(self, user):
         """Press [승인] on the card, then [승인] on the "승인할까요?" template, as `user`."""
         ask, reject = self.api.postbacks(self.card())
-        self.assertTrue(ask.startswith("aljal-ask:") and ask.endswith(":approval_approve:APR-0001"))
-        self.assertTrue(reject.startswith("aljal:") and reject.endswith(":approval_reject:APR-0001"))
+        self.assertTrue(ask.startswith("aljal-ask:") and fakes.unstamped(ask).endswith(":approval_approve:APR-0001"))
+        self.assertTrue(reject.startswith("aljal:") and fakes.unstamped(reject).endswith(":approval_reject:APR-0001"))
         self.assertEqual(self.send(fw.press(user, ask, label="승인")), "asked")
         prompt = self.api.sent_to(N_MINJI)[-1]
         self.assertEqual(prompt["type"], "button_template")
@@ -255,6 +261,16 @@ class ButtonTests(WorksBase):
         self.messenger.update(sent.channel, sent.message, Card("알림", "**알림**").closed("끝"))
         self.assertEqual(self.api.named("update_user_message"), [])
         self.assertEqual(self.api.texts(N_JUN)[-1], "알림\n\n끝")
+
+    def test_a_reminder_sends_the_new_card_only(self):
+        """The old card is more than a day old, so closing it would be a second message under the new one."""
+        self.state.set_card("APR-0001", self.card_chat, self.card_message, at=fakes.fixed_clock(day=7, hour=9)())
+        self.clock.t += EDIT_WINDOW
+        before = len(self.api.sent_to(N_MINJI))
+        now = fakes.fixed_clock(day=8, hour=10)()
+        self.assertTrue(approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now))
+        (card,) = self.api.sent_to(N_MINJI)[before:]
+        self.assertIn("다시 보내요", card["contentText"])
 
     def test_a_refused_edit_falls_back_to_a_new_message(self):
         self.api.fail["update_user_message"] = NaverWorksError("HTTP 400", 400)

@@ -37,7 +37,7 @@ from .hub import Endpoint
 from .kakaowork import render
 from .kakaowork.api import KakaoWork, KakaoWorkError
 from .kakaowork.verify import AuthError, Verifier
-from .messenger import Capabilities, Card, Click, FileRef, Form, Messenger, Said, Sent, Submission
+from .messenger import Capabilities, Card, Click, FileRef, Form, Messenger, Said, Sent, Submission, after_confirm
 from .webhooks import Workers
 
 log = logging.getLogger(__name__)
@@ -188,7 +188,7 @@ class Receiver:
         outcome = self.inbox.click(Click(action_id, value, user, ev["channel"], ev["message"], handle=modal))
         if modal.form is not None:
             return render.form_view(modal.form)
-        return render.note_view("\n".join(modal.notes) or ("처리했어요." if outcome == "ok" else "처리하지 않았어요."))
+        return render.note_view("\n".join(modal.notes) or after_confirm(outcome))
 
 
 def check_jwt(verifier: Verifier) -> Callable[[dict, bytes], bool]:
@@ -230,6 +230,9 @@ def endpoint(settings, web) -> Endpoint:
         receiver.append(Receiver(messenger, inbox))
         ready.set()
         inbox.bot.scheduler.start()
+        if not settings.kakaowork_verify_jwt:
+            log.warning("KAKAOWORK_VERIFY_JWT=0: anyone who knows the callback address can press buttons in another "
+                        "person's name, [승인] too. Turn the JWT on (docs/kakaowork.md)")
         log.info("aljal KakaoWork bot up: %s, %s (JWT %s)", CALLBACK_PATH, REQUEST_PATH,
                  "required" if settings.kakaowork_verify_jwt else "checked when sent")
 

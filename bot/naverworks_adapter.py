@@ -39,7 +39,7 @@ from typing import Callable
 from .hub import Endpoint
 from .limits import KIND_LIMITS
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger,
-                        Said, Sent, chunks)
+                        Said, Sent, after_confirm, chunks)
 from .naverworks import render, verify
 from .naverworks.api import NaverWorksAPI, NaverWorksError
 from .statedb import StateDB
@@ -49,7 +49,7 @@ log = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/hooks/naverworks"
 EDIT_WINDOW = 24 * 3600 - 300        # templates can be edited within 24 h of sending; keep 5 min to spare
-CHUNK = 1800                         # source characters per text message (the limit is 2000)
+CHUNK = 1500                         # source characters per text message: a mention grows by a quarter, the limit is 2000
 SPOOL_LIMIT = max(KIND_LIMITS.values())   # the largest attachment the core takes (audio)
 ID_COMMANDS = ("/id", "내 아이디", "내 id")
 TEMPLATE = "template"
@@ -315,7 +315,7 @@ class NaverWorksMessenger(Messenger):
             self._close_prompt(prompt, "처리하고 있어요.")
         outcome = inbox.click(Click(action_id, value, user, channel, message))
         if prompt:
-            self._close_prompt(prompt, "처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+            self._close_prompt(prompt, after_confirm(outcome))
         return outcome
 
     def _close_prompt(self, sent: dict, note: str) -> None:

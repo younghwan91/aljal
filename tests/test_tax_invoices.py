@@ -8,6 +8,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -148,6 +149,29 @@ class ReadTests(unittest.TestCase):
             config.load(start=self.dir)
 
 
+class XlsxLimitTests(unittest.TestCase):
+    """A small .xlsx may unpack to gigabytes, or claim a cell far away: refused or skipped, not filled in."""
+
+    def read(self, sheet: str):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/'
+                                                   f'spreadsheetml/2006/main"><sheetData>{sheet}</sheetData></worksheet>')
+        return tax_invoices.read_xlsx(out.getvalue())
+
+    def test_a_row_number_far_away(self):
+        with self.assertRaises(tax_invoices.TaxFileError):
+            self.read('<row r="3000000"><c r="A3000000"><v>1</v></c></row>')
+
+    def test_a_column_far_away(self):
+        rows = self.read('<row r="1"><c r="A1"><v>1</v></c><c r="ZZZZ1"><v>2</v></c></row>')
+        self.assertEqual(rows, [["1"]])
+
+    def test_a_part_that_unpacks_too_large(self):
+        with mock.patch.object(tax_invoices, "MAX_XML_BYTES", 1000), self.assertRaises(tax_invoices.TaxFileError):
+            self.read(" " * 2000)
+
+
 class ClassifyTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -202,6 +226,23 @@ class ClassifyTests(unittest.TestCase):
         self.expense("EXP-20261211-02", "온새미디자인", 1650000, date="2026-12-20",
                      extra='merchant_biz_no: "999-99-99999"\n')
         self.assertEqual(self.result()[8]["state"], "new")
+
+    def test_a_monthly_fee_goes_to_its_own_month(self):
+        nov = self.monthly("2026-11-05")
+        for rows, want in ((["2026-12-05", "2026-11-05"], ["new", "link"]),   # Hometax lists the newest first
+                           (["2026-12-05"], ["candidate"])):                  # December alone: a person says
+            with self.subTest(rows=rows):
+                got = tax_invoices.classify([self.row(i, d) for i, d in enumerate(rows)], [nov], [])
+                self.assertEqual([r["state"] for r in got], want)
+
+    @staticmethod
+    def monthly(date: str) -> dict:
+        return {"id": "EXP-20261105-01", "date": date, "amount": 330000, "merchant": "클린오피스"}
+
+    @staticmethod
+    def row(n: int, date: str) -> tax_invoices.TaxRow:
+        return tax_invoices.TaxRow(row=n, date=tax_invoices.dt.date.fromisoformat(date), invoice_no=f"INV-{n}",
+                                   supplier="클린오피스", amount=330000)
 
     def test_text_output_and_exit_codes(self):
         code, out, _ = self.run_cli(str(EXAMPLE))

@@ -1,11 +1,14 @@
 import collections
+import contextlib
 import datetime as dt
 import re
 import sqlite3
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 from bot import dispatcher
@@ -45,6 +48,7 @@ class Base(unittest.TestCase):
         self.ran: list[Turn] = []
         self.lock = threading.Lock()
         self.was_refused = threading.Event()
+        self.was_run = threading.Event()
         self.releases: list[threading.Event] = []   # blocked runs, let go before a dispatcher stops
 
     def refuse(self, turn: Turn, text: str) -> None:
@@ -56,6 +60,7 @@ class Base(unittest.TestCase):
         with self.lock:
             self.ran.append(turn)
         self.queue.finish(turn.id, "done", 0.01)
+        self.was_run.set()
 
     def dispatcher(self, run=None, the_org: Org | None = None, workers: int = 4, queue: TurnQueue | None = None):
         the_org = the_org or org()
@@ -268,6 +273,20 @@ class DispatcherTests(Base):
             merged_into = [r for (r,) in db.execute("SELECT merged_into FROM turns WHERE status = 'merged'")]
         self.assertEqual(merged_into, [ids[0], ids[0]])
 
+    def test_turns_of_different_people_or_sources_are_not_merged(self):
+        """A turn runs under one person's name and one source: what someone else said, or a staff member, is a turn
+        of its own."""
+        d = self.dispatcher()
+        d.submit(make("@daon", "c1", text="하나"))
+        d.submit(replace(make("@daon", "c1", text="둘"), requester="@jun", requester_user="u-jun"))
+        d.submit(make("@daon", "c1", source="staff", text="셋"))
+        d.submit(make("@daon", "c1", text="넷"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual([(t.requester, t.source, [s.text for s in t.inputs]) for t in self.ran],
+                         [("@minji", "person", ["하나", "넷"]), ("@jun", "person", ["둘"]),
+                          ("@minji", "staff", ["셋"])])
+
     def test_turn_cap(self):
         d = self.dispatcher()
         for _ in range(dispatcher.MAX_TURNS_WITHOUT_PERSON):
@@ -311,6 +330,30 @@ class DispatcherTests(Base):
                          [NOTICES["budget_day"].format(team=OPS, budget=1.0, spent=0.90)])
         self.assertTrue(self.refused[0][1].startswith("오늘 Secretary 예산 $1.00 중 $0.90을 써서"))
         self.assertEqual(self.status(tid), "refused_budget")
+
+    def test_the_company_day_budget_stops_every_team(self):
+        self.assertEqual(org().budget_usd_per_day, 10.0)
+        self.spend("@bora", 0.90)   # one team spent it: the other has its own $10 untouched
+        d = self.dispatcher(the_org=replace(org(team(), team(MKT)), budget_usd_per_day=1.0))
+        ops = d.submit(make("@daon", "c1"))
+        mkt = d.submit(make("@nari", "c2", team_name=MKT))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, [self.status(ops), self.status(mkt)]), ([], ["refused_budget"] * 2))
+        self.assertEqual({text for _, text in self.refused}, {NOTICES["budget_company"].format(budget=1.0, spent=0.90)})
+
+    def test_the_company_day_budget_counts_the_running_turns_of_every_team(self):
+        self.spend("@seri", 0.85)   # 0.15 left: one turn at the 0.12 estimate fits, two do not
+        run, release, started, _ = self.blocking()
+        d = self.dispatcher(run, the_org=replace(org(team(), team(MKT)), budget_usd_per_day=1.0))
+        first = d.submit(make("@bora", "c1"))
+        d.start()
+        self.assertTrue(started.acquire(timeout=WAIT))
+        second = d.submit(make("@nari", "c2", team_name=MKT))
+        self.assertTrue(self.was_refused.wait(WAIT))
+        release.set()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.status(first), self.status(second)), ("done", "refused_budget"))
 
     def test_budget_conversation(self):
         self.spend("@bora", 0.45, conversation="c1")
@@ -375,6 +418,21 @@ class DispatcherTests(Base):
         self.assertEqual([t.id for t in self.ran], [clean])
         self.assertEqual([(t.id, text) for t, text in self.refused], [(touched, NOTICES["interrupted"])])
         self.assertEqual((self.status(clean), self.status(touched)), ("done", "interrupted"))
+
+    def test_an_interrupted_turn_s_records_are_named_and_carded(self):
+        tid = self.queue.enqueue(make("@bora", "c2"))
+        self.queue.claim(set(), {})
+        self.queue.mark_side_effect(tid)
+        self.queue.made(tid, ["TASK-0009", "TASK-0009"])
+        self.queue.made(tid, ["APR-0003"])
+        carded = []
+        d = self.dispatcher(queue=TurnQueue(self.path))
+        d.recovered = lambda turn, ids: carded.append((turn.id, ids))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(carded, [(tid, ["TASK-0009", "APR-0003"])])
+        ((_, text),) = self.refused
+        self.assertIn("(TASK-0009, APR-0003)", text)
 
     def test_start_after_a_failed_recovery_tries_again(self):
         cut_off = self.queue.enqueue(make("@daon", "c1"))
@@ -458,6 +516,129 @@ class DispatcherTests(Base):
         later = d.submit(make(conversation="c9"))
         self.assertFalse(d.wait_idle(0.01))   # stopped: it waits for the next start
         self.assertEqual(self.status(later), "queued")
+
+
+class HardeningTests(Base):
+    """Races, crash loops and budget holes found in the 2026-12-23 review."""
+
+    def test_a_pause_set_while_a_person_message_is_submitted_does_not_drop_it(self):
+        real = self.queue.person_said
+
+        def person_said_then_a_running_turn_pauses(conversation: str) -> None:
+            real(conversation)
+            self.queue.pause(conversation, "failures")
+
+        self.queue.person_said = person_said_then_a_running_turn_pauses
+        d = self.dispatcher()
+        self.assertIsNotNone(d.submit(make(source="person")))
+
+    def test_a_person_message_after_a_staff_turn_is_its_own_turn_and_runs_despite_a_pause(self):
+        d = self.dispatcher()
+        head = d.submit(make(source="staff"))
+        person = d.submit(make(source="person", text="사람이 덧붙임"))
+        self.queue.pause("th1", "failures")   # a turn elsewhere in the thread failed after the person wrote
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(([t.id for t in self.ran], self.status(head)), ([person], "refused_cap"))
+
+    def test_a_pause_is_judged_by_the_turn_s_source_not_by_who_spoke(self):
+        d = self.dispatcher()
+        called = make(source="staff")
+        called.inputs = make(source="person").inputs   # a person called a member: still a staff turn
+        tid = d.submit(called)
+        self.queue.pause("th1", "failures")
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, self.status(tid)), ([], "refused_cap"))
+
+    def test_merged_inputs_keep_the_order_the_messages_were_said_in(self):
+        later, earlier = make(text="둘"), make(text="하나")
+        later.inputs = [replace(later.inputs[0], at=200.0)]
+        earlier.inputs = [replace(earlier.inputs[0], at=100.0)]
+        self.queue.enqueue(later)     # the second message's handler was quicker
+        self.queue.enqueue(earlier)
+        self.assertEqual([s.text for s in self.queue.claim(set(), {}).inputs], ["하나", "둘"])
+
+    def test_turns_that_never_called_the_model_do_not_lower_the_estimate(self):
+        for _ in range(dispatcher.EST_WINDOW):   # an outage: every turn failed before its first answer
+            self.spend("@daon", 0.0, status="failed")
+        self.assertEqual(self.queue.est_turn_cost("@daon"), dispatcher.TURN_COST_DEFAULT)
+        d = self.dispatcher(the_org=org(team(day=0.0)))   # a team switched off by its budget stays off
+        tid = d.submit(make("@daon", "c1"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual((self.ran, self.status(tid)), ([], "refused_budget"))
+
+    def test_a_turn_that_keeps_dying_with_the_bot_is_not_run_forever(self):
+        tid = self.queue.enqueue(make())
+        for attempt in range(1, dispatcher.MAX_ATTEMPTS + 1):
+            self.assertEqual(self.queue.claim(set(), {}).id, tid)
+            self.queue.event(tid, "invoke_agent", "start")   # the runner started, then the process died
+            requeued, interrupted = self.queue.recover()
+            if attempt < dispatcher.MAX_ATTEMPTS:
+                self.assertEqual(([t.id for t in requeued], interrupted), ([tid], []))
+        self.assertEqual((requeued, [t.id for t in interrupted]), ([], [tid]))
+
+    def test_a_claim_that_fails_is_tried_again_without_another_message(self):
+        real, calls = self.queue.claim, []
+
+        def claim(*args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args)
+
+        self.queue.claim = claim
+        d = self.dispatcher(workers=1)
+        tid = d.submit(make())
+        with mock.patch.object(dispatcher, "CLAIM_RETRY", 0.01), self.assertLogs("bot.dispatcher", "ERROR"):
+            d.start()
+            self.assertTrue(self.was_run.wait(WAIT))
+        self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual(self.status(tid), "done")
+
+    def test_a_turn_that_dies_before_its_runner_is_not_silent(self):
+        def broken_tz():
+            raise ValueError("aljal.toml: bad timezone")
+
+        d = Dispatcher(self.queue, self.record, lambda: org(), self.refuse, broken_tz)
+        self.addCleanup(self.stop, d)
+        tid = d.submit(make())
+        with self.assertLogs("bot.dispatcher", "ERROR"):
+            d.start()
+            self.assertTrue(d.wait_idle(WAIT))
+        self.assertEqual([(t.id, text) for t, text in self.refused], [(tid, NOTICES["error"])])
+        self.assertEqual((self.status(tid), self.queue.get(tid).stop_reason), ("failed", "code_error"))
+
+
+class StopReasonTests(Base):
+    def test_only_a_failed_turn_takes_a_reason_and_only_a_known_one(self):
+        tid = self.queue.enqueue(make())
+        for status, reason in (("failed", "Traceback: boom"), ("done", "cost_limit"), ("loop", "cost_limit")):
+            with self.subTest(status=status, reason=reason), self.assertRaises(ValueError):
+                self.queue.finish(tid, status, 0.1, reason)
+        self.assertEqual(self.status(tid), "queued")
+        self.queue.finish(tid, "failed", 0.1, "cost_limit")
+        self.assertEqual(self.queue.get(tid).stop_reason, "cost_limit")
+
+    def test_a_state_db_from_before_opens_and_its_rows_have_no_reason(self):
+        path = self.path.with_name("old.db")
+        ref = "job TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ask', memory TEXT NOT NULL DEFAULT '', " \
+              "ref TEXT NOT NULL DEFAULT ''"
+        with contextlib.closing(sqlite3.connect(path)) as db:   # the turns table as v0.3.1 leaves it
+            db.execute(TurnQueue.TABLES[0][:-1] + f", {ref})")
+            db.execute("INSERT INTO turns (id, staff, team, conversation, channel, source, requester, requester_user, "
+                       "inputs, status, cost_usd, created_at, finished_at, job, ref) VALUES ('Told', '@daon', ?, 'th1', "
+                       "'ch', 'person', '@minji', 'u', '[]', 'failed', 0.2, '2026-12-20', '2026-12-20', 'th1', '7')",
+                       (OPS,))
+            db.commit()
+        for _ in range(2):   # the second start finds the column there
+            queue = TurnQueue(path)
+        old = queue.get("Told")
+        self.assertEqual((old.status, old.cost_usd, old.ref, old.stop_reason), ("failed", 0.2, "7", ""))
+        tid = queue.enqueue(make())
+        queue.finish(tid, "failed", 0.1, "refusal")
+        self.assertEqual(queue.get(tid).stop_reason, "refusal")
 
 
 if __name__ == "__main__":

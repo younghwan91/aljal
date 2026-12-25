@@ -1,7 +1,8 @@
-"""Mail and SMS drafts under drafts/: the only files the agent writes besides records.
+"""Mail, SMS and document drafts under drafts/: the only files the agent writes besides records.
 
 The agent hands over the file text (frontmatter and body, as skills/mail-draft and skills/sms-draft
-describe); the code picks the path, `drafts/<source id>-mail.md` (`-sms.md`), or
+describe; a doc, such as a staff member's research note or spec, needs only `title`); the code picks
+the path, `drafts/<source id>-mail.md` (`-sms.md`, `-doc.md`), or
 `drafts/<platform>-YYYYMMDD-<name>-mail.md` for a request with no record behind it, adding -2, -3
 when the name is taken. `source`, `status: draft` and `owner` (the person it was written for) are
 set here. Nothing in the bot sends a draft (policy: external-send): a person reads it, fixes it and
@@ -17,37 +18,46 @@ A mail draft's `status` then follows that person's buttons (bot/mail_followup.py
 """
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import logging
 import re
 from pathlib import Path
 
-from .store import RecordStore, ScriptError, parse, set_fields
+from . import cards, textguard
+from .store import RecordStore, ScriptError, parse, set_fields, write_atomic
 
 log = logging.getLogger(__name__)
 
-KINDS = ("mail", "sms")
+KINDS = ("mail", "sms", "doc")
 STATUSES = ("draft", "sent", "replied", "followed_up")   # a mail draft's; see the docstring
 STEM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")  # a drafts/ file name without .md (button values)
 MAIL = re.compile(r"-mail(?:-\d+)?\.md$")
-REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel")}
+REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel"), "doc": ("title",)}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-# policy `secrets`: never a full card number or a resident registration number in a draft
-SECRETS = (re.compile(r"(?<!\d)(?:\d{4}[- ]?){3}\d{4}(?!\d)"), re.compile(r"(?<!\d)\d{6}-[1-8]\d{6}(?!\d)"))
 
 
-def prepare(text: str, source: str, kind: str, owner: str = "") -> tuple[str, list[str]]:
-    """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent."""
-    text = (text or "").strip() + "\n"
+def prepare(text: str, source: str, kind: str, owner: str = "", outside: bool = True) -> tuple[str, list[str]]:
+    """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent.
+    Without `outside` (nothing from outside the company was read) it loses lines that say it was."""
+    # no lone \r (it would become a line on disk) and nothing the person reading the draft cannot see: they send
+    # what is in the file
+    text = textguard.visible("\n".join((text or "").strip().splitlines())) + "\n"
+    if not outside:
+        text = cards.without_outside(text, start=True)
     try:
         meta, body = parse(text)
     except (ValueError, StopIteration):
         return "", ["start the text with the frontmatter block the skill shows (--- … ---), then the body"]
     errors = [f"{k} is required in the frontmatter" for k in REQUIRED[kind] if not meta.get(k)]
+    head = text.split("\n---", 1)[0]
+    keys = collections.Counter(re.findall(r"^([A-Za-z_][A-Za-z0-9_-]*):", head, re.M))
+    # a second `status:` or `owner:` line would win over the one set below
+    errors += [f"{k} appears twice in the frontmatter" for k, n in keys.items() if n > 1]
     if not body.strip():
         errors.append("the draft has no body")
-    if any(p.search(text) for p in SECRETS):
-        errors.append("the draft holds what looks like a full card number or resident registration number; "
+    if textguard.holds_secret(text):   # policy `secrets`
+        errors.append("the draft holds what looks like a full card number, resident registration number or key; "
                       "leave it out (card numbers: last 4 digits only)")
     fields = {"source": source, "status": "draft"}
     if owner:
@@ -71,7 +81,7 @@ def write(store: RecordStore, stem: str, kind: str, text: str, message: str) -> 
     with store.doc_lock("file:drafts"), store.writing():   # one free name each; the rebase waits
         path = free_path(store.root, stem, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        write_atomic(path, text)
         rel = store.rel(path)
         try:
             committed = store.commit([rel], message)
@@ -123,7 +133,7 @@ def update(store: RecordStore, changes: dict[str, dict], message: str) -> bool:
     with store.doc_lock(*(f"file:{rel}" for rel in changes)), store.writing():
         for rel, fields in changes.items():
             path = store.root / rel
-            path.write_text(set_fields(path.read_text(encoding="utf-8"), fields), encoding="utf-8")
+            write_atomic(path, set_fields(path.read_text(encoding="utf-8"), fields))
         try:
             return store.commit(list(changes), message)
         except ScriptError as e:   # the files are changed; the next commit or a person picks them up

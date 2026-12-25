@@ -27,14 +27,15 @@ ROLE_DEFAULTS: dict = {
     "workspace": "none",
     "memory": {"team_notes": "read_write", "company_read": True},
     "context": {
-        "recent_turns": 20,
+        "recent_turns": 20,        # most messages sent raw; past it, older turns are summarized down to the newest 10
         "max_input_tokens": 40000,
         "summary_model": "claude-haiku-5-5",
         "summary_schema": ["결정", "바뀐 파일", "남은 일", "막힌 것", "근거 ID·경로"],
     },
 }
 
-LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "report", "discuss", "conclude")
+LEAD_ONLY: tuple[str, ...] = ("assign", "forward", "ask_team", "decline_request", "report", "discuss", "bring",
+                             "conclude", "agree")
 
 
 class OrgError(ValueError):
@@ -116,11 +117,12 @@ def load_role(root: Path, name: str) -> dict:
 # ---- org settings from aljal.toml: [company], [[team]], [[staff]] ----
 
 HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
+CHANNEL = re.compile(r"[0-9]+")   # a Discord channel id (team mode is Discord only)
 MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
 
 
 def label(name: str, team: str, role_name: str, title: str) -> str:
-    """The name people see: `Robin (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
+    """The name people see: `aljal (Secretary · Lead)`, `Mika (Marketing · Marketer)`. One format for every role
     and language (`role_name` is kept for callers); the old `{team}장` form only read right for Korean team names."""
     return f"{name} ({team} · {title})"
 
@@ -144,6 +146,10 @@ def load(cfg: dict, root: Path) -> dict:
     if not isinstance(company.get("leads_channel", ""), str):
         errors.append(f"company.leads_channel: must be a string, got {company['leads_channel']!r}")
         company = {**company, "leads_channel": ""}
+    company_day = company.get("budget_usd_per_day", 10.0)   # all teams together
+    if isinstance(company_day, bool) or not isinstance(company_day, (int, float)) or company_day < 0:
+        errors.append(f"company.budget_usd_per_day: must be a number of dollars, got {company_day!r}")
+        company_day = 10.0
     if not isinstance(teams_raw, list) or not isinstance(staff_raw, list):
         raise OrgError("[[team]] and [[staff]] must be arrays of tables")
     skills_known = {p.name for p in _skills_dir(root).iterdir() if p.is_dir()} if _skills_dir(root).is_dir() else set()
@@ -195,7 +201,7 @@ def load(cfg: dict, root: Path) -> dict:
         except OrgError as e:
             errors.append(f"[[staff]] role: {e}")
     return {"owners": owners, "leads_channel": str(company.get("leads_channel", "")), "teams": teams,
-            "staff": staff, "roles": roles, "errors": errors}
+            "staff": staff, "roles": roles, "budget_usd_per_day": float(company_day), "errors": errors}
 
 
 def people(root: Path) -> dict[str, str]:
@@ -237,6 +243,13 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
     for o in org["owners"]:
         if people.get(o) != "재직":
             errs.append(f"company.owners: {o} is not 재직 in INV-PEOPLE")
+    if org["leads_channel"] and not CHANNEL.fullmatch(org["leads_channel"]):
+        errs.append(f"company.leads_channel: must be a Discord channel id (digits), got {org['leads_channel']!r}")
+    for t in teams:
+        if t["channel"] and not CHANNEL.fullmatch(t["channel"]):
+            errs.append(f"[[team]] {t['name']} channel: must be a Discord channel id (digits), got {t['channel']!r}")
+        elif not t["channel"] and t.get("active", True):
+            errs.append(f"[[team]] {t['name']} channel: required (the Discord channel id), or set active = false")
     team_names = [t["name"] for t in teams]
     for n in team_names:
         if not n or "/" in n or "\\" in n or ".." in n or n.startswith("."):
@@ -286,6 +299,23 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
             errs.append(f"[[team]] {n} sponsor: {t['sponsor']!r} is not one of company.owners")
         sponsored[t["sponsor"]] = sponsored.get(t["sponsor"], 0) + 1
         others = [m for m in members if m["handle"] != t["lead"]]
+        if others and leads and t.get("active", True) and "assign" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no assign, so it cannot hand work to its members "
+                         "(update roles/lead/role.toml)")
+        if leads and t.get("active", True) and len([x for x in teams if x.get("active", True)]) > 1 \
+                and "ask_team" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no ask_team, so it cannot ask another team "
+                         "(update roles/lead/role.toml)")
+        if leads and t.get("active", True) and len([x for x in teams if x.get("active", True)]) > 1 \
+                and not {"discuss", "conclude"} <= set(_tool_names(org, leads[0])):
+            warns.append(f"team {n}: the lead role lists no discuss or conclude, so it cannot hold a discussion with "
+                         "other leads (update roles/lead/role.toml)")
+        if leads and t.get("active", True) and not {"board_check", "agree"} <= set(_tool_names(org, leads[0])):
+            warns.append(f"team {n}: the lead role lists no board_check or agree, so it cannot check project work or "
+                         "record a team agreement (update roles/lead/role.toml)")
+        if leads and t.get("active", True) and "report" not in _tool_names(org, leads[0]):
+            warns.append(f"team {n}: the lead role lists no report, so it cannot report finished work or ask a "
+                         "decision with buttons (update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
     for who, count in sponsored.items():

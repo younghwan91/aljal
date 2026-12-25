@@ -146,6 +146,13 @@ class People:
             platform, native = self.platform, user_id
         return next((p for p in self.all() if p.user_id(platform) == native), None)
 
+    def mentions(self, user_id: str) -> bool | None:
+        """Whether the register's text has this id at all (its row may have a mistake); None without a register."""
+        try:
+            return user_id in self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
     def handle_for(self, user_id: str | None) -> str | None:
         p = self.by_user(user_id)
         return p.handle if p else None

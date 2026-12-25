@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from bot import cards
-from bot.messenger import Button, Card, Confirm, Form
+from bot.messenger import Button, Card, Confirm
 from bot.naverworks import api, render, verify
 
 SECRET = "bot-secret-value"
@@ -106,6 +106,9 @@ class Render(unittest.TestCase):
         self.assertEqual(c["actions"][0], {"type": "message", "label": "승인", "postback": "aljal-ask:k1:" + cards.APPROVAL_APPROVE + ":APR-0003"})
         self.assertEqual(c["actions"][1]["postback"], "aljal:k1:" + cards.APPROVAL_REJECT + ":APR-0003")
 
+    def test_document_text_calls_nobody(self):
+        self.assertEqual(render.to_works('<m userId="all"> 상호 <@u1>'), '＜m userId="all"> 상호 <m userId="u1">')
+
     def test_button_label_and_count_limits(self):
         many = Card("t", "t", buttons=tuple(Button("가" * 30, "x", str(i)) for i in range(12)))
         c = render.render_card(many)
@@ -130,13 +133,6 @@ class Render(unittest.TestCase):
         steps = [render.parse_payload(a["postback"])[0] for a in c["actions"]]
         self.assertEqual(steps, ["yes", "no"])
         self.assertEqual({render.parse_payload(a["postback"])[1] for a in c["actions"]}, {"k9"})
-
-    def test_form_is_a_question(self):
-        f = Form(cards.VIEW_APPROVAL_REJECT, "왜 반려하나요?", "APR-0003 반려 사유", "예: 예산 초과", {"id": "APR-0003"})
-        c = render.render_form(f)
-        self.assertEqual(c["type"], "text")
-        self.assertIn("APR-0003 반려 사유", c["text"])
-        self.assertIn("예: 예산 초과", c["text"])
 
 
 class FakeTransport:

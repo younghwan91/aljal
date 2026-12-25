@@ -159,6 +159,29 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(p.done("가" * (progress.EDIT_MAX + 1)))
         self.assertIn("아래에 답을", chat.log[-1][2])
 
+    def test_a_failing_chat_is_not_called_for_every_piece_of_the_answer(self):
+        for caps in (EDIT, NO_EDIT):
+            for failing in ("post", "edit_text"):
+                if caps is NO_EDIT and failing == "edit_text":
+                    continue
+                with self.subTest(edit=caps.edit, failing=failing):
+                    p, chat, clock = self.make(caps)
+                    if failing == "edit_text":
+                        p.step("먼저")          # a status message exists, so later updates edit it
+                        clock.t += 5
+                    tried = []
+
+                    def fail(*a, **kw):
+                        tried.append(1)
+                        raise RuntimeError("chat is down")
+
+                    setattr(chat, failing, fail)
+                    with self.assertLogs("bot.progress", "WARNING"):
+                        for i in range(200):   # a streamed answer: one update per delta, all within a second
+                            clock.t += 0.001
+                            p.step(f"{i}번째")
+                    self.assertEqual(len(tried), 1)
+
     def test_chat_errors_never_stop_the_work(self):
         p, chat, clock = self.make(EDIT)
 
@@ -282,6 +305,18 @@ class StreamMeterTests(unittest.TestCase):
         self.assertAlmostEqual(row["cost_usd"], usage.cost_usd(), places=6)
         self.assertNotIn("hi", self.log.read_text(encoding="utf-8"))   # no prompt or answer text in the log
 
+    def test_a_web_search_shows_as_a_step(self):
+        events = [SimpleNamespace(type="content_block_start",
+                                  content_block=SimpleNamespace(type="server_tool_use", name="web_search"))]
+        message = SimpleNamespace(usage=_usage(), content=[], stop_reason="end_turn", model="claude-sonnet-5-5")
+        tools = []
+        LLM(client=_client(events, message)).stream(model="claude-sonnet-5-5", system=[{"type": "text", "text": "s"}],
+                                                    messages=[{"role": "user", "content": "hi"}], tools=[],
+                                                    on_tool=tools.append)
+        self.assertEqual(tools, ["web_search"])
+        self.assertEqual(progress.tool_step("web_search"), "웹에서 찾는 중")
+        self.assertEqual(progress.tool_step("web_fetch"), "웹 페이지 읽는 중")
+
     def test_call_without_callbacks_does_not_iterate_and_still_meters(self):
         message = SimpleNamespace(usage=_usage(), content=[], stop_reason="end_turn", model=None)
         m = meter.Meter(self.log)
@@ -366,6 +401,12 @@ class MeterLogTests(unittest.TestCase):
         self.write([{"ts": self.at(2026, 12, 7), "ms": 3000, "cost_usd": None}])
         self.assertEqual(meter.brief_line(self.log, dt.date(2026, 12, 7), KST),
                          "어제 AI 사용: 2건, $0.50(가격 모르는 모델 1건 빼고), 평균 2.0초")
+
+    def test_a_line_torn_by_a_crash_does_not_break_the_readers(self):
+        self.write([{"ts": self.at(2026, 12, 7), "ms": 1000, "cost_usd": 0.5}])
+        with open(self.log, "ab") as f:
+            f.write('{"team": "경영'.encode()[:-1] + b"\n")   # cut inside a Korean character
+        self.assertEqual(meter.brief_line(self.log, dt.date(2026, 12, 7), KST), "어제 AI 사용: 1건, $0.50, 평균 1.0초")
 
     def test_no_calls_no_line(self):
         self.assertEqual(meter.brief_line(self.log, dt.date(2026, 12, 7), KST), "")

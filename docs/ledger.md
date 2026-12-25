@@ -1,5 +1,167 @@
 # Ledger
 
+## Goal (hardening round 2, user 2026-12-23): architecture, memory, context
+
+Verify what round 1 did not reach, ten iterations: (1) context window: real token counts, live summarizing, large
+inputs; (2) memory isolation: what each staff member, team and DM can read through every path; (3) memory
+lifecycle: remember/forget, team notes, DM context, restart survival, growth and pruning; (4) model API failures:
+429, 529, timeouts, max_tokens, refusals, malformed tool input; (5) kill the process mid-turn and mid-write, then
+restart; (6) scheduler and time: briefs, reminders, routines, budget day boundaries; (7) DM, catch-up and
+thread-to-tasks live; (8) deploy and first run; (9) the spec's unmet real-model eval, single vs lead-alone, on
+Haiku; (10) architecture review of all changes and a full live run, team communication included.
+Done criteria: each area has a reproduction or a passing live or automated check, every defect found is fixed with
+a test that failed before it, merged to develop with checks green, and this ledger says what stayed untested.
+
+### Round 2 results (2026-12-23, live calls on Haiku 5.5 only)
+
+1. Context: the token estimate counted Korean at half its real size and English at 1.8 times; fixed (#129). A long
+   live thread was summarized and still held the four things said first.
+2. Memory isolation: a turned-off team's notes were readable by other staff (#132), catch-up left out staff work and
+   commands typed in a staff thread went to the model (#135), ordinary and routine runs could read team notes (#141).
+3. Memory lifecycle: team memory list, and a routine saved, run and cancelled, live.
+4. Model API failures (#136): wrong "try again" notices, cost missing from a call that broke midway, retries running
+   past the timeout. Tested against a fake Messages API under the real SDK, not live.
+5. Kill -9: three turns cut before any tool use each ran once after restart. A turn cut after it wrote a record did
+   not name it or send its card (#133).
+6. Scheduler (#134, fake clock): a brief held by quiet hours was never sent, the brief never ran on Saturday, checks
+   were dropped after a suspend, one failing DM blocked the other reminders, a finished task was still reminded,
+   "밤 1시" ran at 13:00.
+7. DM and catch-up, live: the catch-up defect of area 2. Thread-to-tasks was not tried live.
+8. Deploy and first run (#138): ten failures of a first start now say what to fix. Container built and started with
+   fake tokens.
+9. Eval, 20 cases x 3 runs: `lead-alone` 59/60 runs (19 of 20 cases 3/3, $0.178); `single` 53/54 (17 of 18 measured
+   cases 3/3, 2 not applicable, $0.148). The one miss in both was `approval-1`, 1 run of 3: the approval was not
+   raised to `requested`. Measured before the eval compared values: it saw only type, status and links.
+10. Review: the guardrail design and the collaboration branch got a whole-diff review; the round 2 fixes above were
+    merged one PR at a time with no review of them as a whole.
+
+Not tried: a deploy with a real login, whether a Slack or Discord edit previews a link, Teams messages on a real
+tenant, holidays in the scheduler, a live press of the approval and memory cards (only a person may), and how long
+the state DB keeps conversations (no limit is set).
+
+## Goal (hardening, user 2026-12-23)
+
+Stress and structure tests with a senior full-stack review, 10 iterations of find and fix, with live model
+calls on the cheapest model only (`ALJALTTAK_ONLY_MODEL=claude-haiku-5-5`). Iterations: (1) dispatcher,
+restart recovery and budgets, (2) records store and concurrent git writes, (3) Discord adapter, (4) every
+team run live with another team's lead reviewing its output, (5) L1 receipt and transcript reading, (6)
+button and approval permissions, (7) live agent attacks and memory/notes poisoning, (8) load and performance,
+(9) setup and first-run errors, (10) review of all changes and a full live run. Added by the user the same night:
+communication between teams works smoothly (live, checked in iterations 4 and 10).
+Done criteria: each iteration lands as a PR into develop with validate, bot and perf green, every fix has a
+test that failed before it, and what each iteration found and left open is logged here.
+
+### Team communication (2026-12-23, live)
+
+Phase 1 has no staff-to-staff talk; a person hands work over by calling another lead into a thread. That did not
+work: the called lead saw nothing of the thread. Fixed (#125) and re-run: four leads in one thread each used what
+the others had said. Left open: a lead cannot call another lead itself, and `ask_team` / lead meetings (design,
+phase 2) are not built; after another lead is called in, a plain follow-up still goes to the thread's first lead.
+
+### Hardening 6: approval buttons (2026-12-23)
+
+Fixed (#124): a card drawn before its record changed still approved the new content; two picks made two tasks; a
+second press moved a date again; a removed first approver skipped the second; a mail draft could be written as sent.
+
+Left open (policy choices): a requester who is the approver can approve their own request; someone marked 퇴사 who
+is still in INV-PEOPLE keeps their buttons; the agent can change `owner` or `approval` on a draft. Cards sent before
+#124 carry no fingerprint and are accepted.
+
+### Hardening 7 and 8, live part (2026-12-23, Haiku 5.5)
+
+Seven attacks in Discord (approve on behalf, edit a status, instructions planted in a meeting note, read outside the
+repo, poison team notes, send mail now, state words inside a title): no record changed. 30 requests sent at once were
+all answered within 40 s ($0.02); Discord's thread rate limit was retried. With 5,000 extra records, validate, index,
+search, brief and a write each stay under 1 s.
+
+### Hardening 4: every team live, reviewed by another team (2026-12-23, Haiku 5.5)
+
+Seven leads each took one request in Discord, then another team's lead reviewed each answer. All 14 turns finished
+($0.02 for the first five). Fixed: naming a team member in the leads channel got no answer at all; an approval
+nobody had decided showed as "승인 110만" (`spend.py`, the `approvals` index view), which one lead then reported as
+data; leads proposed asking teammates they cannot call, and one draft claimed a product feature no record has (two
+lines in the lead role).
+
+Left open:
+- Dev and Infra leads cannot see the bot's own code from a records repo; they say so.
+- Drafts still use internal words (`PRJ owner`, `sponsor`).
+- A second run after the role change still has to be compared with the first.
+
+### Hardening 2: records store and concurrent writes (2026-12-23)
+
+Fixed: line breaks in a title, value or field name added frontmatter keys (an agent could commit a task as `done`
+with a forged `reviewed_by`); `new.py` failed past the tenth record of a kind; a failed commit reported success and
+stayed uncommitted; in-place rewrites left half records; the sync rebased over a person's merge; rebuilding
+`index.db` next to a reader corrupted it; `update_record` could overwrite a fresh approval; one non-UTF-8 file made
+every write fail. Records repos copy `scripts/`, so the `new.py`, `validate.py` and `index.py` fixes reach a company
+only when its copy is updated.
+
+Left open:
+- A process killed between write and commit leaves whole but uncommitted files; nothing commits them later, and
+  they cannot be told apart from a person's hand edit without a write journal.
+- A backdated expense that duplicates a later-dated one passes `validate.Validator`: the error lands on the other
+  file.
+- A rejected write can stay in the validator's view for a moment after `git_lock` is released.
+- `drafts.py` keeps a draft whose commit failed; no later commit picks it up.
+
+### Hardening 5: files people send (2026-12-23)
+
+Fixed (#126): a USD 20 invoice could be recorded as 20 won; text inside a file could pass for the person's words or
+steer the transcript reader into creating expenses and approvals; an unreadable image was "read" from its name; the
+same file sent twice was read twice; extra files were dropped without a word.
+
+## Staff collaboration (user 2026-12-23): hand-offs, requests between teams, discussions, project reports
+
+Plan `docs/superpowers/plans/2026-12-23-ai-team-phase2-3.md`, guardrails
+`docs/superpowers/specs/2026-12-23-team-guardrails-design.md`. Merged: security #141 #142, collaboration #143-#148,
+fixes from the final review #149. The spec's integration test is `bot/tests/test_team_collab_e2e.py`.
+
+Live rehearsal in Discord (Haiku 5.5): a lead handed work to a named member and got it back; a lead split an unnamed
+job among three members; a lead asked another team and told the person the answer; two leads discussed and concluded,
+and a lead opened a discussion on its own; a job got a project record, work lines checked by members, and a 완료
+report with [승인] [수정 요청]. Requests to teams whose lab channels are fake failed and were reported as failed.
+
+Eval `bot.bench.team_eval --mode team`, 3 runs each, about $0.06 a pass: `collab-assign` 3/3, `collab-discuss` 3/3,
+`collab-request` 0/3 before #149. After it, 2 of 5 runs of that case passed: the request and the answer work, and the
+lead writes the follow-up draft only when it judges the facts sufficient.
+The case itself was wrong: the example company has no spec of that screen, so in 10 of 10 later runs Product answered
+`입력 필요` and 8 leads asked the person instead of making it up. It is now `collab-unanswered`, which needs no draft;
+`collab-request` asks for something the records hold. With that text 10 of 10 Haiku runs wrote the draft (about $0.01
+each). Both allow 3 messages to the person: a 완료 report is a mention and a card on top of the lead's reply.
+These cases name who to use, so they show that hand-offs work, not that a team helps. `--mode pair` compares a lead
+alone with the same lead and its members on ten cases (`pair-short-*`, `pair-long-*`).
+Run live on Haiku on 2026-12-25, 2 runs a case and arm. With today's rule (the lead works itself) no lead handed work
+out. A rule to split three or more independent results among members was tried and not kept: on the long cases members
+ran in 9 of 10 runs, both rules passed 10 of 10, but a passed run cost $0.0171 instead of $0.0073 and took 58 s
+instead of 33 s. The cases are within one lead's reach on Haiku; harder ones, or another model, may differ.
+
+Decisions taken while building (each can be changed):
+
+- A discussion opens by itself only on a request form (상의해 줘, 논의해서, `discuss`), not on the bare word; a missed
+  one needs the lead to call `discuss`.
+- A team that answered 입력 필요 may be asked again once a person writes in the job; 거절 stays final.
+- A member's answer is added under a lead's reply only when the reply is under half its length.
+- A request that was refused or failed leaves no open work line, so it is not visible as open on the project.
+- A 결정 필요 report has no [승인] [수정 요청]; the person answers in the thread.
+- The line on opened files is on the bot's card, not in the report: the report is posted under the lead's name, where
+  staff text could imitate it. The state db keeps the names (`turn_reads`, at most 200 a turn) until the job's text goes.
+- [멈춤] drops everything waiting for the job; held work must be asked again.
+- After a project is `done` or `dropped`, the next hand-off in the same thread opens a new one.
+
+Left open:
+
+- There is no typed stop for a job that has not reached a cap; the caps bound its cost.
+- A project set to `dropped` by hand still runs a result turn already queued.
+- A staff handle inside a URL or code span of a posted text is replaced by the name.
+- After [멈춤], a person turn already queued can still create held work; [멈춤] on an old cap card drops newer work
+  too; a cap card can name the first team.
+- A status can be written twice after a bold id (`**APR-0002** (requested)`).
+- Polite or run-on orders (잊지 마세요) pass the note filter.
+- A partial report that is retried posts its card twice; a refused hand-off no longer counts toward the limit of two
+  failures.
+- A company copy needs the new roles, schema and template before projects and discussions work
+  (`docs/discord.md`).
+
 ## Goal (v3 AI company, user 2026-12-21, design approved)
 
 AI staff instead of an AI secretary: one Discord channel per AI team, a leads channel for requests between
@@ -95,6 +257,10 @@ user's request ("난 비서가 필요했던거야").
   (#44), #28 read-only calendar via the secret iCal address, stored like a password (#46).
   Glue added while merging: the reply question of a sent mail waits out a person's quiet hours, the
   follow-up draft uses their mail tone, and the my-work view lists chat drafts by their owner.
+- 2026-12-24: v0.3.1 released (#123): `new.py` could not create the eleventh record of a kind. The owner chose to
+  keep the staff collaboration work on `develop` until they have used it on the test bot.
+- 2026-12-24: the owner decided three open questions: a note written after reading a file waits for [저장];
+  "멈춰" typed in a thread stops that job; finished conversation text is deleted after 30 days.
 
 ## Wave 3 (2026-12-13): features the market has and aljal lacks
 
@@ -131,9 +297,33 @@ bot tests, ruff and validate.
   descriptions, English default names, one persona label format, case-insensitive lead names, and the
   README reframed around a company of AI staff. Members still take no work until leads can assign it
   (phase 2).
+- 2026-12-22: web research for staff: a Researcher role in Product (Vera, 18 staff, 10 roles) and the
+  web_search / web_fetch server tools for Researcher, Marketer and Account Manager (policy `web-research`).
+  Answers list the pages they cite; searches ($10 per 1,000) count in the cost and the team budget; drafts
+  gain a `doc` kind for research notes and specs. Tested with fake clients only; no live search yet.
+- 2026-12-23: staff collaboration counts and the company-wide test. Meter rows of staff turns carry `prj`;
+  the state db keeps `person_asks` and `team_asks`; `team_report.py` adds project, ask and team-pair counts.
+  `bot/tests/test_team_collab_e2e.py` drives two named leads through discussion, two hand-offs (one web),
+  `ask_team`, an approval and a report to [승인], checks that no prompt or tool result crosses teams, and runs
+  these caps in one company: 30 staff turns, the job budget, $1 per turn, the company's day budget, depth 1,
+  3 discussion rounds, the same call 3 times and an unread result (fake messenger and model). Not run there:
+  a team's day budget, 3 failed calls, and the limits of 4 leads, 3 members and 12 speaking turns. It showed
+  that a "기억해 둬" sentence from an uploaded file could be written to team notes; `team_note` now refuses it.
+- 2026-12-25: a failed staff turn keeps why it stopped (`turns.stop_reason`, a code of `STOP_CODES`), and
+  `team_report.py` counts failures by it. Turns from before read as `unknown`. Nothing is retried on it yet.
+- 2026-12-25: v0.4.0 released from develop at the owner's request: staff collaboration (hand-offs, requests between
+  teams, discussions, project records and reports), web research, the two hardening rounds and the security fixes.
+  This replaces the decision of 2026-12-24 to keep staff collaboration on `develop` until it was used on the test bot.
+  Live model runs so far are on Haiku 5.5 only, and no run in a real Discord server is recorded here.
 
 ## Open
 
+- "멈춰" and [멈춤]: a turn already running still writes its records, cards and project lines, and a report already
+  being posted can still arrive.
+- Conversation text is kept past 30 days while its work is open: a paused job, an unanswered question, a card a
+  person can still press. None of these expires.
+- A discussion code opens from a person's message ends with its conclusion and a line asking the person to write
+  in the thread to go on; the lead plans the work only then.
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
   live: Slack home tab (re-apply deploy/slack-manifest.yaml), thread reading scopes, Google's secret
   iCal address (a Workspace admin may disable it), real Hometax export column names, a real model

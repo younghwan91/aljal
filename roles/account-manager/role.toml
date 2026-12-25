@@ -1,5 +1,5 @@
 title = "Account Manager"
 model = "claude-sonnet-5-5"
 effort = "medium"
-tools = ["search", "read_file", "glob", "grep", "prep_meeting", "write_draft", "team_note"]
+tools = ["search", "read_file", "glob", "grep", "web_search", "web_fetch", "prep_meeting", "write_draft", "team_note", "board_check"]
 skills = ["ask-records", "meeting-prep", "mail-draft"]

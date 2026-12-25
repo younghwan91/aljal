@@ -17,6 +17,11 @@ within 3 seconds: clicks that write are deferred at once, and anything still una
 after 2.5 seconds (a write lock held by someone else) is deferred too; notes then go out as
 private follow-ups.
 
+Model output goes out as it is, so every send carries `allowed_mentions` without @everyone and
+roles (people named with `<@id>` are still told). Webhooks do not take the client's default, so each
+send names it. Sends and history reads wait out rate limits (discord.py sleeps through a 429), and
+one destination takes one message's pieces at a time.
+
 DMs have no threads, so a question the agent asks waits for the person's next message in
 that DM (in a server channel, their next message in that channel).
 
@@ -37,7 +42,7 @@ from typing import Callable
 
 from . import cards, limits
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Persona, Said, Sent, Submission, chunks, fetch_url, plain)
+                        Messenger, Persona, Said, Sent, Submission, after_confirm, chunks, fetch_url, plain)
 
 log = logging.getLogger(__name__)
 
@@ -51,12 +56,57 @@ USER_MESSAGE_TYPES = ("default", "reply")
 THREAD_TYPES = ("public_thread", "private_thread", "news_thread")
 NO_WEBHOOK_FOR = 600   # seconds a channel without Manage Webhooks goes straight to the bot post, then it is tried again
 WEBHOOK_NAME = "aljal-staff"   # the one webhook per channel that staff members post through
+MAX_WEBHOOKS = 30007   # Discord's error code: the channel has its 15 webhooks already
+SEND_TIMEOUT = 300     # seconds a send or a history read may take: Discord lets a webhook post about 30 a minute
+EMBED_LIMIT = 6000     # title, description and footer together
+CUT = "\n… (이하 생략)"
+FENCE_ROOM = 28        # characters a split code block needs for the fence reopened before a piece and closed after it
+USER_AGENT = "DiscordBot (bot, 1.0)"   # the CDN's front (Cloudflare) refuses urllib's default
 
 
 # --------------------------------------------------------------------------- pure helpers
 
 def custom_id(b: Button) -> str:
     return f"{ASK if b.confirm else CLICK}:{b.action_id}:{b.value}"
+
+
+def allowed_mentions(lib):
+    """What a message from the bot may notify: people, never @everyone, @here or a role."""
+    return lib.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True)
+
+
+def webhook_name(name: str) -> str:
+    """A persona's name as a webhook username: Discord refuses one containing "discord" or "clyde"."""
+    return re.sub(r"(?i)(?<=d)(?=iscord)|(?<=c)(?=lyde)", "·", name).strip()[:80] or "staff"
+
+
+def cut(text: str, limit: int) -> str:
+    """`text` within `limit`, cut at a line break where there is one, saying that the rest is left out."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit - len(CUT)]
+    end = head.rfind("\n")
+    return (head[:end] if end > limit // 2 else head) + CUT
+
+
+def split(text: str, limit: int = MESSAGE_LIMIT) -> list[tuple[str, str, str]]:
+    """A long text as messages: (content, the code fence open before it, the slice of `text` it carries).
+    A code block cut in two is closed at the end of one message and reopened in the next."""
+    if "```" not in text:
+        return [(piece, "", piece) for piece in chunks(text, limit)]
+    pieces = chunks(text, limit - FENCE_ROOM)
+    out, fence = [], ""
+    for n, piece in enumerate(pieces):
+        after = fence
+        for line in piece.split("\n"):
+            if line.count("```") % 2:
+                opener = re.search(r"```[A-Za-z0-9+#.-]{0,20}(?=\s*$)", line)
+                after = "" if after else (opener.group() if opener else "```")
+        head = f"{fence}\n" if fence else ""
+        tail = "\n```" if after and n + 1 < len(pieces) else ""
+        out.append((head + piece + tail, fence, piece))
+        fence = after
+    return out
 
 
 def parse_custom_id(cid: str) -> tuple[str, list[str]] | None:
@@ -73,10 +123,11 @@ def form_id(form: Form) -> str:
 
 def render(card: Card) -> dict:
     """The card as plain data: an embed (title, description, footer) and its buttons."""
+    title, footer = plain(card.title)[:256], card.footer[:2048]
     return {
-        "title": plain(card.title)[:256],
-        "description": "\n".join(card.lines)[:4096],
-        "footer": card.footer[:2048],
+        "title": title,
+        "description": cut("\n".join(card.lines), min(4096, EMBED_LIMIT - len(title) - len(footer))),
+        "footer": footer,
         "buttons": [{"label": b.label[:80], "style": STYLES.get(b.style, "secondary"), "custom_id": custom_id(b)}
                     for b in card.buttons[:25]],
     }
@@ -108,8 +159,12 @@ def incoming(message, bot_user_id: str) -> Incoming | None:
         return None
     text = message.content or ""
     is_dm = message.guild is None
-    ids = list(dict.fromkeys(DISCORD_MENTION.findall(text)))
     pinged = any(str(m.id) == bot_user_id for m in getattr(message, "mentions", None) or [])  # incl. replies
+    # typing @aljal also offers the role Discord made for the bot: that means the bot too
+    role = getattr(message.guild, "self_role", None) if message.guild else None
+    if role is not None and f"<@&{role.id}>" in text:
+        pinged, text = True, text.replace(f"<@&{role.id}>", "")
+    ids = list(dict.fromkeys(DISCORD_MENTION.findall(text)))
     clean = DISCORD_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>", text).strip()
     files = [FileRef(id=str(a.id), name=a.filename or "", mimetype=(a.content_type or "").split(";")[0],
                      url=a.url, size=getattr(a, "size", None)) for a in getattr(message, "attachments", None) or []]
@@ -161,12 +216,13 @@ class _Reply:
 
     def say(self, text: str) -> None:
         """A note only the clicker sees."""
+        text = cut(text, MESSAGE_LIMIT)
         with self._lock:
             if not self.answered:
                 self.answered = True
-                self.m._call(self.i.response.send_message, text, ephemeral=True)
+                self.m._call(self.i.response.send_message, text, ephemeral=True, suppress_embeds=True)
                 return
-        self.m._call(self.i.followup.send, text, ephemeral=True)
+        self.m._call(self.i.followup.send, text, ephemeral=True, suppress_embeds=True)
 
     def modal(self, form: Form) -> None:
         with self._lock:
@@ -192,9 +248,11 @@ class DiscordMessenger(Messenger):
         self.client = client
         self._lib = lib
         self.pool = pool or concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="aljal-click")
-        self.fetch = fetch or (lambda url: fetch_url(url)[0])
+        self.fetch = fetch or (lambda url: fetch_url(url, {"User-Agent": USER_AGENT})[0])
         self._custom_fetch = fetch is not None
         self.timeout = timeout
+        self.send_timeout: float = SEND_TIMEOUT
+        self._send_locks: dict[str, asyncio.Lock] = {}   # one per channel or thread (on the loop only)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.bot_user_id = ""
         self._webhooks: dict[str, object] = {}   # parent channel id -> its aljal-staff webhook (on the loop only)
@@ -216,6 +274,13 @@ class DiscordMessenger(Messenger):
 
     def _call(self, fn, *args, **kwargs):
         """Run fn(*args) on the client's loop from a worker thread and wait for its result."""
+        return self._wait(self.timeout, fn, *args, **kwargs)
+
+    def _patiently(self, fn, *args):
+        """_call for what a rate limit can hold up for minutes."""
+        return self._wait(max(self.timeout, self.send_timeout), fn, *args)
+
+    def _wait(self, seconds: float, fn, *args, **kwargs):
         if self.loop is None:
             raise RuntimeError("the Discord client is not connected yet")
         try:
@@ -224,7 +289,12 @@ class DiscordMessenger(Messenger):
             running = None
         if running is self.loop:
             raise RuntimeError("blocking Discord call from the event loop; use the worker pool")
-        return asyncio.run_coroutine_threadsafe(fn(*args, **kwargs), self.loop).result(self.timeout)
+        future = asyncio.run_coroutine_threadsafe(fn(*args, **kwargs), self.loop)
+        try:
+            return future.result(seconds)
+        except concurrent.futures.TimeoutError:
+            future.cancel()   # the caller is told it failed: it must not arrive later
+            raise
 
     # ---------------------------------------------------------------- drawing (on the loop)
 
@@ -261,18 +331,26 @@ class DiscordMessenger(Messenger):
 
     # ---------------------------------------------------------------- sending (on the loop)
 
+    def _send_lock(self, channel: str) -> asyncio.Lock:
+        return self._send_locks.setdefault(channel, asyncio.Lock())
+
     async def _send(self, channel, content: str | Card, reply_to: str | None = None) -> Sent:
+        async with self._send_lock(str(channel.id)):
+            return await self._send_now(channel, content, reply_to)
+
+    async def _send_now(self, channel, content: str | Card, reply_to: str | None = None) -> Sent:
         if isinstance(content, Card):
             embed, view = self._draw(content)
             payloads = [{"embed": embed, **({"view": view} if view else {})}]
         else:
-            payloads = [{"content": c} for c in chunks(content, MESSAGE_LIMIT)]
+            # no link previews: Discord fetches them unasked, so a URL the model wrote would leave by itself
+            payloads = [{"content": c, "suppress_embeds": True} for c, _, _ in split(content)]
         last = None
         for n, kwargs in enumerate(payloads):
             if n == 0 and reply_to:
                 kwargs["reference"] = self.lib.MessageReference(message_id=int(reply_to), channel_id=int(channel.id),
                                                                 fail_if_not_exists=False)
-            last = await channel.send(**kwargs)
+            last = await channel.send(allowed_mentions=allowed_mentions(self.lib), **kwargs)
         return Sent(str(channel.id), str(last.id) if last else "")
 
     async def _webhook(self, channel: str):
@@ -282,20 +360,32 @@ class DiscordMessenger(Messenger):
             hook = self._webhooks.get(channel)
             if hook is None:
                 parent = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
-                hook = next((w for w in await parent.webhooks() if w.name == WEBHOOK_NAME), None) \
-                    or await parent.create_webhook(name=WEBHOOK_NAME)
+                try:   # a webhook another application made has no token: it cannot be used
+                    hook = next((w for w in await parent.webhooks() if w.name == WEBHOOK_NAME and w.token), None) \
+                        or await parent.create_webhook(name=WEBHOOK_NAME)
+                except self.lib.HTTPException as e:
+                    if isinstance(e, self.lib.Forbidden) or e.code == MAX_WEBHOOKS:
+                        self._no_webhook[channel] = self._clock() + NO_WEBHOOK_FOR
+                        log.warning("no webhook in channel %s (Manage Webhooks, or it has 15 already): %s; staff post "
+                                    "as the bot for the next %d minutes", channel, e, NO_WEBHOOK_FOR // 60)
+                    raise
                 self._webhooks[channel] = hook
             return hook
 
     async def _post_as(self, channel: str, persona: Persona, text: str, thread: str | None) -> Sent:
-        pieces = chunks(text, MESSAGE_LIMIT)
+        async with self._send_lock(thread or channel):
+            return await self._post_as_now(channel, persona, text, thread)
+
+    async def _post_as_now(self, channel: str, persona: Persona, text: str, thread: str | None) -> Sent:
+        parts = split(text)
         where = thread or channel
-        last, pos = None, 0
-        if self._no_webhook.get(channel, 0) <= self._clock():   # else: a recent Forbidden, go straight to the bot
+        last, done = None, 0
+        if self._no_webhook.get(channel, 0) <= self._clock():   # else: a recent refusal, go straight to the bot
             self._no_webhook.pop(channel, None)
             try:
-                for piece in pieces:
-                    kwargs = {"content": piece, "username": persona.name[:80], "wait": True}
+                for content, _, _ in parts:
+                    kwargs = {"content": content, "username": webhook_name(persona.name), "wait": True,
+                              "allowed_mentions": allowed_mentions(self.lib), "suppress_embeds": True}
                     if persona.avatar_url:
                         kwargs["avatar_url"] = persona.avatar_url
                     if thread:
@@ -305,19 +395,27 @@ class DiscordMessenger(Messenger):
                     except self.lib.NotFound:   # the webhook was deleted: make a new one, try this piece once more
                         self._webhooks.pop(channel, None)
                         last = await (await self._webhook(channel)).send(**kwargs)
-                    pos = text.index(piece, pos) + len(piece)
+                    done += 1
                 return Sent(where, str(last.id) if last else "")
-            except self.lib.Forbidden:
-                self._no_webhook[channel] = self._clock() + NO_WEBHOOK_FOR
-                log.warning("no permission to use webhooks in channel %s (Manage Webhooks); staff post as the bot "
-                            "for the next %d minutes", channel, NO_WEBHOOK_FOR // 60)
+            except self.lib.HTTPException as e:
+                if channel not in self._no_webhook:   # a send refused (a locked thread): webhooks stay on
+                    if not isinstance(e, self.lib.Forbidden):
+                        raise
+                    log.warning("the webhook could not post to %s: %s; posting as the bot", where, e)
+        pos = 0
+        for _, _, raw in parts[:done]:
+            pos = text.index(raw, pos) + len(raw)
         rest = text[pos:]
-        return await self._send(self.client.get_partial_messageable(int(where)),
-                                f"**{persona.name}**\n" + (rest[1:] if rest.startswith("\n") else rest))
+        rest = rest[1:] if rest.startswith("\n") else rest
+        if done < len(parts) and parts[done][1]:   # the rest starts inside a code block
+            rest = f"{parts[done][1]}\n{rest}"
+        return await self._send_now(self.client.get_partial_messageable(int(where)), f"**{persona.name}**\n{rest}")
 
     async def _open_thread(self, channel: str, message: str, name: str) -> str:
-        msg = self.client.get_partial_messageable(int(channel)).get_partial_message(int(message))
-        return str((await msg.create_thread(name=name[:100])).id)
+        # the real channel, not get_partial_messageable: discord.py opens a thread only on a message with a guild
+        where = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
+        msg = where.get_partial_message(int(message))
+        return str((await msg.create_thread(name=" ".join(name.split())[:100] or "요청")).id)
 
     async def _dm_channel(self, user: str):
         u = self.client.get_user(int(user)) or await self.client.fetch_user(int(user))
@@ -354,9 +452,10 @@ class DiscordMessenger(Messenger):
                     found.append(await self.client.get_partial_messageable(int(ref)).fetch_message(int(channel)))
                 except Exception:  # a thread not started from a message (forum post, "create thread")
                     log.debug("no starter message for thread %s", channel, exc_info=True)
-            async for m in here.history(limit=limit, oldest_first=True):
-                if not found or m.id != found[0].id:
-                    found.append(m)
+            # newest first, so that a long thread keeps its latest messages (after the starter)
+            later = [m async for m in here.history(limit=limit - len(found), oldest_first=False)
+                     if not found or m.id != found[0].id]
+            found += reversed(later)
         elif kind == "reply" and ref.isdigit():
             next_id = int(ref)
             while next_id and len(found) < limit:
@@ -383,12 +482,12 @@ class DiscordMessenger(Messenger):
         return incoming(message, self.bot_user_id)
 
     def send_dm(self, user: str, content: str | Card) -> Sent:
-        return self._call(self._send_dm, user, content)
+        return self._patiently(self._send_dm, user, content)
 
     def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
         if not str(channel).isdigit():
             raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
-        return self._call(self._post, channel, content, reply_to)
+        return self._patiently(self._post, channel, content, reply_to)
 
     def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
         """Post under the staff member's own name and picture, through the channel's webhook (Manage Webhooks);
@@ -396,17 +495,17 @@ class DiscordMessenger(Messenger):
         channel; `thread` a thread under it."""
         if not str(channel).isdigit():
             raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
-        return self._call(self._post_as, str(channel), persona, text, thread)
+        return self._patiently(self._post_as, str(channel), persona, text, thread)
 
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """A public thread on `message` (Create Public Threads); its id."""
         return self._call(self._open_thread, channel, message, name)
 
     def update(self, channel: str, message: str, card: Card) -> None:
-        self._call(self._update, channel, message, card)
+        self._patiently(self._update, channel, message, card)
 
     def edit_text(self, channel: str, message: str, text: str) -> None:
-        self._call(self._edit_text, channel, message, text)
+        self._patiently(self._edit_text, channel, message, text)
 
     def reply_private(self, click: Click, text: str) -> None:
         if isinstance(click.handle, _Reply):
@@ -426,11 +525,11 @@ class DiscordMessenger(Messenger):
 
     def read_conversation(self, channel: str, conversation: str, limit: int = 200) -> list[Said]:
         """Needs the Read Message History permission in that channel."""
-        return self._call(self._read, channel, conversation, limit)
+        return self._patiently(self._read, channel, conversation, limit)
 
     def read_channel(self, channel: str, since: float, limit: int = 300) -> list[Said]:
         """The channel's messages after `since` (Read Message History permission; a thread is a channel too)."""
-        return self._call(self._read_channel, channel, since, limit)
+        return self._patiently(self._read_channel, channel, since, limit)
 
     def download(self, file: FileRef) -> bytes:
         if file.size and file.size > MAX_FILE_BYTES:
@@ -449,7 +548,7 @@ class DiscordMessenger(Messenger):
                 raise ValueError(f"file is larger than {limit // (1024 * 1024)} MB")
             dest.write_bytes(data)
             return
-        limits.stream_url(file.url, dest, limit)
+        limits.stream_url(file.url, dest, limit, headers={"User-Agent": USER_AGENT})
 
     # ---------------------------------------------------------------- interactions (on the loop)
 
@@ -482,7 +581,7 @@ class DiscordMessenger(Messenger):
             confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
             if confirm:
                 await interaction.response.send_message(
-                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True,
+                    f"**{confirm.title}**\n{confirm.text}", ephemeral=True, suppress_embeds=True,
                     view=self._confirm_view(action_id, value, channel, message, confirm))
                 return
             # the record moved on and its card has no such button: the handler says so
@@ -497,7 +596,7 @@ class DiscordMessenger(Messenger):
         click = Click(action_id, value, user, channel, message, handle=reply)
         outcome = await self._dispatch(actions.on_click, click, reply)
         if prefix == YES:
-            await interaction.edit_original_response(content="처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+            await interaction.edit_original_response(content=after_confirm(outcome))
 
     async def _dispatch(self, handler: Callable, arg, reply: _Reply):
         """Run a core handler in the pool; answer the interaction in time even if it waits (lock, busy pool)."""
@@ -524,11 +623,12 @@ def endpoint(settings, web=None):
     """The Discord side of hub.run: the Gateway, so `serve` blocks (client.run) and the webhook server is not used."""
     import discord
 
-    from .hub import Endpoint
+    from .hub import Endpoint, StartError
 
     intents = discord.Intents.default()      # guilds, guild and DM messages, ...
     intents.message_content = True          # privileged: switch on "Message Content Intent" in the portal
     client = discord.Client(intents=intents)
+    client.allowed_mentions = allowed_mentions(discord)   # edits and interaction answers too
     messenger = DiscordMessenger(client, discord)    # its own pool: clicks never wait behind agent runs
 
     def serve(inbox) -> None:
@@ -544,13 +644,17 @@ def endpoint(settings, web=None):
                 log.exception("message %s failed", msg.id)
 
         @client.event
+        async def setup_hook():   # after login, before the Gateway: events can arrive before on_ready does
+            messenger.bind(asyncio.get_running_loop(), str(client.user.id))
+
+        @client.event
         async def on_ready():
             messenger.bind(asyncio.get_running_loop(), str(client.user.id))
             if not started.is_set():
                 started.set()
                 bot.scheduler.start()
                 log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
-                         settings.records_dir, settings.model, settings.git_push)
+                         settings.records_dir, settings.model_in_use, settings.git_push)
             if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
                 # on every on_ready: start does nothing once workers run, and tries again after a failed recovery;
                 # off the loop: it may post the "interrupted" notices, and Discord calls block
@@ -566,6 +670,14 @@ def endpoint(settings, web=None):
         async def on_interaction(interaction):
             await messenger.on_interaction(interaction, bot.actions)
 
-        client.run(settings.discord_bot_token, log_handler=None)
+        try:
+            client.run(settings.discord_bot_token, log_handler=None)
+        except discord.LoginFailure:
+            raise StartError("Discord refused DISCORD_BOT_TOKEN. Copy the token from the Developer Portal's "
+                             "Bot tab (Reset Token) into deploy/.env, then `docker compose up -d` again "
+                             "(docs/discord.md)") from None
+        except discord.PrivilegedIntentsRequired:
+            raise StartError("turn on Message Content Intent: Developer Portal > the app > Bot > Privileged "
+                             "Gateway Intents, then start again (docs/discord.md)") from None
 
     return Endpoint(messenger, serve)

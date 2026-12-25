@@ -110,8 +110,7 @@ class MailFollowups:
         return None, (rel, meta)
 
     def _note(self, click: Click, card: Card, note: str, close: bool = True) -> None:
-        if click.channel and click.message:
-            self.a.messenger.update(click.channel, click.message, card.closed(note) if close else card.noted(note))
+        self.a.redraw(click.channel, click.message, card.closed(note) if close else card.noted(note))
 
     def sent(self, stem: str, click: Click) -> str:
         outcome, found = self._check(stem, click, ("draft",))
@@ -165,9 +164,15 @@ class MailFollowups:
         if not new:
             self._note(click, card, "후속 초안을 쓰지 못했어요. [후속 초안]을 다시 눌러 주세요.", close=False)
             return
-        drafts.update(self.a.store, {rel: {"status": "followed_up", "followup": new}, new: {"follows": rel}},
-                      f"drafts: follow-up {new} for {rel}, asked by {meta['owner']}")
-        self._note(click, card, f"후속 초안 `{new}`을(를) 썼어요 — {self.a._stamp()}")
+        with self.a.store.doc_lock(drafts.stem_of(rel)):   # the lock of its buttons
+            now = drafts.read(self.a.store.root, rel)
+            still = bool(now) and now[0].get("status") == "sent"   # else [왔어요] came in: the person's word stays
+            changes = {new: {"follows": rel}}
+            if still:
+                changes[rel] = {"status": "followed_up", "followup": new}
+            drafts.update(self.a.store, changes, f"drafts: follow-up {new} for {rel}, asked by {meta['owner']}")
+        if still:
+            self._note(click, card, f"후속 초안 `{new}`을(를) 썼어요 — {self.a._stamp()}")
         self.offer(click.user, new, f"`{rel}`의 후속 메일 초안을 `{new}`에 써 뒀어요. 보내지는 않았어요. "
                                     "읽고 고친 뒤 직접 보내 주세요.")
 
@@ -189,7 +194,11 @@ def remind(store: RecordStore, people: People, state: State, send: Callable[[str
         user = people.user_for(meta.get("owner"))
         if not user or held(meta.get("owner")):
             continue
-        send(user, ask_card(meta, rel, days))
+        try:
+            send(user, ask_card(meta, rel, days))
+        except Exception:  # one failed DM must not keep the others from theirs; a later run tries again
+            log.exception("reply question about %s failed", rel)
+            continue
         state.mark_sent(key)
         out.append(key)
     return out

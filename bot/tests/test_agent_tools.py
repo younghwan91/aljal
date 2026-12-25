@@ -124,6 +124,54 @@ class ToolboxTests(unittest.TestCase):
         self.assertIn("not a draft you made", text_of(refused))
         self.assertTrue(self.box().update_record({"id": "INV-PEOPLE", "fields": {"status": "x"}}).get("is_error"))
 
+    def test_a_requested_approval_changes_only_by_its_owners_message(self):
+        owner = self.box(flow="approval", requester="@seoyeon", slack="U0SEO")
+        self.assertNotIn("is_error", owner.create_record(self.approval(1500000)))
+        for change in ({"amount": 2500000}, {"vendor": "다른 곳"}, {"status": "draft"}):
+            with self.subTest(change=change):
+                r = self.box(flow="ask", requester="@jun").update_record({"id": "APR-0001", "fields": change})
+                self.assertIn("only a message from @seoyeon", text_of(r))
+        self.assertEqual(self.store.read("APR-0001")[0]["amount"], 1500000)
+        self.assertNotIn("is_error", owner.update_record({"id": "APR-0001", "fields": {"amount": 1600000}}))
+        self.assertEqual(self.store.read("APR-0001")[0]["amount"], 1600000)
+
+    def test_an_approver_who_is_not_registered_is_refused_and_a_new_one_is_used_when_raised_again(self):
+        toml = self.root / "aljal.toml"
+        good = toml.read_text(encoding="utf-8")
+        toml.write_text(good.replace('approver = "@minji"', 'approver = "@template"', 1), encoding="utf-8")
+        self.config = load_app_config(self.root)
+        r = self.box(flow="approval", requester="@seoyeon", slack="U0SEO").create_record(self.approval(1500000))
+        self.assertIn("@template as the approver", text_of(r))
+        self.assertIsNone(self.store.read("APR-0001"))
+        toml.write_text(good, encoding="utf-8")
+        self.config = load_app_config(self.root)
+        tb = self.box(flow="approval", requester="@seoyeon", slack="U0SEO")
+        tb.create_record(self.approval(1500000))
+        self.store.update("APR-0001", {"approver": "@hana"})   # as aljal.toml said when it was raised
+        self.assertNotIn("is_error", tb.update_record({"id": "APR-0001", "fields": {"status": "requested"}}))
+        self.assertEqual(self.store.read("APR-0001")[0]["approver"], "@minji")
+
+    def test_an_approval_is_in_the_name_of_who_asked(self):
+        r = self.box(flow="ask", requester="@jun").create_record(self.approval(1500000, owner="@seoyeon"))
+        self.assertIn("owner set to @jun", text_of(r))
+        self.assertEqual(self.store.read("APR-0001")[0]["owner"], "@jun")
+
+    def test_a_partly_approved_request_is_not_changed(self):
+        tb = self.box(flow="approval", requester="@seoyeon", slack="U0SEO")
+        tb.create_record(self.approval(5000000))
+        body = self.store.read("APR-0001")[1] + "\n> 1차 승인: @minji (2026-12-07 10:00)\n"
+        self.assertTrue(self.store.update("APR-0001", {}, body=body).ok)
+        r = tb.update_record({"id": "APR-0001", "fields": {"vendor": "다른 곳"}})
+        self.assertIn("already partly approved", text_of(r))
+
+    def test_a_draft_a_person_wrote_is_not_changed(self):
+        fakes.write_record(self.root, "tasks", {
+            "id": "TASK-0001", "type": "task", "title": "직접 쓴 일", "date": "2026-12-07", "owner": "@jun",
+            "status": "proposed", "created_by": "human", "requested_by": "@minji", "due": "2026-12-20"})
+        r = self.box().update_record({"id": "TASK-0001", "fields": {"due": "2026-12-31"}})
+        self.assertIn("not a draft you made", text_of(r))
+        self.assertEqual(self.store.read("TASK-0001")[0]["due"], "2026-12-20")
+
     def test_task_defaults(self):
         tb = self.box(flow="task", requester="@minji", slack="U0MINJI")
         r = tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",
@@ -159,6 +207,16 @@ class ToolboxTests(unittest.TestCase):
         tb.ask_timeout = 0.05
         r = asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))
         self.assertIn("no answer", text_of(r))
+        self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
+
+    def test_a_question_that_was_not_posted_waits_for_nothing(self):
+        tb = self.box()
+
+        def refused(_):
+            raise RuntimeError("posting refused")
+        tb.ctx.say = refused
+        with self.assertRaises(RuntimeError):
+            asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))
         self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
 
     def test_search_without_script_says_so(self):

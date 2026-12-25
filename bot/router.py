@@ -14,6 +14,7 @@
     settings    `내 설정`: the person's own settings (person_settings.py)
     memory      `기억해: ...`, `잊어: ...`, `기억 목록`: team memory, code only (team_memory.py); checked before
                 the words of thread_tasks, approval and task
+    notes       `노트 목록`, `노트 지워: ...`: a team's notes, in its channel (team_notes.py); code only, like memory
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
@@ -31,7 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import routines, team_memory
+from . import routines, team_memory, team_notes
 from .calendars import address_in
 from .messenger import MENTION, FileRef, Incoming
 from .proactive import detect
@@ -73,6 +74,12 @@ class Route:
     mentions: list[str] = field(default_factory=list)  # other people mentioned (user ids)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
+    skipped: list[str] = field(default_factory=list)   # names of files sent along that this flow does not take
+
+    def take(self, kinds: list[str], wanted: tuple[str, ...]) -> None:
+        """Keep the files of the wanted kinds; the names of the others go to `skipped`."""
+        self.skipped = [f.name for f, k in zip(self.files, kinds) if k not in wanted]
+        self.files = [f for f, k in zip(self.files, kinds) if k in wanted]
 
     @classmethod
     def of(cls, msg: Incoming, kind: str = "") -> "Route":
@@ -101,6 +108,15 @@ def file_kind(f: FileRef) -> str:
     return "unsupported"
 
 
+def code_command(text: str) -> bool:
+    """Whether `text` is one of the commands only code answers (no agent): memory, settings, calendar, one's own
+    work, routines, catch-up. Said to the bot, it is never work for an AI staff member."""
+    line = (text or "").strip()
+    return bool(team_memory.command(line) or SETTINGS_WORDS.match(line) or CALENDAR_WORDS.match(line)
+                or MYWORK_WORDS.match(line) or CATCHUP_WORDS.match(line) or routines.command(line)
+                or routines.parse(line))
+
+
 def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] = lambda *a: False,
              receipt_channels: frozenset[str] | set[str] = frozenset(),
              proactive_channels: frozenset[str] | set[str] = frozenset()) -> Route | None:
@@ -114,8 +130,9 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         route.kind = "calendar"
         route.files = []
         return route
-    if asked:
+    if asked and (msg.text.strip() or not msg.files):   # a file alone is not an answer: it is read as a file
         route.kind = "answer"
+        route.skipped, route.files = [f.name for f in route.files], []
         return route
     if not msg.is_dm and not msg.addressed:
         kinds = [file_kind(f) for f in route.files]
@@ -133,17 +150,19 @@ def classify(msg: Incoming, *, waiting: Callable[[str, str | None, str], bool] =
         kinds = [file_kind(f) for f in route.files]
         if "invoice" in kinds:   # documents, and the photos sent with them (the invoice flow hands those on)
             route.kind = "invoice"
-            route.files = [f for f, k in zip(route.files, kinds) if k in ("receipt", "invoice")]
+            route.take(kinds, ("receipt", "invoice"))
             return route
         for kind in ("receipt", "card_statement", "transcript", "audio"):
             if kind in kinds:
                 route.kind = kind
-                route.files = [f for f, k in zip(route.files, kinds) if k == kind]
+                route.take(kinds, (kind,))
                 return route
         route.kind = "unsupported"
         return route
     if team_memory.command(msg.text):
         route.kind = "memory"
+    elif team_notes.command(msg.text):
+        route.kind = "notes"
     elif msg.conversation and THREAD_WORDS.search(msg.text):
         route.kind = "thread_tasks"
     elif not msg.text:

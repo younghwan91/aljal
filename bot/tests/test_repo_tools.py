@@ -2,6 +2,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from bot import repo_tools as rt
@@ -161,6 +162,21 @@ class RepoToolsTests(unittest.TestCase):
         self.assertEqual(out.splitlines(), ["records/tasks/TASK-0001.md:2:SECRET_TOKEN=abc"])
         self.assertTrue(rt.grep(self.root, {"pattern": "SECRET", "path": ".env"}).get("is_error"))
         self.assertTrue(rt.grep(self.root, {"pattern": "SECRET", "path": "."}).get("is_error"))
+
+    def test_glob_walks_only_the_folder_the_pattern_names(self):
+        with mock.patch.object(rt.os, "walk", wraps=os.walk) as walk:
+            self.assertIn("records/tasks/TASK-0001.md", text_of(rt.glob(self.root, {"pattern": "records/tasks/*.md"})))
+        self.assertEqual([c.args[0] for c in walk.call_args_list], [self.root.resolve() / "records/tasks"])
+
+    def test_grep_refuses_a_denied_file_named_directly(self):
+        notes = self.root / "records/teams/Product/notes.md"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("- 팀만 아는 말\n", encoding="utf-8")
+        for path in ("records/teams/Product/notes.md", "records/teams/Product", "records/teams"):
+            with self.subTest(path=path):
+                r = rt.grep(self.root, {"pattern": "팀만", "path": path}, ("records/teams",))
+                self.assertNotIn("팀만 아는 말", text_of(r))
+        self.assertIn("팀만 아는 말", text_of(rt.grep(self.root, {"pattern": "팀만", "path": "records/teams"})))
 
     def test_grep_glob_filter_and_bad_regex(self):
         self.assertIn("SKILL.md", text_of(rt.grep(self.root, {"pattern": "skill", "glob": "*.md"})))

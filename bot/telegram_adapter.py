@@ -37,9 +37,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import limits
-from .hub import Endpoint
+from .hub import Endpoint, StartError
 from .messenger import (BOLD, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
-                        Sent, chunks, plain)
+                        Sent, after_confirm, chunks, plain)
 from .statedb import StateDB
 from .webhooks import Workers
 
@@ -544,7 +544,7 @@ class TelegramMessenger(Messenger):
             timer.start()
             outcome = inbox.click(Click(action_id, value, user, chat, message, handle=answer))
             if prompt:
-                self._edit_note(chat, prompt, "처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+                self._edit_note(chat, prompt, after_confirm(outcome))
             return outcome
         finally:
             timer.cancel()
@@ -631,7 +631,13 @@ def check_secret(secret: str) -> Callable[[dict, bytes], bool]:
 def endpoint(settings, web) -> Endpoint:
     """The Telegram side of hub.run: the messenger now, receiving once the core is built."""
     api = BotAPI(settings.telegram_bot_token)
-    me = api.call("getMe")
+    try:
+        me = api.call("getMe")
+    except TelegramError as e:
+        if e.code not in (401, 404):
+            raise
+        raise StartError("Telegram refused TELEGRAM_BOT_TOKEN. Copy the token from @BotFather into deploy/.env, then "
+                         "`docker compose up -d` again (docs/telegram.md)") from None
     messenger = TelegramMessenger(api, CallbackStore(settings.state_db), bot_id=str(me["id"]),
                                   username=me.get("username") or "")
     url = settings.telegram_webhook_url

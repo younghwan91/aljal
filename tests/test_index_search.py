@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -36,6 +37,27 @@ class Base(unittest.TestCase):
         return [h["id"] for h in search.search(self.con, query, doc_type)]
 
 
+class SqlLimitTests(Base):
+    """One statement is bounded in time, value size and result size (the bot hands it model-written SQL)."""
+
+    def refused(self, sql):
+        with self.assertRaises(search.SearchError):
+            search.run_sql(self.con, sql, 200)
+
+    def test_an_endless_query_is_stopped(self):
+        before, search.SQL_SECONDS = search.SQL_SECONDS, 0.5
+        self.addCleanup(setattr, search, "SQL_SECONDS", before)
+        self.refused("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT count(*) FROM r")
+
+    def test_huge_values_and_results_are_refused(self):
+        self.refused("SELECT length(zeroblob(500000000))")
+        self.refused("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT zeroblob(900000) FROM r")
+
+    def test_the_connection_works_after_a_stopped_query(self):
+        self.refused("SELECT length(zeroblob(500000000))")
+        self.assertEqual(search.run_sql(self.con, "SELECT 1", 1)[1], [(1,)])
+
+
 class IndexTests(Base):
     def test_every_record_is_indexed(self):
         n = sum(1 for f in EXAMPLES.rglob("*.md") if f.name not in validate.SKIP_NAMES)
@@ -48,6 +70,8 @@ class IndexTests(Base):
         apr = self.con.execute("SELECT amount, approved_amount, decided_by, expenses FROM approvals "
                                "WHERE id = 'APR-0001'").fetchone()
         self.assertEqual(tuple(apr), (3780000, 3780000, "@minji", '["EXP-20261205-01"]'))
+        undecided = self.con.execute("SELECT amount, approved_amount FROM approvals WHERE id = 'APR-0002'").fetchone()
+        self.assertEqual(tuple(undecided), (1100000, None))   # requested: nobody approved any money yet
         exp = self.con.execute("SELECT amount, merchant, match_state FROM expenses WHERE id = 'EXP-20261211-01'").fetchone()
         self.assertEqual(tuple(exp), (18700, "카카오모빌리티", "unmatched"))
 
@@ -196,6 +220,50 @@ class UpdateTests(unittest.TestCase):
         con = search.connect(self.db)
         self.assertEqual(con.execute("SELECT count(*) FROM docs WHERE id = 'TASK-0002'").fetchone()[0], 0)
         con.close()
+
+    def test_a_rebuild_while_a_reader_is_open_keeps_the_index_sound(self):
+        index.build(self.root, self.db)
+        task = self.root / "tasks" / "TASK-0002.md"
+        index.update(self.root, self.db, [task])
+        reader = sqlite3.connect(self.db)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        before = reader.execute("SELECT count(*) FROM docs").fetchone()[0]
+        writer = sqlite3.connect(self.db)   # leaves pages in the -wal file while the reader holds its snapshot
+        self.addCleanup(writer.close)
+        with writer:
+            writer.execute("UPDATE docs SET title = 'old'")
+        task.unlink()
+        index.build(self.root, self.db)
+        self.assertEqual(reader.execute("SELECT count(*) FROM docs").fetchone()[0], before)   # its own snapshot
+        reader.rollback()
+        fresh = sqlite3.connect(self.db)
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(fresh.execute("SELECT count(*), sum(title = 'old') FROM docs").fetchone(), (before - 1, 0))
+
+    def test_builds_at_the_same_time_take_turns(self):
+        errors = []
+
+        def build():
+            try:
+                for _ in range(4):
+                    index.build(self.root, self.db)
+            except Exception as e:  # collected: a thread's exception does not fail the test by itself
+                errors.append(repr(e))
+
+        threads = [threading.Thread(target=build) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.rows(self.db)[0]), len(index.load_docs(self.root)[0]))
+
+    def test_a_file_that_is_not_a_database_is_replaced(self):
+        self.db.parent.mkdir(parents=True)
+        self.db.write_bytes(b"not sqlite" * 200)
+        self.assertEqual(index.build(self.root, self.db)["docs"], len(index.load_docs(self.root)[0]))
 
     def test_doc_from_text_matches_load_docs(self):
         docs, _ = index.load_docs(self.root)

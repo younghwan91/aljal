@@ -76,11 +76,11 @@ class ActionTests(unittest.TestCase):
         # the triage buttons in test_triage.py, the thread preview's in test_thread_tasks.py, the mail draft's
         # in test_mail_followup.py, the settings buttons in test_person_settings.py, the calendar's in test_calendars.py,
         # the routine card's in test_routines.py, the team memory's in test_team_memory.py, the proactive offer's in
-        # test_proactive.py
+        # test_proactive.py, the AI team's report and cap cards in test_collab_report.py
         self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TASK_FOLLOWUP_IDS) | set(cards.TRIAGE_IDS)
                          | set(cards.THREAD_IDS) | set(cards.DRAFT_IDS) | set(cards.SETTING_IDS)
                          | set(cards.CALENDAR_IDS) | set(cards.ROUTINE_IDS) | set(cards.MEMORY_IDS)
-                         | set(cards.PROACTIVE_IDS),
+                         | set(cards.PROACTIVE_IDS) | set(cards.PROJECT_IDS),
                          set(cards.ACTION_IDS))
         before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
         commits = fakes.git_log(self.root)

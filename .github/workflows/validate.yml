@@ -19,18 +19,40 @@ jobs:
       - run: pip install ruff==0.14.0 && ruff check .
       - run: python3 scripts/validate.py
       - run: python3 -m unittest discover -s tests -v
-  bot:
+  bot-tests:
+    # 3.11 is the oldest version we support, 3.12 the one in deploy/Dockerfile. Every other test file goes to each half
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+        half: [0, 1]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: bot/requirements.txt
       - run: pip install -r bot/requirements.txt
       # unittest + fakes: no network, no Slack, no model calls
-      - run: python -m unittest discover -s bot/tests -t . -v
+      - run: python -m unittest -v $(ls bot/tests/test_*.py | awk 'NR % 2 == ${{ matrix.half }}')
+  image:
+    # the image people run: it builds, and the bot's modules load in it
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile -t aljal .
+      - run: docker run --rm aljal python -c "import pathlib, importlib; [importlib.import_module('bot.' + p.stem) for p in pathlib.Path('bot').glob('*.py')]"
+  bot:
+    # the check the branch rules require, by this name
+    needs: [bot-tests, image]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.bot-tests.result }} ${{ needs.image.result }}" = "success success"
   perf:
     # Latency and memory budgets (bot/bench/budgets.json) on fake clients and a fake model; no network
     runs-on: ubuntu-latest

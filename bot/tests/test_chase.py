@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 
-from bot import cards, expense_chase
+from bot import cards, expense_chase, l1
 from bot.actions import Actions
 from bot.agent import PendingQuestions
 from bot.config import Settings, load_app_config
@@ -170,6 +170,20 @@ class SlackChaseTests(unittest.TestCase):
         self.assertNotIn("소명 카드를 보냈어요", again)
         self.assertEqual(len(self.cards_to("DU0JUN")), 2)
 
+    def test_one_closed_dm_does_not_stop_the_others_cards(self):
+        fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})
+        self.upload(STATEMENT.encode("cp949"))
+        self.assertTrue(self.cards_to("DU0MINJI"))
+        self.assertIn("카드를 보내지 못했어요", self.slack.posts_to("D1")[-1]["text"])
+
+    def test_a_question_that_was_not_posted_waits_for_nothing(self):
+        del self.sec.chase.ask
+        self.sec.chase.ask = self.sec.chase._ask
+        fakes.refuse(self.slack, "chat_postMessage", {"D1"})
+        with self.assertRaises(RuntimeError):
+            self.upload(STATEMENT.encode("cp949"))
+        self.assertFalse(self.questions.waiting("D1", None, SEO))
+
     def test_confirm_as_is_records_it(self):
         self.upload(STATEMENT.encode("utf-8"))
         self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261203-01", MINJI)), "denied")
@@ -243,6 +257,29 @@ class SlackChaseTests(unittest.TestCase):
                                                                 url_private="https://files.example/other")])
         self.sec.on_message(self.messenger.incoming(other))
         self.assertEqual(self.l1.runs[-1][0], "receipt")
+
+    def test_the_purpose_sent_with_a_photo_keeps_the_rest_of_the_body(self):
+        body = ("# 택시\n\n## 용도\n\n모름\n부분취소된 1,000원을 뺀 금액이에요.\n영수증 없음: 분실\n\n"
+                "## 메모\n\n사람이 적은 말\n")
+        new = l1.with_purpose(body, "한빛정밀 미팅", receipt=True)
+        self.assertEqual(new, "# 택시\n\n## 용도\n\n한빛정밀 미팅\n부분취소된 1,000원을 뺀 금액이에요.\n\n"
+                              "## 메모\n\n사람이 적은 말\n")
+
+    def test_the_receipt_of_a_partly_refunded_payment_is_its_receipt(self):
+        self.upload(STATEMENT.encode("utf-8"))
+        doc, body = self.store.read("EXP-20261206-01")
+        body = body.replace("## 용도\n\n", "## 용도\n\n부분취소된 3,000원을 뺀 금액이에요.\n")
+        self.assertTrue(self.store.update("EXP-20261206-01", {"amount": 15700}, body=body).ok)
+        self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261206-01", MINJI))
+        self.l1.answers["receipt_attach"] = {**ATTACH, "vat": 1700}
+        photo = {"type": "message", "subtype": "file_share", "channel": "DU0MINJI", "channel_type": "im",
+                 "user": MINJI, "text": "", "ts": "1796609999.000100",
+                 "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                            "url_private": "https://files.example/photo"}]}
+        self.sec.on_message(self.messenger.incoming(photo))
+        doc = self.doc("EXP-20261206-01")
+        self.assertEqual((doc["evidence"], doc["amount"]), ("card_slip", 15700))
+        self.assertFalse(doc.get("vat"))   # the receipt's is that of the whole payment
 
     def test_a_photo_that_disagrees_with_the_statement_changes_nothing(self):
         self.upload(STATEMENT.encode("utf-8"))

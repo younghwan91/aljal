@@ -218,7 +218,7 @@ class Proactive:
 
     def _close(self, offer: dict, note: str) -> None:
         if offer["card_channel"] and offer["card_message"]:
-            self.a.messenger.update(offer["card_channel"], offer["card_message"], offer_card(offer).closed(note))
+            self.a.redraw(offer["card_channel"], offer["card_message"], offer_card(offer).closed(note))
 
     def _who(self, user: str) -> str:
         return self.a.people.handle_for(user) or self.a.messenger.mention(user)

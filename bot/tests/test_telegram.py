@@ -99,7 +99,7 @@ class MessageFlowTests(TelegramBase):
         card, reply = self.api.sent_to(T_JUN)[-2:]
         self.assertIn("<b>", card["text"])
         self.assertIn("EXP-20261207-01", card["text"])
-        self.assertEqual((card["parse_mode"], self.api.buttons(card)),
+        self.assertEqual((card["parse_mode"], [fakes.unstamped(b) for b in self.api.buttons(card)]),
                          ("HTML", ["a::expense_confirm:EXP-20261207-01", "a::expense_fix:EXP-20261207-01"]))
         self.assertIn("EXP-20261207-01</code> 카페 12,000원", reply["text"])
         self.assertNotIn("reply_parameters", reply)                              # a DM: no reply reference
@@ -203,7 +203,8 @@ class CardTests(TelegramBase):
         self.assertEqual(sent.channel, T_MINJI)
         self.assertTrue(msg["text"].startswith("<b>품의 승인 요청 APR-0001 노트북 구매</b>"))
         self.assertIn("<b>1,500,000원</b>", msg["text"])
-        self.assertEqual(self.api.buttons(msg), ["c::approval_approve:APR-0001", "a::approval_reject:APR-0001"])
+        self.assertEqual([fakes.unstamped(b) for b in self.api.buttons(msg)],
+                         ["c::approval_approve:APR-0001", "a::approval_reject:APR-0001"])
         self.messenger.update(sent.channel, sent.message, cards.task_card(TASK).closed("완료 — 2026-12-08 10:00"))
         edit = self.api.named("editMessageText")[-1]
         self.assertEqual(edit["reply_markup"], {"inline_keyboard": []})        # closed: buttons removed

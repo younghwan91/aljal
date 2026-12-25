@@ -75,6 +75,8 @@ class Schedule:
 
 
 def _hour(word: str | None, hour: int) -> int:
+    if word == "밤" and hour < 6:   # 밤 1시 is 1 a.m., 밤 9시 is 21:00
+        return hour
     if word in ("오후", "저녁", "밤") and hour < 12:
         return hour + 12
     if word == "낮" and hour < 7:

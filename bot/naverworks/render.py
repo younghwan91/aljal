@@ -15,8 +15,7 @@ Outbound: `content` objects for the Bot API send/update calls
   So `render_card(card, editable=True)` keeps a template even with no buttons, using one `copy` action
   (needs NAVER WORKS 3.6+) so the closed card still has the mandatory `actions`.
 * No modal or form exists in the Bot API (checked the message types, action objects, quick reply and
-  callback pages). `render_form` therefore asks as a plain question; the adapter remembers `form.kind`
-  and `form.meta` per person and treats that person's next text message as the answer.
+  callback pages): hub.Routed asks as a plain question and takes that person's next message as the answer.
 * Confirm has no native dialog either: `render_confirm` is a second template with yes/no buttons.
 
 Inbound: `parse_event(body)` returns None for events the bot ignores, else a dict (see its docstring).
@@ -24,9 +23,10 @@ Inbound: `parse_event(body)` returns None for events the bot ignores, else a dic
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Any
 
-from ..messenger import MENTION, Button, Card, Confirm, Form, plain
+from ..messenger import MENTION, Button, Card, Confirm, plain
 
 MAX_BUTTONS = 10          # bot-send-button
 LABEL_MAX = 20            # bot-actionobject: label
@@ -36,6 +36,7 @@ POSTBACK_MAX = 1000       # message action `postback`
 
 CLICK, ASK, YES, NO = "aljal", "aljal-ask", "aljal-yes", "aljal-no"
 DM_PREFIX = "user:"
+NATIVE_MENTION = re.compile(r"<\s*m(?=\s)", re.I)
 FILE_TYPES = ("image", "file", "audio", "video")
 
 
@@ -47,6 +48,7 @@ def mention(user: str) -> str:
 def to_works(text: str) -> str:
     """Neutral markup to what the chat shows: no bold or code marks, `> ` quotes as "| ", mentions native."""
     out = []
+    text = NATIVE_MENTION.sub("＜m", text)   # a merchant named `<m userId="all">` must not call everyone
     for line in plain(text).splitlines():
         out.append("| " + line[2:] if line.startswith("> ") else line)
     return MENTION.sub(lambda m: mention(m.group(1)), "\n".join(out))
@@ -105,15 +107,6 @@ def render_confirm(button: Button, key: str = "") -> dict:
                 {"type": "message", "label": _clip(plain(c.yes), LABEL_MAX),
                  "postback": payload(YES, key, button.action_id, button.value)},
                 {"type": "message", "label": "취소", "postback": payload(NO, key, button.action_id, button.value)}]}
-
-
-def render_form(form: Form) -> dict:
-    """A form as one question in chat (the Bot API has no modal). The person's next message answers it."""
-    lines = [to_works(form.title), to_works(form.label)]
-    if form.placeholder:
-        lines.append(f"({form.placeholder})")
-    lines.append("답을 이 대화에 보내 주세요.")
-    return {"type": "text", "text": _clip("\n".join(lines), TEXT_MAX)}
 
 
 # --------------------------------------------------------------------------- split ids
