@@ -49,7 +49,7 @@ TOOL_STEPS = {
 
 
 def tool_step(name: str, args: dict | None = None) -> str:
-    """The status line of a tool call; the path or record id fills it in when known."""
+    """The status line of a tool call; the path or record id fills it in when known (not given in a shared channel)."""
     args = args or {}
     if name == "read_file" and args.get("path"):
         return f"`{str(args['path'])[:120]}` 읽는 중"

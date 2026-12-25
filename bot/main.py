@@ -280,7 +280,7 @@ class Secretary:
             self.say(route, text)
         return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
                           thread=route.thread, today=self.config().today(), platform=self.messenger.name,
-                          say=say, progress=progress, **kw)
+                          say=say, progress=progress, private=route.is_dm, **kw)
 
     def _prompt(self, flow: str, **values) -> str:
         if flows.tier(flow) == flows.L1:
@@ -322,8 +322,27 @@ class Secretary:
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
         notes = self._send_cards(ctx)
-        self._reply(route, ctx, "\n".join([outcome.text] + notes))
+        said = outcome.text if ctx.dm is None else self._by_dm(ctx, outcome)
+        self._reply(route, ctx, "\n".join([said] + notes))
         self._offer(ctx)
+
+    def _by_dm(self, ctx: RunContext, outcome) -> str:
+        """The answer sent to the person's DM, and what the channel is told instead: only what code knows."""
+        kinds = {"MTG": "회의록", "EXT": "외부 미팅 기록", "DEC": "결정", "TASK": "할 일"}
+        made: dict[str, list[str]] = {}
+        for i in ctx.created:
+            made.setdefault(kinds.get(i.split("-")[0], "기록"), []).append(f"`{i}`")
+        lines = [", ".join(f"{kind} {len(ids)}건 ({', '.join(ids)})" for kind, ids in made.items()) + "을 만들었어요."
+                 if made else "만든 기록이 없어요."]
+        if not outcome.ok:
+            lines.append("녹취를 끝까지 처리하지 못했어요.")
+        try:
+            ctx.dm(outcome.text)
+            lines.append("확인 카드와 자세한 내용은 DM으로 보냈어요.")
+        except Exception:
+            log.exception("could not send %s the summary of a transcript", ctx.requester)
+            lines.append("정리한 내용을 알려 드릴 DM을 보내지 못했어요. 봇의 DM을 받을 수 있는지 확인해 주세요.")
+        return "\n".join(lines)
 
     def finish_cards(self, ctx: RunContext) -> list[str]:
         """`finish` without the reply (a staff turn posts its own, staff_runner.py): the cards and the DM offers.
@@ -553,7 +572,7 @@ class Secretary:
         now = self.config().now()
         target = r.channel or user
         ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,
-                         today=now.date(), platform=self.messenger.name)
+                         today=now.date(), platform=self.messenger.name, private=not r.channel)
         prompt = self._prompt("routine", who=r.handle, today=ctx.today, weekday=weekday(ctx.today),
                               time=now.strftime("%H:%M"), schedule=r.schedule.describe(), text=r.text)
         outcome = self.agent.run(prompt, ctx)
@@ -687,6 +706,8 @@ class Secretary:
             rel, _ = self.store.save_attachment(data, ext, "transcripts", cfg.today())
             ctx = self._ctx(route, person, "transcript", attachment=rel, extra_paths=[rel],
                             outside_read=True)   # whatever the model opens: the records come from the file
+            if not route.is_dm:   # the file may hold planted words: the channel sees none the model writes
+                ctx.dm = lambda t: self.messenger.send_dm(route.user, t).channel
             try:
                 prompt = self._prompt("transcript", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                                       attachment=self.store.root / rel, name=shown,
@@ -878,7 +899,8 @@ class Secretary:
         image = doc.get("attachment")
         ctx = RunContext(flow="receipt_fix", requester=owner, requester_user=user, channel=channel,
                          thread=None, today=self.config().today(), platform=self.messenger.name,
-                         say=lambda t: self.say(channel, t), attachment=image or None,   # sent with the request
+                         say=lambda t: self.say(channel, t), private=True,   # expense cards go by DM (send_card)
+                         attachment=image or None,   # sent with the request
                          only_doc=doc_id)
         prompt = self._prompt("receipt_fix", who=owner, doc_id=doc_id, text=text, path=path,
                               attachment=self.store.root / image if image else "(없음)")

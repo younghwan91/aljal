@@ -41,7 +41,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
 | `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
-| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person) |
+| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
@@ -77,6 +77,11 @@ customer's staff, partners, investors) are not in INV-PEOPLE: write them as the
 source does, `이름 (직함)`, and never turn them into handles.
 Ids look like `MTG-20261207-01`, `EXT-20261203-01`, `DEC-0007`, `TASK-0012`, `APR-0003`,
 `EXP-20261205-01`, `ONB-20270104-dohyun`.
+
+In the bot, a run whose answer goes to a channel cannot read onboarding and offboarding records, `cards/` or other
+uploads (they are answered only in a DM: say so, never that there is none), and sees INV-PEOPLE without its chat ID
+columns and `입사일`; AI staff see it that way too. A run on an uploaded transcript reads only what
+`skills/meeting-notes` needs and changes only the records it made.
 
 ## Team mode
 

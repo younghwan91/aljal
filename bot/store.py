@@ -868,15 +868,19 @@ class RecordStore:
         return [{k: list(v) if isinstance(v, list) else v for k, v in e.data.items()}
                 for _, e in self.index.entries() if e.data is not None and e.data.get("type") == doc_type]
 
-    def _rows(self, index_mod) -> list[dict]:
-        """The records as index.load_docs shapes them, for search.search_docs and prep.brief_docs."""
+    def _rows(self, index_mod, view: Callable[[str, dict], dict | None] | None = None) -> list[dict]:
+        """The records as index.load_docs shapes them, for search.search_docs and prep.brief_docs. `view` (reach.py)
+        gives each, by its repo-relative path, as the asker may see it, or None to leave it out."""
         self._fresh()
         rows = []
         for path, e in self.index.entries():
             if e.row is _UNSET:
                 e.row = index_mod.doc_from_text(path, e.text) if index_mod._indexed(path) else None
-            if e.row is not None:
-                rows.append(e.row)
+            row = e.row
+            if row is not None and view is not None:
+                row = view(path.relative_to(self.root).as_posix(), row)
+            if row is not None:
+                rows.append(row)
         return rows
 
     def suggest(self, merchant: str | None = None, owner: str | None = None, card: str | None = None,
@@ -906,37 +910,43 @@ class RecordStore:
             raise ScriptError("search is not installed in this records repo (scripts/index.py, search.py)")
         return mods
 
-    def search(self, query: str, doc_type: str | None = None, limit: int = 20) -> list[dict]:
+    def search(self, query: str, doc_type: str | None = None, limit: int = 20, view: Callable | None = None) -> list[dict]:
         """scripts/search.py over the in-memory records (search.search_docs). Raises QueryError for an empty
         query and ScriptError when the repo has no search."""
         index_mod, search_mod = self._search_modules("search")
         if not hasattr(search_mod, "search_docs"):
             raise ScriptError("scripts/search.py has no search_docs; update the records repo's scripts")
         try:
-            return search_mod.search_docs(self._rows(index_mod), query, doc_type, limit)
+            return search_mod.search_docs(self._rows(index_mod, view), query, doc_type, limit)
         except search_mod.SearchError as e:
             raise QueryError(str(e)) from None
 
-    def prep(self, query: str, today: dt.date, days: int | None = None) -> dict:
+    def prep(self, query: str, today: dt.date, days: int | None = None, view: Callable | None = None) -> dict:
         """scripts/prep.py's pre-meeting brief over the in-memory records (prep.brief_docs)."""
         index_mod, prep_mod = self._search_modules("prep")
         if not hasattr(prep_mod, "brief_docs"):
             raise ScriptError("scripts/prep.py has no brief_docs; update the records repo's scripts")
         try:
-            return prep_mod.brief_docs(self._rows(index_mod), query, today, days or prep_mod.DEFAULT_DAYS)
+            return prep_mod.brief_docs(self._rows(index_mod, view), query, today, days or prep_mod.DEFAULT_DAYS)
         except prep_mod.search.SearchError as e:
             raise QueryError(str(e)) from None
 
-    def search_sql(self, sql: str, limit: int = 200) -> tuple[list[str], list[tuple]]:
-        """One read-only SELECT on .aljal/index.db (search.run_sql), which every write keeps current."""
-        _, search_mod = self._search_modules("search")
-        self._fresh()
-        if self._db_stale or not self.index_db.exists():
-            self._update_db(None)
-        try:
-            con = search_mod.connect(self.index_db)
-        except search_mod.SearchError as e:
-            raise QueryError(str(e)) from None
+    def search_sql(self, sql: str, limit: int = 200, view: Callable | None = None) -> tuple[list[str], list[tuple]]:
+        """One read-only SELECT on .aljal/index.db (search.run_sql), which every write keeps current; with `view`,
+        on a database that holds nothing else."""
+        index_mod, search_mod = self._search_modules("search")
+        if view is not None:
+            if not hasattr(index_mod, "in_memory"):
+                raise ScriptError("scripts/index.py has no in_memory; update the records repo's scripts")
+            con = index_mod.in_memory(self._rows(index_mod, view))
+        else:
+            self._fresh()
+            if self._db_stale or not self.index_db.exists():
+                self._update_db(None)
+            try:
+                con = search_mod.connect(self.index_db)
+            except search_mod.SearchError as e:
+                raise QueryError(str(e)) from None
         # here too, not only in search.py: an older records repo's copy sets no limit
         con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, self.SQL_MAX_BYTES)
         con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, self.SQL_MAX_COLUMNS)
