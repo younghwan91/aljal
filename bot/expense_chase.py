@@ -45,6 +45,8 @@ REFUNDED = "부분취소된"                          # the 용도 line saying w
 PURPOSE_UNKNOWN = "누구와, 무슨 일로 썼는지 아직 몰라요 (확인 필요)."
 SPREADSHEET = {"xlsx", "xls"}
 HANDLE = re.compile(r"@[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
+ME = re.compile(r"((다|모두|전부)\s*)?(저(요|예요|에요|입니다)?|접니다|나(요|야|예요)?|본인(이요|이에요|입니다)?|"
+                r"[제내]가(요|\s*(다\s*)?(썼|결제했|긁었)(어|어요|습니다|음)?)?)[\s.!~ㅎㅋ]*")   # the whole answer
 
 
 # --------------------------------------------------------------------------- record helpers
@@ -93,10 +95,13 @@ def _approval(v) -> str:
     return re.sub(r"\s", "", str(v or "")).lstrip("0")
 
 
-def parse_owners(answer: str | None, unknown: list, is_person) -> dict:
-    """{card: @handle} from an answer like '4821 @jun, 1234 @minji' (or just '@jun' for one card)."""
+def parse_owners(answer: str | None, unknown: list, is_person, me: str | None = None) -> dict:
+    """{card: @handle} from an answer like '4821 @jun, 1234 @minji' (or just '@jun' for one card). `me`: who answers;
+    '저요' alone means they spent on every card asked about."""
     if not answer:
         return {}
+    if me and ME.fullmatch(answer.strip()):
+        return dict.fromkeys(unknown, me)
     out = {}
     for card, handle in re.findall(r"(\d{4})\D{0,5}?(" + HANDLE.pattern + ")", answer):
         if card in unknown and is_person(handle):
@@ -200,7 +205,7 @@ class ExpenseChase:
                 rows.append(r)
         later = len(rows[MAX_DRAFTS:])
         rows = rows[:MAX_DRAFTS]
-        owners = self._owners(route, rows) if rows else {}
+        owners = self._owners(route, rows, person.handle) if rows else {}
 
         made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
         left, failed = [], []
@@ -229,7 +234,12 @@ class ExpenseChase:
 
     # ---------------------------------------------------------------- owners
 
-    def _owners(self, route: Route, rows: list[dict]) -> dict:
+    def _brief(self) -> str:
+        """Whose morning brief lists the payments left over (scripts/report.py `sees_cards`)."""
+        cfg = self.sec.config()
+        return "팀 아침 브리핑" if cfg.brief.channel else f"{cfg.approval.approver}의 아침 브리핑"
+
+    def _owners(self, route: Route, rows: list[dict], uploader: str) -> dict:
         """{card last 4 (None: no card column): @handle}. Unknown cards are asked about once."""
         counts = collections.Counter(r.get("card_last4") for r in rows)
         owners, unknown = {}, {}
@@ -245,12 +255,12 @@ class ExpenseChase:
             for card, seen in unknown.items():
                 label = f"끝 {card}" if card else "카드 번호가 없는 결제"
                 parts.append(f"{label} {counts[card]}건" + (f" (지난 기록: {', '.join(seen)})" if seen else ""))
-            how = "`4821 @jun`처럼 카드마다" if len(unknown) > 1 else "`@jun`처럼"
+            how = "`4821 @jun`처럼 카드마다 (모두 본인이면 '저요')" if len(unknown) > 1 else "`@jun`처럼 (본인이면 '저요')"
             question = (f"카드 내역에서 누가 썼는지 확정된 지출로 찾지 못한 카드가 있어요: {', '.join(parts)}.\n"
                         f"쓴 사람을 {how} 알려 주세요. 모르면 '모름'이라고 해 주세요. "
-                        "그 결제는 아침 브리핑의 '영수증 없는 카드 내역'에 남겨 둘게요.")
+                        f"그 결제는 {self._brief()}의 '영수증 없는 카드 내역'에 남겨 둘게요.")
             owners.update(parse_owners(self.ask(route, question), list(unknown),
-                                       lambda h: self.people.by_handle(h) is not None))
+                                       lambda h: self.people.by_handle(h) is not None, uploader))
         return owners
 
     def _ask(self, route: Route, question: str) -> str | None:
@@ -328,7 +338,7 @@ class ExpenseChase:
         if left:
             cards_left = sorted({r.get("card_last4") or "번호 없음" for r in left})
             lines.append(f"  - 쓴 사람을 몰라 남긴 결제 {len(left)}건 (카드 {', '.join(cards_left)}): "
-                         "아침 브리핑의 '영수증 없는 카드 내역'에 남아요")
+                         f"{self._brief()}의 '영수증 없는 카드 내역'에 남아요")
         if failed:
             lines.append(f"  - 기록하지 못한 결제 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
         if unsent:

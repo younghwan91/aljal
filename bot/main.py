@@ -492,8 +492,8 @@ class Secretary:
         call this as messages arrive, before any queue: runs that wait keep the workers. It takes the answer in one
         step, so what follows an answer is not taken for one, and it sends nothing itself, so it never waits."""
         route = classify(msg, waiting=self.questions.waiting)
-        if route is None or route.kind != "answer":
-            return False
+        if route is None or route.kind != "answer" or (self.team is not None and self.team.claims(msg)):
+            return False   # also an order or a stop word for the staff while the question waits
         if not self._first_time(route):   # delivered twice
             return True
         if not self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text)):
