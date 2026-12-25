@@ -188,6 +188,33 @@ class RunningTests(unittest.TestCase):
         self.assertEqual(bot.secretary.config().approval.approver, "@jun")
 
 
+    def test_a_value_only_the_scripts_refused_is_told_too_and_the_file_is_read_once_per_change(self):
+        root = fakes.make_repo()
+        messenger = mock.MagicMock()
+        messenger.name = "slack"
+        with mock.patch.object(bot_main, "LLM"):
+            bot = bot_main.build(Settings("", "", root), messenger)
+        good = bot.secretary.config()
+        with mock.patch.object(bot_main, "load_app_config", wraps=bot_main.load_app_config) as load, \
+                mock.patch.object(bot_main, "_tell_admin_soon") as tell:
+            for _ in range(5):
+                self.assertEqual(bot.secretary.config(), good)
+            load.assert_not_called()
+            for key, text in (("approval.approver", '[approval]\napprover = "jun"\n'),
+                              ("expense_rules.weekend", '[expense_rules]\nweekend = "yes"\n')):
+                tell.reset_mock()
+                load.reset_mock()
+                (root / "aljal.toml").write_text(text, encoding="utf-8")
+                with self.assertLogs("aljal", "ERROR"):
+                    self.assertEqual([bot.secretary.config() for _ in range(5)], [good] * 5)
+                load.assert_called_once()
+                tell.assert_called_once()
+                self.assertEqual(tell.call_args.args[2], "@minji")   # the admin of the settings that still hold
+                self.assertIn(key, tell.call_args.args[3])
+            (root / "aljal.toml").write_text('[brief]\ntime = "9:00"\n', encoding="utf-8")
+            self.assertEqual(bot.secretary.config().brief.time, "09:00")
+
+
 @unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")
 class DiscordStartTests(unittest.TestCase):
     def serve(self, run, **settings):

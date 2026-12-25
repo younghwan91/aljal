@@ -8,7 +8,6 @@ writes.
 """
 from __future__ import annotations
 
-import importlib.util
 import logging
 import re
 import tomllib
@@ -16,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import agent, collab_tools, repo_tools, team_memory, team_notes
+from .config import config_script, load_script
 from .llm import EPHEMERAL
 from .messenger import Persona
 
@@ -24,15 +24,7 @@ log = logging.getLogger(__name__)
 KIT = Path(__file__).resolve().parents[1]
 
 
-def _load(name: str):
-    spec = importlib.util.spec_from_file_location(f"aljal_{name}", KIT / "scripts" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-org_script = _load("org")
-config_script = _load("config")
+org_script = load_script("org")
 
 NEVER_FOR_STAFF = frozenset({"ask_user", "propose_setting", "propose_tasks"})
 HONORIFICS = ("", "님", "씨")

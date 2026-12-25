@@ -40,10 +40,9 @@ from typing import Callable
 
 from . import approvals, calendars, cards, mail_followup, meter, person_settings, retention, routines, task_followups
 from .mywork import MyWork
-from .config import AppConfig
+from .config import AppConfig, config_script
 from .messenger import Card, Messenger
 from .people import People
-from .staff import config_script
 from .store import RecordStore, ScriptError, State
 
 log = logging.getLogger(__name__)

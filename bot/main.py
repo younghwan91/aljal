@@ -366,6 +366,9 @@ class Secretary:
                 continue
             if result.startswith("no_id:"):
                 who = result.split(":", 1)[1]
+                if why := self.people.unreachable_by(who):
+                    notes.append(f"`{doc_id}` 확인 카드를 {who}에게 보내지 못했어요. {why}")
+                    continue
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요."
                              + (" 승인자는 `aljal.toml`의 `[approval]`에서 정해요. 고친 뒤 이 품의를 다시 올려 달라고 해 주세요."
@@ -978,7 +981,9 @@ KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
 TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "
                "글자 값은 따옴표로 감싸요.")
-_good_config: dict[Path, tuple[AppConfig, str]] = {}   # records dir -> the settings last read, the error told since
+# records dir -> the settings last read well, the aljal.toml looked at last (time and size), the error told since
+_good_config: dict[Path, tuple[AppConfig, tuple, str]] = {}
+_config_lock = threading.Lock()
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
@@ -1087,19 +1092,30 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
           order: tuple[str, ...] = ()) -> Bot:
     """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
-        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once."""
+        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once. Asked for all
+        the time, so the file is read only when it changed."""
+        root = settings.records_dir
         try:
-            cfg = load_app_config(settings.records_dir)
-        except (ValueError, TypeError, AttributeError) as e:
-            cfg, told = _good_config.get(settings.records_dir, (None, ""))
-            if cfg is None:
-                raise
-            if told != str(e):
-                _good_config[settings.records_dir] = (cfg, str(e))
-                log.error("aljal.toml has an error, the settings from before stay: %s", e)
-                _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{e}")
-            return cfg
-        _good_config[settings.records_dir] = (cfg, "")
+            st = (root / "aljal.toml").stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = ()
+        with _config_lock:   # of calls that find the change together, one tells
+            cfg, seen, told = _good_config.get(root, (None, None, ""))
+            if cfg is not None and seen == stamp:
+                return cfg
+            try:
+                cfg = load_app_config(root)
+            except (ValueError, TypeError, AttributeError, OSError) as e:
+                if cfg is None:
+                    raise
+                error = str(e)
+            else:
+                error = ""
+            _good_config[root] = (cfg, stamp, error)
+        if error and error != told:
+            log.error("aljal.toml has an error, the settings from before stay: %s", error)
+            _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{error}")
         return cfg
 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)

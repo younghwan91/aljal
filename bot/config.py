@@ -11,10 +11,10 @@ one where INV-PEOPLE has their id (people.py), and the team brief goes to the fi
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
 import logging
 import os
 import re
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -242,22 +242,30 @@ class AppConfig:
         return self.now().date()
 
 
+def load_script(name: str):
+    """scripts/<name>.py as it ships with the bot."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"aljal_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+config_script = load_script("config")
+
+
 def load_app_config(records_dir: Path) -> AppConfig:
+    """aljal.toml, read and checked by scripts/config.py: what the bot takes, the scripts (report.py) take too.
+    Its error (a ValueError) names the key."""
     path = Path(records_dir) / "aljal.toml"
     if not path.exists():
         return AppConfig()
-    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    a = data.get("approval", {})
-    b = data.get("brief", {})
-    defaults = ApprovalRules()
+    data = config_script.load(path)
+    a, b = data["approval"], data["brief"]
     return AppConfig(
-        timezone=data.get("timezone", "Asia/Seoul"),
-        approval=ApprovalRules(
-            threshold=int(a.get("threshold", defaults.threshold)),
-            approver=a.get("approver", defaults.approver),
-            second_approver=a.get("second_approver", defaults.second_approver) or "",
-            second_over=int(a.get("second_over", defaults.second_over)),
-        ),
-        brief=Brief(time=b.get("time", "08:30"), channel=b.get("channel", "") or ""),
-        mail_followup_days=max(1, int(data.get("mail_followup", {}).get("days", 3))),
+        timezone=data["timezone"],
+        approval=ApprovalRules(threshold=a["threshold"], approver=a["approver"],
+                               second_approver=a["second_approver"] or "", second_over=a["second_over"]),
+        brief=Brief(time=b["time"], channel=b["channel"] or ""),
+        mail_followup_days=data["mail_followup"]["days"],
     )
