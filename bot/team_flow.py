@@ -15,7 +15,7 @@ where a lead says its notes are full.
 
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
 pipeline and cards. An owner's file where their text would be claimed needs no mention of the bot either
-(`takes_file`); its text does not reach the lead, which the bot says once per conversation.
+(`takes_file`); its text does not reach the lead, which the bot says unless the file was recorded (`tell_file`).
 
 A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
@@ -68,7 +68,7 @@ OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이
 LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
             "들어가요.")
 NOT_OPENED = "협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요."
-FILES_NOT_PASSED = "파일은 제가 읽고 팀장에게는 전하지 않아요. 팀장에게 맡길 일은 파일 없이 글로 적어 주세요."
+FILES_NOT_PASSED = "파일과 함께 쓴 글은 팀장에게 전하지 않았어요. 팀장에게 맡길 일이면 파일 없이 글만 다시 보내 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
 NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
@@ -77,7 +77,7 @@ STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '�
 _STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
-TOLD = 2000        # (person, conversation, what) remembered as already told (`_first_notice`)
+TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
 
 
 def parent_of(conversation: str | None) -> str | None:
@@ -108,23 +108,29 @@ class TeamDesk:
 
     def takes_file(self, msg: Incoming) -> bool:
         """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
-        staff turn."""
+        staff turn (a stop word is not one: `claims` took it)."""
         return bool(msg.files) and not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
 
     def turns_away(self, msg: Incoming) -> bool:
         """Whether someone who is no owner wrote in a team's channel what no other flow takes."""
         parent = parent_of(msg.conversation)
-        return (not msg.is_dm and self.org.leads_channel not in (msg.channel, parent) and not address_in(msg.text)
+        return (bool(msg.text.strip() or msg.files) and not msg.is_dm   # neither: a sticker
+                and self.org.leads_channel not in (msg.channel, parent) and not address_in(msg.text)
                 and self.org.team_of(msg.channel, parent) is not None and not self._is_owner(msg.user))
 
     def tell_file(self, route: Route) -> None:
-        """What was written with such a file goes to its flow, not to the lead: said once per conversation."""
-        if route.files and route.text.strip() and self._first_notice(route, "file"):
+        """After its flow: what was written with such a file did not reach the lead. Not said beside a recorded one,
+        whose words were its caption, unless they name staff."""
+        text = route.text
+        named = self.org.leads_in(text) or self.org.members_in(text) or self.org.off_in(text)
+        if route.files and text.strip() and (named or not route.made):
             self.sec.say(route, FILES_NOT_PASSED)
 
     def claims(self, msg: Incoming) -> bool:
         """Whether the message is for the staff. No side effects: nobody is told anything here."""
-        if msg.is_dm or msg.files or not msg.text.strip() or address_in(msg.text):
+        if msg.is_dm or not msg.text.strip() or address_in(msg.text):
+            return False
+        if msg.files and not (self.stop_word(msg.text) and self._is_owner(msg.user)):   # a stop counts with a picture
             return False
         if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
             return False
@@ -267,10 +273,10 @@ class TeamDesk:
         self.sec._react(route)   # after it is kept, as for a turn
         self.collab.settle()     # queues the chair's turn
 
-    def _first_notice(self, route: Route, what: str = "") -> bool:
-        """True the first time this person is told this (`what`; "": turned away) in this conversation (a thread, or a
-        channel's top level): a notice on every message would drown the channel."""
-        key = (route.user, route.channel, what)
+    def _first_notice(self, route: Route) -> bool:
+        """True the first time this person is turned away in this conversation (a thread, or a channel's top
+        level): a notice on every message would drown the channel."""
+        key = (route.user, route.channel)
         with self._told_lock:
             if key in self._told:
                 return False

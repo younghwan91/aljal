@@ -351,9 +351,30 @@ class TeamModeTests(TeamBase):
                                                   attachments=[fd.attachment("a.docx", "application/x-docx")])),
                              "unsupported")
         said = [m.content for m in self.client.posts_to(thread.id)]
-        self.assertEqual(sum(FILES_NOT_PASSED in s for s in said), 1, said)   # once in a conversation
+        self.assertEqual(sum(FILES_NOT_PASSED in s for s in said), 2, said)   # each time: each one's words are lost
         self.assertEqual(sum("아직 다룰 수 없어요" in s for s in said), 2, said)
         self.assertEqual(len(self.turns()), 1)
+
+    def team_photo(self, line: str) -> list[str]:
+        """What the bot says to an owner's photo with `line` in a team channel."""
+        before = len(self.client.sent)
+        self.assertEqual(self.send(fd.message(D_JUN, line, channel=OPS_CHANNEL, guild=True,
+                                              attachments=[fd.attachment("r.png", "image/png")])), "receipt")
+        return [m.content for m in self.client.sent[before:] if m.content]
+
+    def test_words_beside_a_recorded_receipt_get_no_notice_unless_they_name_staff(self):
+        self.assertNotIn(FILES_NOT_PASSED, self.team_photo("회의 커피"))
+        self.messenger.fetch = lambda url: IMAGE + b"2"          # another photo
+        self.assertIn(FILES_NOT_PASSED, self.team_photo("@aljal 이거 처리해 줘"))
+
+    def test_a_request_beside_a_picture_that_is_no_receipt_says_so_each_time(self):
+        self.bot.secretary.l1 = fakes.FakeL1(self.bot.settings, {"receipt": fakes.expense_answer(is_expense=False)})
+        for line in ("이 시안으로 가자. 문구 다듬어 줘", "이걸로 해 줘"):
+            self.assertEqual(self.team_photo(line)[-1], FILES_NOT_PASSED)
+
+    def test_a_non_owners_sticker_gets_no_notice(self):
+        self.assertIsNone(self.send(fd.message(D_HANA, channel=OPS_CHANNEL, guild=True)))
+        self.assertEqual(self.client.sent, [])
 
     def test_a_file_without_a_mention_elsewhere_or_from_others_starts_nothing(self):
         def photo(user, channel, line="", **kw):

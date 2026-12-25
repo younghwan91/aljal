@@ -321,6 +321,7 @@ class Secretary:
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
+        route.made += ctx.created + ctx.updated
         notes = self._send_cards(ctx)
         said = outcome.text if ctx.dm is None else self._by_dm(ctx, outcome)
         self._reply(route, ctx, "\n".join([said] + notes))
@@ -503,8 +504,6 @@ class Secretary:
             if route.skipped:
                 names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
                 self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
-            if team_file:
-                self.team.tell_file(route)
             getattr(self, f"flow_{route.kind}")(route)
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
@@ -512,6 +511,8 @@ class Secretary:
         finally:
             with self._seen_lock:
                 self._progress.pop((route.channel, route.id), None)
+        if team_file:
+            self.team.tell_file(route)
         return route.kind
 
     # ------------------------------------------------------------------ flows
