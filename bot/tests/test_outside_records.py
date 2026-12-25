@@ -152,12 +152,45 @@ class OutsideRecordTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(self.marks("suggest", {"merchant": "카페 오후"}), line == cards.OUTSIDE_LINE)
 
-    def test_a_run_outside_the_team_is_as_before(self):
-        box = self.box(staff=None, team=None, allowed=None)
-        self.marks("search", {"query": "한빛정밀"}, box)
+    def ordinary(self) -> Toolbox:
+        return self.box(staff=None, team=None, allowed=None)
+
+    def test_a_run_outside_the_team_marks_what_it_makes_after_outside_text(self):
+        for rel in ("attachments/transcripts/x.txt", "drafts/x-mail.md"):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text("새벽물산 이야기\n", encoding="utf-8")
+        reads = (("read_file", {"path": "attachments/transcripts/x.txt"}), ("read_file", {"path": "drafts/x-mail.md"}),
+                 ("read_file", {"path": self.path(self.marked)}), ("search", {"query": "한빛정밀"}),
+                 ("grep", {"pattern": "한빛정밀"}), ("prep_meeting", {"counterpart": "한빛정밀"}))
+        for i, (name, args) in enumerate(reads):
+            with self.subTest(name, args=args):
+                box = self.ordinary()
+                self.assertTrue(self.marks(name, args, box))
+                made = self.decision(f"새 결정 {i}", box)
+                self.assertTrue(cards.outside(self.store.read(made)[1]))
+                self.assertTrue(self.marks("read_file", {"path": self.path(made)}))   # a staff member who reads it
+        proc = self.store.run_script("validate.py", "records")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_run_outside_the_team_that_read_only_clean_records_leaves_no_line(self):
+        box = self.ordinary()
+        self.assertFalse(self.marks("search", {"query": "바다상사"}, box))
+        self.assertFalse(self.marks("read_file", {"path": self.path(self.clean)}, box))
+        self.assertFalse(cards.outside(self.store.read(self.decision("새 결정", box))[1]))
+
+    def test_an_expense_of_a_run_outside_the_team_has_no_line(self):
+        """It is always made from a file, and a person confirms the amount."""
+        box = self.ordinary()
         self.marks("read_file", {"path": self.path(self.marked)}, box)
-        made = self.decision("새 결정", box)
-        self.assertFalse(cards.outside(self.store.read(made)[1]))
+        body = "# 커피\n\n## 용도\n\n커피\n"
+        out, err = call_tool(box, self.root, "create_record", {
+            "type": "expense", "title": "커피", "owner": "@jun", "date": "2026-12-20", "body": body,
+            "fields": {"amount": 5000, "merchant": "카페 오후", "category": "복리후생비", "evidence": "simple",
+                       "payment_method": "corp_card"}})
+        self.assertFalse(err, out)
+        doc_id = box.ctx.created[-1]
+        self.assertFalse(cards.outside(self.store.read(doc_id)[1]))
+        self.assertFalse(cards.outside(self.rewrite(doc_id, body, box)))
 
     def rewrite(self, doc_id: str, body: str, box: Toolbox | None = None) -> str:
         """The record's body after update_record with `body`."""

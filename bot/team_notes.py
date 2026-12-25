@@ -249,4 +249,4 @@ def prompt_block(root: Path, team: str) -> str:
         size += len(e.line) + 1
     if not kept:
         return ""
-    return f'<team-notes team="{team}">\n{INTRO}\n' + "\n".join(kept) + "\n</team-notes>"
+    return f'<team-notes team="{team}">\n{INTRO}\n' + textguard.untagged("\n".join(kept)) + "\n</team-notes>"
