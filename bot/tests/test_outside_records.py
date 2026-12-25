@@ -154,7 +154,7 @@ class OutsideRecordTests(unittest.TestCase):
                 self.assertEqual(self.marks("suggest", {"merchant": "카페 오후"}), line == cards.OUTSIDE_LINE)
 
     def ordinary(self) -> Toolbox:
-        return self.box(staff=None, team=None, allowed=None)
+        return self.box(staff=None, team=None, allowed=None, private=True)   # a DM: a channel reads no uploads
 
     def test_a_run_outside_the_team_marks_what_it_makes_after_outside_text(self):
         for rel in ("attachments/transcripts/x.txt", "drafts/x-mail.md"):
