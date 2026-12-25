@@ -315,8 +315,9 @@ class RunContext:
     earlier: str = ""              # a DM ask's last exchanges (dm_context.py): sent before the request, never in
                                    # the system prompt
     only_doc: str | None = None    # [고칠게요]: the one record this run may change; it makes none
-    outside_read: bool = False     # text from outside is in this conversation: the web, or a file under attachments/
-                                   # or drafts/ (call_tool, staff_runner.py, team_notes.OutsideReads)
+    outside_read: bool = False     # text from outside is in this conversation: the web, a file under attachments/ or
+                                   # drafts/, or a record made after such text (call_tool, Toolbox._heard_from,
+                                   # staff_runner.py, team_notes.OutsideReads)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
@@ -454,8 +455,8 @@ class Toolbox:
         return self.ctx.staff is not None and self.ctx.source != "person"
 
     def _outside_line(self, body: str = "") -> str:
-        """The line a record gets when a team turn writes it after the web or attachments/ or drafts/ was read, and
-        keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
+        """The line a record gets when a team turn writes it after outside text was read (RunContext.outside_read),
+        and keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
         read = self.ctx.staff is not None and self.ctx.outside_read
         return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
 
@@ -705,8 +706,9 @@ class Toolbox:
             if len(self.ctx.notes) >= team_notes.MAX_PROPOSED:
                 return _result(f"at most {team_notes.MAX_PROPOSED} notes wait for a person in one turn", True)
             self.ctx.notes.append(entry.text)
-        return _result("not saved yet: you have read the web or a file under attachments/ or drafts/ in this "
-                       f"conversation, so {self.ctx.requester} checks this note first. After you finish, the bot posts "
+        return _result("not saved yet: you have read outside text in this conversation (the web, a file under "
+                       "attachments/ or drafts/, or a record made after reading such text), so "
+                       f"{self.ctx.requester} checks this note first. After you finish, the bot posts "
                        "a card with [저장] [취소] in this thread; nothing is written until they press [저장]. Tell them "
                        "so; do not say it is saved.")
 
@@ -753,6 +755,31 @@ class Toolbox:
 
     # ---------------------------------------------------------------- search
 
+    def _heard_from(self, found, loose=(), refresh: bool = False) -> None:
+        """Marks the conversation when a result the index gave (`found`, as data) comes from a record made after
+        outside text (repo_tools.found_outside). Only staff act on the mark, so other runs skip the check. It reads
+        the records in memory; `refresh` for a result a script read from disk."""
+        if self.ctx.staff is None or self.ctx.outside_read:
+            return
+        if refresh:
+            self.store.refresh()
+        records = ((p.relative_to(self.store.records.parent).as_posix(), e.data, e.text)
+                   for p, e in self.store.index.entries())
+        self.ctx.outside_read = repo_tools.found_outside(found, records, loose)
+
+    def _heard_from_script(self, out: str, loose: bool = False) -> None:
+        """`_heard_from` for a script's --json output; output that is no JSON is all of unknown source."""
+        try:
+            found = json.loads(out)
+        except ValueError:
+            found, loose = [out], True
+        self._heard_from(found, found if loose else self._unlisted(found), refresh=True)
+
+    @staticmethod
+    def _unlisted(found) -> list:
+        """The names in a meeting brief that may come from an older meeting it only counts."""
+        return [[found.get("companies"), found.get("people")]] if isinstance(found, dict) else []
+
     def search(self, args: dict) -> dict:
         query, sql, doc_type = args.get("query"), args.get("sql"), args.get("type")
         if not query and not sql:
@@ -765,6 +792,7 @@ class Toolbox:
                 hits = [dict(zip(names, r)) for r in rows]
             else:
                 hits = self.store.search(str(query), str(doc_type) if doc_type else None)
+            self._heard_from(hits, hits if sql else ())
             return _clip(json.dumps(hits, ensure_ascii=False, indent=2) if hits else "no results")
         except QueryError as e:
             return _result(f"search failed: {e}", True)
@@ -780,6 +808,7 @@ class Toolbox:
             return _result(f"search failed: {e}", True)
         if proc.returncode != 0:
             return _result(f"search failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
+        self._heard_from_script(proc.stdout, loose=bool(sql))
         out = proc.stdout.strip() or "no results"
         return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
 
@@ -806,6 +835,7 @@ class Toolbox:
             return _result(f"suggest failed: {e}", True)
         if proc.returncode != 0:
             return _result(f"suggest failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
+        self._heard_from_script(proc.stdout)   # it names the expense its texts come from (`latest`)
         return _result(proc.stdout.strip() or "no suggestion")
 
     # ---------------------------------------------------------------- prep_meeting
@@ -828,6 +858,7 @@ class Toolbox:
             return _result("meeting prep is not installed in this repo; use search instead", True)
         try:
             brief = self.store.prep(who, self.ctx.today, days if "--days" in cmd else None)
+            self._heard_from(brief, self._unlisted(brief))
             return _clip(json.dumps(brief, ensure_ascii=False, indent=2))
         except QueryError as e:
             return _result(f"meeting prep failed: {e}", True)
@@ -841,6 +872,7 @@ class Toolbox:
             return _result(f"meeting prep failed: {e}", True)
         if proc.returncode != 0:
             return _result(f"meeting prep failed: {(proc.stderr or proc.stdout).strip()[-1000:]}", True)
+        self._heard_from_script(proc.stdout)
         out = proc.stdout.strip() or "no brief"
         return _result(out[:12000] + ("\n…(truncated)" if len(out) > 12000 else ""))
 
@@ -1032,7 +1064,7 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
             result = getattr(collab, name)(args)
         elif name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args, toolbox.ctx.deny)
-            if repo_tools.reads_outside(root, name, args, result):
+            if not toolbox.ctx.outside_read and repo_tools.reads_outside(root, name, args, result):
                 toolbox.ctx.outside_read = True   # staff only act on it (StaffRunner keeps it for the conversation)
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
             if allowed is None:
