@@ -111,9 +111,11 @@ class Render(unittest.TestCase):
 
     def test_button_label_and_count_limits(self):
         many = Card("t", "t", buttons=tuple(Button("가" * 30, "x", str(i)) for i in range(12)))
-        c = render.render_card(many)
-        self.assertEqual(len(c["actions"]), 10)
-        self.assertEqual(len(c["actions"][0]["label"]), 20)
+        first, more = render.split_buttons(many)
+        self.assertEqual([len(render.render_card(c)["actions"]) for c in (first, more)], [10, 2])
+        self.assertEqual(len(render.render_card(first)["actions"][0]["label"]), 20)
+        with self.assertRaises(ValueError):   # never cut silently
+            render.render_card(many)
 
     def test_no_buttons_text_unless_editable(self):
         done = self.CARD.closed("승인됨 — @jun")

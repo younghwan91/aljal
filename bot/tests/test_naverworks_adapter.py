@@ -140,6 +140,75 @@ class MessageTests(WorksBase):
         self.assertEqual(self.api.sent_to(ROOM)[-1]["text"], f'<m userId="{N_SEO}"> 확인해 주세요 꼭')
 
 
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(DM + N_JUN, None, N_JUN)
+        self.receiver.event(fw.text(N_SEO, "이번 주 지출 알려줘"))
+        self.receiver.event(fw.text(N_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+
+    def test_record_text_calls_nobody(self):
+        for name in ('<m userId="all">', '<**m userId="all">**', '<`m userId="all">`', "<@all>", "<`@ALL`>"):
+            with self.subTest(name):
+                self.nw.post(ROOM, Card("x", f"**품의** {name}", (f"구매처: {name}",), footer=name))
+                self.nw.post(ROOM, f"구매처: {name}")
+                for text in self.api.texts(ROOM)[-2:]:
+                    self.assertNotIn("<m", text)
+
+
+class ManyButtonsTests(WorksBase):
+    """A button template holds 10 buttons; a card with more goes out in several messages."""
+
+    MTG = "MTG-20261207-01"
+
+    def setUp(self):
+        super().setUp()
+        path = self.root / "records/inventory/INV-PEOPLE.md"
+        lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
+        row = next(x for x in lines if x.startswith("| @jun |"))
+        lines += [row.replace("@jun", f"@p{i}").replace("0a000000", f"0b00000{i}") for i in range(8)]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        fakes.write_record(self.root, "meetings", {
+            "type": "meeting", "id": self.MTG, "title": "주간", "date": "2026-12-07", "owner": "@minji",
+            "status": "draft", "created_by": "agent", "reviewed_by": "", "attendees": ["@minji"]})
+        item = {"detail": "", "quote": "", "volunteer": "", "owner": "", "due": "", "due_text": "", "state": "open",
+                "task": ""}
+        self.actions.triage.offer(self.MTG, [{**item, "title": "견적 받기"}, {**item, "title": "장소 예약"}], "@minji",
+                                  N_MINJI)
+
+    def buttons(self):
+        """label -> postback of every button now on the messages sent to @minji."""
+        shown = {}
+        ids = iter(range(10 ** 6))
+        for name, p in self.api.calls:
+            if name == "send_to_user" and p["user"] == N_MINJI:
+                shown[self.first + next(ids)] = p["content"]
+            elif name == "update_user_message":
+                shown[int(p["message"])] = p["content"]
+        return {a["label"]: a["postback"] for c in shown.values() for a in c.get("actions", [])
+                if a["type"] == "message"}
+
+    @property
+    def first(self):
+        return int(self.actions.triage.book.card(self.MTG)[1])
+
+    def test_every_button_of_a_long_card_can_be_pressed(self):
+        want = [b.label for b in self.actions.triage.card(self.MTG).buttons]
+        self.assertGreater(len(want), 10)
+        self.assertEqual(sorted(self.buttons()), sorted(want))
+        self.assertTrue(all(len(c["actions"]) <= 10 for c in self.api.sent_to(N_MINJI)))
+        sent = len(self.api.sent_to(N_MINJI))
+        self.send(fw.press(N_MINJI, self.buttons()["@p7"]))
+        self.assertEqual(self.actions.triage.book.item(self.MTG, 1).owner, "@p7")
+        self.assertEqual(len(self.api.sent_to(N_MINJI)), sent)             # both messages edited, none added
+        self.send(fw.press(N_MINJI, self.buttons()["버림"]))               # of the second message: the first card moves on
+        self.assertEqual([i.state for i in self.actions.triage.book.items(self.MTG)], ["dropped", "open"])
+        self.assertTrue(all("|2" in p for p in self.buttons().values()))   # every button is about the next item now
+        self.send(fw.press(N_MINJI, self.buttons()["버림"]))
+        self.assertEqual(self.buttons(), {})                               # nothing left to press anywhere
+
+
 class FileTests(WorksBase):
     def test_dm_image_is_downloaded_first_then_becomes_an_expense(self):
         self.assertEqual(self.send(fw.file(N_JUN, "F-receipt")), "receipt")
@@ -333,7 +402,7 @@ class ReceivingTests(unittest.IsolatedAsyncioTestCase):
         self.got, self.done = [], threading.Event()
         inbox = SimpleNamespace(bot=SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None)),
                                 message=lambda msg: self.got.append(msg) or self.done.set(),
-                                confirm_for=lambda a, v, u: None, click=lambda c: "ok")
+                                confirm_for=lambda a, v, u: None, click=lambda c: "ok", is_answer=lambda msg: False)
         self.ep.serve(inbox)
         self.client = TestClient(TestServer(self.web.app()))
         await self.client.start_server()

@@ -53,6 +53,7 @@ CHUNK = 1500                         # source characters per text message: a men
 SPOOL_LIMIT = max(KIND_LIMITS.values())   # the largest attachment the core takes (audio)
 ID_COMMANDS = ("/id", "내 아이디", "내 id")
 TEMPLATE = "template"
+MORE = "more"                        # a further message with the buttons one template has no room for
 RECORD_ID = re.compile(r"\b[A-Z]{2,5}-[0-9][0-9A-Za-z-]*")
 
 ID_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업무 지시, 질문을 받아요.\n"
@@ -64,7 +65,7 @@ ID_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업무 �
 class CardStore(StateDB):
     """The cards this bot sent: card key -> (channel, message, kind, sent at, origin). Bounded.
 
-    `origin` is set for a confirm message: the message of the card it asks about."""
+    `origin` is set for a confirm message and for one with further buttons (MORE): the message of their card."""
 
     TABLES = (
         "CREATE TABLE IF NOT EXISTS naverworks_cards (key TEXT PRIMARY KEY, channel TEXT NOT NULL, "
@@ -100,6 +101,13 @@ class CardStore(StateDB):
             row = db.execute("SELECT key, kind, at FROM naverworks_cards WHERE channel = ? AND message = ?",
                              (channel, message)).fetchone()
         return {"key": row[0], "kind": row[1], "at": row[2]} if row else None
+
+    def more(self, channel: str, message: str) -> list[str]:
+        """The messages holding further buttons of the card `message`, in the order sent."""
+        with self._db() as db:
+            rows = db.execute("SELECT message FROM naverworks_cards WHERE channel = ? AND origin = ? AND kind = ? "
+                              "ORDER BY rowid", (channel, message, MORE)).fetchall()
+        return [r[0] for r in rows]
 
 
 # --------------------------------------------------------------------------- files
@@ -170,16 +178,22 @@ class NaverWorksMessenger(Messenger):
         if message:
             self.history.add(channel, Said(id=message, user="", text=text, time=self.clock(), bot=True))
 
-    def _send_card(self, channel: str, card: Card, key: str = "") -> Sent:
+    def _send_card(self, channel: str, card: Card) -> Sent:
         if not card.buttons:
             message = self._deliver(channel, render.render_card(card))
-            self._remember(channel, message, card.text)
-            return Sent(channel, message)
-        key = key or self.cards.new_key()
-        message = self._deliver(channel, render.render_card(card, key=key))
-        self.cards.put(key, channel, message, TEMPLATE, self.clock())
+        else:
+            first, *more = render.split_buttons(card)
+            message = self._send_template(channel, first, TEMPLATE)
+            for part in more:
+                self._send_template(channel, part, MORE, origin=message)
         self._remember(channel, message, card.text)
         return Sent(channel, message)
+
+    def _send_template(self, channel: str, card: Card, kind: str, origin: str = "") -> str:
+        key = self.cards.new_key()
+        message = self._deliver(channel, render.render_card(card, key=key))
+        self.cards.put(key, channel, message, kind, self.clock(), origin=origin)
+        return message
 
     def _send(self, channel: str, content: str | Card) -> Sent:
         if isinstance(content, Card):
@@ -200,7 +214,7 @@ class NaverWorksMessenger(Messenger):
     def _edit(self, channel: str, message: str, card: Card) -> bool:
         """Edit a template this bot sent less than 24 h ago; False when NAVER WORKS would not allow it."""
         sent = self.cards.by_message(channel, message) if message else None
-        if not sent or sent["kind"] != TEMPLATE or self.clock() - sent["at"] >= EDIT_WINDOW:
+        if not sent or sent["kind"] not in (TEMPLATE, MORE) or self.clock() - sent["at"] >= EDIT_WINDOW:
             return False
         content = render.render_card(card, editable=True, key=sent["key"], record_id=_record_id(card))
         kind, target = render.split_channel(channel)
@@ -216,8 +230,16 @@ class NaverWorksMessenger(Messenger):
 
     def update(self, channel: str, message: str, card: Card) -> None:
         """Edit a template card sent less than 24 h ago; otherwise the new card goes out as a new message."""
-        if not self._edit(channel, message, card):
+        first, *more = render.split_buttons(card)
+        if not self._edit(channel, message, first):
             self._send_card(channel, card)
+            return
+        shown = self.cards.more(channel, message)
+        for n, part in enumerate(more):
+            if n >= len(shown) or not self._edit(channel, shown[n], part):
+                self._send_template(channel, part, MORE, origin=message)
+        for old in shown[len(more):]:   # fewer buttons than before: nothing old stays to be pressed
+            self._edit(channel, old, Card(card.text, card.title, ("위 카드를 봐 주세요.",)))
 
     def reply_private(self, click: Click, text: str) -> None:
         """No ephemeral messages: the clicker gets it by DM (in a 1:1 room that is the same room)."""
@@ -301,6 +323,7 @@ class NaverWorksMessenger(Messenger):
         if sent is None:
             self.send_dm(user, "오래된 버튼이에요. 최근 카드에서 다시 눌러 주세요.")
             return "stale"
+        card = sent["origin"] if sent["kind"] == MORE else sent["message"]
         if step == "no":
             self._close_prompt(sent, "취소했어요.")
             return "cancelled"
@@ -310,10 +333,10 @@ class NaverWorksMessenger(Messenger):
                 key = self.cards.new_key()
                 content = render.render_confirm(Button(confirm.yes, action_id, value, confirm=confirm), key=key)
                 message = self._deliver(sent["channel"], content)
-                self.cards.put(key, sent["channel"], message, TEMPLATE, self.clock(), origin=sent["message"])
+                self.cards.put(key, sent["channel"], message, TEMPLATE, self.clock(), origin=card)
                 return "asked"
             # the record moved on and its card has no such button: the handler says so
-        message, prompt = sent["message"], None
+        message, prompt = card, None
         if step == "yes":
             prompt, message = sent, sent["origin"]
             self._close_prompt(prompt, "처리하고 있어요.")
