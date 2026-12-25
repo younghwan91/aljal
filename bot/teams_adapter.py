@@ -387,7 +387,7 @@ class Receiver:
         if kind == "dialog_request":
             click = parsed["click"]
             if parsed.get("response") is not None and \
-                    self.inbox.confirm_for(click["action_id"], click["value"]) is not None:
+                    self.inbox.confirm_for(click["action_id"], click["value"], click["user"]) is not None:
                 return parsed["response"]
             # the record moved on and its card has no such button: the handler says so
             return self._dialog_click(click, closing=False)

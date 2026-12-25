@@ -179,7 +179,7 @@ class Receiver:
         if action_id in NEEDS_INPUT:
             return render.note_view(render.UNSUPPORTED_NOTICE)
         if action_id not in cards.FORM_ACTIONS:
-            confirm = self.inbox.confirm_for(action_id, value)
+            confirm = self.inbox.confirm_for(action_id, value, user)
             if confirm:
                 return render.confirm_view(confirm.title, confirm.text, confirm.yes, action_id, value,
                                            ev["channel"], ev["message"])

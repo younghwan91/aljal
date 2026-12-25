@@ -204,6 +204,7 @@ L1 호출 한 번이 skills/task의 사람 찾기와 기한 표로 할 일 목�
 ### people 변경
 
 INV-PEOPLE 표에 `Slack ID` 열(`U…`, 비어도 됨)과 `Discord ID` 열(17~20자리 숫자, 비어도 됨)을 추가한다. 봇은 띄운 메신저의 열로 핸들과 사용자를 잇는다.
+봇에게 묻고, 버튼을 누르고, 카드·DM을 받는 것은 지금 구성원만이다. 상태가 `퇴사 YYYY-MM-DD`면 그 날짜(마지막 근무일, 회사 시간대) 다음 날부터, 날짜가 없으면 바로 명단에 없는 사람과 똑같이 다룬다(ID를 지우지 않아도 된다). 옛 기록과 스레드에서 누구인지 읽는 데는 그대로 쓴다(`bot/people.py`: `who`·`handle_for`는 이름, `by_user`·`is_person`·`user_for`는 권한). 모르는 사람에게 등록 방법은 DM에서만 알려 주고, 채널에서는 짧게 답한다.
 task의 `source`는 문서 ID 말고도 메신저 한마디에서 나왔으면 `slack` 또는 `discord`.
 
 ## 3. 설정 `aljal.toml` (레포 루트, stdlib `tomllib`)
@@ -365,7 +366,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 
 - `class <Name>Messenger(Messenger)`: `name`(MESSENGER 값, 보고서 `--format`, 업무 `source`), `label`, `id_column`(INV-PEOPLE 열 이름), `card_field`(기록에 카드 위치를 적는 칸, 없으면 None), `capabilities`.
 - 보내기: `send_dm`, `post`, `update`, `edit_text`(봇이 보낸 글 메시지의 글을 바꾸기, 진행 메시지용. `edit`가 있는 플랫폼만), `reply_private`, `react`, `pin`, `publish_home`, `open_form`. 받기: `download`(바이트, 상한), `download_to`(파일로 흘려 쓰기, 기본은 `download` 경유), `read_conversation`, `read_channel`. 모두 블로킹이며 코어의 작업 스레드에서 불린다. 외부 호출마다 시간 제한, 토큰은 로그·예외 메시지에 넣지 않는다.
-- 받은 것 → 중립 타입: 메시지 → `Incoming`(봇·수정·시스템 메시지는 버림, 봇 멘션은 지우고 다른 멘션은 `<@id>`), 버튼 → `Click`(`handle`에 플랫폼의 응답 수단), 폼 → `Submission`. 확인이 필요한 버튼(`Button.confirm`)은 `Inbox.confirm_for`로 물어본 뒤 한 번 더 누르게 한다.
+- 받은 것 → 중립 타입: 메시지 → `Incoming`(봇·수정·시스템 메시지는 버림, 봇 멘션은 지우고 다른 멘션은 `<@id>`), 버튼 → `Click`(`handle`에 플랫폼의 응답 수단), 폼 → `Submission`. 확인이 필요한 버튼(`Button.confirm`)은 `Inbox.confirm_for(동작, 값, 누른 사람)`로 물어본 뒤 한 번 더 누르게 한다. 누를 수 없는 사람에게는 None이라 질문(제목·금액이 있다)을 보여 주지 않고 처리기가 거절한다. 질문이 여러 사람이 보는 메시지로 나가는 플랫폼은 누구에게 물었는지 저장하고 그 사람의 답만 받는다(Telegram `telegram_prompts`).
 - `endpoint(settings, web) -> hub.Endpoint(messenger, serve)`: `settings`는 이 메신저용(`messenger`가 이 이름, `state_db`가 이 메신저의 파일). 웹훅 플랫폼은 여기서 `web.add(path, verify, handle)`로 경로를 등록한다(서버가 뜨기 전). `serve(inbox)`는 연결하고 `inbox.bot.scheduler.start()`를 부른 뒤, 소켓 플랫폼은 블로킹하고 웹훅 플랫폼은 돌아온다. 받은 메시지는 `inbox.message`, 클릭은 `inbox.click`(또는 `inbox.bot.actions.on_click`), 폼은 `inbox.form`으로 넘긴다.
 - `hub.ADAPTERS`와 `config.MESSENGERS`(필요한 환경변수), `people.ID_COLUMNS`(열 이름과 ID 형식), INV-PEOPLE 스키마·템플릿·예시에 열을 더한다.
 
@@ -445,7 +446,7 @@ AI 직원의 차례에서 나온 호출에는 `staff`, `team`, `turn`, `owner`(�
 
 - 일정 읽기(코드, LLM 없음): `매일`, `평일`, `매주 <요일>`, `매월(매달) N일` 다음에 시각(`9시`, `9시 반`, `9:30`, `오전/오후/아침/저녁/밤`), 그 뒤가 요청이다. 시각이 없거나 요청이 비면 반복 요청이 아니다(보통 질문으로 간다). `매월 31일`은 짧은 달에는 그 달 마지막 날. 시간대는 회사 시간대(기본 KST).
 - 등록: 봇이 그 사람에게 DM으로 카드(언제, 무엇을, 어디로, [등록] [취소])를 보낸다. 본인의 [등록]만 저장한다(`routines.py`가 누른 사람을 확인). 상태 DB(`.aljal/state.db`, Discord는 `state-discord.db`)의 `routines` 표에만 두고 기록 레포에는 남기지 않는다. 한 사람당 5개까지.
-- 실행: 스케줄러가 매분 확인한다. 그 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면, 먼저 `routine:<번호>:<날짜>`를 상태 DB에 적고(재시작해도 두 번 돌지 않는다) 에이전트를 `routine` 흐름으로 돌린다. 이 실행은 읽기만 한다: 봇 도구는 search, suggest, prep_meeting만 주고, 툴박스도 쓰기·제안·질문을 거절한다. 답은 DM으로, 채널에서 등록했으면 그 채널로 보낸다. 등록 전의 시각과 퇴사한 사람(INV-PEOPLE에 ID 없음)의 요청은 돌리지 않는다.
+- 실행: 스케줄러가 매분 확인한다. 그 시각(조용한 시간 안이면 그 끝)이 지났고 2시간이 안 됐으면, 먼저 `routine:<번호>:<날짜>`를 상태 DB에 적고(재시작해도 두 번 돌지 않는다) 에이전트를 `routine` 흐름으로 돌린다. 이 실행은 읽기만 한다: 봇 도구는 search, suggest, prep_meeting만 주고, 툴박스도 쓰기·제안·질문을 거절한다. 답은 DM으로, 채널에서 등록했으면 그 채널로 보낸다. 등록 전의 시각과 퇴사했거나 INV-PEOPLE에 ID가 없는 사람의 요청은 돌리지 않는다.
 - 보기·멈추기: `반복 목록`은 번호와 함께 보여 주고, `반복 취소 N`은 본인 것만 멈춘다.
 
 ### 캘린더 (읽기 전용)

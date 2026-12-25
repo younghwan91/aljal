@@ -232,9 +232,9 @@ class DiscordFollowupTests(DiscordBase):
         channel, message = self.state.card("EXP-20261207-02")
         card = self.client.posts_to(channel)[0]
         self.assertEqual([b.custom_id for b in card.view.children][-1], "aljal-ask:expense_late_approval:EXP-20261207-02")
-        yes = self.ask_and_confirm("aljal-ask:expense_late_approval:EXP-20261207-02", D_MINJI, channel, message)
-        self.assertEqual(yes.named("followup")[0]["content"], "이 버튼은 @seoyeon만 누를 수 있어요 (쓴 사람).")
-        self.assertEqual(yes.named("edit_original")[0]["content"], "처리하지 않았어요.")
+        ask = self.interact(fd.FakeInteraction("aljal-ask:expense_late_approval:EXP-20261207-02", D_MINJI, channel, message))
+        self.assertEqual(ask.named("send_message"), [])                     # refused before the question
+        self.assertEqual(ask.named("followup")[0]["content"], "이 버튼은 @seoyeon만 누를 수 있어요 (쓴 사람).")
         self.assertIsNone(self.store.read("APR-0002"))
 
     def test_late_approval_is_created_and_sent_to_the_approver(self):

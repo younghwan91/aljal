@@ -59,7 +59,7 @@ def _aljal_toml(settings: Settings) -> None:
         cfg = load_app_config(settings.records_dir)
     except (ValueError, TypeError, AttributeError, OSError) as e:
         raise SystemExit(f"aljal.toml has an error, fix it and start again: {e}") from None
-    people = People(settings.records_dir, platform=settings.platforms[0], order=settings.platforms)
+    people = People(settings.records_dir, platform=settings.platforms[0], order=settings.platforms, today=cfg.today)
     try:
         people.all()
     except UnicodeDecodeError:
@@ -68,8 +68,8 @@ def _aljal_toml(settings: Settings) -> None:
                           ("aljal.toml [approval] second_approver", cfg.approval.second_approver),
                           ("GIT_ADMIN", settings.git_admin)):
         if handle and not people.user_for(handle):
-            log.warning("%s is %s, who has no messenger ID in records/inventory/INV-PEOPLE.md: approvals and notices "
-                        "for them reach nobody. Put the right handle there, or their ID in the register", where, handle)
+            log.warning("%s is %s, who left or has no messenger ID in records/inventory/INV-PEOPLE.md: approvals and "
+                        "notices for them reach nobody. Put the right handle there, or their ID in the register", where, handle)
     # Discord knows channels by id only; a name matches nothing and nothing says so
     channels = []
     if settings.platforms[0] == "discord" and cfg.brief.channel:   # the team brief goes to the first messenger
