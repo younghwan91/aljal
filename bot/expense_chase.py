@@ -343,7 +343,7 @@ class ExpenseChase:
         if odd := result.get("cancel_unpaired"):
             lines.append(f"• 어느 결제의 취소인지 확실하지 않은 {len(odd)}건은 그대로 뒀어요 (직접 확인해 주세요): " + ", ".join(
                 f"{_row(c['ref'])} {c['date']} {c['merchant']} {cards.won(c['amount'])}"
-                + (" ↔ " if c["payments"] or c["expenses"] else "")
+                + (" (부분취소, 남은 금액 확인 필요)" if c["partial"] else "") + (" ↔ " if c["payments"] or c["expenses"] else "")
                 + ", ".join([*map(_row, c["payments"]), *(f"`{i}`" for i in c["expenses"])]) for c in odd[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)

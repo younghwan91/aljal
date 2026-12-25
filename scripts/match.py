@@ -68,6 +68,7 @@ class CardRow:
     used_by: str | None = None
     refunded: int = 0         # given back by partial cancellations
     marked: bool = False      # a positive amount the cancel column calls 취소 (`amount` is negative here)
+    partial: bool = False     # 부분취소: how much was given back is sure only next to its payment
     settled: bool = False     # a cancellation, or a payment it cancelled whole, that nobody has to look at
     also: list[str] = field(default_factory=list)   # the same payment's refs in other statements
 
@@ -118,10 +119,13 @@ def parse_amount(cell: str) -> int | None:
     return -int(digits) if negative else int(digits)
 
 
+WON = {"", "KRW", "WON", "₩", "￦", "원", "원화", "한화", "KRW원", "KRW원화", "원KRW", "원화KRW", "대한민국원", "한국원", "410",
+       "0", "국내", "내국", "국내이용", "국내결제", "원화결제"}
+
+
 def is_won(cell: str) -> bool:
     """Whether a currency cell means won. An empty one does; an unknown word does not."""
-    return re.sub(r"[\s()\-]", "", cell).upper() in ("", "KRW", "WON", "₩", "원", "원화", "KRW원", "KRW원화", "원KRW",
-                                                    "원화KRW", "대한민국원", "한국원", "410", "국내")
+    return re.sub(r"[\s()\-]", "", cell).upper() in WON
 
 
 def is_cancelled(cell: str, column: str) -> bool:
@@ -196,9 +200,12 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
     for delimiter in (",", "\t", ";"):
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
         rows, line_numbers = [], []
-        for r in reader:
-            rows.append(r)
-            line_numbers.append(reader.line_num)
+        try:
+            for r in reader:
+                rows.append(r)
+                line_numbers.append(reader.line_num)
+        except csv.Error as e:   # e.g. a quote that never closes
+            raise CardFileError(f"{path.name} row {reader.line_num}: broken CSV ({e}), save it as CSV again (CSV로 다시 저장)") from None
         found = _find_header(rows, names)
         if found:
             break
@@ -225,13 +232,15 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
                                 f"4 digits (****-****-****-1234) and send the file again (카드번호 가리기)")
         if why:
             if unread is not None:
-                foreign = "" if is_won(cell("currency")) else f" {cell('currency')}"
+                # which unit the amount is in is not known: the cell may name the original currency of a won amount
+                currency = "" if is_won(cell("currency")) else f" (통화 칸: {cell('currency')})"
                 unread.append({"ref": f"{ref_name}#{line}", "date": date.isoformat() if date else cell("date"),
-                               "merchant": cell("merchant"), "amount": cell("amount") + foreign, "why": why})
+                               "merchant": cell("merchant"), "amount": cell("amount") + currency, "why": why})
             continue
-        marked = amount > 0 and "cancel" in cols and is_cancelled(cell("cancel"), rows[header_at][cols["cancel"]])
+        cancelled = "cancel" in cols and is_cancelled(cell("cancel"), rows[header_at][cols["cancel"]])
+        marked = amount > 0 and cancelled
         out.append(CardRow(ref=f"{ref_name}#{line}", row=line, date=date, amount=-amount if marked else amount,
-                           marked=marked,
+                           marked=marked, partial=bool(cancelled and re.search("부분|일부", cell("cancel"))),
                            merchant=cell("merchant"), approval_no=cell("approval_no") or None,
                            card_last4=card_last4(cell("card")) if "card" in cols else None,
                            time=parse_time(cell("time")) or parse_time(cell("date"))))
@@ -286,7 +295,7 @@ def _same_card_and_shop(a: CardRow, b: CardRow) -> bool:
 def unpaired_cancellations(left_out: list[CardRow], rows: list[CardRow], expenses: list[Expense]) -> list[dict]:
     """The cancellations no payment was surely found for, each with the payments and expenses it may be about: the
     same amount, card and shop, on or before its day. A row its column marks 취소 is the cancelled payment itself, so
-    it is listed only when something still stands for it."""
+    it is listed only when something still stands for it, or when only a part was cancelled."""
     out = []
     for r in left_out:
         if r.amount >= 0 or r.settled:
@@ -299,11 +308,11 @@ def unpaired_cancellations(left_out: list[CardRow], rows: list[CardRow], expense
                 and str(e.data.get("date")) <= r.date.isoformat()
                 and (r.date - dt.timedelta(days=CANCEL_DAYS)).isoformat() <= str(e.data.get("date"))
                 and merchant_similarity(e.data.get("merchant") or "", r.merchant) >= SIMILAR))]
-        if r.marked and not payments and not about:
+        if r.marked and not r.partial and not payments and not about:
             r.settled = True
             continue
         out.append({"ref": r.ref, "date": r.date.isoformat(), "amount": -r.amount, "merchant": r.merchant,
-                    "payments": [p.ref for p in payments], "expenses": about})
+                    "partial": r.partial, "payments": [p.ref for p in payments], "expenses": about})
     return out
 
 
@@ -312,13 +321,16 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
     approval number; when one of the two has no number, off the payment with the same card, merchant and
     amount on or before its date. A payment with nothing left is left out; one cancelled in part stays,
     with what was given back in `refunded`. A cancellation without such a payment is left out not `settled`,
-    unless its column marks the payment's own row (취소 on the only row, or on both)."""
+    unless its column marks the payment's own row (취소 on the only row, or on both). A 부분취소 of the whole
+    amount shows the payment's amount, not what was given back: it takes nothing off."""
     keep = [r for r in rows if r.amount > 0]
     out = [r for r in rows if r.amount <= 0]
     left = {id(r) for r in keep}
     near = _Lookup(keep)
     for neg in [r for r in rows if r.amount < 0]:
         def same(p: CardRow) -> bool:
+            if neg.partial and -neg.amount >= p.amount:
+                return False
             if neg.approval_no and p.approval_no:
                 return (_norm_approval(p.approval_no) == _norm_approval(neg.approval_no)
                         and (not p.card_last4 or not neg.card_last4 or p.card_last4 == neg.card_last4))
@@ -334,9 +346,9 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
                 out.append(original)
     alone = [r for r in out if r.amount < 0 and not r.settled]
     for r in alone:
-        if r.marked:
+        if r.marked and not r.partial:
             for twin in alone:
-                if twin is not r and twin.amount == r.amount and _same_card_and_shop(twin, r) and (
+                if twin is not r and not twin.partial and twin.amount == r.amount and _same_card_and_shop(twin, r) and (
                         not r.approval_no or not twin.approval_no
                         or _norm_approval(r.approval_no) == _norm_approval(twin.approval_no)):
                     twin.settled = r.settled = True
@@ -582,7 +594,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
             "cancel_unpaired": unpaired, "unread": unread}
 
 
-UNREAD = {"date": "날짜", "amount": "금액", "currency": "외화"}
+UNREAD = {"date": "날짜", "amount": "금액", "currency": "통화"}
 RULES = {"approval_no": "승인번호", "amount+date+merchant": "금액·날짜·가맹점", "amount+date": "금액·날짜 ±7일, 확인 필요",
          "moved": "파일이 바뀌어 행 번호만 고침"}
 
@@ -627,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n어느 결제의 취소인지 확실하지 않은 행 ({len(result['cancel_unpaired'])}, 직접 확인)")
         for c in result["cancel_unpaired"]:
             about = ", ".join(c["payments"] + c["expenses"]) or "맞는 결제 없음"
+            about += ", 부분취소라 남은 금액 확인 필요" if c["partial"] else ""
             print(f"- {c['date']} {c['amount']:,}원 {c['merchant']} ({c['ref']}): {about}")
     if result["cancelled"]:
         print(f"\n취소된 승인 {result['cancelled']}행은 뺐습니다.")

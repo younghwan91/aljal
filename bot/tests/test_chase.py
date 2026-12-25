@@ -338,10 +338,17 @@ class SlackChaseTests(unittest.TestCase):
                          ["하늘전자"])
         text = self.slack.posts_to("D1")[-1]["text"]
         self.assertIn("읽지 못한 2건", text)
-        self.assertIn("2행 2026-12-05 OPENAI 20.00 USD", text)
+        self.assertIn("2행 2026-12-05 OPENAI 20.00 (통화 칸: USD)", text)
         self.assertIn("3행 12/05 카페 5000", text)
         self.assertIn("어느 결제의 취소인지 확실하지 않은 1건", text)
         self.assertIn("5행 2026-12-06 하늘전자 90,000원 ↔ 4행", text)
+        self.assertNotIn("취소된 승인", text)
+
+    def test_a_partly_cancelled_payment_is_told(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호,승인상태,취소금액\n"
+                    '2026.12.05,****4821,하늘전자,"900,000",31000001,부분취소,"100,000"\n'.encode())
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("2행 2026-12-05 하늘전자 900,000원 (부분취소, 남은 금액 확인 필요)", text)
         self.assertNotIn("취소된 승인", text)
 
     def test_a_large_card_payment_offers_the_late_approval(self):
