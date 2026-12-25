@@ -306,9 +306,6 @@ bot tests, ruff and validate.
   being posted can still arrive.
 - Conversation text is kept past 30 days while its work is open: a paused job, an unanswered question, a card a
   person can still press. None of these expires.
-- Team notes: outside text saved into a record keeps the body line `바깥 자료를 읽고 만든 초안`, but another
-  conversation that reads that record (`read_file`, `grep`, `search`) is not marked, so its note is written
-  directly.
 - A discussion code opens from a person's message ends with its conclusion and a line asking the person to write
   in the thread to go on; the lead plans the work only then.
 - Wave 2 features are tested with fake Slack/Discord clients and a fake agent only. Still unchecked
