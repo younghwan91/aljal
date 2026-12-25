@@ -273,6 +273,7 @@ class Change:
     body: str | None = None
     create: dict | None = None
     line: str = ""   # a line the body must hold, whatever `body` says (add_body_line)
+    remove: bool = False   # delete the record; refused while another names it or git does not have it as it is
 
 
 class ScriptError(RuntimeError):
@@ -1164,6 +1165,7 @@ class RecordStore:
         created: list[Path] = []
         backups: dict[Path, str] = {}
         touched: list[Path] = []
+        removed: list[Path] = []
         ids: list[str] = []
         try:
             try:
@@ -1184,8 +1186,14 @@ class RecordStore:
                         if path is None:
                             raise ScriptError(f"{ch.doc_id} does not exist")
                         text = path.read_text(encoding="utf-8")
+                        if ch.remove and not self.in_git(path):
+                            raise ScriptError(f"{ch.doc_id} is not removed: git does not have it as it is now")
                         backups.setdefault(path, text)
                         self._pend([path], True)
+                        if ch.remove:
+                            path.unlink()
+                            removed.append(path)
+                            continue
                         if ch.body is not None:
                             text = replace_body(text, ch.body)
                         text = set_fields(text, ch.fields)
@@ -1196,13 +1204,16 @@ class RecordStore:
                     ids.append(parse(text)[0].get("id") or path.stem)
 
                 with self.git_lock:   # validate and commit as one step: the next write's check sees this one
-                    errors = self.validate(touched, hold=self._pend(created + touched, True))
+                    errors = self.validate(touched, hold=self._pend(created + touched + removed, True))
+                    for p in removed:
+                        if used := self.referring(p.stem):
+                            errors[p] = [f"not removed: {', '.join(used)} refers to it"]
                     if errors:
                         self._rollback(created, backups)
                         flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
                         return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
                     message = message.replace("{ids}", ", ".join(ids))
-                    rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
+                    rel_paths = [self.rel(p) for p in touched + removed] + list(extra_paths or [])
                     committed = self.commit(rel_paths, message)
                     return WriteResult(True, ids, rel_paths, committed=committed)
             except (ScriptError, ValueError, KeyError, StopIteration, OSError, subprocess.TimeoutExpired) as e:
@@ -1263,6 +1274,17 @@ class RecordStore:
                         self.index.refresh([path])
         except LockBusy as e:
             return WriteResult(False, errors=[str(e)])
+
+    def referring(self, doc_id: str) -> list[str]:
+        """The other files under records/ that name this record, by id, as they are on disk."""
+        named = re.compile(rf"(?<![\w-]){re.escape(doc_id)}(?![\w-])")
+        return [p.stem for p in sorted(self.records.rglob("*.md"))
+                if p.stem != doc_id and named.search(p.read_text(encoding="utf-8", errors="replace"))]
+
+    def in_git(self, path: Path) -> bool:
+        """Whether git holds the file exactly as it is on disk: deleted, it can be brought back."""
+        rel = self.rel(path)
+        return self.is_tracked(rel) and not self._git("status", "--porcelain", "--", rel, check=False).stdout.strip()
 
     def _rollback(self, created: list[Path], backups: dict[Path, str]) -> None:
         """Best effort, file by file: one that cannot be put back does not keep the rest from it."""
@@ -1351,6 +1373,11 @@ class State(StateDB):
     def clear_photo_wait(self, user: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM photo_waits WHERE user = ?", (user,))
+
+    def forget_card(self, doc_id: str) -> None:
+        """The record is gone: a later one with its id gets a card of its own."""
+        with self._db() as db:
+            db.execute("DELETE FROM cards WHERE doc_id = ?", (doc_id,))
 
     def card_sent_at(self, doc_id: str) -> dt.datetime | None:
         """When the record's current card went out (aware, UTC), or None."""

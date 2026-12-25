@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -70,7 +71,8 @@ def same_approval(a: dict, b: dict) -> bool:
 TWIN_DAYS = 3        # as scripts/match.py NEAR_DAYS
 
 
-def _may_be_same(doc: dict, draft: dict) -> bool:
+def may_be_same(doc: dict, draft: dict) -> bool:
+    """Whether an expense may be the payment of a card statement's draft: nothing the two hold says otherwise."""
     if draft.get("owner") != doc.get("owner") or draft.get("amount") != doc.get("amount"):
         return False
     a, b = (expense_chase._approval(x.get("approval_no")) for x in (doc, draft))
@@ -85,16 +87,71 @@ def _may_be_same(doc: dict, draft: dict) -> bool:
     return abs(days.days) <= TWIN_DAYS
 
 
-def twin_line(store: RecordStore, doc: dict) -> str:
-    """A line for the owner when this expense may be a payment already drafted from a card statement that waits for
-    its receipt (the photo came without [사진 보낼게요]); "" when there is none. Two equal payments are real, so the
-    person decides and nothing is refused."""
+def twins(store: RecordStore, doc: dict) -> list[dict]:
+    """The payments drafted from a card statement that wait for their receipt and may be this expense (its photo came
+    without [사진 보낼게요])."""
     if doc.get("match_state") == "matched" or doc.get("payment_method") not in ("corp_card", "personal_card"):
+        return []
+    return [e for e in store.all_of("expense") if e.get("id") != doc.get("id") and expense_chase.is_card_draft(e)
+            and may_be_same(doc, e)][:3]
+
+
+def twin_line(store: RecordStore, doc: dict) -> str:
+    """A line for the owner that names the `twins`; "" when there is none. Two equal payments are real, so the person
+    decides and nothing is refused."""
+    found = twins(store, doc)
+    if not found:
         return ""
-    twins = [e for e in store.all_of("expense") if e.get("id") != doc.get("id") and expense_chase.is_card_draft(e)
-             and _may_be_same(doc, e)]
-    if not twins:
-        return ""
-    names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, {e.get('date')})" for e in twins[:3])
+    names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, {e.get('date')})" for e in found)
     return (f"카드 내역으로 만든 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 이 지출은 확정하지 말고, 그 카드의 "
-            "[사진 보낼게요]를 누른 뒤 영수증을 새로 찍어 보내 주세요. 다른 결제면 그대로 확정하면 돼요.")
+            "[사진 보낼게요]를 누른 뒤 이 영수증을 다시 보내 주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.")
+
+
+def _same_receipt(read: dict, doc: dict) -> bool:
+    """Whether a photo just read (`read`) shows the receipt an expense was made from."""
+    if read["amount"] != doc.get("amount") or read["date"] != str(doc.get("date")):
+        return False
+    if any(read[k] and doc.get(k) and read[k] != str(doc[k]) for k in ("card_last4", "time")):
+        return False
+    a, b = (expense_chase._approval(x.get("approval_no")) for x in (read, doc))
+    if a and b and a != b:
+        return False
+    a, b = (re.sub(r"\W", "", str(x.get("merchant") or "")).lower() for x in (read, doc))
+    return a in b or b in a
+
+
+def receipt_twins(store: RecordStore, read: dict, draft: dict) -> tuple[dict | None, list[dict]]:
+    """(the unconfirmed expense made from an earlier photo of this receipt, others the person has to look at) for a
+    new photo sent for a statement's `draft`: the one with the same approval, else the one whose warning named the
+    draft when the two photos say the same."""
+    same, named, left = [], [], []
+    for e in store.all_of("expense"):
+        if (e.get("id") == draft.get("id") or e.get("status") != "needs_info" or not e.get("attachment")
+                or e.get("owner") != draft.get("owner") or e.get("amount") != draft.get("amount")):
+            continue
+        if same_approval(read, e):
+            same.append(e)
+        elif any(t.get("id") == draft.get("id") for t in twins(store, e)):
+            (named if _same_receipt(read, e) else left).append(e)
+    sure = same or named
+    return (sure[0], left) if len(sure) == 1 else (None, sure + left)
+
+
+def kept_because(store: RecordStore, doc: dict) -> str:
+    """Why the bot may not remove this expense as a double (a Korean clause), "" when it may: only an unconfirmed one
+    it made itself, that nothing else needs and git can bring back."""
+    doc_id = str(doc.get("id"))
+    if doc.get("status") != "needs_info" or doc.get("reviewed_by"):
+        return "이미 확정된 지출이라"
+    if doc.get("created_by") != "agent":
+        return "사람이 만든 기록이라"
+    if doc.get("approval"):
+        return f"품의 `{doc['approval']}`이(가) 이어져 있어"
+    if doc.get("match_state") == "matched":
+        return "다른 카드 내역과 맞춰진 지출이라"
+    if used := store.referring(doc_id):
+        return ", ".join(f"`{i}`" for i in used[:3]) + "에 적혀 있는 기록이라"
+    path = store.path_of(doc_id)
+    if path is None or not store.in_git(path):
+        return "아직 커밋되지 않은 내용이 있어"
+    return ""

@@ -555,7 +555,11 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
     res = tb.update_record(args)
     text = "\n".join(c.get("text", "") for c in res.get("content", []))
     if res.get("is_error"):
-        return [f"`{doc_id}`에 반영하지 못했어요: {text}"]
+        log.warning("receipt of %s not written: %s", doc_id, text)
+        if other := re.search(r"already recorded as (EXP-\d{8}-\d+)", text):
+            return [f"사진은 `{doc_id}`에 붙였지만 내용은 바꾸지 않았어요. 같은 승인번호가 이미 `{other.group(1)}`에 있어요. 같은 "
+                    "결제인지 확인해 주세요."]
+        return [f"사진은 `{doc_id}`에 붙였지만 읽은 내용은 저장하지 못했어요. 확인 카드의 [고칠게요]로 알려 주세요."]
     return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes]
 
 
