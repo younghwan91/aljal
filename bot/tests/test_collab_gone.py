@@ -120,6 +120,22 @@ class UnpostedTests(GoneBase):
         self.assertIn(f"<#{self.thread_of(msg)}>", dm)
         self.assertEqual(self.rows("status, stop_reason"), [("failed", "post_failed")])
 
+    def test_the_answer_goes_by_dm_also_when_the_error_notice_was_posted(self):
+        real, tries = self.messenger.post_as, []
+
+        def first_fails(*args, **kw):
+            tries.append(1)
+            if len(tries) == 1:
+                raise TimeoutError("slow")
+            return real(*args, **kw)
+        self.llm.add(CASEY, says(ANSWER))
+        with mock.patch.object(self.messenger, "post_as", side_effect=first_fails):
+            self.ask("@Casey 출시 일정 알려줘")
+            self.settle()
+        self.assertEqual(len(self.posts()), 1)      # the notice
+        (dm,) = self.dms()
+        self.assertIn(ANSWER, dm)
+
     def test_a_failure_that_cannot_be_posted_is_told_by_dm(self):
         self.llm.add(CASEY, RuntimeError("boom"))
         with mock.patch.object(self.messenger, "post_as", side_effect=TimeoutError("slow")):

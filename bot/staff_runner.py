@@ -674,5 +674,8 @@ class StaffRunner:
         except Exception:
             log.exception("turn %s: could not tell the person it failed", turn.id)
             self._by_dm(turn, state.unposted or text)
+        else:
+            if state.unposted:   # the thread has only the error notice
+                self._by_dm(turn, state.unposted)
         if state.member is not None:
             self._cards(state.member, turn, state)
