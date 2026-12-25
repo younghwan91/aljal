@@ -150,7 +150,9 @@ class ActionTests(unittest.TestCase):
             with self.subTest(action=action, case="stale"):
                 user = MINJI if action in requesters else owner[doc_id]
                 self.assertEqual(self.actions.on_click(press(action, doc_id, user)), "stale")
-                self.assertEqual(note(), f"`{doc_id}`는 이미 처리됐어요 (지금 상태: {self.doc(doc_id)['status']}).")
+                late = action == cards.EXPENSE_LATE_APPROVAL   # works on a confirmed expense, not on one with a 품의
+                self.assertEqual(note(), f"`{doc_id}`에는 이미 품의 `APR-0001`가 연결돼 있어요." if late else
+                                 f"`{doc_id}`는 이미 처리됐어요 (지금 상태: {self.doc(doc_id)['status']}).")
         self.assertEqual(self.slack.named("views_open"), [])
 
     def test_every_form_checks_the_person_and_the_state_again_in_its_own_words(self):

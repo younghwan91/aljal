@@ -47,6 +47,10 @@ class FrontmatterTests(unittest.TestCase):
         text = set_fields(doc, {"attendees": ["@jun"]})
         self.assertEqual(text, '---\nattendees: ["@jun"]\n# 상태\nstatus: draft\n---\n\n본문\n')
 
+    def test_a_key_with_nothing_after_it_is_empty_not_a_list(self):
+        data, _ = parse("---\napproval:\nexpenses:\n  - EXP-20261205-01\nowner: x\n---\n")
+        self.assertEqual(data, {"approval": None, "expenses": ["EXP-20261205-01"], "owner": "x"})
+
     def test_parse_and_set_fields(self):
         data, body = parse(DOC)
         self.assertEqual(data["tags"], ["a", "b"])

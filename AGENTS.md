@@ -39,8 +39,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
 | `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
-| `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
-| `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
+| `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref`; prints rows it could not read (date, amount, a currency other than won) and cancellations that are not surely one payment's |
+| `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new, cancelled (an invoice and the correction that takes it all back), correction (a person looks); unread rows are listed (read-only) |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |

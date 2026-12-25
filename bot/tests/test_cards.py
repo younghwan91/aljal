@@ -70,7 +70,7 @@ class DisguisedLinkTests(unittest.TestCase):
         chase.messenger.mention = lambda user: user
         ExpenseChase._ask(chase, SimpleNamespace(channel="D1", thread=None, user="U0JUN"), f"`a.pdf` ({evil})은 누구의 지출인가요?")
         said.append(ExpenseChase._summary(chase, "cards/a.csv", {"changes": [], "unread": [
-            {"date": "2026-12-05", "merchant": evil, "amount": "3 USD"}]}, 1, {}, 0, [], [], []))
+            {"ref": "cards/a.csv#2", "date": "2026-12-05", "merchant": evil, "amount": "3 USD"}]}, 1, {}, 0, [], [], []))
         self.assertEqual([t.count("[홈택스] (https://evil.example)") for t in said], [1, 1])
 
     def test_links_the_bot_writes_stay(self):

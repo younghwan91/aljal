@@ -122,6 +122,8 @@ class Actions:
             return None
         doc = loaded[0]
         recipient, card = self.card_for(*loaded) or (None, None)
+        if doc.get("type") == "expense" and doc.get("status") == "recorded":   # [사후 품의 올리기] stays on it
+            recipient, card = doc.get("owner"), self.confirmed_view(*loaded)
         buttons = [(b, recipient) for b in (card.buttons if card else ())]
         buttons += [(b, doc.get("requested_by")) for b in requester_buttons(doc)]
         return next((b.confirm for b, who in buttons if b.action_id == action_id
@@ -379,19 +381,19 @@ class Actions:
             res = self.store.write(changes, f"records: {doc_id} confirmed by {owner}")
         if not res.ok:
             return self._invalid(click, res.errors)
-        build = cards.chase_card if expense_chase.is_card_draft(doc) else cards.expense_card
-        card = build({**doc, "status": "recorded"}, body, buttons=False)
+        card = self.confirmed_view({**doc, **changes[0].fields}, body)
         note = f"확인됨 — {owner}, {self._stamp()}"
         if apr:
             note += f" · `{apr_id}` {approvals.spend_line(self.store, apr_id)}"
             if self.people.user_for(apr[0].get("approver")):   # the card is in the approver's DM
                 approvals.refresh_card(self.store, self.state, self.messenger, apr_id)
-        self._close_card(click.channel, click.message, card, note)
+        self.redraw(click.channel, click.message, card.noted(note))
         return "ok"
 
     def expense_late_approval(self, doc_id: str, click: Click) -> str:
-        """[사후 품의 올리기]: the spender turns an expense over the threshold into a requested approval."""
-        outcome, loaded = self._own_draft(doc_id, click)
+        """[사후 품의 올리기]: the spender turns an expense over the threshold into a requested approval. One they
+        confirmed already is only linked to it: it stays confirmed."""
+        outcome, loaded = self._check(doc_id, "expense", click, "owner", "쓴 사람", (*DRAFT, "recorded"))
         if outcome:
             return outcome
         doc, body = loaded
@@ -418,7 +420,9 @@ class Actions:
             log.warning("could not link %s to %s: %s", doc_id, apr_id, link.errors)
         unsent = self.not_sent(self.try_card(apr_id, new=True), approver)
         note = f"사후 품의 `{apr_id}` 올림 — {approver} 승인 대기, {self._stamp()}" + (f" ({unsent})" if unsent else "")
-        self.redraw(click.channel, click.message, self.expense_view(*self.store.read(doc_id))[0].noted(note))
+        now = self.store.read(doc_id)
+        card = self.confirmed_view(*now) if now[0].get("status") == "recorded" else self.expense_view(*now)[0]
+        self.redraw(click.channel, click.message, card.noted(note))
         return "ok"
 
     def expense_fix(self, doc_id: str, click: Click) -> str:
@@ -448,12 +452,18 @@ class Actions:
         checks = expense_checks.check(self.store, doc.get("id", ""))
         # the owner's calendar event near the payment time, with [일정대로 채우기] (calendars.py)
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
+        late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings)), left
-        late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
         return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
                 list(checks.missing))
+
+    def confirmed_view(self, doc: dict, body: str) -> Card:
+        """The card of an expense its owner confirmed."""
+        build = cards.chase_card if expense_chase.is_card_draft({**doc, "status": "needs_info"}) else cards.expense_card
+        late = approvals.late_approver(self.store, self.config().approval, doc)
+        return cards.confirmed_card(build(doc, body, buttons=False), doc, late)
 
     # ------------------------------------------------------------------ expense: card payment without a receipt
 
@@ -543,8 +553,9 @@ class Actions:
             return "ok"
         before = approvals.money(self.store, doc_id)
         bought = bool(before and before["recorded"])   # after the fact: the receipt is already confirmed
+        approved = doc.get("approved_amount")   # edited by hand, 0 too: what the card showed
         fields = {"status": "purchased" if bought else "approved", "decided_by": approver, "decided_at": stamp,
-                  "approved_amount": int(doc.get("approved_amount") or amount), "reviewed_by": approver}
+                  "approved_amount": approved if isinstance(approved, int) else amount, "reviewed_by": approver}
         res = self.store.update(doc_id, fields, message=f"records: {doc_id} approved by {approver}")
         if not res.ok:
             return self._invalid(click, res.errors)
@@ -593,6 +604,12 @@ class Actions:
         self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"반려됨 — {approver}, {stamp}: {reason}")
         self.notify(doc.get("owner"), f"`{doc_id}` 품의가 반려됐어요 ({approver}). 사유: {reason}\n"
                                       f"궁금한 점은 {approver}에게 물어봐 주세요.")
+        for x in self.store.all_of("expense"):   # the card of its spending offers [사후 품의 올리기] again
+            known = self.state.card(x["id"]) if x.get("approval") == doc_id else None
+            if known and x.get("status") in DRAFT:
+                self.try_card(x["id"])
+            elif known and x.get("status") == "recorded":
+                self.redraw(*known, self.confirmed_view(*self.store.read(x["id"])))
         return "ok"
 
     # ------------------------------------------------------------------ task
