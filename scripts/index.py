@@ -175,6 +175,17 @@ def _insert(con: sqlite3.Connection, fts: str, d: dict) -> None:
                     (cur.lastrowid, str(x["id"]), x.get("title") or "", _fields_text(x), d["body"]))
 
 
+def in_memory(docs) -> sqlite3.Connection:
+    """The index of only `docs` (dicts as doc_from_text gives them) in memory, for a query that must not reach the
+    others; without docs_fts, which search.run_sql refuses to read."""
+    con = sqlite3.connect(":memory:")
+    con.executescript(SCHEMA)
+    for d in docs:
+        _insert(con, "none", d)
+    con.commit()
+    return con
+
+
 def _replace_content(db: Path, root: Path, tokenizer: str | None) -> tuple[int, str, list[str]]:
     """Drop and refill every table of `db` in one write transaction. Never swaps the file: a new file next to
     the -wal of an open reader corrupts the index."""

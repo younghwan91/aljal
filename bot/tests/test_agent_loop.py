@@ -107,7 +107,7 @@ class LoopTests(unittest.TestCase):
 
     def ctx(self, flow="ask", **kw) -> RunContext:
         return RunContext(flow=flow, requester="@jun", requester_user="U0JUN", channel="D1", thread=None,
-                          today=dt.date(2026, 12, 14), **kw)
+                          today=dt.date(2026, 12, 14), private=True, **kw)
 
     def test_a_refused_answer_is_neither_shown_nor_kept(self):
         """What was written before the API refused is not the answer: only the reason is said, and the messages

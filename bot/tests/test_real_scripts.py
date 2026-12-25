@@ -36,7 +36,7 @@ class RealWritePathTests(unittest.TestCase):
 
     def box(self, requester="@seoyeon", slack="U0SEO", **kw) -> Toolbox:
         ctx = RunContext(flow="t", requester=requester, requester_user=slack, channel="D1", thread=None,
-                         today=dt.date(2026, 12, 7), **kw)
+                         today=dt.date(2026, 12, 7), private=True, **kw)
         return Toolbox(self.store, self.people, self.config(), ctx, PendingQuestions())
 
     def ok(self, result: dict) -> str:

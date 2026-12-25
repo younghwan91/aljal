@@ -156,6 +156,15 @@ class ReviewTests(unittest.TestCase):
                  "created_by": "agent", "reviewed_by": ""}
         self.assertEqual(ids(run(docs=[doc(draft)])["review"]), ["APR-0003"])
 
+    def test_who_joins_or_leaves_is_only_in_a_persons_own_brief(self):
+        for typ, i in (("onboarding", "ONB-20270104-jun"), ("offboarding", "OFF-20261231-jun")):
+            with self.subTest(typ):
+                docs = [doc({"type": typ, "id": i, "title": "@jun", "owner": "@minji", "status": "open",
+                             "created_by": "agent", "reviewed_by": ""}, "- [ ] 노트북 반납 (@minji, ~2026-12-14)\n")]
+                self.assertEqual([k for k, v in run(docs=docs).items() if v], [])
+                mine = run(owner="@minji", docs=docs)
+                self.assertEqual((ids(mine["review"]), ids(mine["tasks_today"])), ([i], [i]))
+
     def test_a_project_is_a_draft_to_review_only_in_review(self):
         for status, listed in (("active", []), ("review", ["PRJ-0002"]), ("done", [])):
             with self.subTest(status):

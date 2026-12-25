@@ -43,6 +43,7 @@ rules:
     limits:
       - 답의 사실마다 근거 문서 ID를 붙인다. 기록에 없으면 없다고 말하고 추측하지 않는다.
       - --sql은 SELECT만 쓴다. 기록을 고치는 일은 internal-records로 따로 한다.
+      - 입사·퇴사 기록, 카드 내역, 올린 파일, 구성원의 메신저 ID와 입사일은 여럿이 보는 채널에서 답하지 않는다. DM으로 물어봐 달라고 한다.
 
   - id: web-research
     tier: auto

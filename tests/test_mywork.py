@@ -72,6 +72,12 @@ class WeeklyTests(unittest.TestCase):
                          [("TASK-0100", "한빛정밀"), ("EXT-20261211-01", "가온")])
         self.assertNotIn("TASK-0100", ids(w["open"]))
 
+    def test_the_teams_summary_has_no_line_of_a_leavers_record(self):
+        docs = [doc({"type": "offboarding", "id": "OFF-20261231-jun", "title": "@jun", "owner": "@minji",
+                     "status": "open"}, "- [ ] 노트북 반납 (@minji, ~2026-12-16)\n")]
+        self.assertEqual(mywork.build_weekly(docs, MONDAY, None)["open"], [])
+        self.assertEqual(ids(mywork.build_weekly(docs, MONDAY, "@minji")["open"]), ["OFF-20261231-jun"])
+
     def test_last_weeks_decisions_with_changes(self):
         docs = [decision(1, "2026-12-01", "superseded", superseded_by="DEC-0004"),
                 decision(2, "2026-12-02"),
