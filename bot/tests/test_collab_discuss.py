@@ -634,6 +634,7 @@ class UnwritableTests(DiscussBase):
             msg = self.ask(ASKED)
             self.settle()
         self.assertEqual([r[::2] for r in self.rows()], [(CASEY, "done"), (TAYLOR, "failed")])
+        self.assertEqual([r[1] for r in self.rows("staff, stop_reason")], ["", "post_failed"])
         self.assertEqual(len(tries), 1)
         ((_, thread, conclusion),) = self.conclusions()
         self.assertEqual(thread, int(self.thread_of(msg)))

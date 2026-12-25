@@ -66,7 +66,7 @@ DELETED = ("staff_turns", "staff_pins", "staff_summaries", "thread_lines", "thre
 # table -> the text columns that stay: ids, names, codes, times and addresses, nothing anybody wrote in a conversation
 KEPT: dict[str, str] = {
     "turns": "id staff team conversation channel thread source requester requester_user status merged_into "
-             "created_at started_at finished_at job kind memory ref",
+             "created_at started_at finished_at job kind memory ref stop_reason",
     "turn_events": "turn span phase name at",                      # names of tools
     "turns_answering": "turn",
     "turn_records": "turn doc",                                    # record ids and draft paths
