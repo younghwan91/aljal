@@ -214,6 +214,21 @@ class RefusalTests(ReportBase):
                     self.assertIn(cell, missing)
                 self.assertEqual(self.report_posts(), [])
 
+    def test_a_cell_that_holds_other_cells_is_refused_with_the_reason(self):
+        """Haiku closes a cell in the middle of its text and writes the next ones after it."""
+        merged = 'drafts/x.md를 썼어요.</done>\n<parameter name="not_done">발송 안 함.</not_done>\n<parameter name="next">검토'
+        for n, args in enumerate(({"done": merged, "drop": ("not_done", "next")}, {"done": merged},
+                                  {"risks": "없음</risks>\n"})):
+            with self.subTest(args):
+                if n:
+                    self.setUp()
+                self.finished(report=reports(**args))
+                (refused,) = self.refusals()
+                self.assertIn("risks" if "risks" in args else "done", refused)
+                self.assertIn("own argument", refused)
+                self.assertNotIn("missing: ", refused)
+                self.assertEqual(self.report_posts(), [])
+
     def test_a_decision_report_needs_options_a_recommendation_and_a_date(self):
         for n, (args, named) in enumerate((
                 ({"drop": ("question",)}, "question ("),

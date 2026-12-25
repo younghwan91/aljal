@@ -64,6 +64,7 @@ REQUEST_LINES = 6
 READS_SHOWN = 3             # opened files named on a card, and cited ones nobody opened
 NAME_CHARS = 60
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+TAG = re.compile(r"</?parameter\b|</(?:" + "|".join(name for name, _ in (*CELLS, *ASKS)) + ")>")
 BY_CAP = (STATES["refused_cap"], STATES["refused_budget"])   # why a line was closed: the cap kept it from starting
 
 FAILED = ("{prj} 보고를 올리지 못했어요. records/projects/{prj}.md를 확인한 뒤 이 스레드에 '다시 보고해 줘'라고 말씀해 "
@@ -272,7 +273,12 @@ class Reports(StateDB):
         return ""
 
     def _cells(self, args: dict) -> tuple[str, dict]:
-        """(kind, the other cells), or the refusal that names every cell still to be filled."""
+        """(kind, the other cells), or the refusal that names every cell still to be filled. A model may close a cell in
+        its text and write the next ones after it, as tags: told only what is missing, it sends the same again."""
+        if merged := [name for name, _ in (*CELLS, *ASKS) if TAG.search(str(args.get(name) or ""))]:
+            raise ProjectError(f"not reported. The text of {', '.join(merged)} holds tags such as </done> or <parameter "
+                               "name=...>, so other cells ended up inside it. Call report again: each cell is its own "
+                               "argument, in plain words without tags.")
         cells = {name: _cell(args.get(name)) for name, _ in (*CELLS, *ASKS) if name != "options"}
         cells["options"] = _options(args.get("options"))
         kind = cells.pop("kind")

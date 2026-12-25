@@ -124,8 +124,16 @@ report with [승인] [수정 요청]. Requests to teams whose lab channels are f
 Eval `bot.bench.team_eval --mode team`, 3 runs each, about $0.06 a pass: `collab-assign` 3/3, `collab-discuss` 3/3,
 `collab-request` 0/3 before #149. After it, 2 of 5 runs of that case passed: the request and the answer work, and the
 lead writes the follow-up draft only when it judges the facts sufficient.
+The case itself was wrong: the example company has no spec of that screen, so in 10 of 10 later runs Product answered
+`입력 필요` and 8 leads asked the person instead of making it up. It is now `collab-unanswered`, which needs no draft;
+`collab-request` asks for something the records hold. With that text 10 of 10 Haiku runs wrote the draft (about $0.01
+each). Both allow 3 messages to the person: a 완료 report is a mention and a card on top of the lead's reply.
 These cases name who to use, so they show that hand-offs work, not that a team helps. `--mode pair` compares a lead
-alone with the same lead and its members on ten cases (`pair-short-*`, `pair-long-*`); not run live yet.
+alone with the same lead and its members on ten cases (`pair-short-*`, `pair-long-*`).
+Run live on Haiku on 2026-12-25, 2 runs a case and arm. With today's rule (the lead works itself) no lead handed work
+out. A rule to split three or more independent results among members was tried and not kept: on the long cases members
+ran in 9 of 10 runs, both rules passed 10 of 10, but a passed run cost $0.0171 instead of $0.0073 and took 58 s
+instead of 33 s. The cases are within one lead's reach on Haiku; harder ones, or another model, may differ.
 
 Decisions taken while building (each can be changed):
 

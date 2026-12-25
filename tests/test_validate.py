@@ -158,6 +158,17 @@ class RecordTests(Base):
         errs = self.errors()["decisions/DEC-0001.md"]
         self.assertTrue(any("reviewed_by" in e for e in errs), errs)
 
+    def test_an_id_with_a_handle_ends_where_the_handle_does(self):
+        """ONB and OFF ids end in a handle, which may hold dots and hyphens: a file name or a full stop is no part."""
+        find = validate.id_regex(validate.load_schemas(validate.ROOT / "schemas")).findall
+        for text, ids in (("drafts/ONB-20270104-dohyun-doc.md", []), ("drafts/OFF-20261231-hana-mail.md를 썼다", []),
+                          ("drafts/DEC-0001-mail.md", []), ("ONB-20270104-dohyun.", ["ONB-20270104-dohyun"]),
+                          ("records/onboarding/ONB-20270104-dohyun.md", ["ONB-20270104-dohyun"]),
+                          ("ONB-20270104-do.hyun-2, OFF-20261231-hana", ["ONB-20270104-do.hyun-2", "OFF-20261231-hana"]),
+                          ("records/decisions/DEC-0001.md", ["DEC-0001"])):
+            with self.subTest(text):
+                self.assertEqual(find(text), ids)
+
     def test_reviewed_agent_record_can_be_final(self):
         text = GOOD_DECISION.replace("status: proposed", "status: accepted").replace(
             'reviewed_by: ""', 'reviewed_by: "@jun"')

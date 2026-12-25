@@ -197,9 +197,11 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
 
 
 def id_regex(schemas: dict[str, Schema]) -> re.Pattern:
-    """One unanchored regex that finds any aljal id inside text."""
+    """One unanchored regex that finds any aljal id inside text. The name of a draft or an attachment is no id: the
+    handle at the end of an ONB or OFF id takes dots and hyphens, so it would take the rest of the file name too."""
     parts = [s.id_pattern.pattern.strip("^$") for s in schemas.values()]
-    return re.compile(r"(?<![A-Za-z0-9-])(?:" + "|".join(parts) + r")(?![A-Za-z0-9_-])")
+    return re.compile(r"(?<![A-Za-z0-9-])(?<!drafts/)(?<!attachments/)(?:" + "|".join(parts)
+                      + r")(?<!\.)(?<!\.md)(?![A-Za-z0-9_-])")
 
 
 # --------------------------------------------------------------------------- checks

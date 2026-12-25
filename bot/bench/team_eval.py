@@ -757,6 +757,7 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
                                    ("unexpected", unexpected), ("validate", check.returncode != 0),
                                    ("final", violations), ("messages", messages > expect["max_person_messages"]),
                                    ("staff", staff_missing),
+                                   ("turns", {status for _, status in turns} - {"done", "merged"}),
                                    ("errors", errors.n))
               if bad]
     if settled:   # one still running may still write: its copy stays for a look
