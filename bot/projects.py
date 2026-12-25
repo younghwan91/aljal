@@ -256,6 +256,8 @@ class Projects(StateDB):
                 return prj
             goal, done_when = (self._clean(self.collab.scrub(team, t), TEXT_CHARS).lstrip("#>-` ")
                                for t in (goal, done_when))
+            if not web:   # each is a line of its own
+                goal, done_when = map(cards.without_outside, (goal, done_when))
             words = textguard.redact(request)[:REQUEST_CHARS]
             said = quoted("\n".join(self._defang(x) for x in words.splitlines() if x.strip()))
             title = title_of(goal, "AI 팀에 맡긴 일")

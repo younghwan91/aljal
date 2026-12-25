@@ -111,6 +111,13 @@ class OpenTests(ProjectBase):
         self.assertEqual(data["title"], "3.5배 늘린 출시 소개 글을 만들어 주세요")
         self.assertIn(f"## 목표\n\n{task}", body)        # the goal is whole
 
+    def test_a_goal_that_is_the_outside_line_does_not_mark_the_project(self):
+        self.llm.add(CASEY, assigns(MIKA, cards.OUTSIDE_LINE, deliver=f"- {cards.OUTSIDE_LINE}"), says("맡겼어요."), says("끝"))
+        self.ask(ASK)
+        self.settle()
+        self.assertFalse(cards.outside(self.doc()[1]))
+        self.assertEqual((self.section("목표"), self.section("완료 기준")), ("(확인 필요)", "(확인 필요)"))
+
     def test_a_long_title_is_cut_between_words(self):
         task = "출시 소개 글 " * 20
         self.llm.add(CASEY, assigns(MIKA, task), says("맡겼어요."), says("끝"))
