@@ -1144,8 +1144,17 @@ class RecordStore:
             return
         if self.sync is not None:
             self.sync.request()
-        else:
-            self.tell_copies()
+        else:   # in a thread: Discord starts the scheduler on its event loop, where a DM cannot be sent
+            threading.Thread(target=self._tell_at_start, name="aljal-start", daemon=True).start()
+
+    def _tell_at_start(self) -> None:
+        """Without a sync nothing else finds a lock file that a kill during a commit left: every write is refused."""
+        self.tell_copies()
+        if self.write_locks() and self.on_sync_failure is not None:
+            try:
+                self.on_sync_failure(SYNC_TEXT["locked"])
+            except Exception:   # the log has it (write_locks)
+                log.exception("telling the admin about a lock file failed")
 
     def sync_problem(self) -> str | None:
         """The 원격 동기화 실패 line for the morning brief while the last sync failed, else None."""
