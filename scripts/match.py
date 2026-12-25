@@ -49,7 +49,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SIMILAR = 0.6          # merchant-name similarity that counts as "the same shop"
 NEAR_DAYS, FAR_DAYS = 3, 7
 CANCEL_DAYS = 90       # how far back an expense may be the one a cancellation is about
-SUBTOTAL = re.compile(r"(합\s*계|소\s*계|누\s*계|총\s*계|총\s*액|일\s*계)\s*$")   # "해외이용 소계"
+SUBTOTAL = re.compile(r"(합\s*계|소\s*계|누\s*계|총\s*계|총\s*액|일\s*계)\s*(\(.*\))?\s*$"   # "해외이용 소계", "합계(3건)"
+                      r"|^총\s*[\d,]+\s*건")
+FREE = re.compile(r"연회비|포인트|할부\s*이자")   # rows that are 0 won by nature
 TOTAL = re.compile(r"^(총\s*)?(합\s*계|소\s*계|누\s*계|총\s*계|총\s*액)")   # a line that sums up, not a shop
 
 
@@ -247,6 +249,9 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
                   and not TOTAL.match(cell("merchant")) and not SUBTOTAL.search(cell("merchant"))
                   and not _cancelled_here(header, r)
                   and any(c.strip() for i, c in enumerate(r) if i not in (cols["date"], cols["merchant"])))
+        note = _foreign_amount(header, r) if no_won else ""
+        if no_won and not note and not cell("approval_no") and FREE.search(cell("merchant")):
+            continue
         if why and not payment and not no_won:
             continue
         if "card" in cols and full_card_number(cell("card")):
@@ -255,11 +260,11 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
                                 f"4 digits (****-****-****-1234) and send the file again (카드번호 가리기)")
         if why or no_won:
             # which unit the amount is in is not known: the cell may name the original currency of a won amount
-            note = _foreign_amount(header, r) if no_won else ""
             if not is_won(cell("currency")):
                 note += f" (통화 칸: {cell('currency')})"
             entry = {"ref": f"{ref_name}#{line}", "date": date.isoformat() if date else cell("date"),
-                     "merchant": cell("merchant"), "amount": (cell("amount") or "빈칸") + note, "why": why or "amount"}
+                     "merchant": cell("merchant"), "amount": (cell("amount") or "빈칸") + note, "why": why or "amount",
+                     "foreign": bool(note)}
             odd.append((line, entry))
             if no_won:
                 empty.append((_norm_approval(cell("approval_no")), entry))
@@ -602,6 +607,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
         if name not in given:
             given.add(name)
             all_rows += read_card_file(p, cfg["card_csv"], name, unread)
+    unread.sort(key=lambda r: not r["foreign"])   # the bot's summary names the first few
     all_rows += _other_statements(expenses, root, cfg["card_csv"], given)
 
     def here(r: CardRow) -> bool:
