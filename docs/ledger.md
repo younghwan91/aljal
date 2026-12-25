@@ -297,6 +297,8 @@ bot tests, ruff and validate.
   3 discussion rounds, the same call 3 times and an unread result (fake messenger and model). Not run there:
   a team's day budget, 3 failed calls, and the limits of 4 leads, 3 members and 12 speaking turns. It showed
   that a "기억해 둬" sentence from an uploaded file could be written to team notes; `team_note` now refuses it.
+- 2026-12-25: a failed staff turn keeps why it stopped (`turns.stop_reason`, a code of `STOP_CODES`), and
+  `team_report.py` counts failures by it. Turns from before read as `unknown`. Nothing is retried on it yet.
 
 ## Open
 

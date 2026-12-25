@@ -1,4 +1,5 @@
 import collections
+import contextlib
 import datetime as dt
 import re
 import sqlite3
@@ -607,7 +608,37 @@ class HardeningTests(Base):
             d.start()
             self.assertTrue(d.wait_idle(WAIT))
         self.assertEqual([(t.id, text) for t, text in self.refused], [(tid, NOTICES["error"])])
-        self.assertEqual(self.status(tid), "failed")
+        self.assertEqual((self.status(tid), self.queue.get(tid).stop_reason), ("failed", "code_error"))
+
+
+class StopReasonTests(Base):
+    def test_only_a_failed_turn_takes_a_reason_and_only_a_known_one(self):
+        tid = self.queue.enqueue(make())
+        for status, reason in (("failed", "Traceback: boom"), ("done", "cost_limit"), ("loop", "cost_limit")):
+            with self.subTest(status=status, reason=reason), self.assertRaises(ValueError):
+                self.queue.finish(tid, status, 0.1, reason)
+        self.assertEqual(self.status(tid), "queued")
+        self.queue.finish(tid, "failed", 0.1, "cost_limit")
+        self.assertEqual(self.queue.get(tid).stop_reason, "cost_limit")
+
+    def test_a_state_db_from_before_opens_and_its_rows_have_no_reason(self):
+        path = self.path.with_name("old.db")
+        ref = "job TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ask', memory TEXT NOT NULL DEFAULT '', " \
+              "ref TEXT NOT NULL DEFAULT ''"
+        with contextlib.closing(sqlite3.connect(path)) as db:   # the turns table as v0.3.1 leaves it
+            db.execute(TurnQueue.TABLES[0][:-1] + f", {ref})")
+            db.execute("INSERT INTO turns (id, staff, team, conversation, channel, source, requester, requester_user, "
+                       "inputs, status, cost_usd, created_at, finished_at, job, ref) VALUES ('Told', '@daon', ?, 'th1', "
+                       "'ch', 'person', '@minji', 'u', '[]', 'failed', 0.2, '2026-12-20', '2026-12-20', 'th1', '7')",
+                       (OPS,))
+            db.commit()
+        for _ in range(2):   # the second start finds the column there
+            queue = TurnQueue(path)
+        old = queue.get("Told")
+        self.assertEqual((old.status, old.cost_usd, old.ref, old.stop_reason), ("failed", 0.2, "7", ""))
+        tid = queue.enqueue(make())
+        queue.finish(tid, "failed", 0.1, "refusal")
+        self.assertEqual(queue.get(tid).stop_reason, "refusal")
 
 
 if __name__ == "__main__":

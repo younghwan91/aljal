@@ -41,13 +41,15 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import anthropic
+
 from . import agent, team_notes
 from .agent import SIDE_EFFECT_FREE, AgentRunner, RunContext
 from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD, retried
 from .collab_tools import CollabTools
 from .discussion import KIND as DISCUSS
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
-from .llm import Usage, serialize, spent
+from .llm import ConfigError, Usage, failure_kind, serialize, spent
 from .repo_tools import fold
 from .staff import system_blocks_for, tool_defs_for
 from .staff_memory import StaffTurns, summarize, tag, window
@@ -61,6 +63,9 @@ log = logging.getLogger(__name__)
 PIN_HEAD = "[원래 요청] "
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
+# the loop's stop reasons of a failed turn, as dispatcher.STOP_CODES; one not here (the API's next one): other_stop
+CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal")},
+                "model_context_window_exceeded": "context_full", "failures": "tool_failures"}
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
 DISCUSSING = "(협의를 열었어요. 결론은 이 스레드에 올라와요.)"
@@ -128,6 +133,15 @@ def _cost(usages: list[Usage]) -> float | None:
     return None if None in costs and known <= TURN_COST_DEFAULT else known
 
 
+def code_of_error(error: Exception) -> str:
+    """Why a turn that raised stopped, as one of dispatcher.STOP_CODES."""
+    if isinstance(error, agent._TimedOut):
+        return "time_limit"
+    if isinstance(error, (anthropic.APIError, ConfigError)):
+        return f"api_{failure_kind(error)}"
+    return "code_error"
+
+
 def read_web(messages: list[dict]) -> bool:
     """Whether an answer in `messages` ran a server tool (web_search, web_fetch, or the code their filtering runs):
     text from outside the company is in the turn's context."""
@@ -186,6 +200,7 @@ class _Run:
     carded: bool = False
     answered: bool = False             # the reply of a hand-off turn was given to the collab
     heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
+    stop_reason: str = ""              # why the turn fails (dispatcher.STOP_CODES): the first reason stays
 
 
 class StaffRunner:
@@ -214,6 +229,7 @@ class StaffRunner:
             status, phase = self._run(turn, state), "end"
         except Exception as e:
             log.exception("staff turn %s of %s failed", turn.id, turn.staff)
+            state.stop_reason = state.stop_reason or code_of_error(e)
             self._failed(turn, state, agent.failure_text(e) + agent.saved_note(state.ctx))
         cost = _cost(state.usages)
         try:
@@ -221,10 +237,11 @@ class StaffRunner:
         except Exception:
             log.exception("turn %s: could not write its end event", turn.id)
         try:
-            self.queue.finish(turn.id, status, cost)
+            self.queue.finish(turn.id, status, cost, state.stop_reason if status == "failed" else "")
         except Exception:   # the dispatcher marks a turn left running as failed
             log.exception("turn %s: could not finish it", turn.id)
-        log.info("staff turn %s of %s: %s cost=%s calls=%d", turn.id, turn.staff, status, cost, len(state.usages))
+        log.info("staff turn %s of %s: %s cost=%s calls=%d stop=%s", turn.id, turn.staff, status, cost,
+                 len(state.usages), state.stop_reason or "-")
 
     # ------------------------------------------------------------------ the turn
 
@@ -232,6 +249,7 @@ class StaffRunner:
         org = self.org()
         member = org.staff.get(turn.staff)
         if member is None:
+            state.stop_reason = "staff_gone"
             raise LookupError(f"{turn.staff} is not a staff member in aljal.toml")
         state.member = member
         role = member.role
@@ -280,6 +298,8 @@ class StaffRunner:
                               deadline=time.monotonic() + self.agent.settings.agent_timeout, tags=tags,
                               output_config={"effort": role.effort}, usages=state.usages,
                               cost_limit=agent.TURN_COST_LIMIT)
+        if res.stop not in STATUS_OF_STOP:
+            state.stop_reason = CODE_OF_STOP.get(res.stop, "other_stop")
         self.queue.mark_answering(turn.id)   # before it is stored or posted: a restart must not answer it again
         self._remember_outside(turn, state)   # before the history holding the pages is stored
         self._save(turn, state)
@@ -302,8 +322,13 @@ class StaffRunner:
             if note := "\n".join(filter(None, notes)):
                 reply += "\n\n" + note
         if turn.kind != DISCUSS:
-            retried(lambda: self.post(member, turn, reply))
+            try:
+                retried(lambda: self.post(member, turn, reply))
+            except Exception:
+                state.stop_reason = state.stop_reason or "post_failed"
+                raise
         elif not self._speech(member, turn, reply):
+            state.stop_reason = state.stop_reason or "post_failed"
             return "failed"
         self.memory.said(turn.conversation, member.handle, said_line("staff", member.handle, member.label, reply),
                          web=ctx.outside_read, heard=member.team.lead if turn.kind == "assign" else "")

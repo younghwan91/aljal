@@ -88,6 +88,18 @@ TERMINAL = frozenset({"done", "failed", "loop", "refused_budget", "refused_cap",
 STATUSES = frozenset({"queued", "running"}) | TERMINAL
 RAN = ("done", "failed", "loop", "interrupted")   # turns that called the model: they count as spent
 _RAN_SQL = f"status IN ({', '.join(repr(s) for s in RAN)}) AND finished_at IS NOT NULL"
+# Why a `failed` turn stopped (`turns.stop_reason`): codes only, never exception or model text. "" is unknown: a row
+# from before the column. The other statuses that end a turn early say why themselves.
+STOP_CODES = frozenset({
+    "cost_limit", "web_limit", "output_limit", "max_turns",    # a cap of one turn (AgentRunner.loop)
+    "max_tokens", "context_full", "refusal", "other_stop",     # how the model's answer ended; other: one we do not know
+    "tool_failures",                                           # MAX_CONSECUTIVE_FAILURES
+    "time_limit",                                              # the turn's time was up between two calls
+    "api_timeout", "api_busy", "api_rejected", "api_failed",   # llm.failure_kind; a call has what is left of the time
+    "post_failed",                                             # the answer was there and could not be posted
+    "staff_gone",                                              # no longer in aljal.toml
+    "code_error",                                              # any other exception
+})
 SPANS = frozenset({"invoke_agent", "chat", "execute_tool"})
 PHASES = frozenset({"start", "end", "error"})
 SOURCES = frozenset({"person", "staff"})
@@ -128,6 +140,7 @@ class Turn:
     kind: str = "ask"         # ask | assign | result | request | discuss
     memory: str = ""          # the history key (staff history, pin, outside reads); "" means `conversation`
     ref: str = ""             # the hand-off or discussion this turn works on; R<id>: another team's request
+    stop_reason: str = ""     # of a `failed` turn: one of STOP_CODES; "" when unknown
 
     @property
     def job_id(self) -> str:
@@ -151,15 +164,17 @@ class Turn:
 
 
 COLUMNS = ("id, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status, "
-           "side_effects, cost_usd, job, kind, memory, ref")
-ADDED = {"job": "''", "kind": "'ask'", "memory": "''", "ref": "''"}   # columns a state db from before lacks
+           "side_effects, cost_usd, job, kind, memory, ref, stop_reason")
+ADDED = {"job": "''", "kind": "'ask'", "memory": "''", "ref": "''",   # columns a state db from before lacks
+         "stop_reason": "''"}
 
 
 def _turn(row) -> Turn:
     (tid, staff, team, conversation, channel, thread, source, requester, requester_user, inputs, status,
-     side_effects, cost, job, kind, memory, ref) = row
+     side_effects, cost, job, kind, memory, ref, stop_reason) = row
     return Turn(tid, staff, team, conversation, channel, thread, source, requester, requester_user,
-                [Said(**s) for s in json.loads(inputs)], status, side_effects, cost, job, kind, memory, ref)
+                [Said(**s) for s in json.loads(inputs)], status, side_effects, cost, job, kind, memory, ref,
+                stop_reason)
 
 
 def _inputs(inputs: list[Said]) -> str:
@@ -230,10 +245,11 @@ class TurnQueue(StateDB):
         tid, now = turn.id or turn_id(), self._now()
         with self._db() as db:
             db.execute(f"INSERT INTO turns ({COLUMNS}, created_at, finished_at) VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (tid, turn.staff, turn.team, turn.conversation, turn.channel, turn.thread, turn.source,
                         turn.requester, turn.requester_user, _inputs(turn.inputs), turn.status, turn.side_effects,
-                        turn.cost_usd, turn.job, turn.kind, turn.memory, turn.ref, now,
+                        turn.cost_usd, turn.job, turn.kind, turn.memory, turn.ref,
+                        turn.stop_reason, now,
                         now if turn.status in TERMINAL else None))
         return tid
 
@@ -308,12 +324,15 @@ class TurnQueue(StateDB):
         with self._db() as db:
             db.execute("INSERT OR IGNORE INTO turns_answering (turn) VALUES (?)", (turn,))
 
-    def finish(self, turn: str, status: str, cost_usd: float | None) -> None:
+    def finish(self, turn: str, status: str, cost_usd: float | None, stop_reason: str = "") -> None:
+        """End the turn. `stop_reason`: why a `failed` one stopped, one of STOP_CODES."""
         if status not in TERMINAL:
             raise ValueError(f"a turn finishes as one of {sorted(TERMINAL)}, not {status!r}")
+        if stop_reason and (status != "failed" or stop_reason not in STOP_CODES):
+            raise ValueError(f"not a stop reason of a {status} turn: {stop_reason!r}")
         with self._db() as db:
-            db.execute("UPDATE turns SET status = ?, cost_usd = ?, finished_at = ? WHERE id = ?",
-                       (status, cost_usd, self._now(), turn))
+            db.execute("UPDATE turns SET status = ?, cost_usd = ?, stop_reason = ?, finished_at = ? WHERE id = ?",
+                       (status, cost_usd, stop_reason, self._now(), turn))
             db.execute("DELETE FROM turns_answering WHERE turn = ?", (turn,))   # only `recover` reads it
 
     def recover(self) -> tuple[list[Turn], list[Turn]]:
@@ -782,7 +801,7 @@ class Dispatcher:
             got = self.queue.get(turn.id)
             if got and got.status == "running":
                 log.warning("turn %s of %s ended without finish; marked failed", turn.id, turn.staff)
-                self.queue.finish(turn.id, "failed", None)
+                self.queue.finish(turn.id, "failed", None, "code_error")
         except Exception:
             log.exception("closing turn %s failed", turn.id)
 
