@@ -146,8 +146,8 @@ def requester_buttons(doc: dict) -> tuple[Button, ...]:
         Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, cards.stamped(i, cards.task_fingerprint(doc)), "primary"),
         Button("담당 변경", cards.TASK_REASSIGN, i),
         Button("취소", cards.TASK_DROP, i, "danger",
-               Confirm("이 업무를 취소할까요?", f"`{i}` {doc.get('title', '')}을(를) 취소로 닫고 담당자에게 알려요.",
-                       "업무 취소")),
+               Confirm("이 업무를 취소할까요?", f"`{i}` {cards.no_link(str(doc.get('title', '')))}을(를) 취소로 닫고 담당자에게 "
+                       "알려요.", "업무 취소")),
     )
 
 
@@ -168,7 +168,7 @@ def requester_card(doc: dict, body: str = "", why: str = "overdue", today: dt.da
         header, text = "막힌 업무", f"{owner}님의 `{i}` {title}이(가) 막혔어요: {doc.get('blocked_reason', '')}"
     else:
         header, text = "기한 지난 업무", f"`{i}` {title}의 기한({due})이 지났어요. 담당: {owner}"
-    return Card(text, f"**{header}** `{i}` {title}", tuple(lines), requester_buttons(doc))
+    return cards.no_links(Card(text, f"**{header}** `{i}` {title}", tuple(lines), requester_buttons(doc)))
 
 
 def _why(doc: dict) -> str:
