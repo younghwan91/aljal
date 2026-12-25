@@ -16,6 +16,9 @@ Two questions, two sets of methods. *Who is this?* (`who`, `handle_for`, `by_han
 a person who left wrote or owned stays readable. *May this person use the bot?* (`by_user`, `is_person`, and where
 they are reached: `home`, `address`, `user_for`) answers for current people only: someone marked `퇴사` is as unknown
 as a stranger, from the day after the date when there is one.
+
+An id that two current people have in the register proves neither of them: no name, no press and no DM goes by it until
+the register is right (`clash`), as one could approve as the other. Everybody else, and their own ids elsewhere, work on.
 """
 from __future__ import annotations
 
@@ -113,6 +116,7 @@ class People:
         self._mtime: float | None = None
         self._people: list[Person] = []
         self._source = self        # own() views share the parent's cache
+        self.on_clash: Callable[[str], None] | None = None   # called on each change of the register with its clashes
 
     def own(self) -> "People":
         """The same register, reaching only the people whose home is this platform (a platform's scheduler)."""
@@ -122,15 +126,17 @@ class People:
         view._source = self._source
         return view
 
-    def home(self, person: Person) -> str | None:
-        """The platform this person's DMs go to: the first in MESSENGER order with their id. None once they left."""
+    def home(self, person: Person, shared: bool = False) -> str | None:
+        """The platform this person's DMs go to: the first in MESSENGER order with their id. None once they left. An id
+        somebody else has too does not count, unless `shared` (what both may read)."""
         if person.left(self.today):
             return None
-        return next((p for p in self.order if person.user_id(p)), None)
+        return next((p for p in self.order if person.user_id(p)
+                     and (shared or not self._sharing(p, person.user_id(p)))), None)
 
-    def address(self, person: Person) -> str | None:
-        """Where to DM `person` from this platform: the native id, `"<home>:<id>"` or None."""
-        home = self.home(person)
+    def address(self, person: Person, shared: bool = False) -> str | None:
+        """Where to DM `person` from this platform: the native id, `"<home>:<id>"` or None. `shared`: as in `home`."""
+        home = self.home(person, shared)
         if home == self.platform:
             return person.user_id(home)
         if home is None or not self.routed:
@@ -146,10 +152,38 @@ class People:
             except FileNotFoundError:
                 self._people, self._mtime = [], None
                 return []
-            if mtime != self._mtime:
+            changed = mtime != self._mtime
+            if changed:
                 self._people = parse_people(self.path.read_text(encoding="utf-8"))
                 self._mtime = mtime
-            return list(self._people)
+            people = list(self._people)
+        if changed and self.on_clash:   # off the lock: who is told is looked up here
+            self.on_clash("\n".join(dict.fromkeys(
+                why for platform in self.order for p in people if (why := self.clash(p.user_id(platform), platform)))))
+        return people
+
+    def _sharing(self, platform: str, native: str) -> list[str]:
+        """The current people who have this id on `platform`, when they are more than one (two rows of one person are
+        one)."""
+        who = dict.fromkeys(p.handle for p in self.all()
+                            if native and p.user_id(platform) == native and not p.left(self.today))
+        return list(who) if len(who) > 1 else []
+
+    def clash(self, user_id: str | None, platform: str = "") -> str:
+        """What to fix in the register when two current people have this id, else ""."""
+        platform = platform or self.platform
+        who = self._sharing(platform, user_id or "")
+        if not who:
+            return ""
+        return (f"구성원 명단(INV-PEOPLE)에 {', '.join(who)}의 {ID_COLUMNS[platform][0]}가 똑같이 적혀 있어 누구인지 알 수 없어요. "
+                "봇을 관리하는 분이 각자의 ID로 고쳐야 해요.")
+
+    def unreachable_by(self, handle: str | None) -> str:
+        """`clash` of the id that keeps DMs from `handle`, "" when it is not that."""
+        p = self.by_handle(handle)
+        if p is None or self.home(p):
+            return ""
+        return next((why for x in self.order if (why := self.clash(p.user_id(x), x))), "")
 
     def by_handle(self, handle: str | None) -> Person | None:
         if not handle:
@@ -163,12 +197,14 @@ class People:
 
     def who(self, user_id: str | None) -> Person | None:
         """Whose user id this is on this platform (or on another, given as `"<platform>:<id>"`), also of someone who
-        left: only to name them. Whether they may use the bot is `by_user`."""
+        left: only to name them. Whether they may use the bot is `by_user`. None for an id two people have."""
         if not user_id:
             return None
         platform, _, native = user_id.partition(":")
         if not native or platform not in ID_COLUMNS:
             platform, native = self.platform, user_id
+        if self._sharing(platform, native):
+            return None
         return self._pick([p for p in self.all() if p.user_id(platform) == native])
 
     def by_user(self, user_id: str | None) -> Person | None:
@@ -196,7 +232,14 @@ class People:
     def is_person(self, user_id: str | None, handle: str | None) -> bool:
         """True only when `user_id` is the registered user of `handle` on this platform, and they have not left."""
         p = self.by_handle(handle)
-        return bool(user_id) and p is not None and p.user_id(self.platform) == user_id and not p.left(self.today)
+        return (bool(user_id) and p is not None and p.user_id(self.platform) == user_id and not p.left(self.today)
+                and not self._sharing(self.platform, user_id))
+
+    def gone(self, handle: str | None) -> bool:
+        """Whether nobody of the register is `handle` any more: they left, or have no row."""
+        p = self.by_handle(handle)
+        return p is None or p.left(self.today)
 
     def reachable(self) -> list[Person]:
-        return [p for p in self.all() if p.active and self.address(p)]
+        """Who gets a brief of their own: people at work, up to their last working day (`address` has none after it)."""
+        return [p for p in self.all() if (p.active or p.status.startswith(LEFT)) and self.address(p)]

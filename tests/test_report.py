@@ -162,6 +162,54 @@ class MoneyTests(unittest.TestCase):
                         self.assertEqual(cli(root, "--owner", other), nothing)
 
 
+class LeaverTests(unittest.TestCase):
+    """What waits on someone who left is in the first approver's own brief while no channel gets the team's."""
+
+    def cli(self, status, channel="", owner="@hana", today="2026-12-14"):
+        rows = f"| @minji | {status} |\n| @jun | 재직 |\n| @hana | 재직 |\n"
+        approval = ('---\ntype: approval\nid: APR-000{n}\ntitle: 노트북\ndate: 2026-12-07\nowner: "@jun"\n'
+                    'status: requested\namount: 1000000\napprover: "{who}"\n---\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "records")
+            root.mkdir()
+            for name, text in (
+                    ("INV-PEOPLE", "---\ntype: people\nid: INV-PEOPLE\n---\n## 목록\n\n| 핸들 | 상태 |\n|---|---|\n" + rows),
+                    ("INV-SAAS", "---\ntype: saas-inventory\nid: INV-SAAS\n---\n## 목록\n\n| 서비스 | 관리자 | 월 비용 | 갱신일 |\n"
+                                 "|---|---|---|---|\n| Slack | @minji | 1 | 2026-12-20 |\n"
+                                 "| Notion | @minji, @jun | 1 | 2026-12-21 |\n| Figma | @jun | 1 | 2026-12-22 |\n"),
+                    ("APR-0001", approval.format(n=1, who="@minji")), ("APR-0002", approval.format(n=2, who="@jun"))):
+                (root / f"{name}.md").write_text(text, encoding="utf-8")
+            Path(tmp, "aljal.toml").write_text(f'[approval]\napprover = "@hana"\n[brief]\nchannel = "{channel}"\n',
+                                               encoding="utf-8")
+            out = []
+            for fmt in ("json", "markdown"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    report.main([str(root), "--today", today, "--format", fmt, *(["--owner", owner] if owner else [])])
+                out.append(buf.getvalue())
+        rep = json.loads(out[0])
+        return ids(rep["approvals_pending"]), [r["service"] for r in rep["renewals"]], out[1]
+
+    def test_the_first_approver_gets_them(self):
+        approvals, renewals, text = self.cli("퇴사 2026-12-13")
+        self.assertEqual((approvals, renewals), (["APR-0001"], ["Slack"]))   # Notion still has @jun
+        self.assertIn("승인자 @minji 지금 구성원 아님", text)
+        self.assertIn("관리자 @minji, 지금 구성원 아님", text)
+
+    def test_nobody_else_gets_them(self):
+        self.assertEqual(self.cli("퇴사 2026-12-13", owner="@jun")[:2], (["APR-0002"], ["Notion", "Figma"]))
+        self.assertEqual(self.cli("퇴사 2026-12-13", channel="#ops")[:2], ([], []))
+
+    def test_only_once_they_have_left(self):
+        for status in ("재직", "휴직", "퇴사 2026-12-14", "퇴사 2026-12-31"):   # the last working day still counts
+            with self.subTest(status=status):
+                self.assertEqual(self.cli(status)[:2], ([], []))
+
+    def test_the_teams_brief_lists_everything_as_before(self):
+        self.assertEqual(self.cli("퇴사 2026-12-13", channel="#ops", owner=None)[:2],
+                         (["APR-0002", "APR-0001"], ["Slack", "Notion", "Figma"]))   # by approver
+
+
 class ReviewTests(unittest.TestCase):
     def test_unreviewed_agent_drafts_listed(self):
         found = ids(run()["review"])

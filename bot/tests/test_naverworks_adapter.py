@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot import approvals, cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, system_prompt
-from bot.config import Settings, load_app_config, load_settings
+from bot.config import ApprovalRules, Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
 from bot.messenger import Card, FileRef
@@ -363,7 +363,7 @@ class ButtonTests(WorksBase):
         self.clock.t += EDIT_WINDOW
         before = len(self.api.sent_to(N_MINJI))
         now = fakes.fixed_clock(day=8, hour=10)()
-        self.assertTrue(approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now))
+        self.assertTrue(approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now, ApprovalRules()))
         (card,) = self.api.sent_to(N_MINJI)[before:]
         self.assertIn("다시 보내요", card["contentText"])
 

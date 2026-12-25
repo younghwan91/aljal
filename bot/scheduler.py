@@ -17,7 +17,7 @@
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
   (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
 - Every 30 minutes on weekdays: approvals still `requested` 24 hours after their card went out get
-  the card again, once a day, to the approver (bot/approvals.py).
+  the card again, once a day, to the approver; when the approver left, the requester hears once (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
 - Once at start and daily: conversation text finished 30 days ago leaves the state dbs (retention.py).
@@ -35,15 +35,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import threading
 from typing import Callable
 
 from . import approvals, calendars, cards, mail_followup, meter, person_settings, retention, routines, task_followups
 from .mywork import MyWork
-from .config import AppConfig
+from .config import AppConfig, config_script
 from .messenger import Card, Messenger
 from .people import People
-from .staff import config_script
 from .store import RecordStore, ScriptError, State
 
 log = logging.getLogger(__name__)
@@ -78,6 +78,7 @@ class Scheduler:
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
         self.recover: Callable[[], None] | None = None   # what a restart cut off, once the messenger is connected
         self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
+        self.on_config_error: Callable[[str], None] | None = None   # what report.py said of aljal.toml, "" when it ran
         self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
@@ -85,6 +86,10 @@ class Scheduler:
 
     def _report(self, *args: str) -> str:
         proc = self.store.run_script("report.py", *args, timeout=120)
+        said = (proc.stderr or proc.stdout).strip()
+        wrong = proc.returncode != 0 and re.search(r"config error:|\bConfigError:", said)
+        if self.on_config_error and (wrong or proc.returncode == 0):
+            self.on_config_error(said.splitlines()[-1] if wrong else "")
         if proc.returncode != 0:
             raise ScriptError(f"report.py failed: {(proc.stderr or proc.stdout).strip()[-500:]}")
         return proc.stdout.strip()
@@ -264,7 +269,7 @@ class Scheduler:
         if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
         return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now,
-                                        held=lambda handle: self.quiet(handle, now))
+                                        self.config().approval, held=lambda handle: self.quiet(handle, now))
 
     def remind_overdue(self) -> list[str]:
         """DM requesters of open tasks past due, at most once per task a day."""

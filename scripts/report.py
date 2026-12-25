@@ -21,6 +21,8 @@ Reads the records and lists, person by person:
     is empty and so nobody gets the team's
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
+While aljal.toml [brief] channel is empty, the first approver's own brief also has the approvals and renewals that wait
+on nobody but people who left (INV-PEOPLE).
 Without --owner (the team's brief, for a channel) onboarding and offboarding records are left out.
 
     python3 scripts/report.py                          # records/, markdown
@@ -42,6 +44,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
@@ -137,6 +140,18 @@ def chat_ids(docs: list[dict], column: str = "Slack ID") -> dict[str, str]:
     return out
 
 
+def leavers(docs: list[dict], today: dt.date) -> Callable[[str], bool]:
+    """Whether a handle is nobody's any more: `퇴사` (the last working day still counts, as in bot/people.py) or no row.
+    Without a register nobody has left."""
+    rows = [r for d in docs if d["data"].get("type") == "people" for r in table(d["body"], "목록")]
+
+    def here(status: str) -> bool:
+        last = _date(status)
+        return not status.startswith("퇴사") or (last is not None and today <= last)
+    current = {r.get("핸들") for r in rows if here(r.get("상태", ""))}
+    return lambda handle: bool(rows) and handle not in current
+
+
 def waits_for_receipt(data: dict) -> bool:
     """A card payment drafted from a statement line that still has no receipt and no confirm (소명 대기)."""
     return (data.get("type") == "expense" and data.get("status") == "needs_info" and not data.get("attachment")
@@ -149,12 +164,13 @@ def _final_statuses() -> dict[str, set]:
 
 def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
           cards: list[dict] | None = None, rules: dict | None = None, approval: dict | None = None,
-          bad_cards: list[str] | None = None) -> dict:
+          bad_cards: list[str] | None = None, stands_in: bool = False) -> dict:
     """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]), shown whoever
     `owner` is: the caller passes them only for a reader who may see them (`sees_cards`).
     `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings.
     `approval` is [approval]: without it no expense is held against the threshold. `bad_cards`: statements that
-    could not be read."""
+    could not be read. `stands_in`: `owner` also gets the approvals and renewals of people who left (`sees_cards`)."""
+    left = leavers(docs, today)
     soon = today + dt.timedelta(days=horizon)
     finals = _final_statuses()
     out = {k: [] for k in TITLES}
@@ -202,10 +218,12 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
 
         if typ == "approval":
             amount = data.get("amount")
-            if status == "requested" and mine(data.get("approver")):
+            nobody = left(data.get("approver"))
+            if status == "requested" and (mine(data.get("approver")) or (stands_in and nobody)):
                 out["approvals_pending"].append({"doc": doc_id, "title": data.get("title"),
                                                  "approver": data.get("approver"), "owner": data.get("owner"),
-                                                 "amount": amount, "needed_by": _str(data.get("needed_by"))})
+                                                 "amount": amount, "needed_by": _str(data.get("needed_by")),
+                                                 **({"left": True} if nobody else {})})
             m = money.get(doc_id)
             if m and status in spend.OPEN and m["approved"] is not None:
                 item = {"doc": doc_id, "title": data.get("title"), "approver": data.get("approver"),
@@ -265,9 +283,11 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             for r in table(body, "목록"):
                 admins = re.findall(r"@[A-Za-z0-9_.-]+", r.get("관리자", ""))
                 renew = _date(r.get("갱신일", ""))
-                if renew and today <= renew <= today + dt.timedelta(days=30) and mine(*admins):
+                nobody = bool(admins) and all(map(left, admins))
+                if renew and today <= renew <= today + dt.timedelta(days=30) and (mine(*admins) or (stands_in and nobody)):
                     out["renewals"].append({"service": r.get("서비스", ""), "renews": str(renew),
-                                            "admin": r.get("관리자", ""), "monthly": r.get("월 비용", "")})
+                                            "admin": r.get("관리자", ""), "monthly": r.get("월 비용", ""),
+                                            **({"left": True} if nobody else {})})
 
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
@@ -342,7 +362,8 @@ LINES = {
     "tasks_today": _task_line,
     "tasks_week": _task_line,
     "approvals_pending": lambda x: f"- {x['approver']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['owner']} 요청"
-                                   + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "") + ")",
+                                   + (f", {x['needed_by']}까지 필요" if x.get("needed_by") else "")
+                                   + (f", 승인자 {x['approver']} 지금 구성원 아님: 요청자가 다시 올려야 해요" if x.get("left") else "") + ")",
     "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: {x['line']}",
     "approvals_open": lambda x: f"- {x['owner']} {x['doc']} {x['title']}: {x['line']}",
     "expenses_unapproved": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
@@ -356,7 +377,8 @@ LINES = {
     "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
     "cards_unreadable": lambda x: f"- {x['file']}",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
-    "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']})",
+    "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']}"
+                          + (", 지금 구성원 아님: 새 관리자를 정해 주세요" if x.get("left") else "") + ")",
 }
 
 
@@ -429,7 +451,8 @@ def card_files(root: Path, given: list[str] | None) -> list[Path]:
 
 def sees_cards(owner: str | None, cfg: dict) -> bool:
     """Card rows name merchants and amounts of payments nobody owns yet. They are for the team's brief; without a
-    [brief] channel nobody gets that one, so the first approver's own brief has them, and no other person's."""
+    [brief] channel nobody gets that one, so the first approver's own brief has them, and no other person's. What waits
+    on people who left goes to the same reader."""
     return owner is None or (not cfg["brief"]["channel"] and owner == cfg["approval"]["approver"])
 
 
@@ -473,9 +496,10 @@ def main(argv: list[str] | None = None) -> int:
     today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
     docs = load(root)
     cards, bad = [], []
-    if not args.no_cards and sees_cards(args.owner, cfg):
+    team = sees_cards(args.owner, cfg)
+    if not args.no_cards and team:
         cards, bad = unreceipted_cards(root, card_files(root, args.cards), cfg)
-    rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad)
+    rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad, team)
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
     elif args.format in ID_COLUMNS:

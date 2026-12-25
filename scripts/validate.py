@@ -401,6 +401,8 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         if data.get(a) and data.get(a) == data.get(b) and not (template and PLACEHOLDER.search(str(data.get(a)))):
             errs.append(f"{b}: must be a different person from {a} ({data.get(a)})")
     if not template:
+        if doc_type == "people":
+            errs += check_shared_ids(schema, body)
         errs += check_conditional(schema, data)
         errs += check_title_excludes(schema, data)
         for m in PLACEHOLDER.finditer(text):
@@ -421,6 +423,29 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
             errs.append(f"status: an agent-written document cannot be '{status}' "
                         f"until a person sets reviewed_by (policy.yaml: review-before-final)")
     return Doc(path, data, body, template), errs
+
+
+def check_shared_ids(schema: Schema, body: str) -> list[str]:
+    """Two people of the register with one chat id: the bot cannot tell them apart, so one could approve as the other.
+    Who left does not count (up to the last working day in `퇴사 <날짜>` they are current, as in bot/people.py), and one
+    person may have two rows."""
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()   # in Korea
+
+    def left(status: str) -> bool:
+        day = status.removeprefix("퇴사").strip()
+        return status.startswith("퇴사") and not (is_date(day) and today <= day)
+    header = schema.section_rules["목록"]["table_header"]
+    rows = [r for r in table_rows(sections_of(body).get("목록", []), header) or []
+            if not left(r.get("상태", ""))]
+    errs = []
+    for column in (c for c in header if c.endswith(" ID")):
+        who: dict[str, dict[str, None]] = {}
+        for r in rows:
+            if r.get(column):
+                who.setdefault(r[column], {})[r["핸들"]] = None
+        errs += [f"'## 목록': {', '.join(handles)} have the same {column} ({i}); write each person's own"
+                 for i, handles in who.items() if len(handles) > 1]
+    return errs
 
 
 def check_conditional(schema: Schema, data: dict) -> list[str]:

@@ -13,7 +13,6 @@ from pathlib import Path
 from .config import Settings, load_app_config
 from .llm import only_model
 from .people import People
-from .staff import config_script
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +54,6 @@ def _aljal_toml(settings: Settings) -> None:
     if not path.is_file():
         return
     try:
-        config_script.load(path)
         cfg = load_app_config(settings.records_dir)
     except (ValueError, TypeError, AttributeError, OSError) as e:
         raise SystemExit(f"aljal.toml has an error, fix it and start again: {e}") from None

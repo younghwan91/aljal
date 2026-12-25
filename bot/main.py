@@ -250,6 +250,9 @@ class Secretary:
         person = self.people.by_user(route.user)
         if person is None:
             column, listed = self.messenger.id_column, self.people.mentions(route.user)
+            if route.is_dm and (why := self.people.clash(route.user)):
+                self.say(route, why)
+                return None
             if listed is not None and (not route.is_dm or self.people.who(route.user)):
                 # others read a channel, and there a leaver gets a stranger's answer; in a DM no help that is not true
                 ask = "봇을 관리하는 분에게" if route.is_dm else "등록하는 방법은 저에게 DM으로"
@@ -357,6 +360,8 @@ class Secretary:
 
     def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
+        for doc_id in ctx.handed:   # the card from before is with an approver it no longer waits for
+            self.actions.state.forget_card(doc_id)
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             try:
                 result = self.actions.send_card(doc_id)
@@ -366,6 +371,9 @@ class Secretary:
                 continue
             if result.startswith("no_id:"):
                 who = result.split(":", 1)[1]
+                if why := self.people.unreachable_by(who):
+                    notes.append(f"`{doc_id}` 확인 카드를 {who}에게 보내지 못했어요. {why}")
+                    continue
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요."
                              + (" 승인자는 `aljal.toml`의 `[approval]`에서 정해요. 고친 뒤 이 품의를 다시 올려 달라고 해 주세요."
@@ -980,18 +988,26 @@ KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
 TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "
                "글자 값은 따옴표로 감싸요.")
-_good_config: dict[Path, tuple[AppConfig, str]] = {}   # records dir -> the settings last read, the error told since
+# records dir -> the settings last read well, the aljal.toml looked at last (time and size), the error told since
+_good_config: dict[Path, tuple[AppConfig, tuple, str]] = {}
+_config_lock = threading.Lock()
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
+_clash_told: dict[Path, str] = {}   # records dir -> the shared chat ids its admin heard of
+_report_told: dict[Path, str] = {}  # records dir -> the error of the company's report.py its admin heard of
+REPORT_REFUSED = ("회사 레포의 `scripts/report.py`가 `aljal.toml`을 받지 않아 아침 브리핑을 보내지 못했어요. 아래 칸을 고치거나, "
+                  "회사 레포의 `scripts/`를 봇과 같은 버전으로 바꿔 주세요.\n")
+CLASH_EFFECT = ("\n고칠 때까지 이 사람들의 버튼과 DM은 멈춰 있어요. `records/inventory/INV-PEOPLE.md`를 고치면 바로 풀려요.")
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
 ADMIN_TRIES = 120
 
 
-def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> bool:
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str, shared: bool = False) -> bool:
     """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, the team
-    settings have errors, or the API refused the key. False: the admin has no messenger ID."""
+    settings have errors, or the API refused the key. False: the admin has no messenger ID. `shared`: whoever else
+    has the admin's ID may read it too (people.py)."""
     person = people.by_handle(handle)
-    user = people.address(person) if person else None
+    user = people.address(person, shared) if person else None
     if not user:
         log.error("%s has no messenger ID in INV-PEOPLE to be told: %s", handle, text.splitlines()[0])
         return False
@@ -1000,13 +1016,13 @@ def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) ->
 
 
 def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: str,
-                     undelivered: Callable[[], None] = lambda: None) -> None:
+                     undelivered: Callable[[], None] = lambda: None, shared: bool = False) -> None:
     """`_tell_admin` now, or once the messenger can send: build runs before Discord connects (hub.run), and its
     messenger refuses calls until then (RuntimeError). The tries after the first run in a thread.
     `undelivered` is called when the notice is given up."""
     def send() -> bool:
         try:
-            if not _tell_admin(people, messenger, handle, text):
+            if not _tell_admin(people, messenger, handle, text, shared):
                 undelivered()
         except RuntimeError:   # not connected yet
             return False
@@ -1043,6 +1059,21 @@ def _key_notice(settings: Settings, people: People, messenger: Messenger,
             _key_told[settings.records_dir] = cfg.today()
         _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver,
                          f"{KEY_REJECTED}\n(HTTP {error.status_code} {error.type})", forget)
+    return tell
+
+
+def _change_notice(settings: Settings, people: People, messenger: Messenger, config: Callable[[], AppConfig],
+                   known: dict[Path, str], message: Callable[[str], str], shared: bool = False) -> Callable[[str], None]:
+    """What is called with a problem as it is now ("" for none): one DM to the admin until it changes. `known` holds it
+    for every messenger's core."""
+    def tell(text: str) -> None:
+        with _key_told_lock:
+            told = known.get(settings.records_dir, "")
+            known[settings.records_dir] = text
+        if text and text != told:
+            log.error("%s", message(text))
+            _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
+                             message(text), shared=shared)
     return tell
 
 
@@ -1089,24 +1120,37 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
           order: tuple[str, ...] = ()) -> Bot:
     """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
-        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once."""
+        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once. Asked for all
+        the time, so the file is read only when it changed."""
+        root = settings.records_dir
         try:
-            cfg = load_app_config(settings.records_dir)
-        except (ValueError, TypeError, AttributeError) as e:
-            cfg, told = _good_config.get(settings.records_dir, (None, ""))
-            if cfg is None:
-                raise
-            if told != str(e):
-                _good_config[settings.records_dir] = (cfg, str(e))
-                log.error("aljal.toml has an error, the settings from before stay: %s", e)
-                _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{e}")
-            return cfg
-        _good_config[settings.records_dir] = (cfg, "")
+            st = (root / "aljal.toml").stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = ()
+        with _config_lock:   # of calls that find the change together, one tells
+            cfg, seen, told = _good_config.get(root, (None, None, ""))
+            if cfg is not None and seen == stamp:
+                return cfg
+            try:
+                cfg = load_app_config(root)
+            except (ValueError, TypeError, AttributeError, OSError) as e:
+                if cfg is None:
+                    raise
+                error = str(e)
+            else:
+                error = ""
+            _good_config[root] = (cfg, stamp, error)
+        if error and error != told:
+            log.error("aljal.toml has an error, the settings from before stay: %s", error)
+            _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{error}")
         return cfg
 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
+    people.on_clash = _change_notice(settings, people, messenger, config, _clash_told, lambda text: text + CLASH_EFFECT,
+                                     shared=True)
     state = State(settings.state_db)
     questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
@@ -1123,6 +1167,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     scheduler.recover = lambda: restart.recover(actions)
+    scheduler.on_config_error = _change_notice(settings, people, messenger, config, _report_told,
+                                               lambda text: REPORT_REFUSED + text)
     scheduler.git_admin = settings.git_admin or None
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,

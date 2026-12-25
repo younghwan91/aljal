@@ -99,8 +99,11 @@ def _check(cfg: dict) -> dict:
         raise ConfigError(f"approval.approver: must look like @handle, got {a['approver']!r}")
     if a["second_approver"] and not HANDLE.match(str(a["second_approver"])):
         raise ConfigError(f"approval.second_approver: must be @handle or empty, got {a['second_approver']!r}")
-    if not re.match(r"^\d{2}:\d{2}$", str(cfg["brief"]["time"])):
-        raise ConfigError(f"brief.time: must be HH:MM, got {cfg['brief']['time']!r}")
+    # not "9:00": older copies of this file in a company's repo refuse it, so report.py there would fail
+    if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", str(cfg["brief"]["time"])):
+        raise ConfigError("brief.time: must be HH:MM from 00:00 to 23:59, two digits each, like \"09:00\", got "
+                          f"{cfg['brief']['time']!r}")
+    timezone(cfg)   # an unknown one stops every brief
     r = cfg["expense_rules"]
     if not isinstance(r["weekend"], bool):
         raise ConfigError(f"expense_rules.weekend: must be true or false, got {r['weekend']!r}")
