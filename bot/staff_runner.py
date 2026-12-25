@@ -188,6 +188,23 @@ def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:
     return tuple(str(teams_dir / name) for name in teams)
 
 
+class _Paid(list):
+    """The Usage of every call a turn makes; `keep` gets what they cost so far after each, so a turn that is cut off
+    still counts in the budgets."""
+
+    def __init__(self, keep: Callable[[float], None]):
+        super().__init__()
+        self.keep = keep
+
+    def append(self, usage: Usage) -> None:
+        super().append(usage)
+        cost = _cost(self)
+        try:
+            self.keep(TURN_COST_DEFAULT if cost is None else cost)
+        except Exception:   # `finish` writes it again at the end
+            log.warning("could not keep what a turn has cost so far", exc_info=True)
+
+
 @dataclass
 class _Run:
     """What one turn has done so far, for the error path."""
@@ -244,7 +261,7 @@ class StaffRunner:
     def run(self, turn: Turn) -> None:
         """Run `turn` to the end and finish it in the queue. Never raises: an error fails the turn and the person
         is told."""
-        state = _Run()
+        state = _Run(usages=_Paid(lambda cost: self.queue.spend(turn.id, cost)))
         status, phase = "failed", "error"
         try:
             self.queue.event(turn.id, "invoke_agent", "start")
