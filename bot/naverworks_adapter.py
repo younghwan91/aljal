@@ -301,7 +301,7 @@ class NaverWorksMessenger(Messenger):
             self._close_prompt(sent, "취소했어요.")
             return "cancelled"
         if step == "ask":
-            confirm = inbox.confirm_for(action_id, value)
+            confirm = inbox.confirm_for(action_id, value, user)
             if confirm:
                 key = self.cards.new_key()
                 content = render.render_confirm(Button(confirm.yes, action_id, value, confirm=confirm), key=key)
@@ -362,7 +362,8 @@ class Receiver:
             self.m.send_dm(event["user"], ID_TEXT.format(user=event["user"]))
             return "id"
         files = None
-        if event["files"] and (event["is_dm"] or event["channel"] in self.receipt_channels):
+        if event["files"] and (event["is_dm"] or event["channel"] in self.receipt_channels) \
+                and self.inbox.knows(event["user"]):
             files = self.m.fetch_files(event)
         try:
             return self.inbox.message(self.m.incoming(event, files))

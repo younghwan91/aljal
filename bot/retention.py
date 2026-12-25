@@ -105,6 +105,7 @@ KEPT: dict[str, str] = {
     "photo_waits": "user doc_id at",
     "naverworks_cards": "key channel message kind origin",
     "telegram_callbacks": "token action value at",                 # button values: record ids
+    "telegram_prompts": "chat message user card action value at",  # the same, for the open questions
     "teams_conversations": "id service_url tenant_id kind at",
     "teams_users": "user conversation service_url tenant_id at",
     "teams_cards": "conversation value message at",

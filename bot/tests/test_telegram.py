@@ -292,11 +292,13 @@ class ButtonTests(TelegramBase):
 
     def test_wrong_person_is_refused_by_actions(self):
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        outcome, qid = self.approve(T_SEO)
+        sent = len(self.api.named("sendMessage"))
+        outcome, qid = self.click(T_SEO, "c::approval_approve:APR-0001", self.card_chat, self.card_message)
         self.assertEqual(outcome, "denied")
+        self.assertEqual(len(self.api.named("sendMessage")), sent)            # no question, so no amount shown
+        self.assertEqual(self.api.named("editMessageText"), [])
         alert = self.answers(qid)[0]
         self.assertEqual((alert["text"], alert["show_alert"]), ("이 버튼은 @minji만 누를 수 있어요 (승인자).", True))
-        self.assertEqual(self.api.named("editMessageText")[-1]["text"], "처리하지 않았어요.")
         self.assertEqual(self.store.path_of("APR-0001").read_text(encoding="utf-8"), before)
         # skipping the question (a hand-made callback) is refused the same way
         outcome, _ = self.click(T_SEO, "a::approval_approve:APR-0001", self.card_chat, self.card_message)
@@ -324,12 +326,47 @@ class ButtonTests(TelegramBase):
         self.assertIn("이미 처리됐어요", self.answers(qid)[0]["text"])
 
     def test_cancel_on_the_confirm_message(self):
-        outcome, _ = self.click(T_MINJI, "n:", self.card_chat, 77)
+        prompt = self.ask()
+        outcome, _ = self.click(T_MINJI, "n:", self.card_chat, prompt)
         self.assertEqual(outcome, "cancelled")
-        self.assertEqual(self.api.named("editMessageText")[-1], {"chat_id": self.card_chat, "message_id": 77,
+        self.assertEqual(self.api.named("editMessageText")[-1], {"chat_id": self.card_chat, "message_id": prompt,
                                                                  "text": "취소했어요.",
                                                                  "reply_markup": {"inline_keyboard": []}})
         self.assertEqual(self.doc("APR-0001")["status"], "requested")
+
+    def ask(self):
+        """@minji presses [승인]: the message id of the question."""
+        self.assertEqual(self.click(T_MINJI, "c::approval_approve:APR-0001", self.card_chat, self.card_message)[0], "asked")
+        return self.api.messages[-1]["message_id"]
+
+    def test_yes_and_no_count_only_on_a_question_and_for_the_person_asked(self):
+        yes = f"y:{self.card_message}:approval_approve:APR-0001"
+        for user in (T_MINJI, T_SEO, "6000000009"):                           # the card itself is no question
+            for data in ("n:", yes):
+                self.assertEqual(self.click(user, data, self.card_chat, self.card_message)[0], "stale")
+        prompt = self.ask()
+        for user in (T_SEO, "6000000009"):
+            for data in ("n:", yes):
+                outcome, qid = self.click(user, data, self.card_chat, prompt)
+                self.assertEqual(outcome, "denied")
+                self.assertTrue(self.answers(qid)[0]["text"])
+        self.assertEqual(self.api.named("editMessageText"), [])
+        self.assertEqual(self.doc("APR-0001")["status"], "requested")
+        # what was asked is what counts, whatever the callback says, and it counts once
+        self.assertEqual(self.click(T_MINJI, "y:1:task_drop:TASK-0001", self.card_chat, prompt)[0], "ok")
+        self.assertEqual((self.doc("APR-0001")["status"], self.doc("TASK-0001")["status"]), ("approved", "proposed"))
+        self.assertEqual(self.click(T_MINJI, "n:", self.card_chat, prompt)[0], "stale")
+        self.assertEqual(self.api.named("editMessageText")[-1]["text"], "처리했어요.")
+
+    def test_a_question_survives_a_restart(self):
+        prompt = self.ask()
+        self.tg.callbacks = CallbackStore(self.tg.callbacks.path)
+        self.assertEqual(self.click(T_MINJI, "n:", self.card_chat, prompt)[0], "cancelled")
+
+    def test_a_stranger_in_a_group_reads_nothing_through_the_question(self):
+        for data in ("c::task_drop:TASK-0001", "c::approval_approve:APR-0001"):
+            self.assertEqual(self.click("6000000009", data, GROUP, 5)[0], "denied")
+        self.assertEqual(self.api.sent_to(GROUP), [])
 
     def test_reject_reason_is_asked_in_a_message(self):
         outcome, qid = self.click(T_MINJI, "a::approval_reject:APR-0001", self.card_chat, self.card_message)

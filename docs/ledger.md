@@ -64,7 +64,7 @@ Fixed (#124): a card drawn before its record changed still approved the new cont
 second press moved a date again; a removed first approver skipped the second; a mail draft could be written as sent.
 
 Left open (policy choices): a requester who is the approver can approve their own request; someone marked 퇴사 who
-is still in INV-PEOPLE keeps their buttons; the agent can change `owner` or `approval` on a draft. Cards sent before
+is still in INV-PEOPLE keeps their buttons (closed 2026-12-25: bot/people.py); the agent can change `owner` or `approval` on a draft. Cards sent before
 #124 carry no fingerprint and are accepted.
 
 ### Hardening 7 and 8, live part (2026-12-23, Haiku 5.5)

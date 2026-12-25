@@ -254,7 +254,13 @@ class ButtonTests(DiscordBase):
 
     def test_wrong_person_is_refused_by_actions(self):
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        yes = self.approve(D_SEO)
+        press = fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_SEO, self.card_channel, self.card_message)
+        ask = self.interact(press)                                  # no question: it has the amount
+        self.assertEqual(ask.named("send_message"), [])
+        self.assertEqual(ask.named("followup")[0]["content"], "이 버튼은 @minji만 누를 수 있어요 (승인자).")
+        self.clicks.clear()
+        yes = self.interact(fd.FakeInteraction(      # a hand-made answer to a question that was never asked
+            f"aljal-yes:approval_approve:APR-0001:{self.card_channel}:{self.card_message}", D_SEO, self.card_channel, 1))
         self.assertEqual([(c.action_id, c.user) for c in self.clicks], [("approval_approve", D_SEO)])
         refusal = yes.named("followup")[0]
         self.assertEqual((refusal["ephemeral"], refusal["content"]), (True, "이 버튼은 @minji만 누를 수 있어요 (승인자)."))
@@ -294,7 +300,7 @@ class ButtonTests(DiscordBase):
 
     def test_private_notes_carry_no_link_previews(self):
         """Ephemeral notes too: a confirm prompt and a refusal can quote what the model wrote in a record."""
-        ask = self.interact(fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_SEO, self.card_channel,
+        ask = self.interact(fd.FakeInteraction("aljal-ask:approval_approve:APR-0001", D_MINJI, self.card_channel,
                                                self.card_message))
         yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO,
                                                self.card_channel, 1))            # a refusal as a follow-up

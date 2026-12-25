@@ -134,9 +134,21 @@ class StaleCardTests(Base):
 
     def test_the_confirm_question_is_not_asked_for_a_stale_card(self):
         shown = self.drawn("APR-0001", cards.APPROVAL_APPROVE)
-        self.assertIsNotNone(self.actions.confirm_for(cards.APPROVAL_APPROVE, shown))
+        self.assertIsNotNone(self.actions.confirm_for(cards.APPROVAL_APPROVE, shown, MINJI))
         self.assertTrue(self.store.update("APR-0001", {"amount": 2900000}).ok)
-        self.assertIsNone(self.actions.confirm_for(cards.APPROVAL_APPROVE, shown))
+        self.assertIsNone(self.actions.confirm_for(cards.APPROVAL_APPROVE, shown, MINJI))
+
+    def test_the_confirm_question_is_only_for_who_may_press(self):
+        """Whoever is not asked is refused by the handler: no press may skip the question and still count."""
+        fakes.write_record(self.root, "expenses", {**EXPENSE, "approval": None})
+        for action, doc_id, who in ((cards.APPROVAL_APPROVE, "APR-0001", MINJI), (cards.TASK_DROP, "TASK-0001", MINJI),
+                                    (cards.EXPENSE_LATE_APPROVAL, EXPENSE["id"], SEO)):
+            for user in (MINJI, JUN, SEO, "U0STRANGER", ""):
+                with self.subTest(action=action, user=user):
+                    asked = self.actions.confirm_for(action, doc_id, user)
+                    self.assertEqual(asked is not None, user == who)
+                    if asked is None:
+                        self.assertEqual(self.actions.on_click(press(action, doc_id, user)), "denied")
 
     def test_an_approved_amount_that_differs_is_on_the_card(self):
         self.assertTrue(self.store.update("APR-0001", {"approved_amount": 9000000}).ok)

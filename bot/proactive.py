@@ -203,13 +203,17 @@ class Proactive:
         return str(oid)
 
     def _check(self, value: str, click: Click):
-        """(outcome, None) unless the clicker wrote or was mentioned in this open offer's message."""
+        """(outcome, None) unless the clicker wrote or was mentioned in this open offer's message, and is registered."""
         offer = self.book.get(value)
         if offer is None:
             self.a.messenger.reply_private(click, "이 제안을 찾을 수 없어요 (오래된 카드일 수 있어요).")
             return "missing", None
         if click.user != offer["author"] and click.user not in offer["mentions"]:
             self.a.messenger.reply_private(click, "이 버튼은 메시지를 쓴 사람이나 언급된 사람만 누를 수 있어요.")
+            return "denied", None
+        if self.a.people.by_user(click.user) is None:
+            self.a.messenger.reply_private(click, f"INV-PEOPLE의 {self.a.messenger.id_column} 칸에 "
+                                                  f"`{click.user}`를 적어 주면 그때부터 기록할 수 있어요.")
             return "denied", None
         if offer["state"] != "open":
             self.a.messenger.reply_private(click, f"이 제안은 {STATES.get(offer['state'], offer['state'])}.")
@@ -227,10 +231,6 @@ class Proactive:
         outcome, offer = self._check(value, click)
         if outcome:
             return outcome
-        if self.a.people.by_user(click.user) is None:
-            self.a.messenger.reply_private(click, f"INV-PEOPLE의 {self.a.messenger.id_column} 칸에 "
-                                                  f"`{click.user}`를 적어 주면 그때부터 기록할 수 있어요.")
-            return "denied"
         if self.record is None:
             self.a.messenger.reply_private(click, "지금은 기록할 수 없어요. 잠시 뒤에 다시 눌러 주세요.")
             return "invalid"

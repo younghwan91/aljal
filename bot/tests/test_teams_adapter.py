@@ -274,6 +274,9 @@ class ButtonTests(TeamsBase):
     def test_approve_asks_in_a_dialog_and_only_the_approver_counts(self):
         data = self.buttons["approval_approve"]
         self.assertEqual(data["msteams"], {"type": "task/fetch"})
+        self.assertEqual(self.receiver.activity(invoke(MS_SEO, "task/fetch", data, conv=self.card_chat,
+                                                       replyToId=self.card_message)),
+                         render.message_task("이 버튼은 @minji만 누를 수 있어요 (승인자)."))   # before the question
         asked = self.receiver.activity(invoke(MS_MINJI, "task/fetch", data, conv=self.card_chat,
                                               replyToId=self.card_message))
         self.assertEqual(asked["task"]["type"], "continue")                   # answered at once, nothing written
@@ -325,7 +328,7 @@ class ButtonTests(TeamsBase):
         def slow(click):
             release.wait(5)
             self.messenger.reply_private(click, "늦은 안내")
-        inbox = SimpleNamespace(click=slow, confirm_for=lambda a, v: None)
+        inbox = SimpleNamespace(click=slow, confirm_for=lambda a, v, u: None)
         receiver = Receiver(self.teams, inbox, messages=Inline(), clicks=Workers(1, 4, "t"), wait=0.05)
         data = {"aljal": {"action": "approval_reject", "value": "APR-0001"}, "msteams": {"type": "task/fetch"}}
         self.assertEqual(receiver.activity(invoke(MS_MINJI, "task/fetch", data, conv=self.card_chat)),
@@ -420,7 +423,7 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         confirm = Confirm("승인할까요?", "`APR-0001` 150만원", "승인")
         bot = SimpleNamespace(people=SimpleNamespace(handle_for=lambda uid: None),
                               scheduler=SimpleNamespace(start=lambda: started.append(1)))
-        ep.serve(SimpleNamespace(bot=bot, confirm_for=lambda a, v: confirm))
+        ep.serve(SimpleNamespace(bot=bot, confirm_for=lambda a, v, u: confirm))
         self.assertEqual(started, [1])
         button = render.card_content(Card("x", "x", (), (Button("승인", "approval_approve", "APR-0001",
                                                                        confirm=confirm),)))["actions"][0]["data"]
