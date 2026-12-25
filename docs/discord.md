@@ -45,7 +45,7 @@ DM은 따로 권한이 없습니다. 봇과 같은 서버에 있는 사람은 �
 ## 3. 사람과 채널 이어 주기
 
 - **INV-PEOPLE의 `Discord ID` 칸**: Discord *사용자 설정 → 고급*에서 *개발자 모드*를 켜고, 사람 이름을 우클릭해 *사용자 ID 복사*를 고릅니다. 17~20자리 숫자입니다. 이 칸이 비어 있는 사람은 카드를 받거나 버튼을 누를 수 없습니다. 명단(`records/inventory/INV-PEOPLE.md`)이 아직 없으면 회사 레포에서 `python3 scripts/new.py people --title "구성원" --owner @<내 핸들> --by human`으로 만들어 표를 채웁니다.
-- **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받습니다.
+- **팀 브리핑 채널**: `aljal.toml`의 `[brief] channel`에 채널 이름이 아니라 **채널 ID**(채널 우클릭 → *채널 ID 복사*)를 적습니다. 비워 두면 각자 DM으로만 받고, 쓴 사람을 모르는 카드 결제는 `[approval] approver`의 DM에만 나옵니다.
 - **`RECEIPT_CHANNELS`**: 사진을 올리기만 해도 영수증으로 받을 채널의 ID를 쉼표로 적습니다.
 - **`PROACTIVE_CHANNELS`**: 업무·결정·구매로 보이는 말 아래에 봇이 "기록할까요?" 카드를 먼저 띄울 채널의 ID를 쉼표로 적습니다.
 

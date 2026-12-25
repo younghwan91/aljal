@@ -75,6 +75,23 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.slack.posts_to("#ops"), [])
         self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)
 
+    def test_without_a_channel_card_payments_nobody_explains_reach_the_approver_only(self):
+        for channel, to in (("", "DU0MINJI"), ("#ops", "#ops")):
+            with self.subTest(channel=channel):
+                self.root, self.slack = fakes.real_repo(), fakes.FakeSlack()
+                self.state = State(self.root / ".aljal/state.db")
+                cfg = self.root / "aljal.toml"
+                cfg.write_text(cfg.read_text(encoding="utf-8").replace('channel = "#ops"', f'channel = "{channel}"'),
+                               encoding="utf-8")
+                (self.root / "cards").mkdir()
+                (self.root / "cards" / "a.csv").write_text("이용일자,가맹점명,이용금액\n2026-12-03,어딘가,5000\n",
+                                                           encoding="utf-8")
+                s = self.scheduler(hour=8, minute=30)
+                self.assertEqual(s.morning_brief(), 1)   # nothing else is due for anybody
+                sent = self.slack.named("chat_postMessage")
+                self.assertEqual([(p["channel"], "어딘가" in p["text"]) for p in sent], [(to, True)])
+                self.assertEqual(s.morning_brief(), 0)
+
     def test_no_brief_on_weekends(self):
         self.assertEqual(self.scheduler(day=12, hour=8, minute=30).morning_brief(), 0)
         self.assertEqual(self.slack.calls, [])
