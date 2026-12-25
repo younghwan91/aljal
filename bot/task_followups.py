@@ -137,6 +137,10 @@ def add_history(body: str, entry: str) -> str:
 
 # --------------------------------------------------------------------------- cards and forms
 
+def _title(doc: dict) -> str:
+    return cards.no_link(str(doc.get("title", "")))
+
+
 def requester_buttons(doc: dict) -> tuple[Button, ...]:
     """[3일 연장] [담당 변경] [취소] while the task is still open, else none."""
     if doc.get("status") not in OPEN:
@@ -146,7 +150,7 @@ def requester_buttons(doc: dict) -> tuple[Button, ...]:
         Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, cards.stamped(i, cards.task_fingerprint(doc)), "primary"),
         Button("담당 변경", cards.TASK_REASSIGN, i),
         Button("취소", cards.TASK_DROP, i, "danger",
-               Confirm("이 업무를 취소할까요?", f"`{i}` {cards.no_link(str(doc.get('title', '')))}을(를) 취소로 닫고 담당자에게 "
+               Confirm("이 업무를 취소할까요?", f"`{i}` {_title(doc)}을(를) 취소로 닫고 담당자에게 "
                        "알려요.", "업무 취소")),
     )
 
@@ -278,7 +282,7 @@ class TaskFollowups:
         self.a.redraw(click.channel, click.message,
                       cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
         if doc.get("requested_by") != owner:
-            self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {doc.get('title', '')}의 기한을 "
+            self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {_title(doc)}의 기한을 "
                                                    f"{doc.get('due')} → {new_due}로 바꿨어요 ({how}).")
         return "ok"
 
@@ -349,7 +353,7 @@ class TaskFollowups:
             if old_card and old_card != (click.channel, click.message):
                 self.a._close_card(*old_card, closed, f"넘김 — {new}에게, {stamp}")
             if doc.get("requested_by") not in (old, new):
-                self.a.notify(doc.get("requested_by"), f"{old}님이 `{doc_id}` {doc.get('title', '')}을(를) "
+                self.a.notify(doc.get("requested_by"), f"{old}님이 `{doc_id}` {_title(doc)}을(를) "
                                                        f"{new}에게 넘겼어요.")
         else:
             self.a._close_card(click.channel, click.message, requester_card(doc, body, _why(doc)),
@@ -357,7 +361,7 @@ class TaskFollowups:
             if old_card:
                 self.a._close_card(*old_card, closed, f"담당 변경 — {new} ({actor}), {stamp}")
             if old != actor:
-                self.a.notify(old, f"{actor}님이 `{doc_id}` {doc.get('title', '')}의 담당을 {new}(으)로 바꿨어요. "
+                self.a.notify(old, f"{actor}님이 `{doc_id}` {_title(doc)}의 담당을 {new}(으)로 바꿨어요. "
                                    "이 업무는 더 챙기지 않아도 돼요.")
         return "ok"
 
@@ -381,7 +385,7 @@ class TaskFollowups:
         if self.a.state.card(doc_id):
             self.a.try_card(doc_id)                          # the owner's card shows the new due date
         if doc["owner"] != requester:
-            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {doc.get('title', '')}의 기한을 "
+            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {_title(doc)}의 기한을 "
                                         f"{new_due}로 {EXTEND_DAYS}일 늘렸어요.")
         return "ok"
 
@@ -402,7 +406,7 @@ class TaskFollowups:
             self.a._close_card(*owner_card, cards.task_card({**doc, "status": "dropped"}, body),
                                f"취소됨 — {requester}, {stamp}")
         if doc["owner"] != requester:
-            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {doc.get('title', '')}을(를) 취소했어요. "
+            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {_title(doc)}을(를) 취소했어요. "
                                         "더 하지 않아도 돼요.")
         return "ok"
 
