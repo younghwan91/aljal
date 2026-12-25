@@ -64,7 +64,9 @@ REQUEST_LINES = 6
 READS_SHOWN = 3             # opened files named on a card, and cited ones nobody opened
 NAME_CHARS = 60
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-TAG = re.compile(r"</?parameter\b|</(?:" + "|".join(name for name, _ in (*CELLS, *ASKS)) + ")>")
+NAMES = "|".join(name for name, _ in (*CELLS, *ASKS))
+OPENS = re.compile(rf'<parameter name="(\w+)">|<({NAMES})>')
+TAG = re.compile(rf"</?parameter\b|</?(?:{NAMES}|invoke)>")
 BY_CAP = (STATES["refused_cap"], STATES["refused_budget"])   # why a line was closed: the cap kept it from starting
 
 FAILED = ("{prj} 보고를 올리지 못했어요. records/projects/{prj}.md를 확인한 뒤 이 스레드에 '다시 보고해 줘'라고 말씀해 "
@@ -109,8 +111,31 @@ def _given(value) -> bool:
     return bool(value) and value.rstrip(".。 ") != NONE
 
 
+def _unmerged(args: dict) -> dict:
+    """`args` with the cells a model wrote inside another one as cells of their own. Haiku often closes a cell in its
+    text and goes on with the next as tags (`…</done>\\n<parameter name="next">…`), and sends the same again when told.
+    A text that cannot be split for sure keeps its tags, which `_cells` refuses."""
+    out = dict(args)
+    for name, value in args.items():
+        if not isinstance(value, str) or not TAG.search(value):
+            continue
+        head, *rest = OPENS.split(value)   # head, then for each cell: its name in one of two groups, its text
+        parts = [(name, head), *((a or b, text) for a, b, text in zip(*[iter(rest)] * 3))]
+        found = {n: re.sub(rf"\s*(?:</(?:{n}|parameter)>\s*(?:</invoke>\s*)?)?$", "", text) for n, text in parts}
+        own = {n: _cell(args.get(n)) for n in found if n != name}
+        if (len(found) == len(parts) and set(found) <= set(NAMES.split("|")) and not any(map(TAG.search, found.values()))
+                and all(given in ("", _cell(found[n])) for n, given in own.items())):
+            out.update(found)
+    return out
+
+
 def _options(value) -> list[str]:
-    """The choices: a list, or one string with a choice on each line."""
+    """The choices: a list, also as its JSON text, or one string with a choice on each line."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
     items = value.split("\n") if isinstance(value, str) else value if isinstance(value, list) else []
     return list(dict.fromkeys(x for v in items if _given(x := _cell(v))))[:MAX_OPTIONS]
 
@@ -273,8 +298,8 @@ class Reports(StateDB):
         return ""
 
     def _cells(self, args: dict) -> tuple[str, dict]:
-        """(kind, the other cells), or the refusal that names every cell still to be filled. A model may close a cell in
-        its text and write the next ones after it, as tags: told only what is missing, it sends the same again."""
+        """(kind, the other cells), or the refusal that names every cell still to be filled."""
+        args = _unmerged(args)
         if merged := [name for name, _ in (*CELLS, *ASKS) if TAG.search(str(args.get(name) or ""))]:
             raise ProjectError(f"not reported. The text of {', '.join(merged)} holds tags such as </done> or <parameter "
                                "name=...>, so other cells ended up inside it. Call report again: each cell is its own "

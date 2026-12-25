@@ -214,19 +214,45 @@ class RefusalTests(ReportBase):
                     self.assertIn(cell, missing)
                 self.assertEqual(self.report_posts(), [])
 
-    def test_a_cell_that_holds_other_cells_is_refused_with_the_reason(self):
-        """Haiku closes a cell in the middle of its text and writes the next ones after it."""
-        merged = 'drafts/x.md를 썼어요.</done>\n<parameter name="not_done">발송 안 함.</not_done>\n<parameter name="next">검토'
-        for n, args in enumerate(({"done": merged, "drop": ("not_done", "next")}, {"done": merged},
-                                  {"risks": "없음</risks>\n"})):
+    def test_cells_the_model_wrote_inside_another_are_read_as_their_own(self):
+        """The shapes Haiku sent live: it closes a cell in its text and goes on with the next ones as tags."""
+        cells = {"not_done": "발송 안 함.", "next": "검토", "risks": "없음"}
+        for n, merged in enumerate((
+                '</done>\n<parameter name="not_done">발송 안 함.</not_done>\n<parameter name="next">검토</next>\n'
+                '<parameter name="risks">없음',
+                "</done>\n<not_done>발송 안 함.</not_done>\n<next>검토</next>\n<risks>없음</risks>\n</invoke>\n",
+                '</parameter>\n<parameter name="not_done">발송 안 함.</parameter>\n<parameter name="next">검토</parameter>\n'
+                '<parameter name="risks">없음</parameter>')):
+            with self.subTest(merged):
+                if n:
+                    self.setUp()
+                self.finished(report=reports(done="초안을 썼어요." + merged, drop=tuple(cells)))
+                self.assertEqual(self.refusals(), [])
+                (post,) = self.report_posts()
+                for text in ("초안을 썼어요.", *cells.values()):
+                    self.assertIn(text, str(post))
+                self.assertNotRegex(str(post), r"</|<parameter")
+
+    def test_options_inside_another_cell_are_a_list(self):
+        self.finished(report=reports(**{**DECIDE, "drop": ("options",),
+                                        "risks": '없음</risks>\n<parameter name="options">["가 먼저", "나 먼저"]'}))
+        self.assertEqual(self.refusals(), [])
+        (post,) = self.report_posts()
+        for text in ("가 먼저", "나 먼저"):
+            self.assertIn(text, str(post))
+        self.assertNotIn('["', str(post))
+
+    def test_cells_that_cannot_be_told_apart_are_refused_with_the_reason(self):
+        for n, args in enumerate((
+                {"done": "썼어요.</done>\n<parameter name=\"next\">다른 말"},       # `next` is given on its own too
+                {"done": "썼어요.</done>\n남은 말", "drop": ("not_done",)},
+                {"done": "썼어요.</done>\n<parameter name=\"evidence\">H1", "drop": ("not_done",)})):
             with self.subTest(args):
                 if n:
                     self.setUp()
                 self.finished(report=reports(**args))
                 (refused,) = self.refusals()
-                self.assertIn("risks" if "risks" in args else "done", refused)
-                self.assertIn("own argument", refused)
-                self.assertNotIn("missing: ", refused)
+                self.assertIn("The text of done holds tags", refused)
                 self.assertEqual(self.report_posts(), [])
 
     def test_a_decision_report_needs_options_a_recommendation_and_a_date(self):
