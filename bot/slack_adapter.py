@@ -7,15 +7,17 @@ record writes in `actions.Actions`.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import re
+import threading
 import urllib.parse
 import urllib.request
 
 from . import cards, limits
 from .messenger import (BOLD, MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
-                        Messenger, Said, Sent, Submission)
+                        Messenger, Said, Sent, Submission, wait_out)
 
 log = logging.getLogger(__name__)
 
@@ -232,6 +234,15 @@ def download(url: str, token: str, limit: int = MAX_FILE_BYTES) -> bytes:
     return data
 
 
+def retry_after(error: Exception) -> float | None:
+    """The seconds Slack asks to wait, when `error` is its rate limit (429)."""
+    resp = getattr(error, "response", None)
+    if getattr(resp, "status_code", None) != 429:
+        return None
+    wait = next((v for k, v in resp.headers.items() if k.lower() == "retry-after"), "")
+    return float(wait) if str(wait).isdigit() else 1
+
+
 # --------------------------------------------------------------------------- neutral -> Slack
 
 class SlackMessenger(Messenger):
@@ -258,25 +269,28 @@ class SlackMessenger(Messenger):
             kwargs["blocks"] = blocks(content)
             content = content.text
         # no link previews: Slack fetches them unasked, so a URL the model wrote would leave by itself
-        resp = self.client.chat_postMessage(channel=channel, text=literal(content), unfurl_links=False, unfurl_media=False,
-                                            **kwargs)
+        resp = wait_out(lambda: self.client.chat_postMessage(channel=channel, text=literal(content), unfurl_links=False,
+                                                             unfurl_media=False, **kwargs), retry_after)
         return Sent(channel, resp["ts"])
 
     def send_dm(self, user: str, content: str | Card) -> Sent:
-        channel = self.client.conversations_open(users=user)["channel"]["id"]
+        channel = wait_out(lambda: self.client.conversations_open(users=user), retry_after)["channel"]["id"]
         return self._post(channel, content)
 
     def post(self, channel: str, content: str | Card, reply_to: str | None = None) -> Sent:
         return self._post(channel, content, reply_to)
 
     def update(self, channel: str, message: str, card: Card) -> None:
-        self.client.chat_update(channel=channel, ts=message, text=literal(card.text), blocks=blocks(card))
+        wait_out(lambda: self.client.chat_update(channel=channel, ts=message, text=literal(card.text),
+                                                 blocks=blocks(card)), retry_after)
 
     def edit_text(self, channel: str, message: str, text: str) -> None:
+        """The progress message: a rate limit is not waited for (a refused final answer is posted anew, progress.py)."""
         self.client.chat_update(channel=channel, ts=message, text=literal(text))
 
     def reply_private(self, click: Click, text: str) -> None:
-        self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=literal(text))
+        wait_out(lambda: self.client.chat_postEphemeral(channel=click.channel, user=click.user, text=literal(text)),
+                 retry_after)
 
     def open_form(self, click: Click, form: Form) -> None:
         self.client.views_open(trigger_id=click.handle, view=modal_view(form))
@@ -347,15 +361,35 @@ class SlackMessenger(Messenger):
 # --------------------------------------------------------------------------- Bolt
 
 def register(app, bot, messenger: SlackMessenger) -> None:
-    """Bolt listeners. Events and buttons run in Bolt's worker threads; agent runs block only their own thread."""
+    """Bolt listeners. Bolt has 5 threads for all of them, so what a run waits for (answers) and what Slack wants
+    acknowledged within 3 seconds (clicks, forms) is handled there, and every other message in `messages`: an agent run
+    keeps its thread while it waits for an answer."""
+    messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-slack-msg")
+    answers = threading.Lock()   # one at a time: what a person writes right after an answer is not one too
+
+    def handle(msg: Incoming) -> None:
+        try:
+            bot.secretary.on_message(msg)
+        except Exception:
+            log.exception("message %s failed", msg.id)
+
+    def take(event) -> None:
+        msg = messenger.incoming(event)
+        if msg is None:
+            return
+        with answers:
+            if bot.secretary.is_answer(msg):
+                handle(msg)
+                return
+        messages.submit(handle, msg)
 
     @app.event("app_mention")
     def on_mention(event):
-        bot.secretary.on_message(messenger.incoming(event))
+        take(event)
 
     @app.event("message")
     def on_message(event):
-        bot.secretary.on_message(messenger.incoming(event))
+        take(event)
 
     @app.event("app_home_opened")
     def on_home(event):

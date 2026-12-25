@@ -26,7 +26,7 @@ from typing import Callable
 
 from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
                team_memory, team_notes, textguard, thread_tasks, transcripts)
-from .actions import Actions
+from .actions import FAILED, Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .dispatcher import Dispatcher, TurnQueue
@@ -138,7 +138,7 @@ class Secretary:
         self._seen_lock = threading.Lock()
         self._reading: set[str] = set()   # sha256 of the files being read right now (claim)
         self._progress: BoundedCache = BoundedCache(512)   # (channel, message) -> Progress, while its flow runs
-        actions.on_fix = self.fix_expense
+        actions.on_fix = self.start_fix
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
         actions.proactive.record = self.record_offer
@@ -484,6 +484,11 @@ class Secretary:
         return written
 
     # ------------------------------------------------------------------ entry
+
+    def is_answer(self, msg: Incoming) -> bool:
+        """Whether a run waits for `msg` (ask_user): adapters do not queue it behind the runs that keep their threads."""
+        route = classify(msg, waiting=self.questions.waiting)
+        return route is not None and route.kind == "answer"
 
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
@@ -889,6 +894,17 @@ class Secretary:
     def flow_ask(self, route: Route) -> None:
         self._text_flow(route, "ask")
 
+    def start_fix(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
+        """`fix_expense` off the thread the form came in on: the run may wait for an answer, and everyone's clicks
+        share those threads."""
+        def run() -> None:
+            try:
+                self.fix_expense(doc_id, owner, user, text, channel)
+            except Exception:
+                log.exception("correcting %s failed", doc_id)
+                self.say(channel, FAILED)
+        self.actions.background(run)
+
     def fix_expense(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
         """'고칠게요' modal submitted: the agent corrects the draft, then a fresh card goes out."""
         loaded = self.store.read(doc_id)
@@ -1058,7 +1074,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
     state = State(settings.state_db)
-    questions = PendingQuestions()
+    questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
         config()
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger

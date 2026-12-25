@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from bot import cards
 from bot.hub import Inbox, PendingForms, Routed, wire
-from bot.messenger import Capabilities, Card, Click, Form, Incoming, Messenger, Persona, Sent
+from bot.messenger import Capabilities, Card, Click, FileRef, Form, Incoming, Messenger, Persona, Sent
 from bot.people import People
 from bot.tests import fakes
 
@@ -105,6 +105,19 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(r.forms.get("U0SEO", "C1"), FORM)
         self.assertIsNone(r.forms.get("U0JUN", "C1"))                  # only the clicker's answer counts
 
+    def test_a_question_that_was_not_sent_waits_for_nothing(self):
+        own = Recorder()
+        r = Routed(own)
+        waiting = []
+
+        def refused(channel, content, reply_to=None):
+            waiting.append(len(r.forms))   # nor while it is still being sent (a rate limit can take a minute)
+            raise RuntimeError("Too Many Requests")
+        own.post = refused
+        with self.assertRaises(RuntimeError):
+            r.open_form(Click("task_blocked", "TASK-0001", "U0SEO", "C1", "m1"), FORM)
+        self.assertEqual((waiting, r.forms.get("U0SEO", "C1")), ([0], None))
+
 
 class PendingFormTests(unittest.TestCase):
     def test_expire_and_bound(self):
@@ -148,6 +161,18 @@ class InboxTests(unittest.TestCase):
         self.assertEqual((sub.form, sub.user, sub.text, sub.meta), (FORM.kind, "U0SEO", "고객 답장 대기", FORM.meta))
         self.assertIsNone(self.routed.forms.get("U0SEO", "C1"))
         self.assertEqual(self.inbox.message(self.msg("U0SEO", "그다음 말")), "ask")
+
+    def test_a_file_is_not_the_answer_and_is_not_lost(self):
+        photo = Incoming(user="U0SEO", channel="C1", id="x", text="어제 거래처 점심", reply_to="x", files=[FileRef(id="F1")])
+        self.assertEqual(self.inbox.message(photo), "ask")
+        self.assertEqual((self.subs, self.messages), ([], [photo]))
+        self.assertEqual(self.routed.forms.get("U0SEO", "C1"), FORM)                 # the question still waits, and says so
+        self.assertIn("무엇이 막혔나요?", self.own.named("post")[-1][2])
+
+        def refused(*args):
+            raise RuntimeError("Too Many Requests")
+        self.own.post = refused
+        self.assertEqual(self.inbox.message(photo), "ask")                           # the note failed: the file is still read
 
     def test_rejected_answer_waits_for_another(self):
         self.inbox.message(self.msg("U0SEO", "몰라요"))

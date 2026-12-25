@@ -193,8 +193,8 @@ class Routed(Messenger):
         if self.capabilities.modal:
             self.own.open_form(click, form)
             return
-        self.forms.wait(click.user, click.channel, form)
         self.own.post(click.channel, form_prompt(form, self.own.mention(click.user)), click.message or None)
+        self.forms.wait(click.user, click.channel, form)   # only now: a question nobody saw has no answer
 
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         if self.capabilities.reactions:
@@ -236,9 +236,23 @@ class Inbox:
         if msg is None:
             return None
         form = self.messenger.forms.get(msg.user, msg.channel)
-        if form is not None:
+        if form is None:
+            return self.bot.secretary.on_message(msg)
+        if not msg.files:
             return self._answer(form, msg)
+        # a receipt sent meanwhile, its caption included, is no answer: it goes its own way and the question stays
+        try:
+            self.messenger.own.post(msg.channel, f"파일은 따로 볼게요. **{form.title}** 답은 글로만 적어 주세요. "
+                                                 "그만두려면 `취소`라고 보내 주세요.", msg.reply_to)
+        except Exception:
+            log.warning("could not say that a form still waits", exc_info=True)
         return self.bot.secretary.on_message(msg)
+
+    def is_answer(self, msg: Incoming) -> bool:
+        """Whether a run or a form waits for `msg`. An adapter hands it to the click workers: the message workers may
+        all be held by runs that wait for an answer."""
+        form = None if msg.files else self.messenger.forms.get(msg.user, msg.channel)
+        return form is not None or self.bot.secretary.is_answer(msg)
 
     def _answer(self, form: Form, msg: Incoming) -> str:
         forms, own = self.messenger.forms, self.messenger.own

@@ -279,12 +279,16 @@ class NaverWorksMessenger(Messenger):
                                size=path.stat().st_size))
         return out
 
-    def incoming(self, event: dict, files: list[FileRef] | None = None) -> Incoming:
+    @staticmethod
+    def neutral(event: dict, files: list[FileRef] | None = None) -> Incoming:
         refs = files if files is not None else [FileRef(id=f["id"], mimetype=f.get("mimetype", ""))
                                                 for f in event.get("files") or []]
-        msg = Incoming(user=event["user"], channel=event["channel"], id=event["id"], text=event.get("text", ""),
-                       is_dm=event["is_dm"], addressed=event["addressed"], in_thread=None, thread=None, reply_to=None,
-                       mentions=[], files=refs, time=event.get("time"), conversation=None)
+        return Incoming(user=event["user"], channel=event["channel"], id=event["id"], text=event.get("text", ""),
+                        is_dm=event["is_dm"], addressed=event["addressed"], in_thread=None, thread=None, reply_to=None,
+                        mentions=[], files=refs, time=event.get("time"), conversation=None)
+
+    def incoming(self, event: dict, files: list[FileRef] | None = None) -> Incoming:
+        msg = self.neutral(event, files)
         if msg.text:
             self.history.add(msg.channel, Said(id=msg.id, user=msg.user, text=msg.text, time=msg.time))
         return msg
@@ -338,7 +342,8 @@ def _record_id(card: Card) -> str:
 # --------------------------------------------------------------------------- the callback loop
 
 class Receiver:
-    """Routes callbacks to bounded worker pools: messages and clicks apart, so clicks never wait behind agent runs."""
+    """Routes callbacks to bounded worker pools: messages in one, clicks and answers in the other, so neither waits
+    behind agent runs."""
 
     def __init__(self, messenger: NaverWorksMessenger, inbox, receipt_channels: frozenset[str] = frozenset(),
                  messages: Workers | None = None, clicks: Workers | None = None):
@@ -355,7 +360,8 @@ class Receiver:
             return True
         if event["kind"] == "click":
             return self.clicks.submit(self.m.on_click, event, self.inbox, block=block, timeout=timeout)
-        return self.messages.submit(self.message, event, block=block, timeout=timeout)
+        pool = self.clicks if not event["files"] and self.inbox.is_answer(self.m.neutral(event)) else self.messages
+        return pool.submit(self.message, event, block=block, timeout=timeout)
 
     def message(self, event: dict) -> str | None:
         if event["is_dm"] and event["text"].strip().lower() in ID_COMMANDS:

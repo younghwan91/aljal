@@ -10,10 +10,11 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from bot import cards
 from bot.actions import Actions
-from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
+from bot.agent import AgentOutcome, PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
@@ -80,6 +81,70 @@ class TelegramBase(unittest.TestCase):
 
     def doc(self, doc_id):
         return self.store.read(doc_id)[0]
+
+
+class BusyTests(TelegramBase):
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(T_JUN, None, T_JUN)
+        self.receiver.update(ft.message(T_SEO, "이번 주 지출 알려줘"))
+        self.receiver.update(ft.message(T_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        self.actions.send_card("APR-0001")
+        self.click(T_MINJI, "a::approval_reject:APR-0001", *self.state.card("APR-0001"))
+        self.receiver.update(ft.message(T_MINJI, "예산 초과"))
+        self.assertEqual((self.doc("APR-0001")["status"], len(queued)), ("rejected", 1))
+
+
+class RateLimitTests(TelegramBase):
+    def setUp(self):
+        super().setUp()
+        self.slept = []
+        patch = mock.patch("time.sleep", self.slept.append)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def limited(self, method, seconds, after=0, times=1):
+        """The API refuses `times` calls of `method` after the first `after`."""
+        real, left = self.api.call, [after, times]
+
+        def call(name, http_timeout=None, **params):
+            if name == method:
+                if left[0]:
+                    left[0] -= 1
+                elif left[1]:
+                    left[1] -= 1
+                    raise TelegramError(name, f"Too Many Requests: retry after {seconds}", 429, seconds)
+            return real(name, http_timeout, **params)
+        self.api.call = call
+
+    def test_an_answer_waits_the_limit_out_and_each_part_arrives_once(self):
+        self.agent.run = lambda prompt, ctx, model=None: AgentOutcome(
+            True, "\n".join(f"- 줄 {i} " + "가" * 50 for i in range(150)), [], [])
+        self.limited("sendMessage", 7, after=1)
+        self.assertEqual(self.send(ft.message(T_JUN, "지출 다 보여줘")), "ask")
+        lines = "\n".join(m["text"] for m in self.api.sent_to(T_JUN)).split("\n")
+        self.assertEqual((self.slept, [int(x.split()[2]) for x in lines]), ([7], list(range(150))))
+
+    def test_a_card_edit_waits_and_a_progress_edit_does_not(self):
+        self.limited("editMessageText", 2, times=2)
+        self.tg.update(T_JUN, "5", Card("t", "t"))
+        self.assertEqual((self.slept, len(self.api.named("editMessageText"))), ([2, 2], 1))
+        self.limited("editMessageText", 2)
+        with self.assertRaises(TelegramError):
+            self.tg.edit_text(T_JUN, "5", "진행 중")
+        self.assertEqual(self.slept, [2, 2])
+
+    def test_the_wait_is_bounded(self):
+        for seconds in (3600, 25):
+            with self.subTest(seconds=seconds):
+                self.slept.clear()
+                self.limited("sendMessage", seconds, times=9)
+                with self.assertRaises(TelegramError):
+                    self.tg.send_dm(T_JUN, "답이에요")
+                self.assertLessEqual(sum(self.slept), 60)
 
 
 class MessageFlowTests(TelegramBase):

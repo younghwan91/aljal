@@ -146,6 +146,14 @@ class TeamsBase(unittest.TestCase):
 
 
 class MessageTests(TeamsBase):
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(dm_of(MS_JUN), None, MS_JUN)
+        self.receiver.activity(activity(MS_SEO, "이번 주 지출 알려줘"))
+        self.receiver.activity(activity(MS_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+
     def test_dm_task_mentions_become_handles_and_the_card_goes_to_a_new_1to1_chat(self):
         def make_task(tb):
             tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",

@@ -311,7 +311,7 @@ class TeamsMessenger(Messenger):
 # --------------------------------------------------------------------------- the webhook
 
 class Receiver:
-    """One activity in, the HTTP answer out. Messages and clicks go to separate bounded pools."""
+    """One activity in, the HTTP answer out. Messages go to one bounded pool, clicks and answers to another."""
 
     def __init__(self, messenger: TeamsMessenger, inbox, messages: Workers | None = None,
                  clicks: Workers | None = None, wait: float = DIALOG_WAIT):
@@ -376,7 +376,7 @@ class Receiver:
             if msg.is_dm and msg.text.strip().lower() in ID_COMMANDS and not msg.files:
                 self._queue(self.messages, self.m.post, msg.channel, GREETING.format(user=msg.user))
                 return None
-            self._queue(self.messages, self.inbox.message, msg)
+            self._queue(self.clicks if self.inbox.is_answer(msg) else self.messages, self.inbox.message, msg)
             return None
         if kind == "click" and act.get("type") != "invoke":    # a plain button: nothing to say in the response
             if not self._duplicate(act):

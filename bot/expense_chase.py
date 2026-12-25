@@ -249,12 +249,8 @@ class ExpenseChase:
     def _ask(self, route: Route, question: str) -> str | None:
         """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
         q = self.sec.questions
-        fut = q.ask(route.channel, route.thread, route.user)
-        try:
-            self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
-        except Exception:   # nobody saw it: their next message is not its answer
-            q.cancel(route.channel, route.thread)
-            raise
+        self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        fut = q.ask(route.channel, route.thread, route.user)   # only now: before it is there, nothing is its answer
         try:
             answer = fut.result(timeout=self.sec.settings.ask_timeout)
         except concurrent.futures.TimeoutError:

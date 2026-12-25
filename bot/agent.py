@@ -246,9 +246,11 @@ def system_prompt(platform: str = "slack") -> str:
 # --------------------------------------------------------------------------- pending questions
 
 class PendingQuestions:
-    """ask_user waits here until the person answers in the same thread (or DM)."""
+    """ask_user waits here until the person answers in the same thread (or DM). `reachable`: what people type gets to
+    the bot at all (Capabilities.text_in)."""
 
-    def __init__(self):
+    def __init__(self, reachable: bool = True):
+        self.reachable = reachable
         self._lock = threading.Lock()
         self._items: dict[tuple[str, str], tuple[str, concurrent.futures.Future]] = {}
 
@@ -928,6 +930,9 @@ class Toolbox:
         question = str(args.get("question", "")).strip()
         if not question:
             return _result("question is empty", True)
+        if not self.questions.reachable:
+            return _result("the person cannot be asked here: this messenger does not pass on what people type. Keep what "
+                           "you saved and tell the person what is still missing.", True)
         if self.unanswered:
             return _result("the last question got no answer: do not ask again in this run. Keep what you saved and "
                            "tell the person what is still missing.", True)
@@ -935,13 +940,10 @@ class Toolbox:
         channel, thread = ctx.channel, ctx.thread
         if ctx.dm is not None:   # the answer is waited for in the DM the question went to
             channel, thread = ctx.dm(f"올려 주신 녹취를 정리하다가 여쭤봐요. {question}"), None
+        else:
+            ctx.say(f"<@{ctx.requester_user}> {question}")
+        # only now: until the question is there (a rate limit can take a minute) their next message is not its answer
         fut = self.questions.ask(channel, thread, ctx.requester_user)
-        try:
-            if ctx.dm is None:
-                ctx.say(f"<@{ctx.requester_user}> {question}")
-        except Exception:   # nobody saw it: their next message is not its answer
-            self.questions.cancel(channel, thread)
-            raise
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
         except asyncio.TimeoutError:

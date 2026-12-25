@@ -86,6 +86,7 @@ class SlackChaseTests(unittest.TestCase):
         self.state = State(self.root / ".aljal/state.db")
         self.actions = Actions(self.store, self.people, self.messenger, self.state, config,
                                clock=fakes.fixed_clock(hour=14, minute=30))
+        self.actions.background = lambda job: job()
         settings = Settings("x", "y", self.root, receipt_model="claude-haiku-5-5")
         self.l1 = fakes.FakeL1(settings, {"receipt_attach": ATTACH})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
@@ -379,6 +380,7 @@ class DiscordChaseTests(unittest.TestCase):
         self.messenger.bind(self.loop.loop, "700000000000000001")
         self.actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state-discord.db"),
                                config, clock=fakes.fixed_clock(hour=14, minute=30))
+        self.actions.background = lambda job: job()
         self.messenger.confirm_for = self.actions.confirm_for
         questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, config, questions, fix_behaviour)

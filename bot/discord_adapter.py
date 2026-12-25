@@ -708,7 +708,9 @@ def endpoint(settings, web=None):
         async def on_message(message):
             msg = messenger.incoming(message)
             if msg is not None:
-                asyncio.get_running_loop().run_in_executor(messages, handle, msg)
+                # an answer a run waits for goes with the clicks: runs may hold every message thread
+                asyncio.get_running_loop().run_in_executor(messenger.pool if inbox.is_answer(msg) else messages, handle,
+                                                           msg)
 
         @client.event
         async def on_interaction(interaction):
