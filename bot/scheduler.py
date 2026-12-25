@@ -3,7 +3,8 @@
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
   is set, ending with yesterday's model use ("어제 AI 사용: 23건, $0.41, 평균 2.1초", meter.py; left out
   on a day without calls). Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
-  default [brief].time), only when they have something. Checked every minute; a brief a restart
+  default [brief].time), only when they have something. Without a [brief].channel the first approver's part also lists
+  the card payments nobody explains (report.py). Checked every minute; a brief a restart
   missed still goes out within BRIEF_LATE, also past midnight; one that quiet hours hold overnight goes out the next
   morning (Friday's on Saturday). On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.

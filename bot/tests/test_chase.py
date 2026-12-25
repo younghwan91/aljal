@@ -171,6 +171,20 @@ class SlackChaseTests(unittest.TestCase):
         self.assertNotIn("소명 카드를 보냈어요", again)
         self.assertEqual(len(self.cards_to("DU0JUN")), 2)
 
+    def test_the_uploader_says_it_was_them(self):
+        self.answer = "저예요"
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertEqual([self.doc(i)["owner"] for i in ("EXP-20261206-01", "EXP-20261207-01")], ["@seoyeon"] * 2)
+        self.assertNotIn("쓴 사람을 몰라", self.slack.posts_to("D1")[-1]["text"])
+
+    def test_payments_left_over_name_the_brief_that_lists_them(self):
+        path = self.root / "aljal.toml"
+        path.write_text(path.read_text(encoding="utf-8").replace('channel = "#ops"', 'channel = ""'), encoding="utf-8")
+        self.answer = "모름"
+        self.upload(STATEMENT.encode("utf-8"))
+        self.assertIn("@minji의 아침 브리핑", self.asked[0])
+        self.assertIn("@minji의 아침 브리핑", self.slack.posts_to("D1")[-1]["text"])
+
     def test_one_closed_dm_does_not_stop_the_others_cards(self):
         fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})
         self.upload(STATEMENT.encode("cp949"))
@@ -377,6 +391,18 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(expense_chase.parse_owners("모름", ["4821"], ok), {})
         self.assertEqual(expense_chase.parse_owners("1111 @minji, 9999는 모름", ["9999"], ok), {})   # names another card
         self.assertEqual(expense_chase.parse_owners(None, ["4821"], ok), {})
+
+    def test_parse_owners_takes_me_only_as_the_whole_answer(self):
+        def parse(answer, cards=("4821",)):
+            return expense_chase.parse_owners(answer, list(cards), lambda h: h in ("@jun", "@minji"), "@jun")
+        for me in ("저", "저요", "저요!", "저예요.", "저에요", "나", "나야", "제가", "제가요", "제가 썼어요", "내가 썼어", "접니다",
+                   "저입니다", "본인", "본인이요", "다 저예요", "전부 제가 썼습니다", " 저요 ㅎㅎ"):
+            self.assertEqual(parse(me), {"4821": "@jun"}, me)
+        self.assertEqual(parse("다 저예요", ("4821", "1111")), {"4821": "@jun", "1111": "@jun"})
+        for other in ("저 아니에요", "저는 몰라요", "저도 모름", "제가 안 썼어요", "나중에요", "저희 팀이요", "저요?", "저랑 @minji @jun",
+                      "4821 저요", "모름"):
+            self.assertEqual(parse(other), {}, other)
+        self.assertEqual(parse("@minji"), {"4821": "@minji"})
 
     def test_with_reason_replaces_an_earlier_one(self):
         body = "\n# t\n\n## 용도\n\n점심\n영수증 없음: 처음\n\n## 메모\n\nx\n"

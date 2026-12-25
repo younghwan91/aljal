@@ -136,10 +136,30 @@ class MoneyTests(unittest.TestCase):
         md = report.to_markdown(report.build([doc(x)], MONDAY, 7, None, None, rules), MONDAY, None)
         self.assertIn("내용 확인 · 회사 규칙: 주말(토) 사용, 심야(23:10) 사용", md)
 
-    def test_cards_only_in_the_team_brief(self):
-        rows = [{"ref": "cards/x.csv#3", "date": "2026-12-03", "amount": 120000, "merchant": "AI업무도구"}]
-        self.assertEqual(run(cards=rows)["cards_without_receipt"], rows)
-        self.assertEqual(run(owner="@jun", cards=rows)["cards_without_receipt"], [])
+    def test_card_rows_go_to_the_first_approver_when_no_channel_gets_the_team_brief(self):
+        def cli(root, *extra):
+            buf = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                report.main([str(root), "--today", "2026-12-14", "--format", "json", *extra])
+            rep = json.loads(buf.getvalue())
+            return [r["merchant"] for r in rep["cards_without_receipt"]], [r["file"] for r in rep["cards_unreadable"]]
+        shown, nothing = (["카페"], ["cards/b.csv"]), ([], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = Path(tmp, "records"), Path(tmp, "cards")
+            root.mkdir()
+            folder.mkdir()
+            (folder / "a.csv").write_text("이용일자,가맹점명,이용금액\n2026-12-03,카페,5000\n", encoding="utf-8")
+            (folder / "b.csv").write_text("뭔가,다른,열\n1,2,3\n", encoding="utf-8")
+            for channel, approver_sees in (("", shown), ("#ops", nothing)):
+                with self.subTest(channel=channel):
+                    Path(tmp, "aljal.toml").write_text(
+                        '[approval]\napprover = "@hana"\nsecond_approver = "@jun"\n'
+                        f'[brief]\nchannel = "{channel}"\n', encoding="utf-8")
+                    self.assertEqual(cli(root), shown)
+                    self.assertEqual(cli(root, "--owner", "@hana"), approver_sees)
+                    self.assertEqual(cli(root, "--owner", "@hana", "--no-cards"), nothing)
+                    for other in ("@jun", "@minji"):   # the second approver, and anybody else
+                        self.assertEqual(cli(root, "--owner", other), nothing)
 
 
 class ReviewTests(unittest.TestCase):
@@ -147,6 +167,34 @@ class ReviewTests(unittest.TestCase):
         found = ids(run()["review"])
         self.assertIn("DEC-0003", found)
         self.assertNotIn("DEC-0001", found)  # agent-written but reviewed and accepted
+
+    def test_a_proposal_a_newer_decision_replaces_is_not_listed(self):
+        def dec(n, status="proposed", **k):
+            return doc({"type": "decision", "id": f"DEC-000{n}", "title": "가격", "owner": "@jun", "status": status,
+                        "created_by": "agent", "reviewed_by": "", **k})
+        amends = dec(2, amends=["DEC-0001"])   # changes a part: the first still needs its review
+        self.assertEqual(ids(run(docs=[dec(1), amends])["review"]), ["DEC-0001", "DEC-0002"])
+        for newer, listed in (("proposed", ["DEC-0002"]), ("accepted", []), ("rejected", ["DEC-0001"])):
+            with self.subTest(newer):
+                self.assertEqual(ids(run(docs=[dec(1), dec(2, newer, supersedes="DEC-0001")])["review"]), listed)
+        self.assertEqual(run(docs=[dec(1, "superseded")])["review"], [])   # a person marked it already
+        for odd in (["DEC-0001"], {"DEC-0001": None}):   # a slip by hand stops no brief
+            self.assertIn("DEC-0001", ids(run(docs=[dec(1), dec(2, supersedes=odd)])["review"]))
+
+    def test_the_section_says_how_an_item_leaves_it(self):
+        def md(*docs):
+            return report.to_markdown(run(docs=list(docs)), MONDAY, None).split("\n")
+        base = {"title": "x", "owner": "@jun", "created_by": "agent", "reviewed_by": ""}
+        decision = doc({**base, "type": "decision", "id": "DEC-0001", "status": "proposed"})
+        lines = md(decision, doc({**base, "type": "project", "id": "PRJ-0001", "status": "review"}))
+        how = lines[lines.index("## 검토 대기 초안 (2)") + 1]
+        for word in ("`records/`", "`reviewed_by`", "`status`", "`accepted`", "[승인]"):
+            self.assertIn(word, how)
+        self.assertNotIn("품의", how)
+        only_draft = md(doc({**base, "type": "approval", "id": "APR-0001", "status": "draft"}))
+        how = only_draft[only_draft.index("## 검토 대기 초안 (1)") + 1]
+        self.assertIn("품의", how)
+        self.assertNotIn("reviewed_by", how)   # filling it by hand is not how a 품의 goes on
 
     def test_types_with_their_own_section_are_not_repeated(self):
         found = ids(run()["review"])
