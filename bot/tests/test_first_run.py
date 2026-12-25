@@ -14,6 +14,7 @@ from unittest import mock
 
 from bot import main as bot_main
 from bot.config import Settings
+from bot.slack_adapter import SlackMessenger
 from bot.tests import fakes
 
 REPO = fakes.REPO
@@ -102,6 +103,10 @@ class StartTests(unittest.TestCase):
         for word in ("#ops", "#receipts", "general", "[brief] channel", "RECEIPT_CHANNELS", "PROACTIVE_CHANNELS"):
             self.assertIn(word, text)
         self.assertNotIn("300000000000000101", text)
+
+    def test_a_one_digit_hour_ends_the_start_with_the_right_form(self):
+        self.toml('[brief]\ntime = "9:00"\n')
+        self.refused("brief.time", '"09:00"')
 
     def test_an_approver_nobody_can_reach_is_warned_about(self):
         self.toml('[approval]\napprover = "@template"\n')
@@ -211,8 +216,38 @@ class RunningTests(unittest.TestCase):
                 tell.assert_called_once()
                 self.assertEqual(tell.call_args.args[2], "@minji")   # the admin of the settings that still hold
                 self.assertIn(key, tell.call_args.args[3])
-            (root / "aljal.toml").write_text('[brief]\ntime = "9:00"\n', encoding="utf-8")
+            (root / "aljal.toml").write_text('[brief]\ntime = "09:00"\n', encoding="utf-8")
             self.assertEqual(bot.secretary.config().brief.time, "09:00")
+
+
+    def test_a_brief_the_companys_own_scripts_refuse_is_told_once(self):
+        """An older scripts/report.py may refuse what the bot takes: the briefs stopped and only the log knew."""
+        root = fakes.make_repo()
+        slack = fakes.FakeSlack()
+        with mock.patch.object(bot_main, "LLM"):
+            bot = bot_main.build(Settings("", "", root, git_admin="@seoyeon"), SlackMessenger(slack, "UBOT"))
+        report = root / "scripts" / "report.py"
+        good = report.read_text(encoding="utf-8")
+
+        def brief(day):
+            bot.scheduler.clock = fakes.fixed_clock(day=day, hour=8, minute=30)
+            try:
+                bot.scheduler.morning_brief()   # the team's brief
+            except Exception:
+                pass
+            bot.scheduler.morning_brief()       # everybody's own
+            return [p["text"] for p in slack.posts_to("DU0SEO") if "brief.time" in p["text"]]
+        report.write_text("import sys\nsys.exit('config error: brief.time: no')\n", encoding="utf-8")
+        (text,) = brief(8)
+        for word in ("aljal.toml", "scripts/"):
+            self.assertIn(word, text)
+        self.assertEqual(len(brief(9)), 1)
+        report.write_text(good, encoding="utf-8")
+        self.assertEqual(len(brief(10)), 1)
+        report.write_text("import sys\nsys.exit('config error: brief.time: no')\n", encoding="utf-8")
+        self.assertEqual(len(brief(11)), 2)     # broken again
+        report.write_text("raise ValueError('brief.time')\n", encoding="utf-8")
+        self.assertEqual(len(brief(14)), 2)     # not about the settings: the log has it
 
 
 @unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")

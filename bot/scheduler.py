@@ -35,6 +35,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import threading
 from typing import Callable
 
@@ -77,6 +78,7 @@ class Scheduler:
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
         self.recover: Callable[[], None] | None = None   # what a restart cut off, once the messenger is connected
         self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
+        self.on_config_error: Callable[[str], None] | None = None   # what report.py said of aljal.toml, "" when it ran
         self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
@@ -84,6 +86,10 @@ class Scheduler:
 
     def _report(self, *args: str) -> str:
         proc = self.store.run_script("report.py", *args, timeout=120)
+        said = (proc.stderr or proc.stdout).strip()
+        wrong = proc.returncode != 0 and re.search(r"config error:|\bConfigError:", said)
+        if self.on_config_error and (wrong or proc.returncode == 0):
+            self.on_config_error(said.splitlines()[-1] if wrong else "")
         if proc.returncode != 0:
             raise ScriptError(f"report.py failed: {(proc.stderr or proc.stdout).strip()[-500:]}")
         return proc.stdout.strip()

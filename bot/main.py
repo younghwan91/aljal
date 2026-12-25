@@ -994,6 +994,9 @@ _config_lock = threading.Lock()
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
 _clash_told: dict[Path, str] = {}   # records dir -> the shared chat ids its admin heard of
+_report_told: dict[Path, str] = {}  # records dir -> the error of the company's report.py its admin heard of
+REPORT_REFUSED = ("회사 레포의 `scripts/report.py`가 `aljal.toml`을 받지 않아 아침 브리핑을 보내지 못했어요. 아래 칸을 고치거나, "
+                  "회사 레포의 `scripts/`를 봇과 같은 버전으로 바꿔 주세요.\n")
 CLASH_EFFECT = ("\n고칠 때까지 이 사람들의 버튼과 DM은 멈춰 있어요. `records/inventory/INV-PEOPLE.md`를 고치면 바로 풀려요.")
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
 ADMIN_TRIES = 120
@@ -1059,17 +1062,18 @@ def _key_notice(settings: Settings, people: People, messenger: Messenger,
     return tell
 
 
-def _clash_notice(settings: Settings, people: People, messenger: Messenger,
-                  config: Callable[[], AppConfig]) -> Callable[[str], None]:
-    """What People calls when the register changed: one DM to the admin about chat ids that two people have."""
+def _change_notice(settings: Settings, people: People, messenger: Messenger, config: Callable[[], AppConfig],
+                   known: dict[Path, str], message: Callable[[str], str], shared: bool = False) -> Callable[[str], None]:
+    """What is called with a problem as it is now ("" for none): one DM to the admin until it changes. `known` holds it
+    for every messenger's core."""
     def tell(text: str) -> None:
-        with _key_told_lock:   # each messenger's core reads the register
-            told = _clash_told.get(settings.records_dir, "")
-            _clash_told[settings.records_dir] = text
+        with _key_told_lock:
+            told = known.get(settings.records_dir, "")
+            known[settings.records_dir] = text
         if text and text != told:
-            log.error("INV-PEOPLE: %s", text)
+            log.error("%s", message(text))
             _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
-                             text + CLASH_EFFECT, shared=True)
+                             message(text), shared=shared)
     return tell
 
 
@@ -1145,7 +1149,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
-    people.on_clash = _clash_notice(settings, people, messenger, config)
+    people.on_clash = _change_notice(settings, people, messenger, config, _clash_told, lambda text: text + CLASH_EFFECT,
+                                     shared=True)
     state = State(settings.state_db)
     questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
@@ -1162,6 +1167,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
     scheduler.recover = lambda: restart.recover(actions)
+    scheduler.on_config_error = _change_notice(settings, people, messenger, config, _report_told,
+                                               lambda text: REPORT_REFUSED + text)
     scheduler.git_admin = settings.git_admin or None
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,
