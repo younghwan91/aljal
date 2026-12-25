@@ -320,6 +320,10 @@ def run(settings) -> None:
 
     web = WebhookServer(settings.webhook_host, settings.webhook_port)
     store = RecordStore(settings.records_dir, git_push=settings.git_push)
+    try:
+        store.recover_rebase()   # before anything reads a record: a killed rebase leaves the remote's versions
+    except Exception:  # writes are refused and the sync tells the admin, as with a person's unfinished rebase
+        log.exception("could not check for a rebase that was cut off")
     endpoints, routed, bots = {}, {}, {}
     for name in settings.platforms:
         own = dataclasses.replace(settings, messenger=name)

@@ -36,7 +36,7 @@ from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
 from .people import People
 from .proactive import Proactive
-from .store import Change, LockBusy, RecordStore, State
+from .store import NOT_STORED, Change, LockBusy, RecordStore, State
 from .task_followups import TaskFollowups, requester_buttons, resolve_due
 from .thread_tasks import ThreadTasks
 
@@ -202,7 +202,8 @@ class Actions:
         return "stale"
 
     def _invalid(self, click: Click, errors: list[str]) -> str:
-        self.messenger.reply_private(click, "기록을 저장하지 못했어요:\n" + "\n".join(f"• {e}" for e in errors[:5]))
+        self.messenger.reply_private(click, NOT_STORED if errors == [NOT_STORED] else
+                                     "기록을 저장하지 못했어요:\n" + "\n".join(f"• {e}" for e in errors[:5]))
         return "invalid"
 
     def _load(self, doc_id: str, doc_type: str, click: Click):

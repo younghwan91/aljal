@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import os
 import shutil
+import signal
 import subprocess
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from bot import drafts
+from bot import cards, drafts
+from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import load_app_config
 from bot.people import People
-from bot.store import GitSync, RecordStore, parse
+from bot.slack_adapter import SlackMessenger
+from bot.store import NOT_STORED, GitSync, RecordStore, State, parse
 from bot.tests import fakes
+from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, MINJI, press
 
 try:
     import resource
@@ -111,11 +117,26 @@ class CommitFailureTests(unittest.TestCase):
 
     def test_a_failing_hook_rolls_back_a_create_and_an_update(self):
         self.failing_hook()
-        for res in (task(self.store, "둘째"), self.store.update(self.doc_id, {"status": "open"})):
+        for write in (lambda: task(self.store, "둘째"), lambda: self.store.update(self.doc_id, {"status": "open"})):
+            with self.assertLogs("bot.store", "WARNING") as logs:
+                res = write()
             self.assertFalse(res.ok)
             self.assertFalse(res.committed)
-            self.assertIn("hook says no", res.errors[0])
+            self.assertEqual(res.errors, [NOT_STORED])
+            self.assertIn("hook says no", logs.output[0])
             self.assert_nothing_happened()
+
+    def test_staff_read_one_korean_sentence_and_the_log_the_rest(self):
+        lock = self.root / ".git" / "index.lock"
+        lock.touch()
+        slack = fakes.FakeSlack()
+        actions = Actions(self.store, People(self.root), SlackMessenger(slack), State(self.root / ".aljal/state.db"),
+                          lambda: load_app_config(self.root))
+        with self.assertLogs("bot.store", "WARNING") as logs:
+            self.assertEqual(actions.on_click(press(cards.TASK_DONE, self.doc_id, "U0JUN")), "invalid")
+        said = slack.named("chat_postEphemeral")[-1]["text"]
+        self.assertEqual(said, NOT_STORED)
+        self.assertIn("index.lock", logs.output[0])
 
     def test_a_missing_identity_rolls_back(self):
         git(self.root, "config", "user.name", "")
@@ -144,9 +165,10 @@ class CommitFailureTests(unittest.TestCase):
     def test_a_stale_index_lock_refuses_the_write(self):
         lock = self.root / ".git" / "index.lock"
         lock.touch()
-        res = self.store.update(self.doc_id, {"status": "open"})
+        with self.assertLogs("bot.store", "WARNING") as logs:
+            res = self.store.update(self.doc_id, {"status": "open"})
         self.assertFalse(res.ok)
-        self.assertIn("index.lock", res.errors[0])
+        self.assertIn("index.lock", logs.output[0])
         lock.unlink()
         self.assert_nothing_happened()
 
@@ -157,9 +179,10 @@ class CommitFailureTests(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", "side")
         git(self.root, "checkout", "-q", "main")
         git(self.root, "merge", "-q", "--no-ff", "--no-commit", "side")
-        res = self.store.update(self.doc_id, {"status": "open"})
+        with self.assertLogs("bot.store", "WARNING") as logs:
+            res = self.store.update(self.doc_id, {"status": "open"})
         self.assertFalse(res.ok)
-        self.assertIn("MERGE_HEAD", res.errors[0])
+        self.assertIn("MERGE_HEAD", logs.output[0])
         self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
         self.assertEqual(self.store.path_of(self.doc_id).read_text(encoding="utf-8"), self.text)
 
@@ -341,6 +364,221 @@ class SyncWithAPersonTests(unittest.TestCase):
         (self.root / ".git" / "index.lock").touch()
         self.assertFalse(self.store.sync.run_once())
         self.assertEqual(self.store.sync.kind, "push")
+
+    # ------------------------------------------------------------------ while the rebase changes files
+
+    def approval(self) -> str:
+        """An approval as the remote has it (requested), approved here and not pushed yet; its button's value."""
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        git(self.root, "push", "-q")
+        git(self.other, "pull", "-q")
+        self.push_from_elsewhere("theirs.txt", "x\n")
+        self.assertTrue(self.store.update("APR-0001", {"status": "approved", "decided_by": "@minji",
+                                                       "reviewed_by": "@minji"}).ok)
+        return "APR-0001"
+
+    def hold_rebase(self):
+        """(reached, go on): git stops where the files are the remote's, as a slow disk or many commits do."""
+        at, go, hook = (self.root / ".git" / n for n in ("held", "go", "hooks/post-checkout"))
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\ntouch '{at}'\nfor i in $(seq 1000); do [ -e '{go}' ] && exit 0; sleep 0.01; done\n",
+                        encoding="utf-8")
+        hook.chmod(0o755)
+        git(self.root, "config", "core.hooksPath", str(hook.parent))   # this throwaway repo only
+        self.addCleanup(go.touch)
+        return at, go
+
+    def test_a_read_during_the_rebase_waits_for_the_local_version(self):
+        self.approval()
+        at, go = self.hold_rebase()
+        sync = threading.Thread(target=self.store.sync.run_once)
+        sync.start()
+        fakes.wait_until(at.exists)
+        self.assertIn("status: requested", (self.root / "records/approvals/APR-0001.md").read_text(encoding="utf-8"))
+        seen = []
+        ways = {"read": lambda: self.store.read("APR-0001")[0]["status"],
+                "all_of": lambda: self.store.all_of("approval")[0]["status"],
+                "locked": self.locked_read}
+        readers = [threading.Thread(target=lambda n=n, f=f: seen.append((n, f()))) for n, f in ways.items()]
+        for t in readers:
+            t.start()
+        time.sleep(0.2)
+        go.touch()
+        for t in (*readers, sync):
+            t.join(20)
+        self.assertEqual(sorted(seen), [(n, "approved") for n in sorted(ways)])
+        self.assertIsNone(self.store.sync.kind)
+
+    def locked_read(self) -> str:
+        with self.store.doc_lock("APR-0001"):
+            return self.store.read("APR-0001")[0]["status"]
+
+    def test_a_press_is_over_before_the_rebase_begins(self):
+        """What a press read is still true when it writes: a remote edit that came between would be overwritten."""
+        doc_id = task(self.store).id
+        git(self.root, "push", "-q")
+        git(self.other, "pull", "-q")
+        rel = self.store.rel(self.store.path_of(doc_id))
+        self.push_from_elsewhere(rel, (self.other / rel).read_text(encoding="utf-8").replace(
+            "견적서 보내기", "견적서 보내기\n부가세 별도"))
+        sync = threading.Thread(target=self.store.sync.run_once)
+        with self.store.doc_lock(doc_id):
+            body = self.store.read(doc_id)[1]
+            sync.start()
+            sync.join(1)
+            res = self.store.update(doc_id, {"status": "open"}, body=body + "\n- 수락함\n")
+            self.assertTrue(res.ok, res.errors)
+        sync.join(20)
+        body = self.store.read(doc_id)[1]
+        self.assertIn("부가세 별도", body)
+        self.assertIn("- 수락함", body)
+
+    def test_neither_a_fetch_nor_a_waiting_rebase_holds_up_a_read(self):
+        self.approval()
+        net, held, fetching = self.store.sync._net, threading.Event(), threading.Event()
+
+        def fetch(*args):
+            fetching.set()
+            held.wait(10)
+            return net(*args)
+        took = []
+
+        def read():
+            began = time.monotonic()
+            self.store.read("APR-0001")
+            took.append(time.monotonic() - began)
+        with mock.patch.object(self.store.sync, "_net", fetch):
+            sync = threading.Thread(target=self.store.sync.run_once)
+            sync.start()
+            self.assertTrue(fetching.wait(10))
+            read()
+            with self.store.doc_lock("TASK-0099"):       # a press in a slow chat call: the rebase waits for it
+                held.set()
+                time.sleep(0.3)
+                other = threading.Thread(target=lambda: (read(), self.locked_read(), took.append(0.0)))
+                other.start()
+                other.join(5)
+                self.assertFalse(other.is_alive())       # another record's press goes on as well
+            sync.join(20)
+        self.assertEqual(len(took), 3)
+        self.assertLess(max(took), 0.2)
+
+    def test_a_stream_of_reads_does_not_keep_the_rebase_out(self):
+        self.approval()
+        sync = threading.Thread(target=self.store.sync.run_once)
+        sync.start()
+        end = time.monotonic() + 10
+        while sync.is_alive() and time.monotonic() < end:
+            self.store.read("APR-0001")
+        self.assertFalse(sync.is_alive())
+        self.assertIsNone(self.store.sync.kind)
+
+    def test_presses_reads_and_rebases_at_once_do_not_deadlock(self):
+        self.approval()
+        ids = [task(self.store, f"일 {n}").id for n in range(3)]
+        stop, errors = time.monotonic() + 3, []
+
+        def press_two(n):
+            while time.monotonic() < stop:
+                a, b = ((0, 1), (1, 2), (0, 2))[n]
+                a, b = ids[a], ids[b]
+                with self.store.doc_lock(a):              # one inside the other, as an expense and its approval
+                    self.store.read(b)
+                    with self.store.doc_lock(b):
+                        if not (res := self.store.update(a, {"due": f"2026-12-{20 + n}"})).ok:
+                            errors.append(res.errors)
+
+        def look():
+            while time.monotonic() < stop:
+                if self.store.read("APR-0001")[0]["status"] != "approved":
+                    errors.append("an old version was read")
+                self.store.check_all()
+
+        def pull():
+            n = 0
+            while time.monotonic() < stop:
+                self.push_from_elsewhere("theirs.txt", f"{(n := n + 1)}\n")
+                self.store.sync.run_once()
+                git(self.other, "pull", "-q", "--rebase")
+        threads = [threading.Thread(target=press_two, args=(n,), daemon=True) for n in range(3)]
+        threads += [threading.Thread(target=f, daemon=True) for f in (look, look, pull)]
+        with mock.patch.object(self.store.locks, "timeout", 10):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        self.assertFalse([t for t in threads if t.is_alive()])
+        self.assertEqual(errors, [])
+
+    # ------------------------------------------------------------------ a rebase that was cut off
+
+    def kill_rebase(self):
+        """kill -9 of the bot and its git in the middle of the background rebase."""
+        at, go = self.hold_rebase()
+        pid = os.fork()
+        if pid == 0:
+            os.setpgid(0, 0)
+            threading.Thread(target=lambda: (fakes.wait_until(at.exists), os.killpg(0, signal.SIGKILL))).start()
+            self.store.sync.run_once()
+            os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+        git(self.root, "config", "--unset", "core.hooksPath")
+        self.assertTrue((self.root / ".git" / "rebase-merge").exists())
+
+    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
+    def test_the_bot_takes_back_its_own_rebase(self):
+        self.approval()
+        (self.root / "shared.txt").write_text("a person's edit\n", encoding="utf-8")   # stashed by the rebase
+        head = git(self.root, "rev-parse", "HEAD")
+        self.kill_rebase()
+        git(self.root, "rm", "-q", "--cached", "theirs.txt")                           # cut in the middle of a checkout:
+        (self.root / ".git" / "index.lock").touch()                                    # not listed yet, and still locked
+        (self.root / "mine.txt").write_text("a person's new file\n", encoding="utf-8")
+        store = RecordStore(self.root)
+        store.INDEX_LOCK_DELAYS = (0.01,)
+        store.recover_rebase()
+        self.assertIsNone(store.unfinished())
+        self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "branch", "--show-current")), (head, "main"))
+        self.assertEqual(store.read("APR-0001")[0]["status"], "approved")
+        self.assertEqual((self.root / "shared.txt").read_text(encoding="utf-8"), "a person's edit\n")
+        self.assertTrue((self.root / "mine.txt").exists())
+        self.assertTrue(store.update("APR-0001", {"status": "purchased"}).ok)
+        self.assertTrue(self.store.sync.run_once())
+        self.assertEqual(self.told, [])
+
+    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
+    def test_the_next_sync_takes_it_back_too(self):
+        self.approval()
+        self.kill_rebase()
+        self.assertTrue(self.store.sync.run_once())
+        self.assertEqual(self.store.read("APR-0001")[0]["status"], "approved")
+        self.assertEqual(self.told, [])
+
+    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
+    def test_a_rebase_a_person_began_after_the_kill_is_left_alone(self):
+        self.approval()
+        self.kill_rebase()
+        git(self.root, "rebase", "--abort")
+        env = {**os.environ, "GIT_SEQUENCE_EDITOR": "sed -i 's/^pick/edit/'"}
+        subprocess.run(["git", "-C", str(self.root), "rebase", "-q", "-i", "@{u}"], check=True, capture_output=True, env=env)
+        self.store.recover_rebase()
+        self.assertEqual(self.store.unfinished(), "rebase-merge")
+        self.assertFalse(self.store.sync.run_once())
+        self.assertEqual(self.store.unfinished(), "rebase-merge")
+        self.assertEqual(self.store.sync.kind, "unfinished")
+
+    def test_a_rebase_cut_before_it_moved_anything(self):
+        self.approval()
+        shared = self.root / "shared.txt"
+        shared.write_text("a person's edit\n", encoding="utf-8")
+        with self.store.own_rebase():                       # what git has done by then: the edit is stashed
+            state = self.root / ".git" / "rebase-merge"
+            state.mkdir()
+            (state / "autostash").write_text(git(self.root, "stash", "create") + "\n", encoding="utf-8")
+            git(self.root, "checkout", "-q", "--", "shared.txt")
+        self.store.recover_rebase()
+        self.assertIsNone(self.store.unfinished())
+        self.assertEqual(shared.read_text(encoding="utf-8"), "a person's edit\n")
 
 
 if __name__ == "__main__":
