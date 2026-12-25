@@ -2,6 +2,8 @@
 get their card back, and no model runs again by itself. Each cut is a real one: a forked child does the work and
 exits at the given call."""
 import os
+import sqlite3
+import time
 import unittest
 from unittest import mock
 
@@ -203,6 +205,30 @@ class RestartTests(unittest.TestCase):
         with mock.patch.object(restart.OpenWork, "_db", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.approve(), "ok")
         self.assertEqual(len(self.slack.posts_to("DU0SEO")), 1)
+
+    def test_a_locked_state_db_does_not_hold_up_a_press(self):
+        work = self.actions.work
+        blocker = sqlite3.connect(work.path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+        began = time.monotonic()
+        with self.assertLogs("bot.restart", "WARNING"), work.during("button", "button:APR-0001", user=MINJI):
+            pass
+        self.assertLess(time.monotonic() - began, 2)
+        blocker.execute("ROLLBACK")
+
+    def test_a_row_that_could_not_be_removed_goes_with_the_next_one(self):
+        work = self.actions.work
+        work.begin("button", "button:APR-0001", user=MINJI, docs=("APR-0001",))
+        blocker = sqlite3.connect(work.path, isolation_level=None)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+        with self.assertLogs("bot.restart", "WARNING"):
+            work.end("button:APR-0001")
+        blocker.execute("ROLLBACK")
+        work.begin("ask", "message:1", user=MINJI)
+        with mock.patch.object(work, "RUN", "next"):
+            self.assertEqual([r["key"] for r in work.cut()], ["message:1"])
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ FOLLOWUP_AGAIN = "후속 메일 초안을 쓰는 중에 봇이 다시 시작됐�
 class OpenWork(StateDB):
     """The rows. Bookkeeping must never stop the work itself: a locked or broken state db is only logged."""
 
+    WAIT = 0.25   # seconds for a locked db: a press holds its document's lock meanwhile, and losing a row is the lesser harm
     RUN = uuid.uuid4().hex   # this process
     COLUMNS = ("key", "kind", "user", "channel", "reply_to", "docs", "ref", "run", "at")
     TABLES = (
@@ -53,6 +54,7 @@ class OpenWork(StateDB):
     def __init__(self, path, platform: str):
         super().__init__(path)
         self.platform = platform
+        self._ended: set[str] = set()   # keys whose row could not be removed: it goes with the next write
 
     @staticmethod
     def message_key(channel: str, message: str) -> str:
@@ -69,6 +71,7 @@ class OpenWork(StateDB):
 
     def begin(self, kind: str, key: str, *, user: str, channel: str = "", reply_to: str | None = None,
               docs: tuple[str, ...] = (), ref: str = "") -> None:
+        self._ended.discard(key)
         self._write("INSERT OR REPLACE INTO open_work (platform, key, kind, user, channel, reply_to, docs, ref, run, "
                     "at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (self.platform, key, kind, user, channel, reply_to or "", " ".join(docs), ref, self.RUN,
@@ -80,12 +83,17 @@ class OpenWork(StateDB):
                     (doc_id, self.platform, key))
 
     def end(self, key: str) -> None:
+        self._ended.add(key)
         self._write("DELETE FROM open_work WHERE platform = ? AND key = ?", (self.platform, key))
 
     def _write(self, sql: str, values: tuple) -> None:
+        ended = list(self._ended)
         try:
-            with self._db() as db:
+            with self._db(self.WAIT) as db:
                 db.execute(sql, values)
+                db.executemany("DELETE FROM open_work WHERE platform = ? AND key = ?",
+                               [(self.platform, key) for key in ended])
+            self._ended.difference_update(ended)
         except sqlite3.Error:
             log.warning("could not note the open work", exc_info=True)
 
