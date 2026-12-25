@@ -34,6 +34,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 from . import cards
 from .expense_chase import HANDLE, MAX_DRAFTS
@@ -183,8 +184,9 @@ def _clean(value, limit: int = 160) -> str:
     return " ".join(str(value or "").replace("«", "").replace("»", "").split())[:limit]
 
 
-def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, bytes]], dict]:
-    """(PDF attachments as (file name, bytes), the headers worth showing) of a mail saved as .eml.
+def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, bytes]], dict, list[str]]:
+    """(PDF attachments as (file name, bytes), the headers worth showing, the names of the other attachments) of a
+    mail saved as .eml.
     A mail forwarded as an attachment is searched too; its own From and Subject come first."""
     msg = email.message_from_bytes(data, policy=email.policy.default)
     heads = [msg] + [p.get_payload()[0] for p in msg.walk()
@@ -195,18 +197,33 @@ def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, 
     if original is not msg:
         headers["forwarded_by"] = _clean(msg.get("From"))
     out: list[tuple[str, bytes]] = []
+    others: list[str] = []
+    html = unquote("".join((p.get_payload(decode=True) or b"").decode("latin-1") for p in msg.walk()
+                           if p.get_content_type() == "text/html" and not p.get_filename()))
     for part in msg.walk():
         if part.is_multipart():
             continue
         name = part.get_filename() or ""
-        if part.get_content_type() != "application/pdf" and not name.lower().endswith(".pdf"):
-            continue
-        payload = part.get_payload(decode=True) or b""
-        if b"%PDF" in payload[:1024]:
-            out.append((_clean(name, 80) or f"attachment-{len(out) + 1}.pdf", payload))
-        if len(out) >= limit:
-            break
-    return out, headers
+        if part.get_content_type() == "application/pdf" or name.lower().endswith(".pdf"):
+            payload = part.get_payload(decode=True) or b""
+            if b"%PDF" in payload[:1024]:
+                if len(out) < limit:
+                    out.append((_clean(name, 80) or f"attachment-{len(out) + 1}.pdf", payload))
+                continue
+        if name and not _in_the_text(part, html):
+            others.append(_clean(name, 80))
+    return out, headers, others
+
+
+def _in_the_text(part, html: str) -> bool:
+    """Whether a mail part belongs to the text (a logo in the signature, the mail's own signature), not an
+    attachment. Gmail gives every attachment a Content-ID, so for one the text has to show it."""
+    kind = part.get_content_type()
+    if kind.endswith("signature"):   # application/pkcs7-signature, pgp-signature
+        return True
+    cid = str(part.get("Content-ID") or "").strip().strip("<>")
+    return bool(kind.startswith("image/") and cid
+                and (part.get_content_disposition() != "attachment" or f"cid:{cid}" in html))
 
 
 def mail_note(headers: dict) -> str:
@@ -306,10 +323,14 @@ class Invoices:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return done
         if is_mail(f):
-            pdfs, headers = mail_pdfs(data, MAX_DOCUMENTS + 1)   # one more, to tell when some are left out
+            pdfs, headers, others = mail_pdfs(data, MAX_DOCUMENTS + 1)   # one more, to tell when some are left out
             if not pdfs:
                 sec.say(route, f"메일(`{_clean(f.name, 80) or 'eml'}`)에 PDF 첨부가 없어요. 본문만 있는 청구서·영수증이면 "
                                "PDF로 저장(인쇄)해서 보내 주세요.")
+            if others:
+                sec.say(route, f"메일의 이 첨부 {len(others)}개는 읽지 않았어요: " + ", ".join(f"`{x}`" for x in others[:10])
+                        + ". 증빙이면 그 파일만 따로 보내 주세요.")
+            if not pdfs:
                 return done
             note = mail_note(headers)
         else:
@@ -602,6 +623,12 @@ class Invoices:
         if unread := result.get("unread"):
             lines.append(f"• 날짜·금액·승인번호를 읽지 못한 {len(unread)}건은 기록하지 않았어요 (직접 확인해 주세요): "
                          + ", ".join(f"{r['row']}행 {r['date']} {r['supplier']} {r['amount']}" for r in unread[:5]))
+            if any(r["why"] == "invoice_no_rounded" for r in unread):
+                lines.append("  - 승인번호가 엑셀에서 저장하며 깨졌어요 (2.02612E+23 같은 값). 홈택스에서 목록을 다시 내려받아, "
+                             "엑셀로 저장하지 말고 그대로 보내 주세요")
+        if sheets := result.get("other_sheets"):
+            lines.append("• 첫 시트만 읽었어요. " + ", ".join(f"`{_clean(s, 40)}`" for s in sheets[:10])
+                         + " 시트는 읽지 않았어요. 시트마다 파일로 저장해 보내 주세요")
         lines.append("목록 파일은 저장하지 않았어요. 돈은 움직이지 않았고 세무 판단(공제 여부 등)은 하지 않아요. "
                      "확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)
