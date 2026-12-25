@@ -389,6 +389,27 @@ class StatementTests(Base):
         result = self.run_match(self.raw(HEADER.strip() + ",통화\n" + "\n".join(rows) + "\n"))
         self.assertEqual((result["unread"], len(result["no_receipt"])), ([], len(won)))
 
+    def test_a_payment_without_a_won_amount_is_reported(self):
+        head = "이용일자,이용카드,가맹점명,이용금액,해외이용금액(US$),승인번호\n"
+        result = self.run_match(self.raw(head + "2026.12.03,4821,새가게,12000,,111\n2026.12.04,4821,OPENAI,,20.00,222\n"
+                                         "2026.12.05,4821,AWS,0,41.10,333\n2026.12.06,4821,카드 등록,0,,\n"))
+        self.assertEqual([(r["ref"].split("#")[1], r["merchant"], r["amount"], r["why"]) for r in result["unread"]],
+                         [("3", "OPENAI", "빈칸 (해외이용금액(US$): 20.00)", "amount"),
+                          ("4", "AWS", "0 (해외이용금액(US$): 41.10)", "amount"), ("5", "카드 등록", "0", "amount")])
+        self.assertEqual([r["merchant"] for r in result["no_receipt"]], ["새가게"])
+
+    def test_totals_headings_and_cancelled_rows_of_0_won_are_not_reported(self):
+        head = "이용일자,이용카드,가맹점명,이용금액,승인번호,승인구분,취소금액\n"
+        for name, rows in {
+            "totals": "합계,,,0,,,\n,,소계,0,,,\n2026.12.31,4821,해외이용 소계,0,,,\n2026.12.31,,합계,,,,\n",
+            "headings": "2026.12.01 ~ 2026.12.31,,이용내역,,3건,,\n2026.12.01,,해외 이용내역,,,,\n,,,,,,\n" + head,
+            "marked": "2026.12.03,4821,하늘전자,0,31,승인취소,\n",
+            "an amount given back": "2026.12.03,4821,하늘전자,0,31,승인,900000\n",
+            "its cancellation has a row": "2026.12.03,4821,하늘전자,0,31,승인,\n2026.12.04,4821,하늘전자,0,31,취소,\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_match(self.raw(head + rows))["unread"], [])
+
     def test_a_row_whose_date_cannot_be_read_is_reported(self):
         p = self.card(['12/05,4821,하늘전자,"200,000",1', "2026.12.06,4821,카페,5000,2", ",4821,택시,8000,3",
                        '합계,,,"213,000",', '총 3건,,합계,"213,000",', ",,,,"])

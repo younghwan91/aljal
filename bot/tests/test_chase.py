@@ -328,6 +328,14 @@ class SlackChaseTests(unittest.TestCase):
         self.assertIn("이미 기록된 결제 2건", summary)
         self.assertNotIn("기록하지 못한", summary)
 
+    def test_foreign_payments_without_a_won_amount_are_told(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,해외이용금액(US$)\n2026.12.04,****-4821,OPENAI,,20.00\n"
+                    "2026.12.05,****-4821,AWS,0,41.10\n".encode())
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("2건은 기록하지 않았어요", text)
+        self.assertIn("2행 2026-12-04 OPENAI 빈칸", text)
+        self.assertIn("3행 2026-12-05 AWS 0", text)
+
     def test_the_purpose_sent_with_a_photo_keeps_the_rest_of_the_body(self):
         body = ("# 택시\n\n## 용도\n\n모름\n부분취소된 1,000원을 뺀 금액이에요.\n영수증 없음: 분실\n\n"
                 "## 메모\n\n사람이 적은 말\n")
