@@ -2,6 +2,7 @@
 import datetime as dt
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -543,6 +544,12 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'time: "25:00"\nmatch_state:'))
         self.assertTrue(any(e.startswith("time:") for e in self.errors()["expenses/EXP-20261205-01.md"]))
 
+    def test_the_hundredth_expense_of_a_day(self):
+        text = EXPENSE.replace("EXP-20261205-01", "EXP-20261205-100")
+        self.write("expenses/EXP-20261205-100.md", text)
+        self.write("approvals/APR-0001.md", APPROVAL.replace("expenses: []", "expenses: [EXP-20261205-100]"))
+        self.assertEqual(self.errors(), {})
+
     def test_expense_date_must_match_id(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))
         self.assertTrue(any("must be the day in the id" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
@@ -774,6 +781,14 @@ class NewTests(Base):
 
 class NewCreateTests(Base):
     """new.create: the import path the bot uses instead of running new.py."""
+
+    def test_today_is_the_company_day_not_the_hosts(self):
+        kst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+        for tz in ("Etc/GMT+12", "Pacific/Kiritimati"):   # one of them is always on another day than Seoul
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "new.py"), "task", "--title", "x", "--owner",
+                                  "@jun", "--root", str(self.root)], capture_output=True, text=True, check=True,
+                                 env={**os.environ, "TZ": tz}).stdout.strip()
+            self.assertEqual(validate.parse_frontmatter(Path(out).read_text(encoding="utf-8"))[0]["date"], kst, tz)
 
     def test_create_returns_id_and_path_like_the_cli(self):
         doc_id, path = new.create("task", title="견적서", owner="@jun", date="2026-12-07", root=self.root)

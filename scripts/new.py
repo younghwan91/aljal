@@ -118,7 +118,12 @@ def create(doc_type: str, *, title: str, owner: str, date: str | None = None, by
         if "{date}" in schema["x-id-format"]:
             # silently using today would put the wrong date into a permanent id
             raise NewError(f"--date is required for {doc_type}: pass the day it happened, not the day you write it")
-        date = dt.date.today().isoformat()
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import config   # only here: the bot always gives the date
+        try:
+            date = config.today(config.load(start=Path(root))).isoformat()
+        except config.ConfigError as e:
+            raise NewError(f"config error: {e}") from None
     try:
         day = dt.date.fromisoformat(date)
     except ValueError:
