@@ -24,7 +24,7 @@ import logging
 import re
 from pathlib import Path
 
-from . import textguard
+from . import cards, textguard
 from .store import RecordStore, ScriptError, parse, set_fields, write_atomic
 
 log = logging.getLogger(__name__)
@@ -37,11 +37,14 @@ REQUIRED = {"mail": ("to", "subject"), "sms": ("to", "channel"), "doc": ("title"
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
-def prepare(text: str, source: str, kind: str, owner: str = "") -> tuple[str, list[str]]:
-    """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent."""
+def prepare(text: str, source: str, kind: str, owner: str = "", outside: bool = True) -> tuple[str, list[str]]:
+    """The draft file with `source`, `status: draft` and `owner` set, or the errors to give back to the agent.
+    Without `outside` (nothing from outside the company was read) it loses lines that say it was."""
     # no lone \r (it would become a line on disk) and nothing the person reading the draft cannot see: they send
     # what is in the file
     text = textguard.visible("\n".join((text or "").strip().splitlines())) + "\n"
+    if not outside:
+        text = cards.without_outside(text, start=True)
     try:
         meta, body = parse(text)
     except (ValueError, StopIteration):

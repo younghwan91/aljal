@@ -81,6 +81,14 @@ def outside(body: str) -> bool:
     return any(line.strip() == OUTSIDE_LINE for line in (body or "").splitlines())
 
 
+def without_outside(text: str, start: bool = False) -> str:
+    """`text` without the lines `outside` looks for (`start`: also those that go on after its words): in a model's
+    text they are no mark, as only code knows what was read."""
+    def said(line: str) -> bool:
+        return line.strip().startswith(OUTSIDE_LINE) if start else outside(line)
+    return "".join(x for x in text.splitlines(keepends=True) if not said(x))
+
+
 def _outside_lines(body: str) -> list[str]:
     return [OUTSIDE_LINE] if outside(body) else []
 

@@ -460,6 +460,12 @@ class Toolbox:
         read = self.ctx.staff is not None and self.ctx.outside_read
         return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
 
+    @staticmethod
+    def _own_body(args: dict, line: str) -> str | None:
+        """The body the model gave (None: none), without that line unless code writes it (`line`)."""
+        body = args.get("body")
+        return body if line or body is None else cards.without_outside(body)
+
     def _outside_request(self, doc_type, doc_id: str | None = None) -> dict | None:
         """Refuses a write the request behind this run does not cover, whatever an attached file says."""
         if self.ctx.only_doc and doc_id != self.ctx.only_doc:
@@ -549,10 +555,11 @@ class Toolbox:
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
-        res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=args.get("body"),
+        line = self._outside_line()
+        res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=self._own_body(args, line),
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
-                                extra_paths=self._commit_paths(), line=self._outside_line())
+                                extra_paths=self._commit_paths(), line=line)
         self._after_write(res)
         if not res.ok:
             return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
@@ -635,9 +642,10 @@ class Toolbox:
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
-        res = self.store.update(doc_id, fields, body=args.get("body"),
+        line = self._outside_line(body)
+        res = self.store.update(doc_id, fields, body=self._own_body(args, line),
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
-                                        f"for {self.ctx.requester}", line=self._outside_line(body))
+                                        f"for {self.ctx.requester}", line=line)
         if not res.ok:
             return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
         if doc_id not in self.ctx.updated:
@@ -733,7 +741,8 @@ class Toolbox:
         else:
             return _result(f"source must be the id of the record the {kind} is based on (or {platform} when there "
                            f"is none); {source or 'nothing'} is not a record", True)
-        text, errors = drafts.prepare(str(args.get("text") or ""), source, kind, owner=self.ctx.requester)
+        text, errors = drafts.prepare(str(args.get("text") or ""), source, kind, owner=self.ctx.requester,
+                                      outside=self.ctx.outside_read)
         if errors:
             return _result("not written:\n- " + "\n- ".join(errors), True)
         rel, committed = drafts.write(self.store, stem, kind, text,
