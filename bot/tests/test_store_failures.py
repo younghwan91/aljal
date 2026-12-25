@@ -20,7 +20,7 @@ from bot.agent import PendingQuestions, RunContext, Toolbox, call_tool
 from bot.config import load_app_config
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
-from bot.store import NOT_STORED, GitSync, RecordStore, State, parse
+from bot.store import NOT_STORED, SYNC_TEXT, GitSync, RecordStore, State, parse
 from bot.tests import fakes
 from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, MINJI, press
 
@@ -434,9 +434,28 @@ class SyncWithAPersonTests(unittest.TestCase):
 
     def test_an_index_lock_during_the_rebase_is_not_a_conflict(self):
         self.push_from_elsewhere("theirs.txt", "x\n")
-        (self.root / ".git" / "index.lock").touch()
+        lock = self.root / ".git" / "index.lock"
+        lock.touch()
+        self.store.INDEX_LOCK_DELAYS = (0.01,)
         self.assertFalse(self.store.sync.run_once())
-        self.assertEqual(self.store.sync.kind, "push")
+        self.assertEqual(self.store.sync.kind, "locked")
+        lock.unlink()
+        self.assertTrue(self.store.sync.run_once())
+        self.assertIsNone(self.store.sync_problem())
+
+    def test_a_lock_that_blocks_writes_is_no_successful_sync(self):
+        self.store.INDEX_LOCK_DELAYS = (0.01,)
+        for name in ("index.lock", "HEAD.lock", "refs/heads/main.lock"):   # whoever left it: there is no mark of ours
+            with self.subTest(name):
+                lock = self.root / ".git" / name
+                lock.touch()
+                self.assertFalse(self.store.sync.run_once())
+                self.assertFalse(self.store.sync.run_once())
+                self.assertTrue(lock.exists())
+                self.assertEqual(self.told, [SYNC_TEXT["locked"]])
+                lock.unlink()
+                self.assertTrue(self.store.sync.run_once())
+                self.told.clear()
 
     # ------------------------------------------------------------------ while the rebase changes files
 
@@ -652,6 +671,166 @@ class SyncWithAPersonTests(unittest.TestCase):
         self.store.recover_rebase()
         self.assertIsNone(self.store.unfinished())
         self.assertEqual(shared.read_text(encoding="utf-8"), "a person's edit\n")
+
+    def cut(self, name: str = "", over: bool = False):
+        """The background rebase as a kill leaves it: its first step done, or all of them (`over`). `name` is a new
+        file that the remote brings."""
+        self.store.INDEX_LOCK_DELAYS = (0.01,)
+        if name:
+            self.push_from_elsewhere(name, "from the remote, whole\n")
+        git(self.root, "fetch", "-q")
+        rebase = self.store.own_rebase()
+        env = {**os.environ, **rebase.__enter__()}   # never left
+        self.addCleanup(lambda: rebase)
+        steps = [] if over else ["-c", "sequence.editor=sed -i 1ibreak"]
+        subprocess.run(["git", "-C", str(self.root), *steps, "rebase", "--autostash", *([] if over else ["-i"]), "-q",
+                        "@{u}"], check=True, capture_output=True, env=env)
+
+    def assert_works(self, amount: int):
+        self.assertIsNone(self.store.unfinished())
+        self.assertEqual(self.store.read("APR-0001")[0]["status"], "approved")
+        res = self.store.update("APR-0001", {"amount": amount})
+        self.assertTrue(res.ok, res.errors)
+        self.assertTrue(self.store.sync.run_once(), self.store.sync.kind)
+        self.assertEqual(self.told, [])
+        self.assertEqual(self.copies(), [])
+        self.assertFalse((self.root / ".git" / "aljal-rebase").exists())
+
+    def copies(self) -> list[str]:
+        return git(self.root, "for-each-ref", "--format=%(refname)", "refs/aljal").splitlines()
+
+    def test_locks_the_killed_git_left_are_removed(self):
+        self.approval()
+        names = ("index.lock", "HEAD.lock", "AUTO_MERGE.lock", "CHERRY_PICK_HEAD.lock", "packed-refs.lock",
+                 "refs/heads/main.lock")
+        for n, (name, over) in enumerate((name, over) for name in names for over in (False, True)):
+            with self.subTest(name, over=over):
+                self.assertTrue(self.store.update("APR-0001", {"amount": 1000 + n}).ok)
+                self.cut(f"new{n}.txt", over)
+                lock = self.root / ".git" / name
+                lock.touch()
+                self.store.recover_rebase()
+                self.assertFalse(lock.exists())
+                self.assert_works(2000 + n)
+                git(self.other, "pull", "-q")
+
+    def test_a_lock_somebody_else_may_hold_stays(self):
+        self.approval()
+        lock, mark = self.root / ".git" / "index.lock", self.root / ".git" / "aljal-rebase"
+        self.cut()
+        lock.touch()
+        with subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.root / "records", stdin=subprocess.PIPE) as person:
+            self.store.recover_rebase()
+            self.assertTrue(lock.exists())
+            self.assertFalse(self.store.sync.run_once())
+            self.assertEqual(len(self.told), 1)
+            person.stdin.close()
+        at = mark.stat().st_mtime
+        for other in (at - 5, at + 3600):        # older than our rebase, or made long after it was cut off
+            os.utime(lock, (other, other))
+            self.store.recover_rebase()
+            self.assertTrue(lock.exists())
+        os.utime(lock, (at + 1, at + 1))
+        self.store.recover_rebase()
+        self.assertFalse(lock.exists())
+        self.told.clear()
+        self.assert_works(1)
+
+    def test_a_file_the_checkout_was_writing(self):
+        self.approval()
+        new = self.root / "new.txt"
+        for n, text in enumerate(("", "from the rem", "from the remote, whole\n")):
+            with self.subTest(text):
+                if n:
+                    git(self.other, "pull", "-q")
+                    git(self.other, "rm", "-q", "new.txt")
+                    git(self.other, "commit", "-q", "-m", "again")
+                    git(self.other, "push", "-q")
+                    self.assertTrue(self.store.sync.run_once())
+                    self.assertTrue(self.store.update("APR-0001", {"amount": 100 + n}).ok)
+                self.cut("new.txt")
+                git(self.root, "rm", "-q", "--cached", "new.txt")   # not listed yet
+                new.write_text(text, encoding="utf-8")
+                self.store.recover_rebase()
+                self.assertFalse(new.exists())
+                self.assertTrue(self.store.sync.run_once(), self.store.sync.kind)
+                self.assertEqual(new.read_text(encoding="utf-8"), "from the remote, whole\n")
+
+    def test_a_person_s_file_where_the_remote_has_one_stays(self):
+        self.approval()
+        self.cut("new.txt")
+        new = self.root / "new.txt"
+        git(self.root, "rm", "-q", "--cached", "new.txt")
+        new.write_text("from the remote, but mine\n", encoding="utf-8")
+        self.store.recover_rebase()
+        self.assertEqual(new.read_text(encoding="utf-8"), "from the remote, but mine\n")
+        self.assertIsNone(self.store.unfinished())
+
+    def test_a_person_s_fix_before_the_next_start_is_kept_in_a_copy(self):
+        self.approval()
+        (self.root / "shared.txt").write_text("edited before the rebase\n", encoding="utf-8")
+        created = task(self.store).id                                      # ours only: gone while the rebase is open
+        self.cut("new.txt")
+        path = self.store.records / "tasks" / f"{created}.md"
+        self.assertFalse(path.exists())
+        files = {self.root / "theirs.txt": "fixed by hand\n", self.root / "staged.txt": "a new file, staged\n",
+                 path: "written again by hand\n"}
+        for file, text in files.items():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        git(self.root, "add", "staged.txt")
+        (self.root / "mine.txt").write_text("untracked, in nobody's way\n", encoding="utf-8")
+        (self.root / ".git" / "index.lock").touch()
+        store, told = RecordStore(self.root, git_push=True), []            # the next start: nobody to tell yet
+        store.INDEX_LOCK_DELAYS = (0.01,)
+        store.recover_rebase()
+        self.assertIsNone(store.unfinished())
+        self.assertTrue(store.read(created))
+        self.assertEqual((self.root / "shared.txt").read_text(encoding="utf-8"), "edited before the rebase\n")
+        self.assertTrue((self.root / "mine.txt").exists())
+        copy, = self.copies()
+        for file, text in files.items():
+            self.assertEqual(git(self.root, "show", f"{copy}:{store.rel(file)}") + "\n", text)
+        store.sync = GitSync(store, delays=(), interval=3600, net_timeout=30)
+        store.sync.request = mock.Mock()
+        store.on_sync_failure = mock.Mock(side_effect=RuntimeError("not connected yet"))
+        self.assertTrue(store.sync.run_once())
+        store.on_sync_failure = told.append
+        for _ in range(2):
+            self.assertTrue(store.sync.run_once())
+        self.assertEqual(len(told), 1)
+        self.assertIn(copy, told[0])
+        self.assertIsNone(store.sync_problem())
+        self.assertNotIn("aljal", git(self.root, "ls-remote", "origin"))
+
+    def test_what_the_rebase_left_makes_no_copy(self):
+        self.approval()
+        (self.root / "shared.txt").write_text("edited before the rebase\n", encoding="utf-8")
+        self.cut("new.txt")
+        self.store.recover_rebase()
+        self.assertEqual((self.root / "shared.txt").read_text(encoding="utf-8"), "edited before the rebase\n")
+        self.assert_works(1)
+
+    def test_without_the_copy_nothing_is_taken_back(self):
+        self.approval()
+        self.cut("new.txt")
+        fixed = self.root / "theirs.txt"
+        fixed.write_text("fixed by hand\n", encoding="utf-8")
+        real = self.store._git
+
+        def full_disk(*args, **kw):
+            if args[0] == "commit-tree":
+                return subprocess.CompletedProcess(args, 128, "", "No space left on device")
+            return real(*args, **kw)
+        with mock.patch.object(self.store, "_git", full_disk):
+            for _ in range(2):
+                self.assertFalse(self.store.sync.run_once())
+        self.assertEqual(fixed.read_text(encoding="utf-8"), "fixed by hand\n")
+        self.assertEqual(self.store.unfinished(), "rebase-merge")
+        self.assertEqual(self.told, [SYNC_TEXT["unfinished"]])
+        self.assertTrue(self.store.sync.run_once())
+        self.assertEqual(len(self.copies()), 1)
+        self.assertEqual(len(self.told), 2)
 
 
 if __name__ == "__main__":
