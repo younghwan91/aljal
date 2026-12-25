@@ -84,6 +84,11 @@ def with_reason(body: str, reason: str) -> str:
     return body[:start] + "\n\n" + (kept + "\n" if kept else "") + line + "\n" + ("\n" if nxt else "") + body[end:]
 
 
+def _row(ref: str) -> str:
+    """'cards/card.csv#4' -> '4행'."""
+    return f"{ref.rsplit('#', 1)[-1]}행"
+
+
 def _approval(v) -> str:
     return re.sub(r"\s", "", str(v or "")).lstrip("0")
 
@@ -333,8 +338,13 @@ class ExpenseChase:
             lines.append(f"• 결제가 취소됐는데 지출로 남아 있는 {len(gone)}건 (사람이 확인해 주세요): "
                          + ", ".join(f"`{c['id']}`" for c in gone[:10]))
         if unread := result.get("unread"):
-            lines.append(f"• 금액을 원으로 읽지 못한 {len(unread)}건 (외화일 수 있어요, 직접 확인해 주세요): "
-                         + ", ".join(f"{r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
+            lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
+                         + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
+        if odd := result.get("cancel_unpaired"):
+            lines.append(f"• 어느 결제의 취소인지 확실하지 않은 {len(odd)}건은 그대로 뒀어요 (직접 확인해 주세요): " + ", ".join(
+                f"{_row(c['ref'])} {c['date']} {c['merchant']} {cards.won(c['amount'])}"
+                + (" ↔ " if c["payments"] or c["expenses"] else "")
+                + ", ".join([*map(_row, c["payments"]), *(f"`{i}`" for i in c["expenses"])]) for c in odd[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)
 

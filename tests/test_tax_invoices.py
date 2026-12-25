@@ -202,7 +202,7 @@ class ClassifyTests(unittest.TestCase):
     def test_example_rows(self):
         rows = self.result()
         self.assertEqual({k: r["state"] for k, r in rows.items()},
-                         {5: "new", 6: "recorded", 7: "new", 8: "new", 9: "skipped"})
+                         {5: "new", 6: "recorded", 7: "new", 8: "new", 9: "correction"})
         self.assertEqual(rows[6]["expense"], "EXP-20261205-01")          # its invoice_no is recorded
         self.assertEqual(rows[7]["past_owner"], {"value": "@jun", "owners": {"@jun": 1}})   # 하늘전자 by business no.
         self.assertIsNone(rows[8]["past_owner"])
@@ -243,6 +243,52 @@ class ClassifyTests(unittest.TestCase):
     def row(n: int, date: str) -> tax_invoices.TaxRow:
         return tax_invoices.TaxRow(row=n, date=tax_invoices.dt.date.fromisoformat(date), invoice_no=f"INV-{n}",
                                    supplier="클린오피스", amount=330000)
+
+    A, B, C = "20261203-10000000-aaaaaaa1", "20261210-10000000-aaaaaaa2", "20261210-10000000-aaaaaaa3"
+
+    def read(self, *rows) -> dict:
+        path = self.dir / "list.csv"
+        path.write_text("작성일자,승인번호,상호,합계금액\n" + "".join(r + "\n" for r in rows), encoding="utf-8")
+        code, out, err = self.run_cli(str(path), "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_a_cancelled_invoice_is_not_spending(self):
+        rows = self.read(f"2026-12-03,{self.A},부품상사,1100000", f"2026-12-03,{self.B},부품상사,-1100000",
+                         f"2026-12-03,{self.C},부품상사,990000")["rows"]
+        self.assertEqual([r["state"] for r in rows], ["cancelled", "cancelled", "new"])
+        self.assertEqual([r.get("rows") for r in rows], [[3], [2], None])
+
+    def test_a_correction_that_is_not_surely_one_invoice_names_the_rows(self):
+        cases = {
+            "price cut": ([f"2026-12-03,{self.A},부품상사,1100000", f"2026-12-10,{self.B},부품상사,-110000"], 1, []),
+            "two alike": ([f"2026-12-03,{self.A},부품상사,1100000", f"2026-12-03,{self.B},부품상사,-1100000",
+                           f"2026-12-03,{self.C},부품상사,1100000"], 1, [2, 4]),
+            "before it": ([f"2026-12-10,{self.C},부품상사,1100000", f"2026-12-03,{self.A},부품상사,-1100000"], 1, []),
+            "another supplier": ([f"2026-12-03,{self.A},다른상사,1100000", f"2026-12-10,{self.B},부품상사,-1100000"], 1, []),
+        }
+        for name, (rows, at, found) in cases.items():
+            with self.subTest(name):
+                got = self.read(*rows)["rows"]
+                self.assertEqual((got[at]["state"], got[at]["rows"], got[at]["expenses"]), ("correction", found, []))
+                self.assertEqual([r["state"] for i, r in enumerate(got) if i != at], ["new"] * (len(got) - 1))
+
+    def test_a_correction_names_the_recorded_expense(self):
+        for extra in (f'invoice_no: "{self.A}"\n', ""):    # also one recorded without the number
+            with self.subTest(extra=extra):
+                self.expense("EXP-20261203-07", "부품상사", 1100000, date="2026-12-03", extra=extra)
+                row = self.read(f"2026-12-10,{self.B},부품상사,-1100000")["rows"][0]
+                self.assertEqual((row["state"], row["expenses"]), ("correction", ["EXP-20261203-07"]))
+                both = self.read(f"2026-12-03,{self.A},부품상사,1100000", f"2026-12-10,{self.B},부품상사,-1100000")["rows"]
+                self.assertEqual([r["state"] for r in both], ["recorded" if extra else "link", "correction"])
+
+    def test_rows_that_cannot_be_read_are_reported(self):
+        got = self.read(f"12/03,{self.A},부품상사,1100000", f"2026-12-03,{self.B},부품상사,△1100000",
+                        f"2026-12-03,{self.C},부품상사,1100.50", "2026-12-04,,부품상사,5000", "합계,,,3300000", ",,,")
+        self.assertEqual(got["rows"], [])
+        self.assertEqual([(r["row"], r["amount"], r["why"]) for r in got["unread"]],
+                         [(2, "1100000", "date"), (3, "△1100000", "amount"), (4, "1100.50", "amount"),
+                          (5, "5000", "invoice_no")])
 
     def test_text_output_and_exit_codes(self):
         code, out, _ = self.run_cli(str(EXAMPLE))

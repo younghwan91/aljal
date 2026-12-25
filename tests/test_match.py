@@ -367,6 +367,70 @@ class StatementTests(Base):
         self.assertEqual([r["ref"] for r in self.run_match(p)["unread"]], ["cards/card.csv#2", "cards/card.csv#3"])
 
 
+    def raw(self, text):
+        p = self.dir / "cards" / "raw.csv"
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_a_row_in_another_currency_is_never_won(self):
+        for column in ("통화", "통화코드", "이용통화"):
+            with self.subTest(column=column):
+                rows = [f"2026.12.03,4821,가게{i},20.00,{i},{c}"
+                        for i, c in enumerate(["USD", "JPY", "???", "KRW", "원화", "", "410"])]
+                result = self.run_match(self.raw(HEADER.strip() + f",{column}\n" + "\n".join(rows) + "\n"))
+                self.assertEqual([(r["merchant"], r["amount"], r["why"]) for r in result["unread"]],
+                                 [("가게0", "20.00 USD", "currency"), ("가게1", "20.00 JPY", "currency"),
+                                  ("가게2", "20.00 ???", "currency")])
+                self.assertEqual([r["merchant"] for r in result["no_receipt"]], ["가게3", "가게4", "가게5", "가게6"])
+
+    def test_a_row_whose_date_cannot_be_read_is_reported(self):
+        p = self.card(['12/05,4821,하늘전자,"200,000",1', "2026.12.06,4821,카페,5000,2", ",4821,택시,8000,3",
+                       '합계,,,"213,000",', '총 3건,,합계,"213,000",', ",,,,"])
+        result = self.run_match(p)
+        self.assertEqual([(r["ref"], r["date"], r["merchant"], r["amount"], r["why"]) for r in result["unread"]],
+                         [("cards/card.csv#2", "12/05", "하늘전자", "200,000", "date"),
+                          ("cards/card.csv#4", "", "택시", "8000", "date")])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            match.main([str(p), "--root", str(self.root)])
+        self.assertIn("- 12/05 200,000 하늘전자 (cards/card.csv#2, 날짜)", buf.getvalue())
+
+    def test_a_cancellation_told_by_its_own_column(self):
+        head = HEADER.strip() + ",승인구분\n"
+        pay = "2026.12.03,4821,하늘전자,900000,31,승인\n"
+        cases = {
+            "both rows": (pay + "2026.12.04,4821,하늘전자,900000,31,취소\n", [], 2),
+            "the payment's own row": (pay.replace("승인", "승인취소"), [], 1),
+            "both marked": (pay.replace("승인", "취소") + "2026.12.04,4821,하늘전자,-900000,31,취소\n", [], 2),
+            "a part": (pay + "2026.12.04,4821,하늘전자,100000,31,부분취소\n", [800000], 1),
+            "not cancelled": (pay.replace("승인", "미취소"), [900000], 0),
+        }
+        for name, (rows, left, cancelled) in cases.items():
+            with self.subTest(name):
+                result = self.run_match(self.raw(head + rows))
+                self.assertEqual([r["amount"] for r in result["no_receipt"]], left)
+                self.assertEqual((result["cancelled"], result["cancel_unpaired"]), (cancelled, []))
+        yes = self.run_match(self.raw(HEADER.strip() + ",취소여부\n2026.12.03,4821,가게,1000,1,Y\n"
+                                      "2026.12.03,4821,가게,2000,2,N\n"))
+        self.assertEqual([r["amount"] for r in yes["no_receipt"]], [2000])
+
+    def test_a_cancellation_that_matches_no_payment_for_sure_is_named(self):
+        p = self.card([self.LUNCH, "2026-12-12,4821,정담한식,-54000,999"])
+        result = self.run_match(p)
+        self.assertEqual((len(result["no_receipt"]), result["cancelled"]), (1, 0))
+        self.assertEqual(result["cancel_unpaired"], [
+            {"ref": "cards/card.csv#3", "date": "2026-12-12", "amount": 54000, "merchant": "정담한식",
+             "payments": ["cards/card.csv#2"], "expenses": []}])
+        self.add_matched("cards/card.csv#2")
+        result = self.run_match(p)
+        self.assertEqual(result["cancel_unpaired"][0]["expenses"], ["EXP-20261209-01"])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            match.main([str(p), "--root", str(self.root)])
+        self.assertIn("- 2026-12-12 54,000원 정담한식 (cards/card.csv#3): cards/card.csv#2, EXP-20261209-01", buf.getvalue())
+        self.assertNotIn("뺐습니다", buf.getvalue())
+
+
 class WriteTests(Base):
     def test_only_two_lines_change(self):
         text = expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식").replace("\n", "\r\n").replace(
