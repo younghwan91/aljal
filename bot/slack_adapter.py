@@ -11,7 +11,6 @@ import concurrent.futures
 import json
 import logging
 import re
-import threading
 import urllib.parse
 import urllib.request
 
@@ -365,7 +364,6 @@ def register(app, bot, messenger: SlackMessenger) -> None:
     acknowledged within 3 seconds (clicks, forms) is handled there, and every other message in `messages`: an agent run
     keeps its thread while it waits for an answer."""
     messages = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="aljal-slack-msg")
-    answers = threading.Lock()   # one at a time: what a person writes right after an answer is not one too
 
     def handle(msg: Incoming) -> None:
         try:
@@ -375,13 +373,8 @@ def register(app, bot, messenger: SlackMessenger) -> None:
 
     def take(event) -> None:
         msg = messenger.incoming(event)
-        if msg is None:
-            return
-        with answers:
-            if bot.secretary.is_answer(msg):
-                handle(msg)
-                return
-        messages.submit(handle, msg)
+        if msg is not None and not bot.secretary.take_answer(msg):
+            messages.submit(handle, msg)
 
     @app.event("app_mention")
     def on_mention(event):

@@ -80,9 +80,11 @@ class WorksBase(unittest.TestCase):
                            self.messenger)
         self.receiver = Receiver(self.nw, self.inbox, frozenset({ROOM}), messages=Inline(), clicks=Inline())
         self.outcomes = []
-        for name in ("message", ):
-            orig = getattr(self.receiver, name)
-            setattr(self.receiver, name, lambda event, orig=orig: self.outcomes.append(orig(event)))
+        for obj, name in ((self.inbox, "message"), (self.inbox, "_answer"), (self.receiver, "message")):
+            def record(*args, orig=getattr(obj, name)):
+                self.outcomes.append(orig(*args))
+                return self.outcomes[-1]
+            setattr(obj, name, record)
         orig_click = self.nw.on_click
         self.nw.on_click = lambda event, inbox: self.outcomes.append(orig_click(event, inbox))
 
@@ -147,6 +149,18 @@ class MessageTests(WorksBase):
         self.receiver.event(fw.text(N_SEO, "이번 주 지출 알려줘"))
         self.receiver.event(fw.text(N_JUN, "54000원"))
         self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(DM + N_JUN, None, N_JUN)
+        self.receiver.event(fw.text(N_JUN, "54000원"))
+        self.receiver.event(fw.text(N_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
 
     def test_record_text_calls_nobody(self):
         for name in ('<m userId="all">', '<**m userId="all">**', '<`m userId="all">`', "<@all>", "<`@ALL`>"):
@@ -401,8 +415,8 @@ class ReceivingTests(unittest.IsolatedAsyncioTestCase):
         self.ep = endpoint(self.settings, self.web)
         self.got, self.done = [], threading.Event()
         inbox = SimpleNamespace(bot=SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None)),
-                                message=lambda msg: self.got.append(msg) or self.done.set(),
-                                confirm_for=lambda a, v, u: None, click=lambda c: "ok", is_answer=lambda msg: False)
+                                receive=lambda msg, clicks, messages: self.got.append(msg) or self.done.set() or True,
+                                confirm_for=lambda a, v, u: None, click=lambda c: "ok")
         self.ep.serve(inbox)
         self.client = TestClient(TestServer(self.web.app()))
         await self.client.start_server()

@@ -21,9 +21,9 @@ from bot import cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config
-from bot.hub import Routed
+from bot.hub import Inbox, Routed
 from bot.main import Secretary
-from bot.messenger import Card, Click, FileRef, Persona, Sent
+from bot.messenger import Capabilities, Card, Click, FileRef, Persona, Sent
 from bot.people import People
 from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
@@ -715,10 +715,12 @@ class EndpointTests(unittest.TestCase):
 
     def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
         free, answered = threading.Event(), threading.Event()
-        inbox = SimpleNamespace(is_answer=lambda msg: msg.text == "54000원",
-                                message=lambda msg: answered.set() if msg.text == "54000원" else free.wait(20))
-        inbox.bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=None,
-                                    actions=SimpleNamespace(confirm_for=None))
+        taken = lambda msg: msg.text == "54000원" and (answered.set() or True)
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=None,
+                              actions=SimpleNamespace(confirm_for=None),
+                              secretary=SimpleNamespace(take_answer=taken, on_message=lambda msg: free.wait(20)))
+        inbox = Inbox(bot, Routed(SimpleNamespace(name="discord", label="", id_column="", card_field="",
+                                                  capabilities=Capabilities())))
 
         async def busy(events):
             await events["setup_hook"]()

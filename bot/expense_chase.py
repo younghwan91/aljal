@@ -249,14 +249,18 @@ class ExpenseChase:
     def _ask(self, route: Route, question: str) -> str | None:
         """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
         q = self.sec.questions
-        self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
-        fut = q.ask(route.channel, route.thread, route.user)   # only now: before it is there, nothing is its answer
+        fut = q.ask(route.channel, route.thread, route.user)   # before the send: an answer can be faster
+        try:   # the question names merchants and suppliers from a file
+            self.sec.say(route, f"{self.messenger.mention(route.user)} {cards.no_link(question)}")
+        except Exception:   # nobody saw it: their next message is not its answer
+            q.cancel(route.channel, route.thread, fut)
+            raise
         try:
             answer = fut.result(timeout=self.sec.settings.ask_timeout)
         except concurrent.futures.TimeoutError:
             answer = None
         if answer is None:
-            q.cancel(route.channel, route.thread)
+            q.cancel(route.channel, route.thread, fut)
         return answer
 
     # ---------------------------------------------------------------- drafts
@@ -332,7 +336,7 @@ class ExpenseChase:
             lines.append(f"• 금액을 원으로 읽지 못한 {len(unread)}건 (외화일 수 있어요, 직접 확인해 주세요): "
                          + ", ".join(f"{r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
-        return "\n".join(lines)
+        return cards.no_link("\n".join(lines))
 
     # ---------------------------------------------------------------- the receipt photo, later
 
@@ -395,7 +399,7 @@ class ExpenseChase:
         if x is not None and not x.is_expense:
             store.discard_attachment(rel)
             self.actions.state.wait_photo(route.user, doc_id)
-            sec.say(route, f"{x.reason or '영수증이 아니에요.'} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
+            sec.say(route, f"{cards.no_link(x.reason or '영수증이 아니에요.')} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
                            "보내 주세요.")
             return
         with store.doc_lock(doc_id):   # the card was open while the model read: confirmed meanwhile?
@@ -424,4 +428,4 @@ class ExpenseChase:
             else l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
-        sec.say(route, "\n".join(lines) + note)
+        sec.say(route, cards.no_link("\n".join(lines)) + note)

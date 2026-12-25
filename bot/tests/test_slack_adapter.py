@@ -65,8 +65,8 @@ class BusyTests(unittest.TestCase):
     @staticmethod
     def release(questions):
         for _ in range(20):   # each wave of waiting runs lets the next one start
-            for channel, thread in list(questions._items):
-                questions.cancel(channel, thread)
+            for (channel, thread), (_, fut) in list(questions._items.items()):
+                questions.cancel(channel, thread, fut)
             threading.Event().wait(0.02)
 
     def event(self, **e):
@@ -95,6 +95,30 @@ class BusyTests(unittest.TestCase):
                 {"type": "button", "block_id": "b", "action_id": cards.APPROVAL_APPROVE, "value": "APR-0001"}]}))
         self.assertEqual(pressed.status, 200)
         fakes.wait_until(lambda: self.store.read("APR-0001")[0]["status"] == "approved")
+
+    def test_a_notice_that_waits_for_a_rate_limit_holds_up_no_click(self):
+        """A photo sent along with an answer is told about, and Slack may refuse that for a while."""
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        self.busy(1)
+        thread, real, free = self.questions()[0]["thread_ts"], self.slack.chat_postMessage, threading.Event()
+        self.addCleanup(free.set)
+
+        def limited(**kw):
+            if "처리하지 않았어요" in kw.get("text", ""):
+                free.wait(20)
+            return real(**kw)
+        self.slack.chat_postMessage = limited
+        self.event(type="message", subtype="file_share", user="U0JUN", ts="200.0", thread_ts=thread, text="54000원",
+                   files=[{"id": "F1", "name": "a.png", "mimetype": "image/png", "filetype": "png",
+                           "url_private": "https://files.slack.com/a"}])
+        for n in range(5):
+            self.event(type="message", user="U0MINJI", channel="D7", channel_type="im", ts=f"{300 + n}.0", text="안녕")
+        pressed = self.app.dispatch(BoltRequest(mode="socket_mode", body={
+            "type": "block_actions", "team": {"id": "T1"}, "user": {"id": "U0MINJI"}, "channel": {"id": "D1"},
+            "message": {"ts": "9.9"}, "trigger_id": "t", "actions": [
+                {"type": "button", "block_id": "b", "action_id": cards.APPROVAL_APPROVE, "value": "APR-0001"}]}))
+        self.assertEqual(pressed.status, 200)
+        fakes.wait_until(lambda: self.heard)
 
     def test_a_form_whose_run_waits_holds_up_no_click(self):
         """[고칠게요]: the correction is an agent run too."""

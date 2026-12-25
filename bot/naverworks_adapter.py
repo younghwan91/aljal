@@ -33,6 +33,7 @@ import secrets
 import shutil
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -301,16 +302,12 @@ class NaverWorksMessenger(Messenger):
                                size=path.stat().st_size))
         return out
 
-    @staticmethod
-    def neutral(event: dict, files: list[FileRef] | None = None) -> Incoming:
+    def incoming(self, event: dict, files: list[FileRef] | None = None) -> Incoming:
         refs = files if files is not None else [FileRef(id=f["id"], mimetype=f.get("mimetype", ""))
                                                 for f in event.get("files") or []]
-        return Incoming(user=event["user"], channel=event["channel"], id=event["id"], text=event.get("text", ""),
-                        is_dm=event["is_dm"], addressed=event["addressed"], in_thread=None, thread=None, reply_to=None,
-                        mentions=[], files=refs, time=event.get("time"), conversation=None)
-
-    def incoming(self, event: dict, files: list[FileRef] | None = None) -> Incoming:
-        msg = self.neutral(event, files)
+        msg = Incoming(user=event["user"], channel=event["channel"], id=event["id"], text=event.get("text", ""),
+                       is_dm=event["is_dm"], addressed=event["addressed"], in_thread=None, thread=None, reply_to=None,
+                       mentions=[], files=refs, time=event.get("time"), conversation=None)
         if msg.text:
             self.history.add(msg.channel, Said(id=msg.id, user=msg.user, text=msg.text, time=msg.time))
         return msg
@@ -383,8 +380,11 @@ class Receiver:
             return True
         if event["kind"] == "click":
             return self.clicks.submit(self.m.on_click, event, self.inbox, block=block, timeout=timeout)
-        pool = self.clicks if not event["files"] and self.inbox.is_answer(self.m.neutral(event)) else self.messages
-        return pool.submit(self.message, event, block=block, timeout=timeout)
+        messages = partial(self.messages.submit, block=block, timeout=timeout)
+        if event["files"] or (event["is_dm"] and event["text"].strip().lower() in ID_COMMANDS):
+            return messages(self.message, event)   # files are fetched first: slow
+        return self.inbox.receive(self.m.incoming(event), partial(self.clicks.submit, block=block, timeout=timeout),
+                                  messages)
 
     def message(self, event: dict) -> str | None:
         if event["is_dm"] and event["text"].strip().lower() in ID_COMMANDS:

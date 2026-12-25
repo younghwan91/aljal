@@ -97,6 +97,18 @@ class BusyTests(TelegramBase):
         self.receiver.update(ft.message(T_MINJI, "예산 초과"))
         self.assertEqual((self.doc("APR-0001")["status"], len(queued)), ("rejected", 1))
 
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(T_JUN, None, T_JUN)
+        self.receiver.update(ft.message(T_JUN, "54000원"))
+        self.receiver.update(ft.message(T_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
+
 
 class RateLimitTests(TelegramBase):
     def setUp(self):

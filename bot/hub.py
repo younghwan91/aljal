@@ -48,6 +48,7 @@ ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": 
 class _Waiting:
     form: Form
     until: float
+    file_told: bool = False   # the person was told that a file is not the answer
 
 
 class PendingForms:
@@ -78,6 +79,15 @@ class PendingForms:
     def drop(self, user: str, channel: str) -> None:
         with self._lock:
             self._items.pop((user, channel), None)
+
+    def tell_of_file(self, user: str, channel: str) -> bool:
+        """True once per form: an album is several messages, one note is enough."""
+        with self._lock:
+            w = self._items.get((user, channel))
+            first = w is not None and not w.file_told
+            if first:
+                w.file_told = True
+            return first
 
     def __len__(self) -> int:
         return len(self._items)
@@ -193,8 +203,13 @@ class Routed(Messenger):
         if self.capabilities.modal:
             self.own.open_form(click, form)
             return
-        self.own.post(click.channel, form_prompt(form, self.own.mention(click.user)), click.message or None)
-        self.forms.wait(click.user, click.channel, form)   # only now: a question nobody saw has no answer
+        self.forms.wait(click.user, click.channel, form)   # before the send: an answer can be faster
+        try:
+            self.own.post(click.channel, form_prompt(form, self.own.mention(click.user)), click.message or None)
+        except Exception:   # nobody saw it: their next message is not its answer
+            if self.forms.get(click.user, click.channel) is form:
+                self.forms.drop(click.user, click.channel)
+            raise
 
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         if self.capabilities.reactions:
@@ -242,17 +257,31 @@ class Inbox:
             return self._answer(form, msg)
         # a receipt sent meanwhile, its caption included, is no answer: it goes its own way and the question stays
         try:
-            self.messenger.own.post(msg.channel, f"파일은 따로 볼게요. **{form.title}** 답은 글로만 적어 주세요. "
-                                                 "그만두려면 `취소`라고 보내 주세요.", msg.reply_to)
+            if self.messenger.forms.tell_of_file(msg.user, msg.channel):
+                self.messenger.own.post(msg.channel, f"파일은 따로 볼게요. **{form.title}** 답은 글로만 적어 주세요. "
+                                                     "그만두려면 `취소`라고 보내 주세요.", msg.reply_to)
         except Exception:
             log.warning("could not say that a form still waits", exc_info=True)
         return self.bot.secretary.on_message(msg)
 
-    def is_answer(self, msg: Incoming) -> bool:
-        """Whether a run or a form waits for `msg`. An adapter hands it to the click workers: the message workers may
-        all be held by runs that wait for an answer."""
-        form = None if msg.files else self.messenger.forms.get(msg.user, msg.channel)
-        return form is not None or self.bot.secretary.is_answer(msg)
+    def receive(self, msg: Incoming, clicks: Callable[..., bool], messages: Callable[..., bool]) -> bool:
+        """Sort `msg` as it arrives (the one method that does not block); `clicks` and `messages` queue fn(*args) for
+        their workers. The message workers may all be held by runs that wait for an answer, so a run's answer is
+        handed over right here and a form's goes to the click workers. Returns whether it was taken or queued."""
+        if self.messenger.forms.get(msg.user, msg.channel) is None:
+            return self.bot.secretary.take_answer(msg) or messages(self.message, msg)
+        if msg.files:
+            return messages(self.message, msg)
+        return clicks(self._form_answer, msg, messages)
+
+    def _form_answer(self, msg: Incoming, messages: Callable[..., bool]) -> None:
+        """On a click worker. The form may have its answer by now: then this is an ordinary message, and an agent run
+        must not hold the worker."""
+        form = self.messenger.forms.get(msg.user, msg.channel)
+        if form is not None:
+            self._answer(form, msg)
+        elif not (self.bot.secretary.take_answer(msg) or messages(self.message, msg)):
+            log.error("message %s was dropped: the message queue is full", msg.id)
 
     def _answer(self, form: Form, msg: Incoming) -> str:
         forms, own = self.messenger.forms, self.messenger.own

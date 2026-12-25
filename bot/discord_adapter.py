@@ -38,6 +38,7 @@ import logging
 import re
 import threading
 import time
+from functools import partial
 from typing import Callable
 
 from . import cards, limits
@@ -678,11 +679,14 @@ def endpoint(settings, web=None):
         messenger.confirm_for = bot.actions.confirm_for
         started = threading.Event()
 
-        def handle(msg: Incoming) -> None:
-            try:
-                inbox.message(msg)
-            except Exception:
-                log.exception("message %s failed", msg.id)
+        def queue(pool, fn, *args) -> bool:
+            def run():
+                try:
+                    fn(*args)
+                except Exception:
+                    log.exception("a message failed")
+            pool.submit(run)
+            return True
 
         @client.event
         async def setup_hook():   # after login, before the Gateway: events can arrive before on_ready does
@@ -708,9 +712,7 @@ def endpoint(settings, web=None):
         async def on_message(message):
             msg = messenger.incoming(message)
             if msg is not None:
-                # an answer a run waits for goes with the clicks: runs may hold every message thread
-                asyncio.get_running_loop().run_in_executor(messenger.pool if inbox.is_answer(msg) else messages, handle,
-                                                           msg)
+                inbox.receive(msg, partial(queue, messenger.pool), partial(queue, messages))
 
         @client.event
         async def on_interaction(interaction):

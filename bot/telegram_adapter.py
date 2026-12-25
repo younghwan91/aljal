@@ -33,6 +33,7 @@ import re
 import secrets
 import ssl
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -644,8 +645,8 @@ class Receiver:
             msg = self.m.incoming(m)
             if msg is None:
                 return True
-            pool = self.clicks if self.inbox.is_answer(msg) else self.messages
-            return pool.submit(self.inbox.message, msg, block=block, timeout=timeout)
+            return self.inbox.receive(msg, partial(self.clicks.submit, block=block, timeout=timeout),
+                                      partial(self.messages.submit, block=block, timeout=timeout))
         if "callback_query" in update:
             return self.clicks.submit(self.m.on_callback, update["callback_query"], self.inbox, block=block,
                                       timeout=timeout)

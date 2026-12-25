@@ -277,11 +277,14 @@ class PendingQuestions:
         item[1].set_result(text)
         return True
 
-    def cancel(self, channel: str, thread_ts: str | None) -> None:
+    def cancel(self, channel: str, thread_ts: str | None, fut: concurrent.futures.Future) -> None:
+        """Stop waiting for `fut`; a newer question in the same place keeps waiting."""
         with self._lock:
-            item = self._items.pop((channel, thread_ts or ""), None)
-        if item and not item[1].done():
-            item[1].set_result(None)
+            item = self._items.get((channel, thread_ts or ""))
+            if item and item[1] is fut:
+                del self._items[(channel, thread_ts or "")]
+            if not fut.done():
+                fut.set_result(None)
 
 
 # --------------------------------------------------------------------------- run context and tools
@@ -940,17 +943,20 @@ class Toolbox:
         channel, thread = ctx.channel, ctx.thread
         if ctx.dm is not None:   # the answer is waited for in the DM the question went to
             channel, thread = ctx.dm(f"올려 주신 녹취를 정리하다가 여쭤봐요. {question}"), None
-        else:
-            ctx.say(f"<@{ctx.requester_user}> {question}")
-        # only now: until the question is there (a rate limit can take a minute) their next message is not its answer
-        fut = self.questions.ask(channel, thread, ctx.requester_user)
+        fut = self.questions.ask(channel, thread, ctx.requester_user)   # before the send: an answer can be faster
+        try:
+            if ctx.dm is None:
+                ctx.say(f"<@{ctx.requester_user}> {question}")
+        except Exception:   # nobody saw it: their next message is not its answer
+            self.questions.cancel(channel, thread, fut)
+            raise
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
         except asyncio.TimeoutError:
             answer = None
         if answer is None:
             self.unanswered = True
-            self.questions.cancel(channel, thread)
+            self.questions.cancel(channel, thread, fut)
             return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
                            "saved and tell the person what is still missing.")
         return _result(f"{ctx.requester} answered: {answer}")

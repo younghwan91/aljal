@@ -111,12 +111,12 @@ class CapabilityTests(unittest.TestCase):
         waiting = []
 
         def refused(channel, content, reply_to=None):
-            waiting.append(len(r.forms))   # nor while it is still being sent (a rate limit can take a minute)
+            waiting.append(r.forms.get("U0SEO", "C1"))   # an answer can arrive before the send call returns
             raise RuntimeError("Too Many Requests")
         own.post = refused
         with self.assertRaises(RuntimeError):
             r.open_form(Click("task_blocked", "TASK-0001", "U0SEO", "C1", "m1"), FORM)
-        self.assertEqual((waiting, r.forms.get("U0SEO", "C1")), ([0], None))
+        self.assertEqual((waiting, r.forms.get("U0SEO", "C1")), ([FORM], None))
 
 
 class PendingFormTests(unittest.TestCase):
@@ -168,10 +168,15 @@ class InboxTests(unittest.TestCase):
         self.assertEqual((self.subs, self.messages), ([], [photo]))
         self.assertEqual(self.routed.forms.get("U0SEO", "C1"), FORM)                 # the question still waits, and says so
         self.assertIn("무엇이 막혔나요?", self.own.named("post")[-1][2])
+        said = len(self.own.named("post"))
+        for _ in range(4):                                                           # an album: said once
+            self.inbox.message(photo)
+        self.assertEqual(len(self.own.named("post")), said)
 
         def refused(*args):
             raise RuntimeError("Too Many Requests")
         self.own.post = refused
+        self.routed.forms.wait("U0SEO", "C1", FORM)
         self.assertEqual(self.inbox.message(photo), "ask")                           # the note failed: the file is still read
 
     def test_rejected_answer_waits_for_another(self):

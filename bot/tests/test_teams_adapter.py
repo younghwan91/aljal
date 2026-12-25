@@ -154,6 +154,18 @@ class MessageTests(TeamsBase):
         self.receiver.activity(activity(MS_JUN, "54000원"))
         self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
 
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(dm_of(MS_JUN), None, MS_JUN)
+        self.receiver.activity(activity(MS_JUN, "54000원"))
+        self.receiver.activity(activity(MS_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
+
     def test_dm_task_mentions_become_handles_and_the_card_goes_to_a_new_1to1_chat(self):
         def make_task(tb):
             tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",
