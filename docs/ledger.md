@@ -311,6 +311,10 @@ bot tests, ruff and validate.
   that a "기억해 둬" sentence from an uploaded file could be written to team notes; `team_note` now refuses it.
 - 2026-12-25: a failed staff turn keeps why it stopped (`turns.stop_reason`, a code of `STOP_CODES`), and
   `team_report.py` counts failures by it. Turns from before read as `unknown`. Nothing is retried on it yet.
+- 2026-12-25: v0.4.0 released from develop at the owner's request: staff collaboration (hand-offs, requests between
+  teams, discussions, project records and reports), web research, the two hardening rounds and the security fixes.
+  This replaces the decision of 2026-12-24 to keep staff collaboration on `develop` until it was used on the test bot.
+  Live model runs so far are on Haiku 5.5 only, and no run in a real Discord server is recorded here.
 
 ## Open
 
