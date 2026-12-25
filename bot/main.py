@@ -26,7 +26,7 @@ from typing import Callable
 
 from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, restart, routines,
                team_memory, team_notes, textguard, thread_tasks, transcripts)
-from .actions import FAILED, Actions
+from .actions import FAILED, Actions, fix_key
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .dispatcher import Dispatcher, TurnQueue
@@ -942,6 +942,8 @@ class Secretary:
             except Exception:
                 log.exception("correcting %s failed", doc_id)
                 self.say(channel, FAILED)
+            finally:
+                self.actions.work.end(fix_key(doc_id))
         self.actions.background(run)
 
     def fix_expense(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:

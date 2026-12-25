@@ -50,6 +50,10 @@ BUSY = "다른 요청을 처리하는 중이에요. 잠시 뒤에 다시 해 주
 FAILED = "처리하다가 문제가 생겼어요. 저장됐을 수도 있으니 기록 상태를 먼저 확인해 주세요."
 
 
+def fix_key(doc_id: str) -> str:
+    return f"fix:{doc_id}"
+
+
 class Actions:
     def __init__(self, store: RecordStore, people: People, messenger: Messenger, state: State,
                  config: Callable[[], AppConfig], on_fix: FixHandler | None = None,
@@ -210,7 +214,7 @@ class Actions:
 
     def _invalid(self, click: Click, errors: list[str]) -> str:
         self.messenger.reply_private(click, NOT_STORED if errors == [NOT_STORED] else
-                                     "기록을 저장하지 못했어요:\n" + "\n".join(f"• {e}" for e in errors[:5]))
+                                     "기록을 저장하지 못했어요:\n" + "\n".join(f"• {expense_checks.for_person(e)}" for e in errors[:5]))
         return "invalid"
 
     def _load(self, doc_id: str, doc_type: str, click: Click):
@@ -462,11 +466,24 @@ class Actions:
         doc, body = loaded
         sub.accept()
         card = cards.expense_card(doc, body, buttons=False)
-        with self.work.during("fix", f"fix:{doc_id}", user=sub.user, docs=(doc_id,)):
-            self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}")
-            if self.on_fix:
-                self.on_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""))
+        self._hand_to_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""), lambda: self._close_card(
+            meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}"))
         return "ok"
+
+    def _hand_to_fix(self, doc_id: str, owner: str, user: str, text: str, channel: str,
+                     close: Callable[[], None]) -> None:
+        """Close the card and let the agent correct the record from the person's words. The correction outlives this
+        call (`Secretary.start_fix` runs it in a thread), so its end is what ends the open work."""
+        self.work.begin("fix", fix_key(doc_id), user=user, docs=(doc_id,))
+        try:
+            close()
+            if self.on_fix:
+                self.on_fix(doc_id, owner, user, text, channel)
+                return
+        except Exception:
+            self.work.end(fix_key(doc_id))
+            raise
+        self.work.end(fix_key(doc_id))
 
     def expense_view(self, doc: dict, body: str, buttons: bool = True) -> tuple[Card, list[str]]:
         """The card of an expense waiting for its owner, with company-rule warnings, and what it still misses."""
@@ -477,7 +494,8 @@ class Actions:
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
             return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
-        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
+        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late,
+                                        twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
                 list(checks.missing))
 
     def confirmed_view(self, doc: dict, body: str) -> Card:
@@ -532,10 +550,10 @@ class Actions:
         doc, body = self.store.read(doc_id)
         card, left = self.expense_view(doc, body)
         if left and self.on_fix:
-            with self.work.during("fix", f"fix:{doc_id}", user=sub.user, docs=(doc_id,)):
-                self._close_card(channel, ts, card, f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
-                self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
-                            f"{', '.join(left)}을(를) 채워 주세요.", channel)
+            self._hand_to_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
+                              f"{', '.join(left)}을(를) 채워 주세요.", channel, lambda: self._close_card(
+                                  channel, ts, card,
+                                  f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}"))
         else:
             self.redraw(channel, ts, card.noted(f"사유를 적었어요 — {self._stamp()}"))
         return "ok"

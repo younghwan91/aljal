@@ -525,25 +525,46 @@ def invoice_key(data: dict) -> tuple:
     return ("invoice", no, re.sub(r"[^0-9a-z가-힣]", "", merchant))
 
 
+def norm_approval(v) -> str:
+    """A card approval number as it is compared: Excel drops leading zeros when it reads one as a number."""
+    return re.sub(r"\s", "", str(v or "")).lstrip("0")
+
+
+def same_approval(a: dict, b: dict) -> bool:
+    """Whether two expenses hold the same card approval: the number and the card's last 4 digits. Where a receipt
+    masks them (one has none), the number with the same amount and day: numbers repeat between cards."""
+    no = norm_approval(a.get("approval_no"))
+    if not no or no != norm_approval(b.get("approval_no")):
+        return False
+    if a.get("card_last4") and b.get("card_last4"):
+        return str(a["card_last4"]) == str(b["card_last4"])
+    return a.get("amount") == b.get("amount") and str(a.get("date")) == str(b.get("date"))
+
+
 def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
     """(errors, warnings) for expenses that record the same payment twice.
 
-    The same receipt image (sha256), the same card approval (approval_no + card_last4)
+    The same receipt image (sha256), the same card approval (`same_approval`)
     or the same invoice (`invoice_key`) is an error. The same date, amount and merchant
     is only a warning: two coffees on one day are real.
     """
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
     seen: dict[tuple, str] = {}
+    approvals: dict[str, list[dict]] = {}
     expenses = sorted((d for d in records if d.data.get("type") == "expense"), key=lambda d: str(d.data.get("id")))
     for d in expenses:
         x = d.data
         keys = []
         if x.get("sha256"):
             keys.append((errors, ("sha256", x["sha256"]), "the same receipt image (sha256) as"))
-        if x.get("approval_no") and x.get("card_last4"):
-            keys.append((errors, ("approval", str(x["approval_no"]), str(x["card_last4"])),
-                         "the same card approval (approval_no + card_last4) as"))
+        if no := norm_approval(x.get("approval_no")):
+            first = next((e for e in approvals.get(no, []) if same_approval(e, x)), None)
+            if first:
+                by = "card_last4" if first.get("card_last4") and x.get("card_last4") else "amount + date"
+                errors.setdefault(d.path, []).append(
+                    f"duplicate: the same card approval (approval_no + {by}) as {first.get('id')}")
+            approvals.setdefault(no, []).append(x)
         if x.get("invoice_no"):
             keys.append((errors, invoice_key(x), "the same invoice (invoice_no) as"))
         if x.get("date") and x.get("amount") is not None and x.get("merchant"):

@@ -2,6 +2,7 @@
 get their card back, and no model runs again by itself. Each cut is a real one: a forked child does the work and
 exits at the given call."""
 import os
+import time
 import sqlite3
 import time
 import unittest
@@ -114,6 +115,35 @@ class RestartTests(unittest.TestCase):
         self.assertIn("[고칠게요]를 다시 눌러 주세요", said[0][1])
         self.assertEqual(self.restart(), [])
 
+    def test_a_correction_cut_while_the_model_works_brings_the_card_back(self):
+        """The run is in a thread of its own: the press returned long ago."""
+        for view, text in ((cards.VIEW_EXPENSE_FIX, "금액은 1,480,000원"), (cards.VIEW_NO_RECEIPT, "영수증을 잃어버렸어요")):
+            with self.subTest(view):
+                self.start()
+                self.actions.state.set_card("EXP-20261207-01", "DU0SEO", "111.1")
+                if view == cards.VIEW_NO_RECEIPT:
+                    res = self.store.update("EXP-20261207-01", {"match_state": "matched", "match_ref": "cards/a.csv#2"},
+                                            body="## 용도\n\n누구와 썼는지 (확인 필요)\n")   # left for the agent
+                    self.assertTrue(res.ok, res.errors)
+
+                def work():
+                    later = []
+                    self.actions.background = later.append   # the thread gets to run once the press is over
+                    self.actions.on_form(submit(view, "EXP-20261207-01", SEO, text))
+                    later[0]()
+                self.cut(self.sec.agent, "run", work)
+                said = self.restart()
+                self.assertIn("[고칠게요]를 다시 눌러 주세요", str(said))
+                self.assertEqual(self.slack.named("chat_update")[0]["blocks"][-1]["type"], "actions")
+                self.assertEqual(self.restart(), [])
+
+    def test_a_finished_correction_is_not_told(self):
+        self.sec.agent.run.return_value = mock.Mock(text="고쳤어요")
+        self.actions.on_form(submit(cards.VIEW_EXPENSE_FIX, "EXP-20261207-01", SEO, "금액은 1,480,000원"))
+        self.sec.agent.run.assert_called_once()
+        with mock.patch.object(restart.OpenWork, "RUN", "next"):
+            self.assertEqual(self.restart(), [])
+
     # ------------------------------------------------------------------ 기록할까요?
 
     def offer(self) -> str:
@@ -165,6 +195,36 @@ class RestartTests(unittest.TestCase):
         self.assertEqual([c for c, _ in said], ["D1"])
         self.assertIn("영수증 읽기", said[0][1])
         self.assertIn("다시 보내 주세요", said[0][1])
+
+    def waiting(self):
+        """@jun's card payment from a statement, with [사진 보낼게요] pressed."""
+        fakes.write_record(self.root, "expenses", {
+            "type": "expense", "id": "EXP-20261203-01", "title": "카페", "date": "2026-12-03", "owner": "@jun",
+            "status": "needs_info", "created_by": "agent", "reviewed_by": "", "amount": 12000, "merchant": "카페",
+            "payment_method": "corp_card", "evidence": "none", "category": "복리후생비", "match_state": "matched",
+            "match_ref": "cards/c.csv#2"}, "# 카페\n\n## 용도\n\n커피\n")
+        self.actions.state.set_card("EXP-20261203-01", "DU0JUN", "5.5")
+        self.actions.state.wait_photo(JUN, "EXP-20261203-01")
+        self.sec.l1.answers["receipt_attach"] = {**RECEIPT, "date": "2026-12-03", "amount": 12000}
+
+    def test_a_photo_cut_while_it_was_read_is_still_waited_for(self):
+        self.waiting()
+        self.cut(self.sec.l1, "run", self.photo)
+        self.assertIsNone(self.actions.state.photo_wait(JUN))
+        self.assertIn("다시 보내 주세요", self.restart()[0][1])
+        self.assertEqual(self.actions.state.photo_wait(JUN), "EXP-20261203-01")   # not a second expense
+
+    def test_a_photo_attached_before_the_stop_brings_the_new_card(self):
+        for name in ("redraw", "send_card"):
+            with self.subTest(name):
+                self.setUp()
+                self.waiting()
+                self.cut(self.actions, name, self.photo)
+                said = self.restart()
+                self.assertTrue(self.doc("EXP-20261203-01")["attachment"])
+                self.assertEqual([c for c, _ in said], ["DU0JUN", "D1"])
+                self.assertIn("`EXP-20261203-01`까지는 기록했고", said[1][1])
+                self.assertIsNone(self.actions.state.photo_wait(JUN))
 
     def test_a_finished_message_is_not_told(self):
         self.photo()

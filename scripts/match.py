@@ -11,7 +11,8 @@ A cancellation (a negative amount, or 취소 in the [card_csv] cancel column) ca
 or another statement; both are left out. After a partial one the payment stays, less what was given back.
 One that is not surely a payment's (its own approval number, no payment here) takes nothing out: it is
 printed with the payments and expenses it may be about. A payment that two overlapping statements hold
-counts once. A row whose currency is not won, or whose amount or date cannot be read, is printed too.
+counts once. A row whose currency is not won, or whose amount or date
+cannot be read, is printed too, and so is one with a blank or 0 won amount that was not cancelled.
 
 The result goes into each expense's frontmatter: `match_state` and `match_ref`
 (`<csv path>#<row>`, the row number a spreadsheet shows). Only those two lines
@@ -48,6 +49,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SIMILAR = 0.6          # merchant-name similarity that counts as "the same shop"
 NEAR_DAYS, FAR_DAYS = 3, 7
 CANCEL_DAYS = 90       # how far back an expense may be the one a cancellation is about
+SUBTOTAL = re.compile(r"(합\s*계|소\s*계|누\s*계|총\s*계|총\s*액|일\s*계)\s*(\(.*\))?\s*$"   # "해외이용 소계", "합계(3건)"
+                      r"|^총\s*[\d,]+\s*건")
+FREE = re.compile(r"연회비|포인트|할부\s*이자")   # rows that are 0 won by nature
 TOTAL = re.compile(r"^(총\s*)?(합\s*계|소\s*계|누\s*계|총\s*계|총\s*액)")   # a line that sums up, not a shop
 
 
@@ -172,9 +176,20 @@ def full_card_number(cell: str) -> bool:
     return len(re.sub(r"\D", "", cell)) >= 12
 
 
-def _norm_approval(v) -> str:
-    # Excel drops leading zeros when it reads an approval number as a number
-    return re.sub(r"\s", "", str(v)).lstrip("0")
+_norm_approval = validate.norm_approval
+
+
+def _cancelled_here(header: list[str], r: list[str]) -> bool:
+    """Whether any cell of the row says it was cancelled, also in a column aljal.toml does not name (취소금액)."""
+    return any(is_cancelled(c.strip(), name) or ("취소" in name and "가능" not in name and re.search(r"[1-9]", c))
+               for name, c in zip(header, r))
+
+
+def _foreign_amount(header: list[str], r: list[str]) -> str:
+    """' (해외이용금액(US$): 20.00)' from a column that holds the amount in another currency, else ''."""
+    return next((f" ({name.strip()}: {c.strip()})" for name, c in zip(header, r)
+                 if re.search(r"(해외|외화|현지|US\$|USD|달러).*금액|금액.*(외화|현지|US\$|USD|달러)|US\$|USD", name)
+                 and re.search(r"[1-9]", c)), "")
 
 
 def _find_header(rows: list[list[str]], names: dict[str, list[str]]) -> tuple[int, dict[str, int]] | None:
@@ -193,7 +208,8 @@ def _find_header(rows: list[list[str]], names: dict[str, list[str]]) -> tuple[in
 def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
                    unread: list[dict] | None = None) -> list[CardRow]:
     """Card rows of a CSV. Totals and blank lines are skipped. A row that is a payment all the same but whose
-    date or amount cannot be read, or whose currency is not won, goes into `unread` for a person."""
+    date or amount cannot be read, or whose currency is not won, goes into `unread` for a person. So does one with
+    a blank or 0 won amount (a foreign payment may have its amount in another column), unless it was cancelled."""
     if path.suffix.lower() in (".xlsx", ".xls"):
         raise CardFileError(f"{path.name}: save the spreadsheet as CSV first (파일 > 다른 이름으로 저장 > CSV)")
     text = decode(path.read_bytes())
@@ -214,36 +230,57 @@ def read_card_file(path: Path, names: dict[str, list[str]], ref_name: str,
         raise CardFileError(f"{path.name}: no header row with the date, amount and merchant columns ({wanted}). "
                             f"Add this card company's column names to aljal.toml [card_csv].")
     header_at, cols = found
-    out = []
+    header = rows[header_at]
+    out, odd, empty = [], [], []   # empty: (approval number, unread entry) of rows with no won amount
     for r, line in zip(rows[header_at + 1:], line_numbers[header_at + 1:]):
         def cell(key):
             i = cols.get(key)
             return r[i].strip() if i is not None and i < len(r) else ""
+        if r == header:   # repeated on every page
+            continue
         date, amount = parse_date(cell("date")), parse_amount(cell("amount"))
         why = ("date" if date is None else "currency" if not is_won(cell("currency"))
                else "amount" if amount is None else "")
         payment = (cell("merchant") and cell("amount") and not TOTAL.match(cell("merchant"))
                    and (date or re.search(r"\d", cell("date")) or cell("approval_no")))
-        if why and not payment:
+        blank = not cell("amount")
+        # with nothing but a date and a name beside the blank amount, the line is a heading
+        no_won = ((blank or (amount == 0 and not why)) and date and cell("merchant") and not re.search("[~∼〜]", cell("date"))
+                  and not TOTAL.match(cell("merchant")) and not SUBTOTAL.search(cell("merchant"))
+                  and not _cancelled_here(header, r)
+                  and any(c.strip() for i, c in enumerate(r) if i not in (cols["date"], cols["merchant"])))
+        note = _foreign_amount(header, r) if no_won else ""
+        if no_won and not note and not cell("approval_no") and FREE.search(cell("merchant")):
+            continue
+        if why and not payment and not no_won:
             continue
         if "card" in cols and full_card_number(cell("card")):
             # card numbers are kept to the last 4 digits only (policy.yaml: secrets)
             raise CardFileError(f"{path.name} row {line}: the card number is not masked. Mask it to the last "
                                 f"4 digits (****-****-****-1234) and send the file again (카드번호 가리기)")
-        if why:
-            if unread is not None:
-                # which unit the amount is in is not known: the cell may name the original currency of a won amount
-                currency = "" if is_won(cell("currency")) else f" (통화 칸: {cell('currency')})"
-                unread.append({"ref": f"{ref_name}#{line}", "date": date.isoformat() if date else cell("date"),
-                               "merchant": cell("merchant"), "amount": cell("amount") + currency, "why": why})
+        if why or no_won:
+            # which unit the amount is in is not known: the cell may name the original currency of a won amount
+            if not is_won(cell("currency")):
+                note += f" (통화 칸: {cell('currency')})"
+            entry = {"ref": f"{ref_name}#{line}", "date": date.isoformat() if date else cell("date"),
+                     "merchant": cell("merchant"), "amount": (cell("amount") or "빈칸") + note, "why": why or "amount",
+                     "foreign": bool(note)}
+            odd.append((line, entry))
+            if no_won:
+                empty.append((_norm_approval(cell("approval_no")), entry))
             continue
-        cancelled = "cancel" in cols and is_cancelled(cell("cancel"), rows[header_at][cols["cancel"]])
+        cancelled = "cancel" in cols and is_cancelled(cell("cancel"), header[cols["cancel"]])
         marked = amount > 0 and cancelled
         out.append(CardRow(ref=f"{ref_name}#{line}", row=line, date=date, amount=-amount if marked else amount,
                            marked=marked, partial=bool(cancelled and re.search("부분|일부", cell("cancel"))),
                            merchant=cell("merchant"), approval_no=cell("approval_no") or None,
                            card_last4=card_last4(cell("card")) if "card" in cols else None,
                            time=parse_time(cell("time")) or parse_time(cell("date"))))
+    if unread is not None:
+        # another row has this approval's payment or cancellation: nothing is lost with the empty one
+        told = {_norm_approval(r.approval_no) for r in out if r.approval_no} - {""}
+        explained = {id(entry) for no, entry in empty if no in told}
+        unread += [entry for _, entry in odd if id(entry) not in explained]
     return out
 
 
@@ -561,7 +598,7 @@ def _other_statements(expenses: list[Expense], root: Path, names: dict, given: s
 def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool = False) -> dict:
     """Match the files together. Returns {"changes": [...], "no_receipt": [...], "cancelled": n rows left out as
     cancelled, "cancelled_matched": expenses whose payment was cancelled, "cancel_unpaired": cancellations a person has
-    to look at, "unread": payments whose date, amount or currency (`why`) cannot be read as won}."""
+    to look at, "unread": payments whose date, amount (also blank or 0) or currency (`why`) cannot be read as won}."""
     cfg = cfg or config.load(start=root)
     expenses = load_expenses(root)
     given, unread, all_rows = set(), [], []
@@ -570,6 +607,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
         if name not in given:
             given.add(name)
             all_rows += read_card_file(p, cfg["card_csv"], name, unread)
+    unread.sort(key=lambda r: not r["foreign"])   # the bot's summary names the first few
     all_rows += _other_statements(expenses, root, cfg["card_csv"], given)
 
     def here(r: CardRow) -> bool:
