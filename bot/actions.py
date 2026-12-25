@@ -25,12 +25,14 @@ Handlers return a short outcome string ("ok", "denied", "stale", "invalid",
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import logging
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, expense_chase, expense_checks, person_settings, routines, team_memory, triage
+from . import (approvals, calendars, cards, expense_chase, expense_checks, person_settings, restart, routines,
+               team_memory, triage)
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
@@ -59,6 +61,7 @@ class Actions:
         self.config = config
         self.on_fix = on_fix
         self.clock = clock or (lambda: self.config().now())
+        self.work = restart.OpenWork(state.path, messenger.name)   # what a restart would cut off (restart.py)
         self.followups = TaskFollowups(self)   # task due dates, hand-offs and the requester's card
         self.triage = triage.Triage(store, people, messenger, state.path, lambda: self.clock(), self.try_card)
         self.prefs = person_settings.SettingsDB(state.path)   # per-person settings, never in the records
@@ -313,7 +316,8 @@ class Actions:
             return "invalid"
         record = cards.record_of(doc_id)
         try:
-            with self.store.doc_lock(record):  # read, check and write as one step, so a double click acts once
+            # read, check and write as one step, so a double click acts once
+            with self.store.doc_lock(record), self._noted(record, click.user):
                 outcome = handler(record if aid in cards.STAMPED else doc_id, click)
         except LockBusy:
             log.warning("button %s on %s: the record stayed busy", aid, doc_id)
@@ -323,6 +327,13 @@ class Actions:
         if self.reports:
             self.reports.after(aid, doc_id, outcome)
         return outcome
+
+    def _noted(self, record: str, user: str):
+        """Around a button of an approval or a task: a stop between its commit and its messages is made good."""
+        loaded = self.store.read(record) if record.startswith(("APR-", "TASK-")) else None
+        if not loaded:
+            return contextlib.nullcontext()
+        return self.work.during("button", f"button:{record}", user=user, docs=(record,), ref=restart.snapshot(loaded[0]))
 
     def _form(self, sub: Submission) -> str:
         text = (sub.text or "").strip()
@@ -338,7 +349,7 @@ class Actions:
         }.get(sub.form)
         try:
             if handler:
-                with self.store.doc_lock(record):
+                with self.store.doc_lock(record), self._noted(record, sub.user):
                     return handler(sub, text)
             if sub.form == cards.VIEW_EXPENSE_FIX:
                 return self.expense_fix_submit(sub, text)   # no lock: the agent's run is inside
@@ -439,9 +450,10 @@ class Actions:
         doc, body = loaded
         sub.accept()
         card = cards.expense_card(doc, body, buttons=False)
-        self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}")
-        if self.on_fix:
-            self.on_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""))
+        with self.work.during("fix", f"fix:{doc_id}", user=sub.user, docs=(doc_id,)):
+            self._close_card(meta.get("channel", ""), meta.get("ts", ""), card, f"고치는 중: {text[:200]}")
+            if self.on_fix:
+                self.on_fix(doc_id, doc.get("owner"), sub.user, text, meta.get("channel", ""))
         return "ok"
 
     def expense_view(self, doc: dict, body: str, buttons: bool = True) -> tuple[Card, list[str]]:
@@ -502,9 +514,10 @@ class Actions:
         doc, body = self.store.read(doc_id)
         card, left = self.expense_view(doc, body)
         if left and self.on_fix:
-            self._close_card(channel, ts, card, f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
-            self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
-                        f"{', '.join(left)}을(를) 채워 주세요.", channel)
+            with self.work.during("fix", f"fix:{doc_id}", user=sub.user, docs=(doc_id,)):
+                self._close_card(channel, ts, card, f"사유를 적었어요. {', '.join(left)}을(를) 채우는 중 — {self._stamp()}")
+                self.on_fix(doc_id, owner, sub.user, f"영수증이 없어요 (사유: {reason}). 이 말에서 "
+                            f"{', '.join(left)}을(를) 채워 주세요.", channel)
         else:
             self.redraw(channel, ts, card.noted(f"사유를 적었어요 — {self._stamp()}"))
         return "ok"

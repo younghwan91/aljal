@@ -1,0 +1,209 @@
+"""The process is killed in the middle of work a person asked for: after the next start they hear about it once, or
+get their card back, and no model runs again by itself. Each cut is a real one: a forked child does the work and
+exits at the given call."""
+import os
+import unittest
+from unittest import mock
+
+from bot import cards, restart
+from bot.config import Settings
+from bot.main import build
+from bot.slack_adapter import SlackMessenger
+from bot.tests import fakes
+from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, EXPENSE, JUN, MINJI, SEO, TASK, press, submit
+from bot.tests.test_main import BOT, IMAGE, RECEIPT, dm_photo
+from bot.tests.test_thread_tasks import SLACK_THREAD, THREAD_TS
+
+ITEMS = [{"title": title, "detail": "", "owner": owner, "due": "2099-12-18", "due_text": "", "quote": "", "owner_name": "",
+          "task": ""} for title, owner in (('견적서 "보내기"', "@jun"), ("회의실 예약하기", "@seoyeon"))]
+
+
+@unittest.skipUnless(hasattr(os, "fork"), "needs fork")
+class RestartTests(unittest.TestCase):
+    def setUp(self):
+        self.root = fakes.make_repo()
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        fakes.write_record(self.root, "expenses", dict(EXPENSE), "# 노트북\n\n## 용도\n\n개발\n")
+        fakes.write_record(self.root, "tasks", dict(TASK), "# 견적서 보내기\n\n## 할 일\n\n견적서\n")
+        self.start()
+
+    def start(self):
+        """A new process: everything built again on the same files. `slack` holds what it sends."""
+        self.slack = fakes.FakeSlack()
+        self.slack.threads[("C1", THREAD_TS)] = [dict(m) for m in SLACK_THREAD]
+        settings = Settings("xoxb-test", "xapp-test", self.root)
+        self.bot = build(settings, SlackMessenger(self.slack, BOT, fetch=lambda url: IMAGE))
+        self.actions, self.sec, self.store = self.bot.actions, self.bot.secretary, self.bot.store
+        self.actions.background = lambda job: job()
+        self.sec.l1 = fakes.FakeL1(settings, {"receipt": RECEIPT})
+        self.sec.agent = mock.Mock()
+
+    def restart(self) -> list[tuple[str, str]]:
+        """What the next process says: (channel, text) of every message and redrawn card."""
+        self.start()
+        self.bot.scheduler.recover()
+        self.sec.agent.run.assert_not_called()
+        self.assertEqual(self.sec.l1.runs, [])
+        return [(kw["channel"], kw["text"]) for name in ("chat_postMessage", "chat_update") for kw in self.slack.named(name)]
+
+    def cut(self, where, name: str, work):
+        """`work` in a process that is gone the moment it calls `where.name`."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                restart.OpenWork.RUN = "earlier"
+                setattr(where, name, lambda *a, **k: os._exit(9))
+                work()
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+
+    def doc(self, doc_id: str) -> dict:
+        return self.store.read(doc_id)[0]
+
+    def approve(self):
+        value = next(b.value for b in self.actions.card_for(*self.store.read("APR-0001"))[1].buttons
+                     if b.action_id == cards.APPROVAL_APPROVE)
+        return self.actions.on_click(press(cards.APPROVAL_APPROVE, value, MINJI))
+
+    # ------------------------------------------------------------------ buttons
+
+    def test_the_requester_hears_of_an_approval_once(self):
+        self.cut(self.actions, "_close_card", self.approve)
+        said = self.restart()
+        self.assertEqual(self.doc("APR-0001")["status"], "approved")
+        self.assertEqual([c for c, _ in said], ["DU0SEO"])
+        self.assertIn("`APR-0001` 노트북 구매 품의가 승인됐어요 (@minji)", said[0][1])
+        self.assertEqual(self.restart(), [])
+
+    def test_a_finished_press_is_not_told_again(self):
+        self.assertEqual(self.approve(), "ok")
+        with mock.patch.object(restart.OpenWork, "RUN", "next"):
+            self.assertEqual(self.restart(), [])
+
+    def test_a_press_that_wrote_nothing_is_not_told(self):
+        self.cut(self.store, "update", self.approve)
+        self.assertEqual(self.restart(), [])
+        self.assertEqual(self.doc("APR-0001")["status"], "requested")
+
+    def test_the_second_approver_gets_the_card(self):
+        self.store.update("APR-0001", {"amount": 4000000})
+        self.actions.state.set_card("APR-0001", "DU0MINJI", "1.1")
+        self.cut(self.actions, "_close_card", self.approve)
+        said = dict(self.restart())
+        self.assertEqual(self.doc("APR-0001")["approver"], "@jun")
+        self.assertEqual(sorted(said), ["DU0JUN", "DU0SEO"])
+        self.assertTrue(self.slack.posts_to("DU0JUN")[0]["blocks"])
+        self.assertIn("1차 승인됐어요. @jun의 승인을 기다려요", said["DU0SEO"])
+
+    def test_the_requester_of_a_finished_task_hears(self):
+        self.cut(self.actions, "redraw", lambda: self.actions.on_click(press(cards.TASK_DONE, "TASK-0001", SEO)))
+        said = self.restart()
+        self.assertEqual([c for c, _ in said], ["DU0MINJI"])
+        self.assertIn("`TASK-0001` 견적서 보내기: 완료", said[0][1])
+
+    def test_a_correction_brings_the_card_back(self):
+        self.actions.state.set_card("EXP-20261207-01", "DU0SEO", "111.1")
+        self.cut(self.actions, "on_fix", lambda: self.actions.on_form(
+            submit(cards.VIEW_EXPENSE_FIX, "EXP-20261207-01", SEO, "금액은 1,480,000원")))
+        said = self.restart()
+        card = self.slack.named("chat_update")[0]
+        self.assertEqual((card["channel"], card["ts"], card["blocks"][-1]["type"]), ("DU0SEO", "111.1", "actions"))
+        self.assertIn("[고칠게요]를 다시 눌러 주세요", said[0][1])
+        self.assertEqual(self.restart(), [])
+
+    # ------------------------------------------------------------------ 기록할까요?
+
+    def offer(self) -> str:
+        route = mock.Mock(channel="C1", id="9.9", user=JUN, mentions=[], text="견적서는 제가 금요일까지 보낼게요",
+                          thread=None, reply_to=None, conversation="c")
+        return self.actions.proactive.offer(route, ("task",))
+
+    def test_an_offer_can_be_pressed_again(self):
+        oid = self.offer()
+        self.cut(self.actions.proactive, "record", lambda: self.actions.on_click(press(cards.PROACTIVE_TASK, oid, JUN)))
+        self.restart()
+        card = self.slack.named("chat_update")[-1]
+        self.assertIn("다시 눌러 주세요", str(card["blocks"]))
+        self.assertTrue([b for b in card["blocks"] if b["type"] == "actions"])
+        self.actions.proactive.record = mock.Mock()
+        self.assertEqual(self.actions.on_click(press(cards.PROACTIVE_TASK, oid, JUN)), "ok")
+
+    def test_an_offer_whose_record_was_made_is_not_offered_again(self):
+        oid = self.offer()
+
+        def record(prompt, ctx, model=None):
+            self.sec.toolbox(ctx).create_record({
+                "type": "task", "title": "견적서 보내기", "owner": "@jun", "date": "2026-12-08", "body": "x",
+                "fields": {"due": "2026-12-20"}})
+        self.sec.agent.run = record
+        self.cut(self.sec, "finish", lambda: self.actions.on_click(press(cards.PROACTIVE_TASK, oid, JUN)))
+        said = self.restart()
+        self.assertEqual([c for c, _ in said], ["DU0JUN", "C1"])   # the task's card, then the line in the channel
+        self.assertIn("`TASK-0002`", said[1][1])
+        self.assertEqual(self.actions.on_click(press(cards.PROACTIVE_TASK, oid, JUN)), "stale")
+
+    # ------------------------------------------------------------------ messages
+
+    def photo(self):
+        self.sec.on_message(self.sec.messenger.incoming(dm_photo()))
+
+    def test_a_receipt_recorded_before_the_stop_gets_its_card(self):
+        self.cut(self.actions, "send_card", self.photo)
+        said = self.restart()
+        doc_id = next(e["id"] for e in self.store.all_of("expense") if e.get("sha256"))
+        self.assertEqual([c for c, _ in said], ["DU0JUN", "D1"])
+        self.assertTrue(self.slack.posts_to("DU0JUN")[0]["blocks"])
+        self.assertIn(f"`{doc_id}`까지는 기록했고", said[1][1])
+        self.assertEqual(self.restart(), [])
+
+    def test_a_receipt_cut_while_it_was_read_is_asked_for_again(self):
+        self.cut(self.sec.l1, "run", self.photo)
+        said = self.restart()
+        self.assertEqual([c for c, _ in said], ["D1"])
+        self.assertIn("영수증 읽기", said[0][1])
+        self.assertIn("다시 보내 주세요", said[0][1])
+
+    def test_a_finished_message_is_not_told(self):
+        self.photo()
+        with mock.patch.object(restart.OpenWork, "RUN", "next"):
+            self.assertEqual(self.restart(), [])
+
+    # ------------------------------------------------------------------ [모두 만들기]
+
+    def preview(self) -> str:
+        return self.actions.threads.offer("@minji", "C1", "c", None, None, [dict(x) for x in ITEMS])
+
+    def create(self, pid: str) -> str:
+        return self.actions.on_click(press(cards.THREAD_CREATE, pid, MINJI))
+
+    def new_tasks(self) -> list[str]:
+        return [t["id"] for t in self.store.all_of("task") if t["id"] != "TASK-0001"]
+
+    def test_tasks_made_before_the_stop_are_not_made_again(self):
+        pid = self.preview()
+        self.cut(self.actions.threads.book, "set", lambda: self.create(pid))
+        self.start()
+        self.assertEqual(self.new_tasks(), ["TASK-0002", "TASK-0003"])
+        self.assertEqual(self.create(pid), "ok")
+        self.assertEqual(self.new_tasks(), ["TASK-0002", "TASK-0003"])
+        self.assertEqual([len(self.slack.posts_to(c)) for c in ("DU0JUN", "DU0SEO")], [1, 1])
+        other = self.preview()                       # the same words asked for again: new tasks, as before
+        self.assertEqual(self.create(other), "ok")
+        self.assertEqual(len(self.new_tasks()), 4)
+
+    def test_tasks_whose_cards_were_cut_get_them_at_start(self):
+        pid = self.preview()
+        self.cut(self.actions, "try_card", lambda: self.create(pid))
+        self.assertEqual(sorted(c for c, _ in self.restart()), ["DU0JUN", "DU0SEO"])
+        self.assertEqual(self.create(pid), "stale")
+
+    def test_a_locked_state_db_does_not_stop_the_work(self):
+        import sqlite3
+        with mock.patch.object(restart.OpenWork, "_db", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.approve(), "ok")
+        self.assertEqual(len(self.slack.posts_to("DU0SEO")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

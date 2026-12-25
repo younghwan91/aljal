@@ -303,6 +303,7 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    made: Callable[[str], None] = lambda doc_id: None   # called with each record made (restart.py)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
@@ -588,6 +589,7 @@ class Toolbox:
         if not res.ok:
             return self._not_saved(res.errors)
         self.ctx.created.append(res.id)
+        self.ctx.made(res.id)
         self._knows_body(res.id)
         notes = [f"created {res.id} ({res.paths[0]}), validated" + (" and committed." if res.committed else ".")]
         if ignored:
