@@ -132,9 +132,15 @@ class TeamDesk:
             return False
         if msg.files and not (self.stop_word(msg.text) and self._is_owner(msg.user)):   # a stop counts with a picture
             return False
-        if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user):   # the answer to the bot's question
-            return False
+        if self.sec.questions.waiting(msg.channel, msg.in_thread, msg.user) and not self._is_order(msg.text):
+            return False   # the answer to the bot's question
         return self._for_staff(msg)
+
+    def _is_order(self, text: str) -> bool:
+        """Whether the text can be no answer to the bot's question: a stop word, or it names staff (not `@aljal`,
+        who asked)."""
+        named = [*self.org.leads_in(text), *self.org.members_in(text), *self.org.off_in(text)]
+        return self.stop_word(text) or any(s.name.casefold() != "aljal" for s in named)
 
     def _for_staff(self, msg: Incoming) -> bool:
         if msg.addressed and (team_notes.command(msg.text) or code_command(msg.text)):
