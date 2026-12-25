@@ -16,7 +16,7 @@ from unittest import mock
 
 from bot import cards, drafts
 from bot.actions import Actions
-from bot.agent import PendingQuestions, RunContext, Toolbox
+from bot.agent import PendingQuestions, RunContext, Toolbox, call_tool
 from bot.config import load_app_config
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
@@ -279,6 +279,79 @@ class AgentUpdateTests(unittest.TestCase):
             agent.join(10)
         self.assertTrue(results[0].get("is_error"), results[0])
         self.assertEqual(store.read(apr)[0]["amount"], 400000)
+
+
+class AgentBodyTests(unittest.TestCase):
+    """The model sends a record's whole body: one written from an older read must not erase what came in between."""
+
+    def setUp(self):
+        self.root = fakes.make_repo()
+        self.store = RecordStore(self.root)
+        self.doc_id = task(self.store).id
+        self.box = self.toolbox()
+
+    def toolbox(self, **kw) -> Toolbox:
+        ctx = RunContext(flow="ask", requester="@minji", requester_user="U0MINJI", channel="D1", thread=None,
+                         today=dt.date(2026, 12, 7), private=True, **kw)
+        return Toolbox(self.store, People(self.root), load_app_config(self.root), ctx, PendingQuestions())
+
+    def body(self) -> str:
+        return self.store.read(self.doc_id)[1]
+
+    def press(self, line: str = "- 기한 변경"):
+        res = self.store.update(self.doc_id, {"due": "2026-12-24"}, body=self.body() + f"\n{line}\n")
+        self.assertTrue(res.ok, res.errors)
+
+    def write(self, body: str, box: Toolbox | None = None, **fields) -> tuple[str, bool]:
+        return call_tool(box or self.box, self.root, "update_record", {"id": self.doc_id, "body": body, "fields": fields})
+
+    def read_file(self, **args) -> str:
+        return call_tool(self.box, self.root, "read_file", {"path": f"records/tasks/{self.doc_id}.md", **args})[0]
+
+    def test_a_line_added_after_the_read_is_kept(self):
+        self.read_file()
+        old = self.body()
+        self.press()
+        out, failed = self.write(old.replace("메일 발송", "메일과 카탈로그 발송"))
+        self.assertTrue(failed)
+        self.assertIn("read_file", out)
+        self.assertIn(f"records/tasks/{self.doc_id}.md", out)
+        self.assertIn("기한 변경", self.body())
+        self.assertTrue(self.write(old)[1])                       # again without reading: still refused
+        self.read_file(limit=3)                                   # nor does a part of the file do
+        self.assertTrue(self.write(old)[1])
+        self.assertIn("기한 변경", self.read_file())
+        self.assertFalse(self.write(self.body().replace("메일 발송", "메일과 카탈로그 발송"))[1])
+        self.assertIn("기한 변경", self.body())
+        self.assertIn("카탈로그", self.body())
+
+    def test_a_body_seen_some_other_way_counts_from_the_start_of_the_run(self):
+        old = self.body()
+        self.press()
+        self.assertTrue(self.write(old)[1])
+        self.assertIn("기한 변경", self.body())
+
+    def test_nobody_else_wrote(self):
+        self.assertFalse(self.write("# 하나\n")[1])               # never read, and the run's own updates
+        self.assertFalse(self.write("# 둘\n")[1])
+        self.press()                                              # fields only: no body to lose
+        out, failed = call_tool(self.box, self.root, "update_record", {"id": self.doc_id, "fields": {"due": "2026-12-25"}})
+        self.assertFalse(failed, out)
+        self.assertTrue(self.write("# 셋\n")[1])                   # which does not make the other one's line known
+        made, _ = call_tool(self.box, self.root, "create_record", {
+            "type": "task", "title": "새 일", "owner": "@jun", "date": "2026-12-07", "body": "x",
+            "fields": {"due": "2026-12-20"}})
+        self.assertIn("TASK-0002", made)
+        self.doc_id = "TASK-0002"
+        self.assertFalse(self.write("# 새 일\n\n고침\n")[1])
+
+    def test_a_conversation_that_goes_on_remembers_what_it_read(self):
+        self.read_file()
+        old = self.body()
+        self.press()
+        later = self.toolbox(bodies=self.box.ctx.bodies)          # staff_runner.py hands them to the next turn
+        self.assertTrue(self.write(old, later)[1])
+        self.assertIn("기한 변경", self.body())
 
 
 class SyncWithAPersonTests(unittest.TestCase):

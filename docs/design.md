@@ -314,7 +314,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/flows.py` | 흐름 → 실행 계층(L1·L2)과 모델(`RECEIPT_MODEL`·`AGENT_MODEL`)의 표 한 곳 (아래 '실행 계층') |
 | `bot/l1.py` | L1: 흐름마다 구조화 출력 호출 한 번(`LLM.parse`), 답의 모양(pydantic), 답으로 기록·초안을 쓰는 코드(`Toolbox`의 같은 검사를 지남), L1 동시 실행 상한 |
 | `bot/llm.py` | Anthropic Messages API 관문: 클라이언트 하나, 캐시 배치(규칙 → AGENTS.md → SKILL.md → 팀 기억), 서버 쪽 대체 모델(Haiku 제외), 비용 계산. 호출은 모두 스트리밍이고, `stream`은 글이 써지는 대로·도구 호출이 시작될 때 콜백을 부른다(`call`은 콜백 없이 같은 결과, L2 도구 루프의 한 턴). `parse`는 L1(`output_config.format`, 답을 pydantic으로 검사). 호출마다 `meter.py`에 한 줄 |
-| `bot/agent.py` | L2: Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
+| `bot/agent.py` | L2: Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다. update_record의 본문은 통째로 바뀌므로, 실행이 마지막으로 읽은 뒤 다른 사람이 본문을 고쳤으면 거절하고 다시 읽게 한다(필드만 바꾸는 것은 된다) |
 | `bot/reach.py` | 실행마다 읽을 수 있는 범위: 답이 채널로 가는 실행, 녹취 실행, AI 직원 (§7) |
 | `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
 | `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |

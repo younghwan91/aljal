@@ -50,6 +50,7 @@ from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD, retried
 from .collab_tools import CollabTools
 from .discussion import KIND as DISCUSS
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
+from .limits import BoundedCache
 from .llm import ConfigError, Usage, failure_kind, serialize, spent
 from .repo_tools import fold
 from .staff import system_blocks_for, tool_defs_for
@@ -239,6 +240,8 @@ class StaffRunner:
         self.refuse = refuse
         self.now = now or (lambda: self.agent.config().now())
         self.outside_reads = team_notes.OutsideReads(queue.path)   # conversations with outside text in them
+        # (member, conversation) -> RunContext.bodies: its history shows it records it read turns ago
+        self._bodies: BoundedCache = BoundedCache(512)
         self.collab = collab                                # hand-offs; None: nobody hands work over
 
     def run(self, turn: Turn) -> None:
@@ -289,6 +292,9 @@ class StaffRunner:
                          tags=tags, usages=state.usages, web_turn=turn.web_turn,
                          outside_read=self.outside_reads.seen(member.handle, turn.history), discuss_turn=turn.kind == DISCUSS)
         state.ctx = ctx
+        if (known := self._bodies.get((member.handle, turn.history))) is None:
+            known = self._bodies[member.handle, turn.history] = ctx.bodies
+        ctx.bodies = known
         if turn.recall and self.outside_reads.seen(member.handle, turn.recall):
             self._read_outside(turn, ctx)
         block = ""
