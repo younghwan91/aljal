@@ -113,14 +113,25 @@ class Actions:
             return doc.get("owner"), cards.report_card(doc, body)
         return None
 
-    def confirm_for(self, action_id: str, doc_id: str) -> Confirm | None:
+    def confirm_for(self, action_id: str, doc_id: str, user: str) -> Confirm | None:
         """The question a button asks before it counts, as the record's current card has it. None for a card
-        drawn before the record changed: its handler then says so instead of asking."""
+        drawn before the record changed, and for a `user` who may not press the button (the question has titles and
+        amounts): its handler then says so instead of asking."""
         loaded = self.store.read(cards.record_of(doc_id))
-        found = self.card_for(*loaded) if loaded else None
-        buttons = (found[1].buttons if found else ()) + (requester_buttons(loaded[0]) if loaded else ())
-        return next((b.confirm for b in buttons if b.action_id == action_id
-                     and (cards.STAMP not in doc_id or b.value == doc_id)), None)
+        if not loaded:
+            return None
+        doc = loaded[0]
+        recipient, card = self.card_for(*loaded) or (None, None)
+        buttons = [(b, recipient) for b in (card.buttons if card else ())]
+        buttons += [(b, doc.get("requested_by")) for b in requester_buttons(doc)]
+        return next((b.confirm for b, who in buttons if b.action_id == action_id
+                     and (cards.STAMP not in doc_id or b.value == doc_id) and self._may_press(user, who, action_id)), None)
+
+    def _may_press(self, user: str, who: str | None, action_id: str) -> bool:
+        """The rule of the button's own handler: the person the card is for, or any owner for an AI team's report."""
+        if action_id in cards.PROJECT_IDS:
+            return bool(self.reports and self.reports.owner(user))
+        return self.people.is_person(user, who)
 
     def send_card(self, doc_id: str, new: bool = False) -> str:
         """Post (or refresh) the card for a record. Returns "sent", "updated", "none" or "no_id:@x"."""
@@ -132,13 +143,13 @@ class Actions:
         if found is None:
             return "none"
         recipient, card = found
+        user = self.people.user_for(recipient)
+        if not user:   # also for the card they have from before: what changed is not for someone who left
+            return f"no_id:{recipient}"
         known = None if new else self.state.card(doc_id)
         if known:
             self.messenger.update(known[0], known[1], card)
             return "updated"
-        user = self.people.user_for(recipient)
-        if not user:
-            return f"no_id:{recipient}"
         sent = self.messenger.send_dm(user, card)
         self.state.set_card(doc_id, sent.channel, sent.message)
         field = self.messenger.card_field
@@ -373,7 +384,8 @@ class Actions:
         note = f"확인됨 — {owner}, {self._stamp()}"
         if apr:
             note += f" · `{apr_id}` {approvals.spend_line(self.store, apr_id)}"
-            approvals.refresh_card(self.store, self.state, self.messenger, apr_id)
+            if self.people.user_for(apr[0].get("approver")):   # the card is in the approver's DM
+                approvals.refresh_card(self.store, self.state, self.messenger, apr_id)
         self._close_card(click.channel, click.message, card, note)
         return "ok"
 

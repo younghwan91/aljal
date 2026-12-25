@@ -259,7 +259,7 @@ class DiscordMessenger(Messenger):
         self._hook_locks: dict[str, asyncio.Lock] = {}   # one per channel: find-or-create runs one at a time
         self._no_webhook: dict[str, float] = {}  # channel id -> when to try webhooks there again (Manage Webhooks missing)
         self._clock = time.monotonic
-        self.confirm_for: Callable[[str, str], Confirm | None] = lambda action_id, value: None
+        self.confirm_for: Callable[[str, str, str], Confirm | None] = lambda action_id, value, user: None
 
     @property
     def lib(self):
@@ -578,7 +578,7 @@ class DiscordMessenger(Messenger):
         channel, message = str(interaction.channel_id), str(msg.id) if msg else ""
         answered = False
         if prefix == ASK:
-            confirm = await asyncio.to_thread(self.confirm_for, action_id, value)
+            confirm = await asyncio.to_thread(self.confirm_for, action_id, value, user)
             if confirm:
                 await interaction.response.send_message(
                     f"**{confirm.title}**\n{confirm.text}", ephemeral=True, suppress_embeds=True,

@@ -107,9 +107,8 @@ class ApprovalTests(KakaoWorkBase):
     def test_wrong_person_is_refused_by_actions(self):
         msg = self.send_approval_card()
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        view = self.modal(K_SEO, msg, "승인")                        # anyone may open the question...
-        self.assertEqual(self.receiver.callback(fk.submit_modal(K_SEO, view)), "denied")   # ...the click is checked
-        self.assertIn("@minji만 누를 수 있어요", fk.texts(self.kw_api.sent_to(K_SEO)[-1]))   # told by DM
+        view = self.modal(K_SEO, msg, "승인")                        # refused before the question, which has the amount
+        self.assertEqual([b.get("text") for b in view["blocks"]], ["이 버튼은 @minji만 누를 수 있어요 (승인자)."])
         view = self.modal(K_SEO, msg, "반려")                        # a form button: refused before the form opens
         self.assertIn("@minji만 누를 수 있어요", view["blocks"][0]["text"])
         self.assertNotIn("input", [b["type"] for b in view["blocks"]])

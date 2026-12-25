@@ -219,7 +219,9 @@ class SlackFollowupTests(unittest.TestCase):
     def test_cancel_asks_first_then_closes_both_cards(self):
         drop = blocks(requester_card(self.doc(), BODY))[1]["elements"][2]
         self.assertEqual((drop["action_id"], drop["confirm"]["title"]["text"]), (cards.TASK_DROP, "이 업무를 취소할까요?"))
-        self.assertEqual(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001").yes, "업무 취소")
+        self.assertEqual(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", MINJI).yes, "업무 취소")
+        for user in (SEO, "U0STRANGER", ""):                                # the owner, a stranger: not theirs to cancel
+            self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", user))
         self.assertEqual(self.actions.on_click(press(cards.TASK_DROP, "TASK-0001", MINJI, "DU0MINJI", "222.2")), "ok")
         d = self.doc()
         self.assertEqual((d["status"], d["reviewed_by"]), ("dropped", "@minji"))
@@ -228,7 +230,7 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertTrue(footer(self.updates_of(*self.owner_card)[-1]["blocks"]).startswith("취소됨 — @minji"))
         self.assertIn("취소했어요", self.slack.posts_to("DU0SEO")[-1]["text"])
         self.assertEqual(self.actions.on_click(press(cards.TASK_DROP, "TASK-0001", MINJI)), "stale")
-        self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001"))
+        self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", MINJI))
         self.validate_all()
 
     def test_blocked_tells_the_requester_with_the_three_buttons(self):
@@ -320,9 +322,8 @@ class DiscordFollowupTests(DiscordBase):
         ext = self.interact(fd.FakeInteraction("aljal:task_extend:TASK-0001", D_SEO, ch, m))
         self.assertEqual(ext.named("followup")[0]["content"], "이 버튼은 @minji만 누를 수 있어요 (요청한 사람).")
         ask = self.interact(fd.FakeInteraction("aljal-ask:task_drop:TASK-0001", D_SEO, ch, m))
-        yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO, ch, 1))
-        self.assertIn("@minji만", yes.named("followup")[0]["content"])
-        self.assertEqual(yes.named("edit_original")[0]["content"], "처리하지 않았어요.")
+        self.assertEqual(ask.named("send_message"), [])                     # no question: it has the title
+        self.assertIn("@minji만", ask.named("followup")[0]["content"])
         self.assertEqual(self.text(), before)
 
     def test_due_form_round_trip(self):

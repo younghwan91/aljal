@@ -738,14 +738,17 @@ class Buttons:
 
     # ------------------------------------------------------------------ checks
 
+    def owner(self, user: str) -> str:
+        """The handle of a current person among the owners, who alone may press; else ""."""
+        person = self.actions.people.by_user(user)
+        return person.handle if person and person.handle in self.collab.org().owners else ""
+
     def _owner(self, click: Click) -> str:
         """The clicker's handle when they may press; "" after telling them that they may not."""
-        owners = self.collab.org().owners
-        handle = self.actions.people.handle_for(click.user)
-        if handle in owners:
-            return handle
-        self.actions._deny(click, ", ".join(owners), "aljal.toml [company] owners")
-        return ""
+        handle = self.owner(click.user)
+        if not handle:
+            self.actions._deny(click, ", ".join(self.collab.org().owners), "aljal.toml [company] owners")
+        return handle
 
     def _say(self, click: Click, text: str, outcome: str) -> str:
         self.actions.messenger.reply_private(click, text)

@@ -250,6 +250,11 @@ class Secretary:
         person = self.people.by_user(route.user)
         if person is None:
             column, listed = self.messenger.id_column, self.people.mentions(route.user)
+            if listed is not None and (not route.is_dm or self.people.who(route.user)):
+                # others read a channel, and there a leaver gets a stranger's answer; in a DM no help that is not true
+                ask = "봇을 관리하는 분에게" if route.is_dm else "등록하는 방법은 저에게 DM으로"
+                self.say(route, f"{self.messenger.mention(route.user)} 님을 아직 몰라요. {ask} 물어봐 주세요.")
+                return None
             if listed is None:
                 how = ("구성원 명단이 아직 없어요. 봇을 설치한 분이 회사 레포에서 `python3 scripts/new.py people --title "
                        f"\"구성원\" --owner @<내 핸들> --by human`으로 만들고 `{column}` 칸에 `{route.user}`를 적어 주면")
@@ -345,6 +350,9 @@ class Secretary:
         return notes
 
     def _offer(self, ctx: RunContext) -> None:
+        if self.people.by_user(ctx.requester_user) is None:   # they left while the work ran: only they could press these
+            log.info("no offers for %s, who is not a current person of INV-PEOPLE", ctx.requester)
+            return
         self.offer_open_items(ctx)
         self.offer_settings(ctx)
         self.offer_notes(ctx)
@@ -560,6 +568,8 @@ class Secretary:
         catchup.on_message(self, route)
 
     def flow_unsupported(self, route: Route) -> None:
+        if not self._who(route):
+            return
         self.say(route, "이 파일은 아직 다룰 수 없어요. 영수증 사진, 세금계산서·인보이스 PDF나 메일(.eml), "
                         "회의 녹취(.txt .vtt .srt), 카드 이용내역·홈택스 세금계산서 목록(.csv)을 올려 주세요.")
 
@@ -747,6 +757,8 @@ class Secretary:
         self.finish(route, ctx, outcome)
 
     def flow_task(self, route: Route) -> None:
+        if not self._who(route):   # before a word about the people mentioned
+            return
         unknown = [u for u in route.mentions if self.people.handle_for(u) is None]
         if unknown:
             self.say(route, f"INV-PEOPLE에 {self.messenger.id_column}가 없는 사람이 있어요: "
@@ -1016,7 +1028,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
         return cfg
 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
-    people = People(settings.records_dir, platform=messenger.name, order=order)
+    people = People(settings.records_dir, platform=messenger.name, order=order,
+                    today=lambda: config().today())
     state = State(settings.state_db)
     questions = PendingQuestions()
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one

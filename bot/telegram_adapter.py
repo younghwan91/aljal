@@ -165,6 +165,9 @@ class CallbackStore(StateDB):
     TABLES = (
         "CREATE TABLE IF NOT EXISTS telegram_callbacks (token TEXT PRIMARY KEY, action TEXT NOT NULL, "
         "value TEXT NOT NULL, at TEXT NOT NULL)",
+        # the open confirm questions: who was asked about which button of which card
+        "CREATE TABLE IF NOT EXISTS telegram_prompts (chat TEXT NOT NULL, message TEXT NOT NULL, user TEXT NOT NULL, "
+        "card TEXT NOT NULL, action TEXT NOT NULL, value TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (chat, message))",
     )
 
     def __init__(self, path: Path, limit: int = 20000):
@@ -190,6 +193,31 @@ class CallbackStore(StateDB):
         with self._db() as db:
             row = db.execute("SELECT action, value FROM telegram_callbacks WHERE token = ?", (token,)).fetchone()
         return (row[0], row[1]) if row else None
+
+    def ask(self, chat: str, message: str, user: str, card: str, action: str, value: str) -> None:
+        """Remember the confirm question just sent as `message`: only `user` may answer it."""
+        at = self._now()
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO telegram_prompts (chat, message, user, card, action, value, at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)", (chat, message, user, card, action, value, at))
+            db.execute("DELETE FROM telegram_prompts WHERE rowid IN (SELECT rowid FROM telegram_prompts "
+                       "ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?)", (self.limit,))
+
+    def asked(self, chat: str, message: str) -> str | None:
+        """Who the open question `message` is for; None when it is no question, or an answered one."""
+        with self._db() as db:
+            row = db.execute("SELECT user FROM telegram_prompts WHERE chat = ? AND message = ?",
+                             (chat, message)).fetchone()
+        return row[0] if row else None
+
+    def answer(self, chat: str, message: str) -> tuple[str, str, str] | None:
+        """Close the question and return its (card message, action_id, value); None when it is closed already."""
+        where = "WHERE chat = ? AND message = ?"
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")   # two presses at once: one answers
+            row = db.execute(f"SELECT card, action, value FROM telegram_prompts {where}", (chat, message)).fetchone()
+            db.execute(f"DELETE FROM telegram_prompts {where}", (chat, message))
+        return tuple(row) if row else None
 
 
 def encode(store: CallbackStore, kind: str, action: str, value: str, card: str = "") -> str:
@@ -522,19 +550,29 @@ class TelegramMessenger(Messenger):
         try:
             parsed = decode(self.callbacks, str(query.get("data") or ""))
             if parsed is None:
-                answer.say("오래된 버튼이에요. 최근 카드에서 다시 눌러 주세요.")
-                return "stale"
+                return self._old_button(answer)
             kind, card, action_id, value = parsed
+            if kind in (YES, NO):   # only on a question this bot asked, and from the person it asked
+                asked = self.callbacks.asked(chat, message)
+                if asked is not None and asked != user:
+                    answer.say("이 확인은 버튼을 누른 사람만 할 수 있어요.")
+                    return "denied"
+                question = self.callbacks.answer(chat, message) if asked else None
+                if question is None:
+                    return self._old_button(answer)
+                card, action_id, value = question   # what was asked, not what the callback says
             if kind == NO:
                 self._edit_note(chat, message, "취소했어요.")
                 return "cancelled"
             if kind == ASK:
-                confirm = inbox.confirm_for(action_id, value)
+                confirm = inbox.confirm_for(action_id, value, user)
                 if confirm:
                     yes = encode(self.callbacks, YES, action_id, value, card=message)
-                    self._send_text(chat, confirm.text, f"<b>{to_html(confirm.title)}</b>\n{to_html(confirm.text)}",
-                                    message or None, {"inline_keyboard": [[{"text": confirm.yes[:64], "callback_data": yes},
-                                                                           {"text": "취소", "callback_data": f"{NO}:"}]]})
+                    sent = self._send_text(
+                        chat, confirm.text, f"<b>{to_html(confirm.title)}</b>\n{to_html(confirm.text)}", message or None,
+                        {"inline_keyboard": [[{"text": confirm.yes[:64], "callback_data": yes},
+                                              {"text": "취소", "callback_data": f"{NO}:"}]]})
+                    self.callbacks.ask(chat, str(sent.get("message_id", "")), user, message, action_id, value)
                     return "asked"
                 # the record moved on and its card has no such button: the handler says so
             prompt = None
@@ -549,6 +587,11 @@ class TelegramMessenger(Messenger):
         finally:
             timer.cancel()
             answer.done()
+
+    @staticmethod
+    def _old_button(answer: _Answer) -> str:
+        answer.say("오래된 버튼이에요. 최근 카드에서 다시 눌러 주세요.")
+        return "stale"
 
     def _edit_note(self, chat: str, message: str, text: str) -> None:
         try:
