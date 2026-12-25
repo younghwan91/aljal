@@ -454,6 +454,28 @@ class ScopeTests(ProjectBase):
         prj = self.projects.of_job(self.job(msg))
         self.projects.check(prj, 1, DRAFTED, CASEY)
 
+    def test_outside_text_is_still_outside_when_another_team_reads_the_record(self):
+        """Web result -> a record -> another lead in another conversation: the note is a card, nothing is written."""
+        task = {"type": "task", "title": "새벽물산 조사 정리", "owner": "@jun", "date": "2026-12-23",
+                "fields": {"status": "proposed", "due": "2026-12-30"},
+                "body": "## 할 일\n\n새벽물산 새 공장 확인\n\n## 완료 기준\n\n- 정리됨\n"}
+        self.llm.add(CASEY, assigns(MIKA, "조사", web="예"), says("맡겼어요."),
+                     calls("create_record", task, "c1"), says("만들었어요."))
+        self.llm.add(MIKA, web_answer())
+        self.ask("@Casey 새벽물산 조사해 줘")
+        self.settle()
+        self.assertIn(cards.OUTSIDE_LINE, self.bot.store.read("TASK-0007")[1])
+
+        self.llm.add(TAYLOR, calls("search", {"query": "새벽물산"}, "s1"),
+                     calls("team_note", {"text": "새벽물산은 새 공장을 연다"}, "n1"), says("카드로 올렸어요."))
+        msg = self.ask("@Taylor 새벽물산 업무 찾아 줘")
+        self.settle()
+        out, is_error = result_of(self.llm.of(TAYLOR)[-1])
+        self.assertFalse(is_error, out)
+        self.assertIn("not saved yet", out)
+        self.assertEqual(team_notes.read(self.root, "Product"), [])
+        self.assertTrue(self.collab.outside_reads.seen(TAYLOR, self.thread_of(msg)))
+
     def test_turn_records_keeps_what_was_made_apart_from_what_was_updated(self):
         self.queue.enqueue(Turn(id="T1", staff=CASEY, team="Marketing", conversation="c", channel="c", thread=None,
                                 source="person", requester="@minji", requester_user=D_MINJI, inputs=[], job="j"))

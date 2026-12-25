@@ -370,8 +370,9 @@ class CollabTools:
         if not prj:
             return _refuse(NO_PROJECT)
         if self.ctx.outside_read:
-            return _refuse("you have read the web or a file under attachments/ or drafts/ in this work, so you cannot "
-                           "record an agreement. Ask the person to decide it: put the choice to them in your reply.")
+            return _refuse("you have read outside text in this work (the web, a file under attachments/ or drafts/, or a "
+                           "record made after reading such text), so you cannot record an agreement. Ask "
+                           "the person to decide it: put the choice to them in your reply.")
         text, why = team_notes.check(str(args.get("text") or ""))
         if why:
             return _refuse(f"not recorded ({why}). Call agree again with one factual sentence of at most 150 characters.")

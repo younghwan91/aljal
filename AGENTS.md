@@ -86,8 +86,8 @@ but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
 status. Expense, onboarding, offboarding and approval records are written from a person's own message; a turn made
 by staff writes none of them, except an approval as `draft`. A team turn's new approval is in the requester's name,
-and only the requester's own message raises it to `requested`. A record written after reading the web,
-`attachments/` or `drafts/` gets the body line `바깥 자료를 읽고 만든 초안` (the card shows it; nothing is refused
+and only the requester's own message raises it to `requested`. A record written after reading outside
+text (defined below) gets the body line `바깥 자료를 읽고 만든 초안` (the card shows it; nothing is refused
 for it). `records/teams/<team>/notes.md` is one team's notes (facts; a line that reads as an order, like `앞으로 …` or
 `기억해 둬`, is refused), written only through the `team_note` tool and the
 bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.
@@ -169,11 +169,14 @@ Staff whose role lists `web_search` and `web_fetch` read the public web only in 
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
 tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
 the bot writes the queries used under the reply.
-Web pages and files under `attachments/` or `drafts/` are outside text. Once a staff member has used a web tool or
-read such a file (`read_file`, `grep`) in a conversation, its `team_note` there writes nothing: the note becomes a
+Web pages, files under `attachments/` or `drafts/`, and records whose body has the line `바깥 자료를 읽고 만든 초안`
+are outside text. Once a staff member has used a web tool, or a tool has given it text of such a file or record
+(`read_file`, `grep`, `search`, `prep_meeting`, `suggest`; a title or an id counts, a path from `glob` does not) in a
+conversation, its `team_note` there writes nothing: the note becomes a
 [저장] [취소] card in the thread, and only the person who gave the work saves it. The mark goes with the words: whoever
 is given them (an assignment, a member's result, a request and its answer, a discussion, a thread line, a project
-block that holds them) has read outside text too.
+block that holds them) has read outside text too. While any record has the line, a `search` by `sql` also counts when
+it returns text that no record without the line can be seen to hold: select `id` with a piece of a body.
 
 ## How to write a document
 

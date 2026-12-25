@@ -7,10 +7,15 @@ Every function returns the Toolbox result shape and never raises.
 from __future__ import annotations
 
 import itertools
+import json
 import os
+import re
 import stat
 import unicodedata
 from pathlib import Path, PurePosixPath
+from typing import Iterable, Iterator
+
+from . import cards
 
 ALLOWED_TOP = ("records", "skills", "templates", "schemas", "examples", "drafts", "cards", "attachments",
                "aljal.toml", "policy.yaml", "AGENTS.md")
@@ -335,15 +340,93 @@ def grep(root: Path, args: dict, deny: tuple[str, ...] = ()) -> dict:
         return _err(f"검색하지 못했어요: {type(e).__name__}")
 
 
+GREP_HIT = re.compile(r"(.+?):\d+:")
+
+
+def _holds_line(path: Path) -> bool:
+    """Whether a record's file has the line of a record made after outside text (cards.outside). A file that cannot
+    be read again counts: its text was just handed out."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            return any(cards.outside(line) for line in f)
+    except OSError:
+        return True
+
+
 def reads_outside(root: Path, name: str, args: dict, result: dict) -> bool:
-    """Whether a read_file or grep call that worked returned text of a file under OUTSIDE_TOP."""
+    """Whether a read_file or grep call that worked returned text from outside the company: of a file under
+    OUTSIDE_TOP, or of a record that has cards.OUTSIDE_LINE. The record's whole file is checked, as the result may
+    hold another part of it; grep names at most MAX_GREP_LINES files. glob never counts: it gives only paths, which
+    code makes from ids."""
     if result.get("is_error"):
         return False
+    base = root.resolve()
     if name == "read_file":
         real = resolve(root, args.get("path"))
-        return real is not None and real.relative_to(root.resolve()).parts[0] in OUTSIDE_TOP
-    hits = result["content"][0]["text"].splitlines() if name == "grep" else []
-    return any(hit.startswith(tuple(f"{top}/" for top in OUTSIDE_TOP)) for hit in hits)
+        paths = {real.relative_to(base).as_posix()} if real is not None else set()
+    elif name == "grep":
+        paths = {m[1] for m in map(GREP_HIT.match, result["content"][0]["text"].splitlines()) if m}
+    else:
+        return False
+    if any(p.split("/", 1)[0] in OUTSIDE_TOP for p in paths):
+        return True
+    return any(_holds_line(base / p) for p in sorted(paths) if p.startswith("records/"))
+
+
+def _texts(value) -> Iterator[str]:
+    """Every string in a tool's result. A string that is a JSON list or object (the index's `frontmatter`, a list
+    field) is opened."""
+    if isinstance(value, str) and value[:1] in ("[", "{"):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            pass
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _texts(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _texts(v)
+
+
+def found_outside(found, records: Iterable[tuple[str, dict | None, str]], loose: Iterable = ()) -> bool:
+    """`reads_outside` for the tools that answer from the index (search, prep_meeting, suggest). `found` is the
+    result as data, `records` every record as (path, frontmatter, file text).
+
+    A result that names a record with cards.OUTSIDE_LINE by id or path counts, even when it shows no more than the
+    id or title: a title is text from the record too, and which column an id stands in cannot be told.
+
+    `loose` are the parts of the result that need not name their source (the rows of an SQL query). While some
+    record has the line, a text there counts unless a record without it holds the same text: as a frontmatter value
+    or path of any such record, or anywhere in one the same row names. So numbers, dates and `GROUP BY status` do
+    not count; a piece of a body without its id, joined texts and other made-up values do (the safe side)."""
+    records = list(records)
+    marked, clean = [], []
+    for r in records:   # `in` first: it is far quicker than splitting every record into lines
+        (marked if cards.OUTSIDE_LINE in r[2] and cards.outside(r[2]) else clean).append(r)
+    if not marked:
+        return False
+    names = {n for path, data, _ in marked for n in (path, PurePosixPath(path).stem, str((data or {}).get("id")))}
+    if any(t in names for t in _texts(found)):
+        return True
+    held: set[str] = set()
+    named: dict[str, str] = {}
+    for path, data, text in clean if loose else ():
+        held.add(path)
+        named[path] = text
+        for v in (data or {}).values():
+            held.update(map(str, v) if isinstance(v, list) else (str(v),))
+        if data and data.get("id"):
+            named[str(data["id"])] = text
+    for row in loose:
+        texts = list(_texts(row))
+        sources = [named[t] for t in texts if t in named]
+        if any(any(map(str.isalpha, t)) and t not in held and not any(t.strip() in s for s in sources)
+               for t in texts):
+            return True
+    return False
 
 
 TOOL_DEFS = [
