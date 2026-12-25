@@ -66,6 +66,9 @@ docker compose logs -f bot   # 설정이 틀렸으면 무엇을 고칠지 나옵
 
 `id -u`나 `id -g`가 1000이 아니면 `.env`의 `BOT_UID`, `BOT_GID`에 그 값을 적습니다. 그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID, Telegram ID, Teams ID나 NAVER WORKS ID를 적습니다. 명단이 아직 없으면 `python3 scripts/new.py people --title "구성원" --owner @<내 핸들> --by human`으로 만들어 표를 채우고 커밋합니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
 
+> [!IMPORTANT]
+> 채널에 올라간 봇의 답은 그 채널을 볼 수 있는 사람이 모두 읽습니다. 봇이 있는 채널은 **비공개로 만들고 직원만** 넣으세요. 게스트, Slack Connect, 외부 사용자가 있는 채널이나 단체방에는 봇을 넣지 않습니다. 민감한 것은 DM으로 묻습니다.
+
 ## 팀과 직원
 
 Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이나 팀 채널에서 일을 주고 AI 팀장은 요청마다 스레드를 열어 자기 이름으로 답합니다. 직원마다 지침, 도구, 대화 기억이 따로 있고 팀 예산과 답변 횟수 상한은 코드가 지킵니다.
