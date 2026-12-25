@@ -19,7 +19,7 @@ from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI, D_SEO
 from bot.tests.test_agent_loop import usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, NORA, QUINN, TAYLOR, assigns, calls,
-                                          result_of, says, tools_of)
+                                          result_of, said_in, says, tools_of)
 from bot.tests.test_collab_discuss import concludes
 from bot.tests.test_collab_requests import MKT_NOTE, asks
 from bot.tests.test_projects import ASK, ProjectBase, agrees, checks
@@ -170,6 +170,32 @@ class RefusalTests(ReportBase):
         self.assertIn("written again", self.refusals()[0])
         self.assertEqual(self.report_posts(), [])
         self.assertEqual(self.cards_in(self.thread(msg)), [])
+
+    def test_a_report_the_person_wrote_after_is_not_posted_and_the_lead_hears_it(self):
+        def written(kw):
+            self.write_in(self.rows("conversation")[0][0], "잠깐, 영어 글도 필요해요")
+            return says("보고 올렸어요.")
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), checks(1, "H1"), reports(), written,
+                     reports("r2"), says("영어 글은 따로 할게요."))
+        msg = self.ask(ASK)
+        self.settle()
+        (notice,) = [n for n in self.notices() if "올리지 않았어요" in n]
+        self.assertIn("새로 쓰신 글", notice)
+        said = "\n".join(said_in(self.llm.of(CASEY)[5]))         # the turn on the person's message
+        self.assertIn("잠깐, 영어 글도 필요해요", said)
+        self.assertIn("report를 다시", said)
+        (post,) = self.report_posts()                             # still right: reported again, once
+        self.assertEqual(post[1], self.thread(msg))
+        self.assertEqual(len(self.cards_in(self.thread(msg))), 1)
+
+    def test_a_decision_report_is_posted_though_the_person_wrote_after(self):
+        def written(kw):
+            self.write_in(self.rows("conversation")[0][0], "참, 짧은 쪽이 좋아요")
+            return says("여쭤봤어요.")
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), reports(**DECIDE), written, says("네"))
+        self.ask(ASK)
+        self.settle()
+        self.assertEqual(len(self.report_posts()), 1)
 
     def test_report_is_refused_with_unchecked_lines_and_names_the_call(self):
         self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), reports(), says("아직이에요."))

@@ -217,6 +217,8 @@ class TurnQueue(StateDB):
         # the records and drafts a turn wrote; `made`: it created them, it did not only change them
         "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, "
         "made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn, doc))",
+        # what the runs of a turn had cost that a restart cut off and queued again (`recover`)
+        "CREATE TABLE IF NOT EXISTS cut_runs (turn TEXT NOT NULL, cost_usd REAL NOT NULL, at TEXT NOT NULL)",
         # the files whose text a read tool returned to a turn (staff_runner.names_read): paths, never contents
         "CREATE TABLE IF NOT EXISTS turn_reads (turn TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (turn, name))",
     )
@@ -348,6 +350,12 @@ class TurnQueue(StateDB):
         with self._db() as db:
             db.execute("INSERT OR IGNORE INTO turns_answering (turn) VALUES (?)", (turn,))
 
+    def spend(self, turn: str, cost_usd: float) -> None:
+        """What the running turn has cost so far, kept after each call: `finish` writes it once more at the end, and a
+        restart that cuts the turn off leaves it here."""
+        with self._db() as db:
+            db.execute("UPDATE turns SET cost_usd = ? WHERE id = ? AND status = 'running'", (cost_usd, turn))
+
     def finish(self, turn: str, status: str, cost_usd: float | None, stop_reason: str = "") -> None:
         """End the turn. `stop_reason`: why a `failed` one stopped, one of STOP_CODES."""
         if status not in TERMINAL:
@@ -362,7 +370,8 @@ class TurnQueue(StateDB):
     def recover(self) -> tuple[list[Turn], list[Turn]]:
         """After a restart: (running turns put back in the queue, running turns now `interrupted`). A turn goes back
         only when no tool with a side effect had run and its answer had not started going out, so nothing is done
-        twice, and only below MAX_ATTEMPTS starts, so a turn that takes the bot down does not loop (and spend)."""
+        twice, and only below MAX_ATTEMPTS starts, so a turn that takes the bot down does not loop (and spend).
+        What the cut run of a turn put back had cost moves to `cut_runs`: its next run counts its own."""
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = [_turn(r) for r in db.execute(f"SELECT {COLUMNS} FROM turns WHERE status = 'running' "
@@ -373,7 +382,9 @@ class TurnQueue(StateDB):
                 (t.id, t.id, MAX_ATTEMPTS)).fetchone()[0]}
             requeued = [replace(t, status="queued") for t in rows if t.id not in done_for]
             interrupted = [replace(t, status="interrupted") for t in rows if t.id in done_for]
-            db.executemany("UPDATE turns SET status = 'queued', started_at = NULL WHERE id = ?",
+            db.executemany("INSERT INTO cut_runs (turn, cost_usd, at) VALUES (?, ?, ?)",
+                           [(t.id, t.cost_usd, self._now()) for t in requeued if t.cost_usd is not None])
+            db.executemany("UPDATE turns SET status = 'queued', started_at = NULL, cost_usd = NULL WHERE id = ?",
                            [(t.id,) for t in requeued])
             db.executemany("UPDATE turns SET status = 'interrupted', finished_at = ? WHERE id = ?",
                            [(self._now(), t.id) for t in interrupted])
@@ -479,11 +490,15 @@ class TurnQueue(StateDB):
     # ------------------------------------------------------------------ cost
 
     def _spent(self, where: str, args: tuple) -> float:
-        """Cost of the finished turns that ran (an unpriced one counts as TURN_COST_DEFAULT: unpriced is not free)."""
+        """Cost of the finished turns that ran (an unpriced one counts as TURN_COST_DEFAULT: unpriced is not free), and
+        of the runs a restart cut off."""
         with self._db() as db:
             row = db.execute(f"SELECT SUM(COALESCE(cost_usd, ?)) FROM turns WHERE {_RAN_SQL} AND {where}",
                              (TURN_COST_DEFAULT, *args)).fetchone()
-        return float(row[0] or 0.0)
+            cut = db.execute("SELECT SUM(cost) FROM (SELECT c.cost_usd AS cost, c.at AS finished_at, t.team, t.job, "
+                             f"t.conversation FROM cut_runs c JOIN turns t ON t.id = c.turn) WHERE {where}",
+                             args).fetchone()
+        return float(row[0] or 0.0) + float(cut[0] or 0.0)
 
     def spent_today(self, team: str | None, day: dt.date, tz: dt.tzinfo) -> float:
         """What `team`'s turns (every team's when None) finished on `day` (in `tz`) cost."""
@@ -589,6 +604,19 @@ class TurnQueue(StateDB):
             return db.execute("SELECT 1 FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
                               "AND source = 'person' AND status = 'queued'", (job, job)).fetchone() is not None
 
+    def note(self, job: str, staff: str, text: str) -> bool:
+        """Put a line of code's under the person's message of the job that waits for `staff`. False: none waits."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id, inputs FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) AND "
+                             "staff = ? AND source = 'person' AND status = 'queued' ORDER BY rowid DESC LIMIT 1",
+                             (job, job, staff)).fetchone()
+            if row:
+                inputs = [Said(**s) for s in json.loads(row[1])]
+                line = Said("@봇", "code", "안내", text, at=inputs[-1].at)
+                db.execute("UPDATE turns SET inputs = ? WHERE id = ?", (_inputs([*inputs, line]), row[0]))
+        return row is not None
+
     def uncount_staff_turn(self, job: str) -> None:
         """A counted turn that a cap refused never ran: a [계속] gives all the turns it says."""
         with self._db() as db:
@@ -645,6 +673,8 @@ class Dispatcher:
         self.capped: Callable[[Turn], bool] = lambda turn: False
         # whether a cap card with [계속] follows the turn cap's notice (reports.py)
         self.cards_turn_cap: Callable[[Turn], bool] = lambda turn: False
+        # why a person's turn must not start: they left, or are no longer an owner (bot/collab.py); "" when it may
+        self.barred: Callable[[Turn], str] = lambda turn: ""
         self._closing: set[str] = set()   # ids in `_running` whose turn has ended: they count against no budget
         self.tz = tz
         self.workers = workers
@@ -803,6 +833,10 @@ class Dispatcher:
             if turn.source == "staff" and self.queue.paused(turn.job_id):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
+            if notice := self.barred(turn):
+                self.queue.finish(turn.id, "refused_cap", None)
+                self._tell(turn, notice)
+                return
             if notice := self._over_budget(turn, *busy):
                 # a speaking turn the job's budget stopped is given again after [계속], like one the turn cap refused
                 again = turn.kind == "discuss" and self.queue.paused(turn.job_id) == "job_budget"
@@ -825,7 +859,7 @@ class Dispatcher:
             got = self.queue.get(turn.id)
             if got and got.status == "running":
                 log.warning("turn %s of %s ended without finish; marked failed", turn.id, turn.staff)
-                self.queue.finish(turn.id, "failed", None, "code_error")
+                self.queue.finish(turn.id, "failed", got.cost_usd, "code_error")
         except Exception:
             log.exception("closing turn %s failed", turn.id)
 
