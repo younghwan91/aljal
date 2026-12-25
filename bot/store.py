@@ -109,14 +109,14 @@ def parse(text: str) -> tuple[dict, str]:
             continue
         item = re.match(r"^\s*-\s+(.*)$", line)
         if item and list_key:
-            data[list_key].append(_scalar(_strip_comment(item.group(1))))
+            data[list_key] = [*(data[list_key] or []), _scalar(_strip_comment(item.group(1)))]
             continue
         m = KEY_LINE.match(line)
         if not m:
             continue
         key, raw = m.group(1), _strip_comment(m.group(2)).strip()
         if raw == "":
-            data[key] = []
+            data[key] = None   # as in YAML: a list only once an item follows
             list_key = key
             continue
         list_key = None

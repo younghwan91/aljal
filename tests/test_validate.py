@@ -111,6 +111,10 @@ class FrontmatterTests(unittest.TestCase):
         self.assertEqual(data["attendees"], ["@minji", "@jun"])
         self.assertEqual(data["decisions"], ["DEC-0001"])
 
+    def test_a_key_with_nothing_after_it_is_empty_not_a_list(self):
+        data, _, _ = validate.parse_frontmatter('---\napproval:\nexpenses:\n  - EXP-20261205-01\nowner: x\n---\n')
+        self.assertEqual(data, {"approval": None, "expenses": ["EXP-20261205-01"], "owner": "x"})
+
     def test_comma_inside_quoted_list_item(self):
         data, _, _ = validate.parse_frontmatter('---\na: ["x, y", z]\n---\n')
         self.assertEqual(data["a"], ["x, y", "z"])
