@@ -66,14 +66,14 @@ docker compose logs -f bot
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
 4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다.
 
-### v0.3.0에서 올리기
+### v0.3.x에서 올리기
 
-회사 저장소가 v0.3.0 키트를 복사한 것이라면, 새 팀 기능(팀 사이 요청, 협의, 프로젝트 기록, 보고 카드)을 쓰기 전에 이 저장소에서 아래를 복사합니다. 봇만 새 버전으로 바꾸면 직원에게 도구가 없어 이 기능을 쓰지 못합니다.
+회사 저장소가 v0.3.0이나 v0.3.1 키트를 복사한 것이라면, 새 팀 기능(팀 사이 요청, 협의, 프로젝트 기록, 보고 카드)을 쓰기 전에 이 저장소에서 아래를 복사합니다. 봇만 새 버전으로 바꾸면 직원에게 도구가 없어 이 기능을 쓰지 못합니다.
 
 - `roles/` 폴더 전체입니다. 직무 `researcher`가 새로 생겼습니다. `lead/role.toml`의 도구에는 `assign`, `forward`, `ask_team`, `decline_request`, `discuss`, `bring`, `conclude`, `board_check`, `agree`, `report`가 들어갔습니다. 다른 직무에는 `board_check`가, `marketer`와 `account-manager`에는 `web_search`, `web_fetch`도 들어갔습니다. 역할 파일을 고쳐 쓰고 있다면 덮어쓰지 말고 이 도구와 `role.md`의 새 내용을 옮깁니다.
 - `schemas/project.schema.json`(새 파일)과 `schemas/role.schema.json`
 - `templates/project.md`(새 파일)
-- `scripts/` 폴더 전체
+- `scripts/`와 `skills/` 폴더 전체
 - `policy.yaml`과 `AGENTS.md`입니다. 고친 내용이 있으면 덮어쓰지 말고 합칩니다.
 - `records/projects/README.md`(선택)
 - `aljal.toml`은 그대로 둬도 됩니다. 모든 팀을 합친 하루 예산을 바꾸려면 `[company]`에 `budget_usd_per_day`를 넣고, 리서처를 두려면 `examples/aljal.toml`의 `@research1`(Vera) 블록을 옮깁니다.
