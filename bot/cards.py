@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 
 from .messenger import Button, Card, Confirm, Form
 
@@ -186,6 +187,14 @@ def _late_button(doc: dict, approver: str) -> Button:
                   Confirm("사후 품의를 올릴까요?",
                           f"`{doc.get('id', '')}` {won(doc.get('amount'))}을 품의로 올려 {approver}에게 승인 카드를 보냅니다.",
                           "올리기"))
+
+
+def confirmed_card(card: Card, doc: dict, late_approval: str = "") -> Card:
+    """The card of a confirmed expense: no buttons, except [사후 품의 올리기] while it still needs one."""
+    done = card.closed(f"확인됨 — {doc.get('reviewed_by') or doc.get('owner')}")
+    if not late_approval:
+        return done
+    return replace(done, lines=(*card.lines, _late_line(doc)), buttons=(_late_button(doc, late_approval),))
 
 
 def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),

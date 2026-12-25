@@ -10,7 +10,8 @@ Reads the records and lists, person by person:
     ("승인 64만 / 집행 42만 / 잔액 22만", for OPEN_DAYS after the decision or the last receipt;
     the numbers come from scripts/spend.py, as on the bot's cards)
   - confirmed expenses of the last UNAPPROVED_DAYS days at or above aljal.toml [approval] threshold that no
-    approval covers, or only a rejected or cancelled one (사후 품의), to the spender and the approver
+    approval covers, or only a rejected or cancelled one (사후 품의): only in the briefs (--owner)
+    of the spender and of the approver, and not when the spender is the only approver
   - expenses waiting for the person who spent (needs_info, or a card match to confirm)
   - card payments drafted from a statement without a receipt (소명 대기), by person;
     those paid more than 7 days ago go to the top of the brief
@@ -35,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import csv
 import datetime as dt
 import json
 import re
@@ -53,7 +53,7 @@ ACTION = re.compile(r"^- \[ \] (?P<what>.+) \((?P<who>@[A-Za-z0-9_.-]+), ~(?P<du
 OPEN_TASK = {"proposed", "open", "doing", "blocked"}
 OVER_BUDGET = spend.OVER_BUDGET
 OPEN_DAYS = 7   # an approval's spending shows this long after the decision or its last receipt
-UNAPPROVED_DAYS = 40    # days after payment: last month's card statement is often drafted this late
+UNAPPROVED_DAYS = 7     # days after payment
 EXPLAIN_WITHIN = 7      # days after payment before a card payment without a receipt goes to the top
 # types with their own section: their drafts are not repeated under "review"
 OWN_SECTION = {"task", "expense", "approval"}
@@ -236,16 +236,17 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                                                    "check": ", ".join(reasons), "rules": _rule_texts(data, rules)})
 
         if typ == "expense" and status == "recorded" and approval and isinstance(data.get("amount"), int):
-            chain = config.approvers(data["amount"], {"approval": approval})
+            approver = next((a for a in config.approvers(data["amount"], {"approval": approval})
+                             if a != data.get("owner")), None)   # nobody approves their own spending for the record
             paid = _date(data.get("date"))
-            if (chain and mine(data.get("owner"), chain[0]) and paid and (today - paid).days <= UNAPPROVED_DAYS
-                    and not spend.standing(data, asked)):
+            if (owner and approver and owner in (data.get("owner"), approver) and paid
+                    and (today - paid).days <= UNAPPROVED_DAYS and not spend.standing(data, asked)):
                 turned_down = [f"{a['id']} {spend.NOT_APPROVED[a['status']]}" for a in asked
                                if a.get("status") in spend.NOT_APPROVED
                                and (a.get("id") == data.get("approval") or doc_id in (a.get("expenses") or []))]
                 out["expenses_unapproved"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
                                                    "amount": data["amount"], "date": _str(data.get("date")),
-                                                   "approver": chain[0], "why": ", ".join(turned_down) or "품의 없음"})
+                                                   "approver": approver, "why": ", ".join(turned_down) or "품의 없음"})
 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
@@ -322,7 +323,7 @@ TITLES = {
     "tasks_week": "이번 주 업무",
     "approvals_pending": "승인 대기 품의",
     "approvals_over": "재승인 필요 품의 (지출이 승인 금액의 110% 초과)",
-    "expenses_unapproved": "사후 품의가 필요한 지출 (기준 금액 이상, 승인된 품의 없음)",
+    "expenses_unapproved": "사후 품의가 필요한 지출 (기준 금액 이상, 승인된 품의 없음. 쓴 사람이 확인 카드의 [사후 품의 올리기]로 올려요)",
     "approvals_open": "집행 중 품의",
     "expenses_to_confirm": "확인 대기 지출",
     "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
@@ -418,7 +419,7 @@ def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> tuple[list[di
         try:
             match.read_card_file(f, cfg["card_csv"], name)
             good.append(f)
-        except (match.CardFileError, csv.Error, OSError) as e:
+        except (match.CardFileError, OSError) as e:
             print(f"warning: card statement skipped: {e}", file=sys.stderr)
             bad.append(name)
     return match.run(good, root, cfg, write=False)["no_receipt"] if good else [], bad
