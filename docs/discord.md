@@ -72,7 +72,7 @@ docker compose logs -f bot
 `aljal.toml`에 팀을 적으면 팀 채널과 팀장 회의실에서 AI 직원이 사람이 준 일을 자기 이름으로 맡습니다. 처음에는 `Secretary` 팀만 켜져 팀장 한 명이 알잘이 하던 일을 합니다. 팀원이 있는 팀을 켜면 팀장이 팀원에게 일을 넘깁니다. 팀을 둘 이상 켜면 팀장이 다른 팀 팀장에게 요청하고 답을 받아 옵니다. 요청은 팀장 회의실에 한 줄과 스레드로 남습니다. 팀장끼리 의견을 맞춰야 하면 팀장 회의실에 협의 스레드를 열고 결론을 일을 시킨 곳에 올립니다. `@Casey @Taylor … 의논해 주세요`처럼 팀장 둘 이상을 부르며 적으면 바로 협의가 열립니다. 이렇게 연 협의의 결론 뒤에 일을 이어 가려면 그 스레드에 말해 주세요. 사람이 정해야 하는 결론이면 `proposed` 결정(DEC)이 생기고 카드가 옵니다.
 
 1. 채널을 두 개 만들고 채널 ID를 복사합니다. 팀장 회의실(`#leads`)과 팀 채널(`#secretary`)입니다. 둘 다 비공개 채널로 만들고 채널 권한에 직원과 봇을 넣습니다([누가 볼 수 있나](#누가-볼-수-있나)).
-2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다(줄마다 `# `을 한 번 지웁니다. `##`으로 시작하는 설명 줄은 그대로 둡니다). 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다.
+2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다(줄마다 `# `을 한 번 지웁니다. `##`으로 시작하는 설명 줄은 그대로 둡니다). 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다. 팀마다 있는 `sponsor`(`@minji`, `@jun`)도 `owners`에 적은 핸들로 바꿉니다. 꺼 둔 팀도 바꿔야 4번 검사를 통과합니다.
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
 4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다.
 
