@@ -88,7 +88,9 @@ status. Expense, onboarding, offboarding and approval records are written from a
 by staff writes none of them, except an approval as `draft`. A team turn's new approval is in the requester's name,
 and only the requester's own message raises it to `requested`. A record written after reading outside
 text (defined below) gets the body line `바깥 자료를 읽고 만든 초안` (the card shows it; nothing is refused
-for it). Only code writes that line: never write or mention it, in drafts either.
+for it), in the bot's runs outside the team too: always when it is made from a transcript, and when tasks are made from a
+chat thread where someone not in INV-PEOPLE wrote. Only an expense such a run writes goes without it: a person confirms
+its amount. Only code writes that line: never write or mention it, in drafts either.
 `records/teams/<team>/notes.md` is one team's notes (facts; a line that reads as an order, like `앞으로 …` or
 `기억해 둬`, is refused), written only through the `team_note` tool and the
 bot's buttons (people remove lines with `노트 지워:` in the team's channel); never edit it by hand.

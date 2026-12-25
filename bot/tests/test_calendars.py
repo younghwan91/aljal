@@ -617,7 +617,7 @@ class SlackTests(unittest.TestCase):
         self.slack.threads[("C1", "1.0")] = [
             {"ts": "1.0", "user": JUN, "text": f"제 캘린더 <{URL}>"},
             {"ts": "1.1", "user": MINJI, "text": "견적서 금요일까지 부탁해요"}]
-        text = self.sec._read_thread("C1", "1.0")
+        text = self.sec._read_thread("C1", "1.0").text
         self.assertNotIn(SECRET, text)
         self.assertIn("견적서", text)
 

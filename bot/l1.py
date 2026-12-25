@@ -29,8 +29,8 @@ from typing import Callable, Literal, TypeVar
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cards, expense_chase, expense_checks, flows, invoices, textguard
-from .agent import PLATFORM_LABELS, RunContext, Toolbox, build_system, first_message
+from . import cards, expense_chase, expense_checks, flows, invoices, textguard, thread_tasks
+from .agent import PLATFORM_LABELS, THREAD_FLOWS, RunContext, Toolbox, build_system, first_message
 from .calendars import with_purpose
 from .config import Settings
 from .limits import WAIT_NOTICE, Gate
@@ -55,6 +55,8 @@ REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요
 MAX_AMOUNT = 10_000_000_000   # won; more on one receipt is a number read from the wrong place
 MAX_TOKENS = {"catchup": 4000, "thread_tasks": 6000, "thread_tasks_fix": 6000}   # else DEFAULT_MAX_TOKENS
 DEFAULT_MAX_TOKENS = 8000
+# flows that read what anyone in a channel wrote and need nothing the team saved
+NO_MEMORY = ("catchup", *THREAD_FLOWS)
 MAX_SOURCE_CHARS = 200_000   # a record or transcript put in a mail-draft request; more is cut with a note
 
 SYSTEM = """You are aljal (알잘딱), the AI secretary of a small Korean startup, working on the company's records \
@@ -127,7 +129,7 @@ title ending in '~하기', owner an INV-PEOPLE handle (its 부르는 이름 colu
 the day the message was written, due_text the original words, quote the message it came from. A name that
 matches nobody in INV-PEOPLE: owner null and owner_name as written; never guess a person. No deadline that fits
 the table: due null. The bot shows {who} one preview card and creates the tasks only when they press
-[모두 만들기]. message: one or two lines on what you found.""",
+[모두 만들기].""",
     "thread_tasks_fix": """{who} wants the task list made from a {platform} thread changed, on {today} ({weekday}, KST):
 «{text}»
 The list on the card now (JSON, in order): {items}
@@ -137,7 +139,7 @@ The conversation, read again:
 </thread>
 Apply the change and give the whole new list with the same rules: owners are INV-PEOPLE handles (owner null and
 owner_name as written when a name matches nobody; never guess), deadlines from the skills/task/SKILL.md step 4
-table counted from today. message: what you changed, in one or two lines.""",
+table counted from today.""",
     "reply_draft": """{who} recorded an external meeting, {doc_id}, on {today} ({weekday}, KST).
 Write the reply mail to the other side as a draft: follow skills/mail-draft/SKILL.md (외부 미팅 회신). text is the
 whole draft file, the frontmatter block (--- to: … subject: … ---) and the body. Use only what the record and its
@@ -247,7 +249,6 @@ class TaskItem(_Shape):
 
 class TaskList(_Shape):
     items: list[TaskItem]
-    message: str
 
 
 class MailDraft(_Shape):
@@ -274,7 +275,8 @@ class L1Runner:
         """One structured-output call (blocking; call from a worker thread). Raises L1Error."""
         model = model or flows.model_for(flow, self.settings)
         root = self.settings.records_dir
-        system = build_system(root, SYSTEM.format(platform=PLATFORM_LABELS[ctx.platform]), prompt)
+        system = build_system(root, SYSTEM.format(platform=PLATFORM_LABELS[ctx.platform]), prompt,
+                              memory=flow not in NO_MEMORY)
         messages = [first_message(prompt, ctx, root)]
         if ctx.attachment and not any(b.get("type") in ("image", "document") for b in messages[0]["content"]):
             raise L1Error(UNREADABLE)   # HEIC, a broken or huge file: with no image the model would make one up
@@ -348,10 +350,11 @@ def cards_prompt(root: Path) -> str:
 
 
 def file_text(path: Path | None) -> str:
-    """A file's text for a prompt, cut at MAX_SOURCE_CHARS with a note ("" when there is none)."""
+    """A file's text for a block of a prompt (textguard.untagged), cut at MAX_SOURCE_CHARS with a note ("" when there
+    is none)."""
     if path is None or not path.is_file():
         return ""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = textguard.untagged(path.read_text(encoding="utf-8", errors="replace"))
     if len(text) > MAX_SOURCE_CHARS:
         text = text[:MAX_SOURCE_CHARS] + f"\n(… {len(text) - MAX_SOURCE_CHARS}자 생략 …)"
     return text
@@ -554,16 +557,20 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
     return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes]
 
 
-def propose(tb: Toolbox, x: TaskList) -> str:
-    """The preview list from the answer (tb.ctx.proposed); returns the line for the thread."""
+def propose(tb: Toolbox, x: TaskList, read: thread_tasks.ReadBack, before: list[dict] | None = None) -> str:
+    """The preview list from the answer (tb.ctx.proposed), marked with whose words it rests on. Returns the line for
+    the thread, which code writes: the model read what anyone in the thread wrote. `before`: the list [고치기] changed."""
     items = [{k: v for k, v in it.model_dump().items() if v not in (None, "")} for it in x.items]
     res = tb.propose_tasks({"items": items})
     if res.get("is_error"):
         tb.ctx.proposed = None
         text = "\n".join(c.get("text", "") for c in res.get("content", []))
         log.warning("propose_tasks refused the L1 list: %s", text)
-        return f"할 일 목록을 만들지 못했어요: {text}"
-    return x.message.strip() or (f"할 일 {len(items)}개를 찾았어요." if items else "할 일을 찾지 못했어요.")
+        why = (f"{thread_tasks.MAX_ITEMS}개가 넘어요" if len(items) > thread_tasks.MAX_ITEMS
+               else "담당이나 기한이 맞지 않는 항목이 있어요")
+        return f"할 일 목록을 만들지 못했어요 ({why}). 다시 한번 말해 주세요."
+    thread_tasks.mark(tb.ctx.proposed, read, before or ())
+    return thread_tasks.found_line(tb.ctx.proposed, again=before is not None)
 
 
 def mail(tb: Toolbox, x: MailDraft, source: str, name: str = "") -> str | None:

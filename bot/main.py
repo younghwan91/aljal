@@ -444,7 +444,7 @@ class Secretary:
         record = None if name else self.store.path_of(source)
         prompt = self._prompt("mail_followup", who=person.handle, path=rel, sent_at=meta.get("sent_at") or "-",
                               days=cfg.mail_followup_days, today=ctx.today, weekday=weekday(ctx.today),
-                              mail=(self.store.root / rel).read_text(encoding="utf-8"),
+                              mail=l1.file_text(self.store.root / rel),
                               record=l1.source_text(record, "record", f' id="{source}"'))
         try:
             x = self.l1.run("mail_followup", prompt, ctx, l1.MailDraft)
@@ -675,7 +675,8 @@ class Secretary:
                                 "`MTG-… 할 일 만들어줘`처럼 회의록 번호로 말해 주세요.")
                 return
             rel, _ = self.store.save_attachment(data, ext, "transcripts", cfg.today())
-            ctx = self._ctx(route, person, "transcript", attachment=rel, extra_paths=[rel])
+            ctx = self._ctx(route, person, "transcript", attachment=rel, extra_paths=[rel],
+                            outside_read=True)   # whatever the model opens: the records come from the file
             try:
                 prompt = self._prompt("transcript", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                                       attachment=self.store.root / rel, name=shown,
@@ -738,12 +739,14 @@ class Secretary:
         # a DM ask remembers its last exchanges (dm_context.py); a channel's would show others what they did not write
         remember = flow == "ask" and route.is_dm
         ctx = self._ctx(route, person, flow,
-                        earlier=self.recent.block(person.handle, route.channel, cfg.tz) if remember else "")
+                        earlier=self.recent.block(person.handle, route.channel, cfg.tz) if remember else "",
+                        outside_read=remember and self.recent.outside(person.handle, route.channel))
         prompt = self._prompt(flow, who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
                               text=text, threshold=cards.won(cfg.approval.threshold))
         outcome = self.agent.run(prompt, ctx)
         if remember:
-            self.recent.add(person.handle, route.channel, text, outcome.text, ctx.created + ctx.updated)
+            self.recent.add(person.handle, route.channel, text, outcome.text, ctx.created + ctx.updated,
+                            ctx.outside_read)
         self.finish(route, ctx, outcome)
 
     def flow_task(self, route: Route) -> None:
@@ -764,30 +767,31 @@ class Secretary:
         if thread is None:
             self.say(route, "이 스레드를 읽지 못했어요. 봇이 이 채널에 들어와 있는지 확인해 주세요.")
             return
-        if not thread.strip():
+        if not thread.text.strip():
             self.say(route, "이 스레드에는 정리할 말이 없어요.")
             return
         ctx = self._ctx(route, person, "thread_tasks")
         prompt = self._prompt("thread_tasks", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
-                              text=self._handles(route.text), thread=thread)
+                              text=self._handles(route.text), thread=thread.text)
         try:
             x = self.l1.run("thread_tasks", prompt, ctx, l1.TaskList)
         except L1Error as e:
             self._reply(route, ctx, str(e))
             return
-        self._reply(route, ctx, l1.propose(self.toolbox(ctx), x))
+        self._reply(route, ctx, l1.propose(self.toolbox(ctx), x, thread))
         if ctx.proposed:
             self.actions.threads.offer(person.handle, route.channel, route.conversation or "", route.thread,
                                        route.reply_to, ctx.proposed)
 
-    def _read_thread(self, channel: str, conversation: str, skip: str = "") -> str | None:
+    def _read_thread(self, channel: str, conversation: str, skip: str = "") -> thread_tasks.ReadBack | None:
         try:
             said = self.messenger.read_conversation(channel, conversation, thread_tasks.MAX_MESSAGES)
         except Exception:  # missing scope or permission: say so instead of guessing from nothing
             log.exception("could not read conversation %s in %s", conversation, channel)
             return None
         # a calendar address someone posted in the thread (or a DM reply chain) never goes to the agent
-        return calendars.redact(thread_tasks.transcript(said, self.people, self.config().tz, skip=skip))
+        read = thread_tasks.read_back(said, self.people, self.config().tz, skip=skip)
+        return dataclasses.replace(read, text=calendars.redact(read.text))
 
     def redo_thread_tasks(self, preview: dict, user: str, text: str) -> list[dict] | None:
         """[고치기] submitted: the agent redoes the list from the person's words and the thread, read again."""
@@ -799,16 +803,17 @@ class Secretary:
         ctx = RunContext(flow="thread_tasks_fix", requester=person.handle, requester_user=user, channel=channel,
                          thread=preview["thread"] or None, today=self.config().today(), platform=self.messenger.name,
                          say=lambda t: self.say(channel, t, reply_to))
-        items = [{k: it.get(k) for k in ("title", "owner", "owner_name", "due", "due_text", "quote")}
+        items = [{k: it.get(k) for k in ("title", "detail", "owner", "owner_name", "due", "due_text", "quote")}
                  for it in preview["items"]]
         prompt = self._prompt("thread_tasks_fix", who=person.handle, today=ctx.today, weekday=weekday(ctx.today),
-                              text=self._handles(text), items=json.dumps(items, ensure_ascii=False), thread=thread)
+                              text=self._handles(text), thread=thread.text,
+                              items=textguard.untagged(json.dumps(items, ensure_ascii=False)))
         try:
             x = self.l1.run("thread_tasks_fix", prompt, ctx, l1.TaskList)
         except L1Error as e:
             self.say(channel, str(e), reply_to)
             return None
-        self.say(channel, l1.propose(self.toolbox(ctx), x), reply_to)
+        self.say(channel, l1.propose(self.toolbox(ctx), x, thread, preview["items"]), reply_to)
         return ctx.proposed
 
     def flow_proactive(self, route: Route) -> None:
