@@ -36,7 +36,7 @@ import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / ".aljal" / "index.db"
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -67,7 +67,7 @@ CREATE VIEW tasks AS SELECT id, title, date, owner, status,
 CREATE VIEW approvals AS SELECT id, title, date, owner, status,
     json_extract(frontmatter, '$.approver') AS approver,
     json_extract(frontmatter, '$.amount') AS amount,
-    CASE WHEN status IN ('approved', 'purchased') THEN
+    CASE WHEN status IN ('approved', 'purchased', 'closed') THEN
         coalesce(json_extract(frontmatter, '$.approved_amount'), json_extract(frontmatter, '$.amount'))
     END AS approved_amount,
     json_extract(frontmatter, '$.vendor') AS vendor,
@@ -168,11 +168,11 @@ def _insert(con: sqlite3.Connection, fts: str, d: dict) -> None:
     cur = con.execute(
         "INSERT INTO docs (id, type, title, date, owner, status, path, frontmatter, body)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (str(x["id"]), str(x["type"]), x.get("title"), _str(x.get("date")), x.get("owner"),
-         x.get("status"), d["path"], json.dumps(x, ensure_ascii=False, sort_keys=True), d["body"]))
+        (str(x["id"]), str(x["type"]), _str(x.get("title")), _str(x.get("date")), _str(x.get("owner")),
+         _str(x.get("status")), d["path"], json.dumps(x, ensure_ascii=False, sort_keys=True), d["body"]))
     if fts != "none":
         con.execute("INSERT INTO docs_fts (rowid, id, title, fields, body) VALUES (?, ?, ?, ?, ?)",
-                    (cur.lastrowid, str(x["id"]), x.get("title") or "", _fields_text(x), d["body"]))
+                    (cur.lastrowid, str(x["id"]), _str(x.get("title")) or "", _fields_text(x), d["body"]))
 
 
 def in_memory(docs) -> sqlite3.Connection:
@@ -226,7 +226,8 @@ def build(root: Path, db: Path = DEFAULT_DB, tokenizer: str | None = "trigram") 
     try:
         count, fts, warnings = _replace_content(db, root, tokenizer)
     except sqlite3.DatabaseError as e:
-        if "locked" in str(e) or "busy" in str(e):
+        # a record it cannot store says nothing about the file: that one keeps its last content
+        if "locked" in str(e) or "busy" in str(e) or isinstance(e, (sqlite3.ProgrammingError, sqlite3.IntegrityError)):
             raise
         for suffix in ("", "-wal", "-shm", "-journal"):   # not a database any more: start over
             db.with_name(db.name + suffix).unlink(missing_ok=True)

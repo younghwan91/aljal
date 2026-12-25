@@ -6,8 +6,8 @@
 - Reminder: an approval still `requested` 24 hours after its card went to the current approver gets
   the card again, at most once a day (`Scheduler.remind_approvals` adds weekdays and quiet hours).
   The old card loses its buttons, so one live card stays. What was sent is kept in the state db.
-- After-the-fact (사후 품의): an expense at or above [approval] threshold that no approval names gets
-  a [사후 품의 올리기] button on its confirm card. `late_approval_draft` turns the expense into a
+- After-the-fact (사후 품의): an expense at or above [approval] threshold that no approval names, or only a
+  rejected or cancelled one, gets a [사후 품의 올리기] button on its card. `late_approval_draft` turns the expense into a
   requested approval; `actions.Actions.expense_late_approval` checks the clicker and writes it.
 
 Nothing here calls the LLM or writes a record by itself.
@@ -86,16 +86,14 @@ def refresh_card(store: RecordStore, state: State, messenger: Messenger, apr_id:
 # --------------------------------------------------------------------------- after-the-fact approval
 
 def linked_approval(store: RecordStore, expense: dict) -> str | None:
-    """The approval this expense counts toward: its own `approval`, or one whose `expenses` names it."""
-    if expense.get("approval"):
-        return expense["approval"]
-    return next((a.get("id") for a in store.all_of("approval") if expense.get("id") in (a.get("expenses") or [])),
-                None)
+    """The approval this expense counts toward: its own `approval`, or one whose `expenses` names it. One that was
+    rejected or cancelled covers nothing: the spender may ask again."""
+    return spend.standing(expense, store.all_of("approval"))
 
 
 def late_approver(store: RecordStore, rules: ApprovalRules, expense: dict) -> str:
     """Who an after-the-fact approval of `expense` goes to; "" when none is needed (below the
-    threshold, or an approval already names it)."""
+    threshold, or an approval that was not turned down already names it)."""
     amount = expense.get("amount")
     if not _whole(amount) or amount < rules.threshold or linked_approval(store, expense):
         return ""

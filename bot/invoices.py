@@ -590,7 +590,18 @@ class Invoices:
             lines.append(f"• 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))
         if by_state["skipped"]:
-            lines.append(f"• 0원 이하(수정세금계산서)나 같은 번호가 겹친 {len(by_state['skipped'])}건은 건너뛰었어요")
+            lines.append(f"• 0원이거나 같은 번호가 겹친 {len(by_state['skipped'])}건은 건너뛰었어요")
+        if gone := by_state["cancelled"]:
+            lines.append(f"• 취소된 세금계산서와 그 수정세금계산서 {len(gone)}건은 뺐어요: " + ", ".join(
+                f"{row(r)} ({r['row']}행, {r['rows'][0]}행)" for r in gone if r["amount"] > 0))
+        if by_state["correction"]:
+            lines.append(f"• 수정세금계산서 {len(by_state['correction'])}건은 무엇을 고친 것인지 확실하지 않아 그대로 뒀어요 (직접 확인해 주세요): "
+                         + "; ".join(f"{r['row']}행 {row(r)}" + (" ↔ " if r["rows"] or r["expenses"] else "")
+                                     + ", ".join([f"{n}행" for n in r["rows"]] + [f"`{i}`" for i in r["expenses"]])
+                                     for r in by_state["correction"][:5]))
+        if unread := result.get("unread"):
+            lines.append(f"• 날짜·금액·승인번호를 읽지 못한 {len(unread)}건은 기록하지 않았어요 (직접 확인해 주세요): "
+                         + ", ".join(f"{r['row']}행 {r['date']} {r['supplier']} {r['amount']}" for r in unread[:5]))
         lines.append("목록 파일은 저장하지 않았어요. 돈은 움직이지 않았고 세무 판단(공제 여부 등)은 하지 않아요. "
                      "확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)

@@ -350,7 +350,7 @@ class SlackInvoiceTests(unittest.TestCase):
         summary = self.slack.posts_to("D1")[-1]["text"]
         for part in ("홈택스 세금계산서 목록을 봤어요 (8건)", "이미 기록된 세금계산서 1건", "`EXP-20261211-02` (온새미디자인 1,650,000원)",
                      "@jun 2건, @minji 1건, @seoyeon 1건", "누구 지출인지 몰라 남긴 1건: 새벽인쇄 55,000원",
-                     "0원 이하(수정세금계산서)나 같은 번호가 겹친 1건", "세무 판단"):
+                     "수정세금계산서 1건", "세무 판단"):
             self.assertIn(part, summary)
         # nothing of the list is kept; everything written is committed and valid
         self.assertFalse((self.root / "tax-invoices").exists())
@@ -368,6 +368,20 @@ class SlackInvoiceTests(unittest.TestCase):
         again = self.slack.posts_to("D1")[-1]["text"]
         self.assertIn("이미 기록된 세금계산서 6건", again)
         self.assertIn("@minji 1건", again)
+
+    def test_corrections_and_unread_rows_are_told(self):
+        self.answer = "@jun"
+        no = "20261210-10000000-aaaaaaa"
+        text = ("작성일자,승인번호,상호,합계금액\n"
+                f"2026-12-03,{no}1,부품상사,1100000\n2026-12-03,{no}2,부품상사,-1100000\n"
+                f"2026-12-03,{no}3,부품상사,990000\n2026-12-05,{no}4,부품상사,-10000\n12/05,{no}5,부품상사,7000\n")
+        self.upload(text.encode(), name="세금계산서.csv", mimetype="text/csv", user=SEO)
+        self.assertEqual(self.by_invoice(f"{no}3")["amount"], 990000)
+        self.assertIsNone(self.by_invoice(f"{no}1"))
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        for part in ("취소된 세금계산서와 그 수정세금계산서 2건은 뺐어요: 부품상사 1,100,000원 (2행, 3행)",
+                     "수정세금계산서 1건", "5행 부품상사 -10,000원", "읽지 못한 1건", "6행 12/05 부품상사 7000"):
+            self.assertIn(part, summary)
 
     def test_hometax_xlsx(self):
         header = HEADER.split(",")
