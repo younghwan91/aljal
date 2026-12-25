@@ -398,6 +398,19 @@ class TeamModeTests(TeamBase):
         self.assertIsNone(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)))   # never to a model
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
 
+    def test_an_order_or_a_stop_word_is_no_answer_to_a_waiting_question(self):
+        for line, kind in (("@Taylor 배포 일정 정리해 줘", "team"), ("멈춰", "team"), ("@jun", "answer"),
+                           ("@aljal 제가 썼어요", "answer")):
+            with self.subTest(line=line):
+                asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
+                queued: list = []
+                now = lambda fn, *a: queued.append(fn(*a)) or True   # noqa: E731
+                self.inbox.receive(self.messenger.incoming(
+                    fd.message(D_JUN, line, channel=OPS_CHANNEL, guild=True)), now, now)
+                self.settle()
+                self.assertEqual((queued, asked.done()), (["team"], False) if kind == "team" else ([], True))
+                self.bot.questions.cancel(OPS_CHANNEL, None, asked)
+
     def test_duplicate_delivery_makes_one_turn(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
         msg = self.leads("@aljal 이번 주 할 일 정리해 줘")
