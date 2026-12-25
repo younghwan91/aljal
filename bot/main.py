@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
+from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, restart, routines,
                team_memory, team_notes, textguard, thread_tasks, transcripts)
 from .actions import FAILED, Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
@@ -278,9 +278,11 @@ class Secretary:
         def say(text: str) -> None:   # a question to the person: the next status goes below it
             progress.interrupted()
             self.say(route, text)
+        work = self.actions.work
         return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
                           thread=route.thread, today=self.config().today(), platform=self.messenger.name,
-                          say=say, progress=progress, private=route.is_dm, **kw)
+                          say=say, progress=progress, private=route.is_dm,
+                          made=lambda doc_id: work.made(work.message_key(route.channel, route.id), doc_id), **kw)
 
     def _prompt(self, flow: str, **values) -> str:
         if flows.tier(flow) == flows.L1:
@@ -523,10 +525,15 @@ class Secretary:
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
+        work = self.actions.work
+        noted = work.during(route.kind, work.message_key(route.channel, route.id), user=route.user,
+                            channel=route.channel, reply_to=route.reply_to) \
+            if route.kind in restart.FLOWS else contextlib.nullcontext()
         try:
             if route.skipped:
                 self._say_skipped(route)
-            getattr(self, f"flow_{route.kind}")(route)
+            with noted:
+                getattr(self, f"flow_{route.kind}")(route)
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
             self.say(route, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
@@ -1113,7 +1120,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
                           l1_runner=L1Runner(settings, llm=llm))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
-    scheduler.recover = actions.threads.recover
+    scheduler.recover = lambda: restart.recover(actions)
     scheduler.git_admin = settings.git_admin or None
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,

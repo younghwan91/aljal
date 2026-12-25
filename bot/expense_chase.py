@@ -444,8 +444,11 @@ class ExpenseChase:
                                       .closed(f"사진 받음 — {stamp}"))
             except Exception:  # an old card that cannot be edited is cosmetic
                 log.debug("could not close the card of %s", doc_id, exc_info=True)
-        lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"] if x is None \
-            else l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
+        if x is None:
+            lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"]
+        else:
+            with store.doc_lock(doc_id):   # it puts the purpose into the body it reads
+                lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
         sec.say(route, cards.no_link("\n".join(lines)) + note)

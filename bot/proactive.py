@@ -235,11 +235,28 @@ class Proactive:
             self.a.messenger.reply_private(click, "지금은 기록할 수 없어요. 잠시 뒤에 다시 눌러 주세요.")
             return "invalid"
         flow = next(k for k, aid in cards.PROACTIVE_IDS_BY_KIND.items() if aid == click.action_id)
+        key = self.a.work.message_key(offer["channel"], offer["message"])
+        self.a.work.begin("offer", key, user=click.user, channel=offer["channel"], reply_to=offer["reply_to"],
+                          ref=str(offer["id"]))
         self.book.set(offer["id"], state="recorded")
         offer["state"] = "recorded"
         self._close(offer, f"{BUTTONS[flow]} — {self._who(click.user)}, {self.a._stamp()}. 정리해서 이 스레드에 알려 드려요.")
-        self.a.background(lambda: self.record(offer, flow, click.user))
+
+        def run() -> None:
+            try:
+                self.record(offer, flow, click.user)
+            finally:
+                self.a.work.end(key)
+        self.a.background(run)
         return "ok"
+
+    def reopen(self, value: str, note: str) -> None:
+        """A restart cut the recording off before it made a record: the card gets its buttons back."""
+        if (offer := self.book.get(value)) and offer["state"] == "recorded":
+            self.book.set(offer["id"], state="open")
+            offer["state"] = "open"
+            if offer["card_channel"] and offer["card_message"]:
+                self.a.redraw(offer["card_channel"], offer["card_message"], offer_card(offer).noted(note))
 
     def ignore(self, value: str, click: Click) -> str:
         outcome, offer = self._check(value, click)

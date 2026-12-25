@@ -193,7 +193,7 @@ L1 호출 한 번이 skills/task의 사람 찾기와 기한 표로 할 일 목�
 봇은 스레드에 미리보기 카드 한 장을 올린다: 항목마다 제목·담당·기한·내용(길면 잘라 몇 자 중 몇 자인지 적는다)·근거, 버튼 [모두 만들기] [고치기] [버림]. 누를 수 있는 사람은 정리를 부른 사람뿐이다(코드로 확인). 스레드에 남기는 한 줄(찾은 개수, 빈 담당·기한, 확인할 것)은 모델이 아니라 코드가 쓴다.
 모델이 읽은 글에 INV-PEOPLE에 없는 사람의 말이 있으면 카드가 그렇게 알리고, 근거가 그런 사람의 말이거나 누구의 말인지 확인하지 못한 항목에 표시한다. 그 목록으로 만드는 TASK에는 모두 `바깥 자료를 읽고 만든 초안` 줄이 붙는다. [고치기]로 다시 만든 목록도 그 표시를 잇는다.
 
-- [모두 만들기]: 모든 항목에 담당(재직자)과 기한(오늘 이후)이 있을 때만 보인다. 누르면 봇 코드가 TASK를 한 커밋으로 만든다(`proposed`, `requested_by`=누른 사람, `source`=`slack`·`discord`, `quote`=근거, `date`=오늘). 담당자마다 평소의 업무 카드가 간다. 확정 상태는 만들지 않는다.
+- [모두 만들기]: 모든 항목에 담당(재직자)과 기한(오늘 이후)이 있을 때만 보인다. 누르면 봇 코드가 TASK를 한 커밋으로 만든다(`proposed`, `requested_by`=누른 사람, `source`=`slack`·`discord`, `quote`=근거, `date`=오늘). 담당자마다 평소의 업무 카드가 간다. 커밋 뒤 미리보기에 적기 전에 봇이 꺼졌으면, 다시 누를 때 그때 만든 TASK를 찾아 잇는다. 확정 상태는 만들지 않는다.
 - [고치기]: 폼에 고칠 말을 적으면 봇이 스레드를 다시 읽고, L1 호출 한 번이 지금 목록과 그 말로 목록을 새로 만든다. 카드는 같은 자리에서 다시 그려진다. 빠진 담당·기한도 여기서 채운다.
 - [버림]: 아무것도 만들지 않는다.
 
@@ -319,11 +319,11 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/flows.py` | 흐름 → 실행 계층(L1·L2)과 모델(`RECEIPT_MODEL`·`AGENT_MODEL`)의 표 한 곳 (아래 '실행 계층') |
 | `bot/l1.py` | L1: 흐름마다 구조화 출력 호출 한 번(`LLM.parse`), 답의 모양(pydantic), 답으로 기록·초안을 쓰는 코드(`Toolbox`의 같은 검사를 지남), L1 동시 실행 상한 |
 | `bot/llm.py` | Anthropic Messages API 관문: 클라이언트 하나, 캐시 배치(규칙 → AGENTS.md → SKILL.md → 팀 기억), 서버 쪽 대체 모델(Haiku 제외), 비용 계산. 호출은 모두 스트리밍이고, `stream`은 글이 써지는 대로·도구 호출이 시작될 때 콜백을 부른다(`call`은 콜백 없이 같은 결과, L2 도구 루프의 한 턴). `parse`는 L1(`output_config.format`, 답을 pydantic으로 검사). 호출마다 `meter.py`에 한 줄 |
-| `bot/agent.py` | L2: Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다 |
+| `bot/agent.py` | L2: Messages API 도구 루프(`llm.py`가 API 호출, `repo_tools.py`가 읽기). 허용 도구: read_file, glob, grep(허용 경로만) + 봇 내장 도구(create_record, update_record, search, suggest, ask_user, list_open_items, write_draft, prep_meeting, propose_setting). Bash·Write·Edit·Web 없음. 반복 요청 실행(`routine` 흐름)은 search, suggest, prep_meeting만 받고, 쓰기 도구는 코드가 한 번 더 거절한다. update_record의 본문은 통째로 바뀌므로, 실행이 마지막으로 읽은 뒤 다른 사람이 본문을 고쳤으면 거절하고 다시 읽게 한다(필드만 바꾸는 것은 된다) |
 | `bot/reach.py` | 실행마다 읽을 수 있는 범위: 답이 채널로 가는 실행, 녹취 실행, AI 직원 (§7) |
 | `bot/progress.py` | 접수 표시와 진행 메시지: 반응(없으면 "접수했어요" 메시지), 상태 메시지 하나를 2초에 한 번까지 고치고, 마지막 답이 그 자리를 대신한다 (아래 '접수 표시와 진행 갱신') |
 | `bot/meter.py` | 모델 호출 계측: 호출마다 JSON 한 줄(흐름·계층·모델·토큰·캐시·지연·비용)을 `.aljal/llm-usage.jsonl`에, 크기 상한. 팀 브리핑 끝의 "어제 AI 사용" 한 줄 |
-| `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금은 문서 id마다 하나와 git 하나. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
+| `bot/store.py` | 기록을 메모리에 한 번 읽어 두고(git HEAD가 바뀌거나 봇이 쓴 뒤에만 바뀐 파일을 다시 읽음) 검색·미팅 전 브리프도 거기서. 쓰기 → `validate.Validator`(바뀐 파일만, 하위 프로세스 없음) → commit → `.aljal/index.db`의 그 행만 갱신. 잠금 순서는 작업 트리 → 문서 id → git(파일 머리말). 백그라운드 rebase가 파일을 바꾸는 동안에만 읽기와 버튼이 기다리고, fetch·push는 아무도 기다리게 하지 않는다. 중간에 꺼져 남은 봇 자신의 rebase는 다음 시작이나 동기화 때 되돌리고, 사람이 하던 것은 건드리지 않는다. 그때 꺼진 git이 남긴 잠금 파일과 쓰다 만 파일도 치운다(그 rebase 시간대에 생겼고, 실행 중인 git이 없을 때만). 꺼진 사이 사람이 고친 파일이 있으면 되돌리기 전에 `refs/aljal/cut-rebase-<시각>`에 사본을 남기고(못 남기면 되돌리지 않음) 관리자에게 한 번 알린다. 보기: `git show --stat <ref>`, 파일 하나 꺼내기: `git restore --source=<ref> -- <파일>`, 다 본 뒤 지우기: `git update-ref -d <ref>`. 잠금 파일이 남아 쓰기가 막혀 있으면 동기화도 실패로 보고 알린다. git 오류의 원문은 로그에만 남기고 사람에게는 한 문장으로 알린다. pull(rebase)·push는 백그라운드 워커가 재시도하며 하고, 충돌이면 로컬 커밋을 그대로 두고 관리자(`GIT_ADMIN`, 없으면 기본 승인자)에게 DM, 아침 브리핑에 "원격 동기화 실패" 한 줄. 예전 scripts(이 함수들이 없는 기록 레포)면 하위 프로세스로 |
 | `bot/statedb.py` | 봇 상태 DB(`.aljal/state.db`, 기록 아님)의 공통 바탕 `StateDB`: 기능마다 자기 표를 `TABLES`에 적어 상속하고, 연결(한 번 쓰고 닫음, `secure_delete`로 지운 내용은 덮어씀)은 여기 한 곳에만 |
 | `bot/retention.py` | 끝난 지 30일 지난 대화 글을 상태 DB에서 지운다 (아래 '대화 글 보관'). 표마다 지울 열과 남길 열의 목록도 여기 |
 | `bot/people.py` | INV-PEOPLE의 핸들 ↔ 메신저 사용자 ID |
@@ -333,6 +333,7 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 | `bot/actions.py` | 버튼 처리. 누른 사람이 권한자인지(승인자, 담당자, 쓴 사람, 요청자, 회의 정리 카드는 녹취 올린 사람·회의 진행자) 코드로 확인. 어느 메신저든 같은 코드를 지난다 |
 | `bot/task_followups.py` | 업무 후속: 담당자의 미루기·기한 변경·넘기기, 요청자 카드(기한 지남·막힘)의 연장·담당 변경·취소, `## 변경 기록` |
 | `bot/triage.py` | 회의 할 일 정리 카드: 담당·기한이 빠진 항목을 하나씩 버튼으로 정하고, 다 정해지면 TASK를 만들어 회의록에 잇는다 |
+| `bot/restart.py` | 재시작으로 끊긴 일(팀 모드 밖): 일을 시작할 때 state db `open_work`에 한 줄 적고 끝나면 지운다. 다음 시작 때 남은 줄마다 한 번 알리거나 카드를 돌려준다(읽던 메시지, "기록할까요?", [고칠게요], [후속 초안], 품의·업무 버튼 뒤의 알림). 모델은 다시 부르지 않는다 |
 | `bot/thread_tasks.py` | 스레드 정리: 대화를 읽어 할 일 목록 미리보기 한 장(L1), [모두 만들기]로 TASK 여러 개, [고치기]로 L1이 다시 정리 (§2) |
 | `bot/proactive.py` | 먼저 제안하기: `PROACTIVE_CHANNELS`의 메시지가 업무·결정·구매로 보이면(정규식, 모델 없음) 스레드에 "기록할까요?" 카드, 누르면 기존 흐름 (§2) |
 | `bot/transcripts.py` | 녹음 받아 적기용 이름 사전(`initial_prompt`, 지원하면 `hotwords`)과 녹취의 화자 표시 판별 |
