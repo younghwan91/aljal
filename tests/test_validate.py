@@ -692,6 +692,10 @@ class PeopleTests(Base):
         # who left keeps the ID in their row, and one person may have two rows
         self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", "CTO | 2025-09-01 | 퇴사 2026-12-01"))
         self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+        # until their last working day is over the bot counts them as current, so it would know neither
+        ahead = dt.date.today() + dt.timedelta(days=30)
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", f"CTO | 2025-09-01 | 퇴사 {ahead}"))
+        self.assertEqual(len(self.errors()["inventory/INV-PEOPLE.md"]), 2)
         self.write("inventory/INV-PEOPLE.md", same.replace("| @jun |", "| @minji |"))
         self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
 

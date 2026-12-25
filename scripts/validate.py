@@ -427,10 +427,16 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
 
 def check_shared_ids(schema: Schema, body: str) -> list[str]:
     """Two people of the register with one chat id: the bot cannot tell them apart, so one could approve as the other.
-    Rows marked 퇴사 do not count, and one person may have two rows."""
+    Who left does not count (up to the last working day in `퇴사 <날짜>` they are current, as in bot/people.py), and one
+    person may have two rows."""
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()   # in Korea
+
+    def left(status: str) -> bool:
+        day = status.removeprefix("퇴사").strip()
+        return status.startswith("퇴사") and not (is_date(day) and today <= day)
     header = schema.section_rules["목록"]["table_header"]
     rows = [r for r in table_rows(sections_of(body).get("목록", []), header) or []
-            if not r.get("상태", "").startswith("퇴사")]
+            if not left(r.get("상태", ""))]
     errs = []
     for column in (c for c in header if c.endswith(" ID")):
         who: dict[str, dict[str, None]] = {}
