@@ -17,7 +17,8 @@ Reads the records and lists, person by person:
     those paid more than 7 days ago go to the top of the brief
   - expenses in those lists that touch a company rule (aljal.toml [expense_rules]) are marked
   - card statement rows that no expense explains (scripts/match.py, read-only here), and statements that
-    could not be read
+    could not be read: in the team's brief, or in the first approver's own (--owner) when aljal.toml [brief] channel
+    is empty and so nobody gets the team's
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
 Without --owner (the team's brief, for a channel) onboarding and offboarding records are left out.
@@ -149,7 +150,8 @@ def _final_statuses() -> dict[str, set]:
 def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
           cards: list[dict] | None = None, rules: dict | None = None, approval: dict | None = None,
           bad_cards: list[str] | None = None) -> dict:
-    """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]).
+    """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]), shown whoever
+    `owner` is: the caller passes them only for a reader who may see them (`sees_cards`).
     `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings.
     `approval` is [approval]: without it no expense is held against the threshold. `bad_cards`: statements that
     could not be read."""
@@ -175,6 +177,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     # approved, spent and remaining per approval: the same numbers the bot's cards show
     money = spend.table([d["data"] for d in docs])
     asked = [d["data"] for d in docs if d["data"].get("type") == "approval"]
+    replaced = {str(d["data"].get("supersedes")) for d in docs   # str: a list written by hand stops no brief
+                if d["data"].get("type") == "decision" and d["data"].get("status") != "rejected"}
 
     for d in docs:
         data, body = d["data"], d["body"]
@@ -252,6 +256,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
                 and (typ not in OWN_SECTION or (typ == "approval" and status == "draft"))
                 and (typ != "project" or status == "review")   # an active project is work going on, not a draft
+                and (typ != "decision" or (status != "superseded" and doc_id not in replaced))
                 and mine(data.get("owner"))):
             out["review"].append({"doc": doc_id, "type": typ, "title": data.get("title"),
                                   "owner": data.get("owner"), "status": status})
@@ -264,9 +269,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                     out["renewals"].append({"service": r.get("서비스", ""), "renews": str(renew),
                                             "admin": r.get("관리자", ""), "monthly": r.get("월 비용", "")})
 
-    if owner is None:
-        out["cards_without_receipt"] = list(cards or [])
-        out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
+    out["cards_without_receipt"] = list(cards or [])
+    out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
 
     def order(*keys):
         return lambda x: tuple(str(x[k] or "") for k in keys)
@@ -359,6 +363,20 @@ LINES = {
 PER_PERSON = {"explain_overdue", "expenses_to_explain"}
 
 
+def _review_how(items: list[dict]) -> str:
+    """How the listed drafts leave the section: by hand in the file, except the types a button or the bot moves on."""
+    types = {x["type"] for x in items}
+    how = []
+    if types - {"approval", "project"}:
+        how.append("`records/`에서 그 ID의 파일을 열어 `reviewed_by`에 확인한 사람의 핸들을 적고 `status`를 바꾸면 빠져요"
+                   " (회의록 `final`, 결정 `accepted`나 `rejected`).")
+    if "approval" in types:
+        how.append("품의 초안은 요청한 사람이 봇에게 올려 달라고 말하면 돼요.")
+    if "project" in types:
+        how.append("프로젝트는 보고 카드의 [승인]으로 끝나요.")
+    return " ".join(how)
+
+
 def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
     lines = [f"# 아침 브리핑 {today.isoformat()}" + (f" · {owner}" if owner else ""), ""]
     empty = True
@@ -369,6 +387,8 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
             if key in PER_PERSON:   # "소명 대기 N건" for each person
                 counts = collections.Counter(shown(x)["owner"] for x in rep[key])
                 head += ": " + ", ".join(f"{who} {n}건" for who, n in sorted(counts.items()))
+            if key == "review":
+                head += "\n" + _review_how(rep[key])
             lines += [head, ""] + [LINES[key](shown(x)) for x in rep[key]] + [""]
     if empty:
         lines.append("챙길 것이 없습니다.")
@@ -405,6 +425,12 @@ def card_files(root: Path, given: list[str] | None) -> list[Path]:
         elif given:
             print(f"warning: {p} does not exist", file=sys.stderr)
     return files
+
+
+def sees_cards(owner: str | None, cfg: dict) -> bool:
+    """Card rows name merchants and amounts of payments nobody owns yet. They are for the team's brief; without a
+    [brief] channel nobody gets that one, so the first approver's own brief has them, and no other person's."""
+    return owner is None or (not cfg["brief"]["channel"] and owner == cfg["approval"]["approver"])
 
 
 def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], list[str]]:
@@ -446,7 +472,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"config error: {e}")
     today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
     docs = load(root)
-    cards, bad = ([], []) if args.no_cards or args.owner else unreceipted_cards(root, card_files(root, args.cards), cfg)
+    cards, bad = [], []
+    if not args.no_cards and sees_cards(args.owner, cfg):
+        cards, bad = unreceipted_cards(root, card_files(root, args.cards), cfg)
     rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad)
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
