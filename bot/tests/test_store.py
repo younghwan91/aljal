@@ -29,6 +29,47 @@ tags:
 """
 
 
+class RemoveTests(unittest.TestCase):
+    """Change(remove=True): a record goes in the same commit as the change that replaces it, or not at all."""
+
+    def setUp(self):
+        self.root = fakes.real_repo()
+        self.store = RecordStore(self.root)
+        self.ids = [self.store.create("task", title=t, owner="@jun", date="2026-12-07", fields={
+            "due": "2026-12-11", "requested_by": "@minji", "source": "slack"}, body="## 할 일\n\n견적\n\n## 완료 기준\n\n끝\n").id for t in ("하나", "둘")]
+
+    def remove(self, **fields):
+        return self.store.write([Change(doc_id=self.ids[0], fields=fields), Change(doc_id=self.ids[1], remove=True)],
+                                "records: one task")
+
+    def test_removed_in_one_commit_and_kept_by_git(self):
+        path = self.store.path_of(self.ids[1])
+        before = len(fakes.git_log(self.root))
+        res = self.remove(due="2026-12-12")
+        self.assertTrue(res.ok, res.errors)
+        self.assertIsNone(self.store.read(self.ids[1]))
+        self.assertEqual((path.exists(), fakes.git_status(self.root), len(fakes.git_log(self.root))),
+                         (False, "", before + 1))
+        self.assertEqual(self.store.check_all(), {})
+
+    def test_everything_stays_when_the_write_is_refused(self):
+        def refused(**fields):
+            self.assertFalse(self.remove(**fields).ok)
+            self.assertIsNotNone(self.store.read(self.ids[1]))
+            self.assertEqual(self.store.read(self.ids[0])[0]["due"], "2026-12-11")
+        refused(due="no date")                                    # the other change is not valid
+        with mock.patch.object(self.store, "commit", side_effect=store_mod.ScriptError("no")):
+            refused(due="2026-12-12")
+        self.assertEqual(fakes.git_status(self.root), "")
+        self.assertTrue(self.store.update(self.ids[0], {}, body=f"# 하나\n\n## 할 일\n\n{self.ids[1]} 다음\n\n## 완료 기준\n\n끝\n").ok)
+        self.assertEqual(self.store.referring(self.ids[1]), [self.ids[0]])
+        refused(due="2026-12-12")                                 # a record names it
+        path = self.store.path_of(self.ids[0])
+        self.assertFalse(self.store.in_git(self.root / "none.md"))
+        path.write_text(path.read_text(encoding="utf-8") + "x", encoding="utf-8")
+        self.assertFalse(self.store.in_git(path))                 # a person's edit git does not have
+
+
 class FrontmatterTests(unittest.TestCase):
     def test_format_value(self):
         self.assertEqual(format_value(45000), "45000")

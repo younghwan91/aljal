@@ -208,7 +208,7 @@ class Actions:
 
     def _invalid(self, click: Click, errors: list[str]) -> str:
         self.messenger.reply_private(click, NOT_STORED if errors == [NOT_STORED] else
-                                     "기록을 저장하지 못했어요:\n" + "\n".join(f"• {e}" for e in errors[:5]))
+                                     "기록을 저장하지 못했어요:\n" + "\n".join(f"• {expense_checks.for_person(e)}" for e in errors[:5]))
         return "invalid"
 
     def _load(self, doc_id: str, doc_type: str, click: Click):
@@ -469,7 +469,8 @@ class Actions:
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
             return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
-        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late)),
+        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late,
+                                        twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
                 list(checks.missing))
 
     def confirmed_view(self, doc: dict, body: str) -> Card:

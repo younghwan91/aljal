@@ -17,7 +17,8 @@ For every tax invoice in the list:
   correction any other negative amount: `rows` and `expenses` are those of the same supplier and amount it may
              be about. The person looks; the invoices themselves are read as usual
   skipped    a zero amount, or the same approval number twice in the file
-Rows with a date, amount or approval number that cannot be read are listed as `unread`.
+Rows with a date, amount or approval number that cannot be read are listed as `unread`, also a number a
+spreadsheet rounded (2.02612E+23). `other_sheets`: the sheets of an .xlsx that hold data and were not read.
 A new row also gets `past_owner`: the one person whose confirmed expenses used this supplier, if
 exactly one did (scripts/suggest.py's rule for the same merchant).
 
@@ -56,9 +57,14 @@ REQUIRED = ("date", "invoice_no", "amount", "supplier")
 LINK_DAYS, SURE_DAYS, NEAR_DAYS = 31, 20, 3
 NOT_A_LIST = 3
 MAX_XML_BYTES = 30 * 1024 * 1024   # one unpacked part of an .xlsx: a small file can unpack to gigabytes
+MAX_SHEETS, MAX_PEEK_BYTES = 50, 1024 * 1024
 MAX_ROWS, MAX_COLS = 100_000, 1_000   # a cell may claim any position; the rows before it are filled in
 XLSX_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+# a long approval number a spreadsheet read as a number: its last digits are gone, so many look the same
+ROUNDED = re.compile(r"\d([.,]\d+)?[Ee]\+?\d+")
 
 
 class TaxFileError(ValueError):
@@ -107,6 +113,36 @@ def _number(text: str) -> str:
     return str(int(f)) if f.is_integer() and abs(f) < 1e15 else text
 
 
+def is_xlsx(path: Path, raw: bytes) -> bool:
+    return path.suffix.lower() == ".xlsx" or raw[:2] == b"PK"
+
+
+def _sheets(z: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """(name, part) of each sheet in the workbook's order."""
+    names = set(z.namelist())
+    if "xl/workbook.xml" not in names or "xl/_rels/workbook.xml.rels" not in names:
+        return []
+    targets = {r.get("Id"): r.get("Target") for r in ElementTree.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+    out = []
+    for s in ElementTree.fromstring(z.read("xl/workbook.xml")).findall("m:sheets/m:sheet", XLSX_NS):
+        if target := targets.get(s.get(REL_NS)):
+            out.append((s.get("name") or "", target.lstrip("/") if target.startswith("/") else f"xl/{target}"))
+    return out
+
+
+def other_sheets(raw: bytes) -> list[str]:
+    """The names of the sheets after the first that hold a value: `read_xlsx` does not read them. For a file
+    `read_xlsx` has read. Only the start of each is looked at: a small file can unpack to gigabytes."""
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    parts, out = set(z.namelist()), []
+    for name, part in _sheets(z)[1:MAX_SHEETS]:
+        if part in parts:
+            with z.open(part) as f:
+                if re.search(rb"<(\w+:)?[vt]( [^>]*)?>[^<]", f.read(MAX_PEEK_BYTES)):
+                    out.append(name)
+    return out
+
+
 def read_xlsx(raw: bytes) -> list[list[str]]:
     """The cell values of the first worksheet, as text, rows in order (empty cells as "")."""
     try:
@@ -118,14 +154,7 @@ def read_xlsx(raw: bytes) -> list[list[str]]:
         if "xl/sharedStrings.xml" in names:
             for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", XLSX_NS):
                 shared.append("".join(t.text or "" for t in si.iter(f"{{{XLSX_NS['m']}}}t")))
-        sheet = "xl/worksheets/sheet1.xml"
-        if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            first = ElementTree.fromstring(z.read("xl/workbook.xml")).find("m:sheets/m:sheet", XLSX_NS)
-            rels = ElementTree.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-            if first is not None:
-                target = next((r.get("Target") for r in rels if r.get("Id") == first.get(REL_NS)), None)
-                if target:
-                    sheet = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+        sheet = next((part for _, part in _sheets(z)), "xl/worksheets/sheet1.xml")
         root = ElementTree.fromstring(z.read(sheet))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as e:
         raise NotATaxList(f"not a readable .xlsx file ({e})") from None
@@ -210,7 +239,7 @@ def read_tax_file(path: Path, names: dict, unread: list[dict] | None = None) -> 
     suffix = path.suffix.lower()
     if suffix == ".xls":
         raise NotATaxList(f"{path.name}: save the .xls file as CSV or .xlsx first")
-    if suffix == ".xlsx" or raw[:2] == b"PK":
+    if is_xlsx(path, raw):
         rows = read_xlsx(raw)
         lines = list(range(1, len(rows) + 1))
     else:
@@ -231,7 +260,8 @@ def read_tax_file(path: Path, names: dict, unread: list[dict] | None = None) -> 
             i = cols.get(key)
             return str(r[i]).strip() if i is not None and i < len(r) else ""
         date, amount, no = date_cell(cell("date")), match.parse_amount(cell("amount")), cell("invoice_no")
-        why = "date" if date is None else "amount" if amount is None else "" if no else "invoice_no"
+        why = ("date" if date is None else "amount" if amount is None else "invoice_no" if not no
+               else "invoice_no_rounded" if ROUNDED.fullmatch(no) else "")
         if why:
             if unread is not None and cell("amount") and (no or (date and cell("supplier"))):
                 unread.append({"row": line, "date": date.isoformat() if date else cell("date"), "invoice_no": no,
@@ -350,7 +380,9 @@ def run(path: Path, root: Path, cfg: dict) -> dict:
     expenses = [e.data for e in match.load_expenses(root)]
     result = classify(rows, expenses, suggest.load_recorded(root))
     counts = collections.Counter(r["state"] for r in result)
-    return {"file": path.name, "rows": result, "counts": dict(counts), "unread": unread}
+    raw = path.read_bytes()
+    return {"file": path.name, "rows": result, "counts": dict(counts), "unread": unread,
+            "other_sheets": other_sheets(raw) if is_xlsx(path, raw) else []}
 
 
 STATES = {"recorded": "이미 기록됨", "link": "기존 지출에 번호 잇기", "candidate": "사람이 확인할 후보",
@@ -358,7 +390,8 @@ STATES = {"recorded": "이미 기록됨", "link": "기존 지출에 번호 잇�
           "skipped": "건너뜀"}
 
 
-UNREAD = {"date": "작성일자", "amount": "합계금액", "invoice_no": "승인번호"}
+UNREAD = {"date": "작성일자", "amount": "합계금액", "invoice_no": "승인번호",
+          "invoice_no_rounded": "승인번호가 엑셀에서 저장하며 깨짐, 목록을 다시 내려받으세요"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -400,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n읽지 못한 행 ({len(result['unread'])}, 직접 확인)")
         for r in result["unread"]:
             print(f"- {r['row']}행 {r['date']} {r['supplier']} {r['amount']} {r['invoice_no']}: {UNREAD[r['why']]}")
+    if result["other_sheets"]:
+        print(f"\n읽지 않은 시트: {', '.join(result['other_sheets'])} (첫 시트만 읽음)")
     return 0
 
 

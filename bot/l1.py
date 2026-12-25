@@ -510,12 +510,15 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     head = (f"`{doc_id}` {x.merchant} {x.amount:,}원 ({x.date}, {category}, {pay})을 확인 대기로 기록했어요. "
             + (f"확정하려면 필요한 것: {', '.join(missing)}. [고칠게요]로 알려 주세요." if missing
                else "맞으면 [맞아요]를 눌러 주세요."))
-    notes += [f"같은 날 같은 금액·가맹점의 `{d}`이 있어요. 중복인지 확인해 주세요." for d in dups if d]
+    twin = expense_checks.twin_line(tb.store, tb.store.read(doc_id)[0])
+    notes += [f"같은 날 같은 금액·가맹점의 `{d}`이 있어요. 중복인지 확인해 주세요." for d in dups if d and f"`{d}`" not in twin]
+    notes += [twin] if twin else []
     return doc_id, [head, *notes, *x.notes]
 
 
-def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
-    """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement."""
+def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=()) -> list[str]:
+    """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement.
+    `keep`: fields just moved here from the draft of the same receipt (expense_merge.py), which stay."""
     loaded = tb.store.read(doc_id)
     if not loaded:
         return [f"`{doc_id}`을(를) 찾지 못했어요."]
@@ -546,14 +549,18 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
         fields["category"] = x.category
     if "attendees" in stated and x.attendees:
         fields["attendees"] = _known(tb.people, x.attendees)[0]
-    fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
+    fields = {k: v for k, v in fields.items() if v not in (None, "", []) and k not in keep}
     args = {"id": doc_id, "fields": fields}
     if "purpose" in stated and x.purpose.strip():
         args["body"] = with_purpose(body, x.purpose.strip(), receipt=True)   # the other sections may hold a person's words
     res = tb.update_record(args)
     text = "\n".join(c.get("text", "") for c in res.get("content", []))
     if res.get("is_error"):
-        return [f"`{doc_id}`에 반영하지 못했어요: {text}"]
+        log.warning("receipt of %s not written: %s", doc_id, text)
+        if other := re.search(r"already recorded as (EXP-\d{8}-\d+)", text):
+            return [f"사진은 `{doc_id}`에 붙였지만 내용은 바꾸지 않았어요. 같은 승인번호가 이미 `{other.group(1)}`에 있어요. 같은 "
+                    "결제인지 확인해 주세요."]
+        return [f"사진은 `{doc_id}`에 붙였지만 읽은 내용은 저장하지 못했어요. 확인 카드의 [고칠게요]로 알려 주세요."]
     return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes]
 
 
