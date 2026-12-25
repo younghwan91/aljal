@@ -352,6 +352,18 @@ def example_repo(team_toml: str | None = None) -> Path:
     return root
 
 
+def set_status(root: Path, handle: str, status: str) -> None:
+    """Write `status` in the 상태 column of `handle`'s row in INV-PEOPLE."""
+    path = root / "records" / "inventory" / "INV-PEOPLE.md"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    column = next([c.strip() for c in x.split("|")].index("상태") for x in lines if x.startswith("| 핸들"))
+    at = next(n for n, x in enumerate(lines) if x.startswith(f"| {handle} |"))
+    cells = lines[at].split("|")
+    cells[column] = f" {status} "
+    lines[at] = "|".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def git_log(root: Path) -> list[str]:
     return _git(root, "log", "--format=%an <%ae>|%s").strip().splitlines()
 

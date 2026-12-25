@@ -582,6 +582,10 @@ class ButtonTests(ReportBase):
         for label in ("승인", "수정 요청"):
             click = self.press(self.card(msg), label, D_SEO)
             self.assertIn("@minji", self.told(click))
+            self.assertEqual(click.named("send_message"), [])                # and no question first
+        value = self.button(self.card(msg), "승인").split(":", 2)[2]
+        self.assertIsNone(self.bot.actions.confirm_for(cards.PROJECT_APPROVE, value, D_SEO))
+        self.assertIsNotNone(self.bot.actions.confirm_for(cards.PROJECT_APPROVE, value, D_MINJI))
         self.assertEqual(self.status(), ("review", ""))
         self.assertEqual(fakes.git_log(self.root), before)
 

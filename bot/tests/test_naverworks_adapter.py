@@ -170,6 +170,16 @@ class FileTests(WorksBase):
         self.nw.spool.drop("F-doc")
         self.assertEqual(self.nw.download(FileRef(id="F-doc")), self.api.files["F-doc"][0])   # not spooled: the API
 
+    def test_files_of_people_not_in_the_register_are_not_downloaded(self):
+        stranger = "ffffffff-0000-4000-8000-000000000009"
+        self.send(fw.file(stranger, "F-receipt"))
+        self.assertIn("아직 몰라요", self.api.texts(stranger)[-1])
+        self.send(fw.file(stranger, "F-receipt", channel=ROOM))
+        fakes.set_status(self.root, "@jun", "퇴사 2020-01-01")
+        self.send(fw.file(N_JUN, "F-receipt"))
+        self.assertIn("아직 몰라요", self.api.texts(N_JUN)[-1])
+        self.assertEqual(self.api.named("download_to") + self.api.named("download"), [])
+
     def test_room_files_outside_receipt_channels_are_not_downloaded(self):
         self.assertIsNone(self.send(fw.file(N_JUN, "F-receipt", channel="999")))
         self.assertEqual(self.api.named("download_to"), [])
@@ -206,9 +216,11 @@ class ButtonTests(WorksBase):
 
     def test_wrong_person_is_refused_by_actions(self):
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        self.assertEqual(self.approve(N_SEO), "denied")
+        sent = len(self.api.sent_to(N_MINJI))
+        ask = self.api.postbacks(self.card())[0]
+        self.assertEqual(self.send(fw.press(N_SEO, ask, label="승인")), "denied")
+        self.assertEqual(len(self.api.sent_to(N_MINJI)), sent)               # no question
         self.assertEqual(self.api.texts(N_SEO)[-1], "이 버튼은 @minji만 누를 수 있어요 (승인자).")   # by DM
-        self.assertIn("처리하지 않았어요.", self.api.named("update_user_message")[-1]["content"]["contentText"])
         self.assertEqual(self.store.path_of("APR-0001").read_text(encoding="utf-8"), before)
         # a hand-made "click" payload with the right card key is refused the same way
         key = self.api.postbacks(self.card())[0].split(":")[1]
@@ -321,7 +333,7 @@ class ReceivingTests(unittest.IsolatedAsyncioTestCase):
         self.got, self.done = [], threading.Event()
         inbox = SimpleNamespace(bot=SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None)),
                                 message=lambda msg: self.got.append(msg) or self.done.set(),
-                                confirm_for=lambda a, v: None, click=lambda c: "ok")
+                                confirm_for=lambda a, v, u: None, click=lambda c: "ok")
         self.ep.serve(inbox)
         self.client = TestClient(TestServer(self.web.app()))
         await self.client.start_server()
