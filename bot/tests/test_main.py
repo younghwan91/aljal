@@ -5,6 +5,7 @@ from unittest import mock
 
 from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
+from bot.cards import OUTSIDE_LINE, outside
 from bot.config import Settings, load_app_config
 from bot.main import Secretary, build
 from bot.messenger import Card
@@ -254,6 +255,21 @@ class SecretaryTests(unittest.TestCase):
         flow, prompt, _ = self.agent.runs[0]
         self.assertIn("skills/meeting-notes/SKILL.md", prompt)
         self.assertIn("attachments/transcripts/", prompt)
+
+    def test_records_made_from_a_transcript_have_the_outside_line(self):
+        """Whether or not the model opened the file with read_file."""
+        def minutes(tb):
+            out = tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@jun", "date": "2026-12-07",
+                                    "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적서\n\n## 완료 기준\n\n- 보냄\n"})
+            self.assertFalse(out.get("is_error"), out)
+        self.agent.behaviour = minutes
+        e = dm_photo()
+        e["files"] = [{"id": "F8", "name": "weekly.txt", "mimetype": "text/plain", "filetype": "text",
+                       "url_private": "https://files.example/F8"}]
+        self.messenger.fetch = lambda url: "민지: 시작할게요".encode("utf-8")
+        self.assertEqual(self.on_event(e), "transcript")
+        self.assertTrue(outside(self.store.read("TASK-0001")[1]))
+        self.assertIn(OUTSIDE_LINE, self.slack.posts_to("DU0JUN")[-1]["blocks"][0]["text"]["text"])
 
     def test_answer_reaches_the_waiting_question(self):
         fut = self.questions.ask("D1", None, "U0JUN")

@@ -320,7 +320,8 @@ class RunContext:
     only_doc: str | None = None    # [고칠게요]: the one record this run may change; it makes none
     outside_read: bool = False     # text from outside is in this conversation: the web, a file under attachments/ or
                                    # drafts/, or a record made after such text (call_tool, Toolbox._heard_from,
-                                   # staff_runner.py, team_notes.OutsideReads)
+                                   # staff_runner.py, team_notes.OutsideReads; main.py: a transcript, a DM's last
+                                   # exchanges)
     notes: list[str] = field(default_factory=list)   # team notes made after that, for the requester's [저장]
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
@@ -457,10 +458,11 @@ class Toolbox:
         """A team turn that no person's message made directly: it has less authority (money and people records)."""
         return self.ctx.staff is not None and self.ctx.source != "person"
 
-    def _outside_line(self, body: str = "") -> str:
-        """The line a record gets when a team turn writes it after outside text was read (RunContext.outside_read),
-        and keeps once it has it (cards.outside; its card shows it). Nothing is refused for it."""
-        read = self.ctx.staff is not None and self.ctx.outside_read
+    def _outside_line(self, doc_type: str, body: str = "") -> str:
+        """The line a record gets when it is written after outside text was read (RunContext.outside_read), and keeps
+        once it has it (cards.outside; its card shows it). Nothing is refused for it. An expense a run outside the
+        team writes gets none: it is always made from a file, and a person confirms its amount."""
+        read = self.ctx.outside_read and (self.ctx.staff is not None or doc_type != "expense")
         return cards.OUTSIDE_LINE if read or cards.outside(body) else ""
 
     @staticmethod
@@ -573,7 +575,7 @@ class Toolbox:
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
-        line = self._outside_line()
+        line = self._outside_line(t)
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=self._own_body(args, line),
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
@@ -662,7 +664,7 @@ class Toolbox:
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
-        line = self._outside_line(body)
+        line = self._outside_line(t, body)
         res = self.store.update(doc_id, fields, body=self._own_body(args, line),
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}", line=line)
@@ -788,9 +790,9 @@ class Toolbox:
 
     def _heard_from(self, found, loose=(), refresh: bool = False) -> None:
         """Marks the conversation when a result the index gave (`found`, as data) comes from a record made after
-        outside text (repo_tools.found_outside). Only staff act on the mark, so other runs skip the check. It reads
-        the records in memory; `refresh` for a result a script read from disk."""
-        if self.ctx.staff is None or self.ctx.outside_read:
+        outside text (repo_tools.found_outside). It reads the records in memory; `refresh` for a result a script
+        read from disk."""
+        if self.ctx.outside_read:
             return
         if refresh:
             self.store.refresh()
@@ -1111,7 +1113,7 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         elif name in REPO_TOOLS:
             result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
             if not toolbox.ctx.outside_read and repo_tools.reads_outside(root, name, args, result):
-                toolbox.ctx.outside_read = True   # staff only act on it (StaffRunner keeps it for the conversation)
+                toolbox.ctx.outside_read = True   # StaffRunner keeps it for the conversation, dm_context.py for a DM
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
             if allowed is None:
                 return "unknown tool", True
@@ -1262,9 +1264,9 @@ def first_message(prompt: str, ctx: RunContext, root: Path) -> dict:
     return {"role": "user", "content": content}
 
 
-def build_system(root: Path, rules: str, prompt: str) -> list[dict]:
+def build_system(root: Path, rules: str, prompt: str, memory: bool = True) -> list[dict]:
     """The cached system prompt of a run (L1 or L2): rules, the records repo's AGENTS.md, the skills the
-    prompt names, then the team memory (read again for every run)."""
+    prompt names, then the team memory (read again for every run; not without `memory`)."""
     agents_md = root / "AGENTS.md"
     agents = agents_md.read_text(encoding="utf-8") if agents_md.is_file() else ""
     skills = []
@@ -1274,7 +1276,7 @@ def build_system(root: Path, rules: str, prompt: str) -> list[dict]:
             skills.append((rel, path.read_text(encoding="utf-8")))
         else:
             log.warning("prompt names %s but it does not exist", rel)
-    return system_blocks(rules, skills, team_memory.prompt_block(root).strip(), agents)
+    return system_blocks(rules, skills, team_memory.prompt_block(root).strip() if memory else "", agents)
 
 
 @dataclass
