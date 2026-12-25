@@ -360,6 +360,8 @@ class Secretary:
 
     def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
+        for doc_id in ctx.handed:   # the card from before is with an approver it no longer waits for
+            self.actions.state.forget_card(doc_id)
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             try:
                 result = self.actions.send_card(doc_id)

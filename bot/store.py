@@ -1732,6 +1732,10 @@ class State(StateDB):
         with self._db() as db:
             db.execute("DELETE FROM photo_waits WHERE user = ?", (user,))
 
+    def forget_card(self, doc_id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM cards WHERE doc_id = ?", (doc_id,))
+
     def card_sent_at(self, doc_id: str) -> dt.datetime | None:
         """When the record's current card went out (aware, UTC), or None."""
         with self._db() as db:

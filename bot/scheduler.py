@@ -17,7 +17,7 @@
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
   (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
 - Every 30 minutes on weekdays: approvals still `requested` 24 hours after their card went out get
-  the card again, once a day, to the approver (bot/approvals.py).
+  the card again, once a day, to the approver; when the approver left, the requester hears once (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
 - Once at start and daily: conversation text finished 30 days ago leaves the state dbs (retention.py).
@@ -263,7 +263,7 @@ class Scheduler:
         if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
         return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now,
-                                        held=lambda handle: self.quiet(handle, now))
+                                        self.config().approval, held=lambda handle: self.quiet(handle, now))
 
     def remind_overdue(self) -> list[str]:
         """DM requesters of open tasks past due, at most once per task a day."""

@@ -7,11 +7,12 @@ from unittest import mock
 
 from bot import cards, thread_tasks
 from bot.actions import Actions
-from bot.agent import PendingQuestions
+from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.messenger import Said
 from bot.people import People
+from bot.person_settings import SettingsDB
 from bot.routines import Schedule
 from bot.scheduler import Scheduler
 from bot.slack_adapter import SlackMessenger
@@ -137,7 +138,7 @@ class AskingTests(LeaverBase):
         self.assertEqual(len(self.slack.posts_to("C9")), shown)
 
     def test_offers_of_a_run_that_ends_after_the_person_left_are_not_sent(self):
-        ctx = SimpleNamespace(requester="@jun", requester_user=JUN, created=[], updated=[], settings=[],
+        ctx = SimpleNamespace(requester="@jun", requester_user=JUN, created=[], updated=[], handed=set(), settings=[],
                               open_items={"MTG-1": [{}]}, notes=["노트"], drafts=[])
         fakes.set_status(self.root, "@jun", LEFT)
         with mock.patch.object(self.actions.triage, "offer") as offer, \
@@ -187,6 +188,89 @@ class PressingTests(LeaverBase):
         self.sec.run_routine(routines.get(rid))
         self.assertEqual(self.agent.runs, [])
         self.assertEqual(self.slack.posts_to(JUN) + self.slack.posts_to(f"D{JUN}"), [])
+
+
+class ApproverLeftTests(LeaverBase):
+    """A requested approval whose approver left: the requester hears once, and asking again reaches who approves now."""
+
+    def setUp(self):
+        super().setUp()
+        fakes.write_record(self.root, "approvals", {**APPROVAL, "approver": "@jun"}, APPROVAL_BODY)
+        self.assertEqual(self.actions.send_card("APR-0001"), "sent")
+        fakes.set_status(self.root, "@jun", LEFT)
+
+    def remind(self, day=10, hour=10):
+        clock = fakes.fixed_clock(day=day, hour=hour)
+        self.state.set_card("APR-0001", *self.state.card("APR-0001"), at=clock() - dt.timedelta(days=2))
+        return Scheduler(self.store, self.people, self.messenger, self.state, self.config, clock=clock).remind_approvals()
+
+    def told(self):
+        return [p["text"] for p in self.slack.posts_to(f"D{SEO}")]
+
+    def raise_again(self, **fields):
+        ctx = RunContext(flow="approval", requester="@seoyeon", requester_user=SEO, channel="D1", thread=None,
+                         today=TODAY, private=True)
+        box = Toolbox(self.store, self.people, self.config(), ctx, PendingQuestions(), ask_timeout=1)
+        r = box.update_record({"id": "APR-0001", "fields": {"status": "requested", **fields}})
+        return r, self.sec._send_cards(ctx)
+
+    def test_the_requester_is_told_once_how_to_ask_again(self):
+        self.assertEqual(self.remind(), ["approval-left:APR-0001:@jun"])
+        (text,) = self.told()
+        for word in ("APR-0001", "@jun", "`APR-0001 품의 다시 올려줘`"):
+            self.assertIn(word, text)
+        self.assertNotIn("aljal.toml", text)
+        self.assertEqual((self.remind(), self.remind(day=11)), ([], []))
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual(self.slack.posts_to("DU0MINJI"), [])
+
+    def test_settings_that_still_name_the_leaver_come_first(self):
+        path = self.root / "aljal.toml"
+        path.write_text(path.read_text(encoding="utf-8").replace('approver = "@minji"', 'approver = "@jun"', 1), encoding="utf-8")
+        self.remind()
+        self.assertIn("aljal.toml", self.told()[0])
+
+    def test_quiet_hours_of_the_requester_hold_it(self):
+        SettingsDB(self.state.path).set("@seoyeon", "quiet_hours", "09:00-11:00")
+        self.assertEqual(self.remind(), [])
+        self.assertEqual(self.remind(hour=12), ["approval-left:APR-0001:@jun"])
+
+    def test_an_approver_who_only_has_no_chat_id_did_not_leave(self):
+        self.store.update("APR-0001", {"approver": "@hana"})
+        self.assertEqual((self.remind(), self.told()), ([], []))
+
+    def test_the_words_of_the_notice_are_an_approval_request(self):
+        self.say("APR-0001 품의 다시 올려줘", SEO, "D1")
+        self.assertEqual(self.agent.runs[-1][0], "approval")
+
+    def test_asking_again_sends_a_card_to_who_approves_now(self):
+        r, notes = self.raise_again()
+        self.assertNotIn("is_error", r)
+        self.assertEqual(notes, [])
+        self.assertEqual(self.store.read("APR-0001")[0]["approver"], "@minji")
+        self.assertEqual(len(self.slack.posts_to("DU0MINJI")), 1)
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+
+    def test_a_request_changed_as_a_draft_first_still_reaches_who_approves_now(self):
+        self.assertNotIn("is_error", self.raise_again(status="draft", amount=1600000)[0])
+        self.assertEqual(self.slack.posts_to("DU0MINJI"), [])
+        self.assertNotIn("is_error", self.raise_again()[0])
+        self.assertEqual(len(self.slack.posts_to("DU0MINJI")), 1)
+
+    def test_asking_again_works_for_one_the_agent_may_not_change(self):
+        """[사후 품의 올리기] made it (created_by human), or its first approver has approved it."""
+        for name, fields, body in (("late", {"created_by": "human"}, APPROVAL_BODY),
+                                   ("second", {}, APPROVAL_BODY + "\n> 1차 승인: @minji (2026-12-07 10:00)\n")):
+            with self.subTest(name):
+                self.store.update("APR-0001", {"approver": "@jun", "created_by": "agent", **fields}, body=body)
+                r, _ = self.raise_again(vendor="다른 곳")
+                self.assertTrue(r.get("is_error"))   # nothing else about it changes
+                r, notes = self.raise_again()
+                self.assertNotIn("is_error", r, r)
+                doc = self.store.read("APR-0001")[0]
+                self.assertEqual((doc["approver"], doc["vendor"], doc["status"], notes), ("@minji", "애플", "requested", []))
+                r, _ = self.raise_again()
+                self.assertTrue(r.get("is_error"))   # who it waits for now is here
 
 
 class TeamTests(TeamBase):

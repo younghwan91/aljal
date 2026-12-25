@@ -210,7 +210,8 @@ who owns it is unclear, ask_user first.""",
 Follow skills/approval-request/SKILL.md. Purchases of {threshold} or more (VAT included) need one; below that,
 create nothing and tell them to just upload the receipt after buying. The bot chooses the approver. Create the
 approval with status requested once amount, purpose, items and payment_method are known; ask_user for what is
-missing first.""",
+missing first. If they ask to raise an existing approval again (its id, "다시 올려"), create nothing: call
+update_record on it with fields {{"status": "requested"}} and nothing else; the bot picks who approves now.""",
     "ask": """{who} wrote to you in {platform} on {today} ({weekday}, KST): «{text}»
 If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, grep, read_file) and
 cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
@@ -308,6 +309,7 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    handed: set[str] = field(default_factory=set)   # approvals that wait for another approver than before this run
     made: Callable[[str], None] = lambda doc_id: None   # called with each record made (restart.py)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
@@ -652,10 +654,14 @@ class Toolbox:
             return self._project_refusal()
         if refused := self._outside_request(t, doc_id):
             return refused
-        if t not in AGENT_STATUSES or doc.get("created_by") != "agent" or doc.get("status") not in AGENT_STATUSES[t]:
+        # nobody can decide it any more: its requester raises it again as it is, whoever made it and however far it got
+        orphan = (t == "approval" and doc.get("status") == "requested" and self.people.gone(doc.get("approver"))
+                  and args.get("body") is None and (args.get("fields") or {}) == {"status": "requested"})
+        if t not in AGENT_STATUSES or doc.get("status") not in AGENT_STATUSES[t] \
+                or (doc.get("created_by") != "agent" and not orphan):
             return _result(f"{doc_id} is not a draft you made (status {doc.get('status')}); "
                            "only people change it, with buttons or by hand", True)
-        if t == "approval" and "1차 승인" in body:
+        if t == "approval" and "1차 승인" in body and not orphan:
             return _result(f"{doc_id} is already partly approved; ask the requester to make a new request", True)
         args = _shown(args)
         try:
@@ -715,6 +721,8 @@ class Toolbox:
             self._knows_body(doc_id)
         if doc_id not in self.ctx.updated:
             self.ctx.updated.append(doc_id)
+        if fields.get("approver", doc.get("approver")) != doc.get("approver"):
+            self.ctx.handed.add(doc_id)
         notes = [f"updated {doc_id}, validated" + (" and committed." if res.committed else ".")]
         if ignored:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")

@@ -241,4 +241,5 @@ class People:
         return p is None or p.left(self.today)
 
     def reachable(self) -> list[Person]:
-        return [p for p in self.all() if p.active and self.address(p)]
+        """Who gets a brief of their own: people at work, up to their last working day (`address` has none after it)."""
+        return [p for p in self.all() if (p.active or p.status.startswith(LEFT)) and self.address(p)]
