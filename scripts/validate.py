@@ -137,7 +137,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if item:
             if list_key is None:
                 raise FrontmatterError(f"line {n}: list item without a key")
-            data[list_key].append(_scalar(_strip_comment(item.group(1))))
+            data[list_key] = [*(data[list_key] or []), _scalar(_strip_comment(item.group(1)))]
             continue
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
         if not m:
@@ -146,7 +146,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if key in data:
             raise FrontmatterError(f"line {n}: duplicate key {key!r}")
         if raw == "":
-            data[key] = []
+            data[key] = None   # as in YAML: a list only once an item follows
             list_key = key
             continue
         list_key = None
@@ -381,8 +381,7 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         return None, [f"type: unknown document type {doc_type!r}; one of {sorted(schemas)}"]
     schema = schemas[doc_type]
     errs = []
-    # `key:` with nothing after it parses as []; for a non-list field that means "empty".
-    # `key: ""` on a number or list field means the same.
+    # `key: []` on a field that is no list, and `key: ""` on a number or list field, mean "empty" like `key:`.
     for k, v in data.items():
         t = schema.properties.get(k, {}).get("type")
         if (v == [] and t != "array") or (v == "" and t in ("integer", "array", "boolean")):

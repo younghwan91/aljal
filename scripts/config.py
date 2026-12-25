@@ -40,6 +40,8 @@ DEFAULTS: dict = {
         "approval_no": ["승인번호"],
         "card": ["카드번호", "이용카드"],
         "time": ["승인시간", "이용시간", "승인시각"],
+        "currency": ["통화", "통화코드", "이용통화", "거래통화", "결제통화", "통화구분"],
+        "cancel": ["취소여부", "취소구분", "승인구분", "승인상태", "거래상태", "매출구분", "거래구분"],
     },
     # Hometax 전자세금계산서 list export (매입). A name used twice ("상호") means its first column (the supplier).
     "tax_invoice_csv": {

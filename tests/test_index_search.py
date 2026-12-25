@@ -1,6 +1,7 @@
 """Tests for scripts/index.py and scripts/search.py, using the shipped examples."""
 import io
 import json
+import re
 import shutil
 import sqlite3
 import sys
@@ -9,6 +10,7 @@ import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -264,6 +266,24 @@ class UpdateTests(unittest.TestCase):
         self.db.parent.mkdir(parents=True)
         self.db.write_bytes(b"not sqlite" * 200)
         self.assertEqual(index.build(self.root, self.db)["docs"], len(index.load_docs(self.root)[0]))
+
+    def test_an_empty_or_odd_field_keeps_the_index(self):
+        for key in ("title", "status", "owner"):
+            for value in ("", " [a, b]"):
+                with self.subTest(key=key, value=value):
+                    text = "---\ntype: task\nid: TASK-0999\ntitle: t\nstatus: open\nowner: x\n---\n"
+                    (self.root / "TASK-0999.md").write_text(
+                        re.sub(rf"(?m)^{key}:.*$", f"{key}:{value}", text), encoding="utf-8")
+                    self.assertEqual(index.build(self.root, self.db)["docs"], len(index.load_docs(self.root)[0]))
+
+    def test_only_a_broken_file_is_thrown_away(self):
+        index.build(self.root, self.db)
+        before = self.db.read_bytes()
+        with mock.patch.object(index, "_insert", side_effect=sqlite3.ProgrammingError("type 'list' is not supported")):
+            with self.assertRaises(sqlite3.ProgrammingError):
+                index.build(self.root, self.db)
+        self.assertTrue(self.db.exists())
+        self.assertEqual(self.db.read_bytes(), before)
 
     def test_doc_from_text_matches_load_docs(self):
         docs, _ = index.load_docs(self.root)

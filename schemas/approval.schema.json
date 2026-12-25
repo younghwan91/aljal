@@ -71,7 +71,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^EXP-\\d{8}-\\d{2}$"
+        "pattern": "^EXP-\\d{8}-\\d{2,3}$"
       },
       "description": "연결된 지출 ID."
     },

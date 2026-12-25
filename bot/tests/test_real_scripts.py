@@ -5,10 +5,11 @@ writes pass the real validate.py for the task, approval and expense types.
 """
 import datetime as dt
 import json
+import re
 import unittest
 from unittest import mock
 
-from bot import cards, expense_checks
+from bot import approvals, cards, expense_checks
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import load_app_config
@@ -76,6 +77,23 @@ class RealWritePathTests(unittest.TestCase):
         self.assertEqual((apr["status"], apr["expenses"]), ("purchased", ["EXP-20261207-01"]))
         self.validate_all()
         self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_one_blank_line_in_a_record_stops_neither_the_brief_nor_the_buttons(self):
+        self.test_approval_then_receipt()
+        path = self.store.path_of("EXP-20261207-01")
+        for key in ("approval", "title", "status", "owner"):
+            with self.subTest(key=key):
+                before = path.read_text(encoding="utf-8")
+                path.write_text(re.sub(rf"(?m)^{key}:.*$", f"{key}:", before), encoding="utf-8")
+                fakes._git(self.root, "commit", "-qam", "edited by hand")
+                for script, *args in (("report.py", "records", "--today", "2026-12-08"), ("spend.py",),
+                                      ("mywork.py", "records", "--owner", "@seoyeon", "--today", "2026-12-08")):
+                    proc = self.store.run_script(script, *args)
+                    self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
+                self.assertEqual(approvals.money(self.store, "APR-0001")["approved"], 1500000)
+                self.assertTrue(self.store.search_sql("SELECT count(*) FROM docs"))
+                path.write_text(before, encoding="utf-8")
+                fakes._git(self.root, "commit", "-qam", "back")
 
     def test_two_step_approval(self):
         body = APPROVAL_BODY.replace("1,500,000", "5,000,000")
