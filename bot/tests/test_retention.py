@@ -165,6 +165,18 @@ class FinishedTextTests(Base):
         self.assertEqual(self.memory.messages("@lead", "J1"), [])
         self.assertEqual(self.sweep(), 0)        # nothing is removed twice
 
+    def test_the_names_of_opened_files_go_with_the_jobs_text(self):
+        self.finished_job()
+        self.turn("T9", "J2", status="queued")
+        for turn in ("T1", "T9"):
+            self.queue.read(turn, ["attachments/a.txt"])
+        self.later(29)
+        self.sweep()
+        self.assertEqual(self.sql("SELECT turn FROM turn_reads ORDER BY turn"), [("T1",), ("T9",)])
+        self.later(2)
+        self.sweep()
+        self.assertEqual(self.sql("SELECT turn FROM turn_reads"), [("T9",)])     # open work keeps its own
+
     def test_29_days_keeps_everything(self):
         self.finished_job()
         before = self.holding()

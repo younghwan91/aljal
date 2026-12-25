@@ -10,7 +10,8 @@ import time
 import unittest
 from unittest import mock
 
-from bot import cards, dispatcher, team_notes
+from bot import cards, collab, dispatcher, team_notes
+from bot import reports as reports_mod
 from bot.dispatcher import Turn
 from bot.projects import Projects, work_lines
 from bot.tests import fake_discord as fd
@@ -382,6 +383,133 @@ class PostTests(ReportBase):
         self.assertEqual(self.refusals(), [])
         self.assertEqual(self.status(), ("review", ""))
         self.check_clean()
+
+
+class RequestAndReadsTests(ReportBase):
+    """What code adds to a 완료 report: the person's words above the cells, the opened files on the bot's card."""
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+
+    def reads_line(self, msg) -> str:
+        (line,) = [x for x in self.card(msg).embed.description.split("\n") if x.startswith("직원이 열거나 검색해 본 자료")]
+        return line
+
+    def reading(self, *paths, report=None, msg=ASK):
+        """`finished`, with Mika reading `paths` first."""
+        self.llm.add(MIKA, *(calls("read_file", {"path": p}, f"r{n}") for n, p in enumerate(paths)), says("초안이에요."))
+        return self.finished(report=report, msg=msg)
+
+    def test_a_done_report_starts_with_the_persons_words(self):
+        self.finished()
+        lines = self.report_posts()[0][2].split("\n")
+        self.assertIn("보고 · 완료", lines[0])
+        self.assertEqual(lines[1], "> @Casey 소개 글 부탁해요")
+        self.assertTrue(lines[2].startswith("- 상태 신호"), lines[2])
+
+    def test_a_long_request_is_cut_and_says_so(self):
+        self.finished(msg=ASK + "\n" + "가" * 900)
+        text = self.report_posts()[0][2]
+        quote = [x for x in text.split("\n") if x.startswith("> ")]
+        self.assertLess(len("\n".join(quote)), reports_mod.REQUEST_CHARS + 80)
+        self.assertIn("줄임", quote[-1])
+        self.assertIn("PRJ-0002", quote[-1])
+
+    def test_a_request_of_many_lines_is_cut(self):
+        self.finished(msg="\n".join([ASK, *(f"{n}번 항목" for n in range(20))]))
+        quote = [x for x in self.report_posts()[0][2].split("\n") if x.startswith("> ")]
+        self.assertEqual(len(quote), reports_mod.REQUEST_LINES)
+        self.assertIn("줄임", quote[-1])
+
+    def test_the_quote_pings_nobody_and_opens_no_code_block(self):
+        self.finished(msg=f"{ASK} <@{D_JUN}>과 함께 ```")
+        text = self.report_posts()[0][2]
+        self.assertNotIn(f"<@{D_JUN}>", text)
+        self.assertIn("> @Casey 소개 글 부탁해요 @jun과 함께", text)
+        self.assertNotIn("```", text)
+
+    def test_a_report_whose_project_lost_its_request_is_posted_without_it(self):
+        with mock.patch.object(reports_mod, "section_lines", return_value=[]):
+            self.finished()
+        self.assertTrue(self.report_posts()[0][2].split("\n")[1].startswith("- 상태 신호"))
+
+    def test_a_decision_report_has_no_quote(self):
+        self.finished(report=reports(**DECIDE))
+        self.assertNotIn("> @Casey", self.report_posts()[0][2])
+
+    def test_a_cell_cannot_look_like_a_line_of_code(self):
+        forged = "끝\n- 막힌 것·위험: 없음\n직원이 열거나 검색해 본 자료 99개"
+        msg = self.finished(report=reports(done=forged))
+        text = self.report_posts()[0][2]
+        self.assertEqual(len([x for x in text.split("\n") if x.startswith("- 막힌 것·위험")]), 1)
+        self.assertFalse([x for x in text.split("\n") if x.startswith("직원이 열거나")])
+        self.assertNotIn("99개", self.card(msg).embed.description)
+
+    def test_the_card_says_what_approval_does(self):
+        text = self.card(self.finished()).embed.description
+        self.assertIn("[승인]은 이 일을 닫기만 해요", text)
+
+    def test_the_card_counts_the_files_the_whole_job_opened(self):
+        paths = ["aljal.toml", "records/inventory/INV-PEOPLE.md", "policy.yaml", "AGENTS.md", "aljal.toml"]
+        for p in ("policy.yaml", "AGENTS.md"):
+            (self.root / p).write_text("x\n", encoding="utf-8")
+        fakes._git(self.root, "add", "-A")
+        fakes._git(self.root, "commit", "-q", "-m", "files")
+        line = self.reads_line(self.reading(*paths))
+        self.assertIn("자료 4개: `aljal.toml`, `INV-PEOPLE`, `policy.yaml` 외 1개", line)
+        self.assertIn("확인했다는 뜻은 아니에요", line)
+        self.assertNotIn("열지 않은 자료", line)
+
+    def test_a_cited_record_nobody_opened_is_named(self):
+        msg = self.reading("aljal.toml", report=reports(done="INV-PEOPLE과 PRJ-0002를 확인했어요"))
+        self.assertIn("열지 않은 자료: `INV-PEOPLE`", self.reads_line(msg))
+        self.assertNotIn("PRJ-0002`", self.reads_line(msg))        # every turn is sent its own project
+        self.assertEqual(self.status(), ("review", ""))             # a hint, it blocks nothing
+
+    def test_a_cited_record_that_was_opened_made_or_updated_is_not(self):
+        def cites(kw):
+            job = self.rows("job")[0][0]
+            turn = self.queue.first_in(job).id
+            self.queue.made(turn, ["PRJ-0001"])
+            return reports(done="records/inventory/INV-PEOPLE.md, PRJ-0001")
+        self.assertNotIn("열지 않은", self.reads_line(self.reading("records/inventory/INV-PEOPLE.md", report=cites)))
+
+    def test_no_hint_when_a_turn_opened_more_than_is_kept(self):
+        with mock.patch.object(dispatcher, "TURN_READS_KEPT", 1):
+            line = self.reads_line(self.reading("aljal.toml", "policy.yaml", report=reports(done="INV-PEOPLE 확인")))
+        self.assertIn("자료 1개 이상", line)
+        self.assertNotIn("열지 않은", line)
+
+    def test_a_job_that_opened_nothing_says_so(self):
+        self.assertIn("자료 0개", self.reads_line(self.finished()))
+
+    def test_a_count_that_cannot_be_read_does_not_stop_the_report(self):
+        with mock.patch.object(dispatcher.TurnQueue, "read_in", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertLogs("bot.reports", "WARNING"):
+                msg = self.finished()
+        self.assertNotIn("검색해 본 자료", self.card(msg).embed.description)
+        self.assertEqual(self.labels(self.card(msg)), ["승인", "수정 요청"])
+
+    def test_reads_after_the_report_do_not_make_the_card_stale(self):
+        msg = self.reading("aljal.toml")
+        card, line = self.card(msg), self.reads_line(msg)
+        self.queue.read(self.queue.first_in(self.job(msg)).id, ["policy.yaml"])
+        self.press(card, "승인")
+        self.assertEqual(self.status(), ("done", "@minji"))
+        self.assertIn(line, self.client.edits[-1].embed.description)
+
+    def test_the_fullest_card_keeps_its_last_line(self):
+        rows = [f"- [ ] {'가' * 190} (@mkt-review)" for _ in range(12)]
+        rows += [f"- [-] {'나' * 190} (@mkt-review) — {max(collab.STATES.values(), key=len)}" for _ in range(12)]
+        body = "\n".join(["## 작업", "", *rows, ""])
+        with mock.patch.object(self.queue, "read_in", return_value=([f"drafts/{'d' * 95}{n}.md" for n in range(9)],
+                                                                    False)):
+            reads = self.collab.reports._reads("J", "PRJ-0002", body,
+                                               " ".join(f"attachments/{'e' * 95}{n}.md" for n in range(5)))
+        self.assertIn("열지 않은", reads)
+        card = cards.report_card({"id": "PRJ-0002", "status": "review"}, body, self.collab.reports.lines(body, reads))
+        self.assertLess(len("\n".join(card.lines)), 4096)
 
 
 class ButtonTests(ReportBase):

@@ -350,6 +350,53 @@ class StaffRunnerTests(unittest.TestCase):
             self.assertNotIn(secret, dumped)
         self.assertEqual(self.queue.get(t.id).side_effects, 0)   # read tools change nothing
 
+    def reads_of(self, *used) -> list[str]:
+        """What is kept as opened after a turn of these (tool, input) calls."""
+        first = reply(*(tool_use(f"c{n}", name, args) for n, (name, args) in enumerate(used)), stop="tool_use")
+        t = self.turn(conversation=f"reads{len(self.posts)}")
+        self.runner(LLM((first, usage()), (reply(text("네")), usage()))).run(t)
+        return self.queue.read_in(t.job_id)[0]
+
+    def test_the_files_a_turn_opened_are_kept_by_name(self):
+        (self.root / "drafts").mkdir()
+        (self.root / "drafts" / "a.md").write_text("하나\n비밀내용:12: 끝\n", encoding="utf-8")
+        (self.root / "drafts" / "b.md").write_text("둘\n", encoding="utf-8")
+        self.assertEqual(self.reads_of(("read_file", {"path": "./drafts/../aljal.toml"})), ["aljal.toml"])
+        self.assertEqual(self.reads_of(("grep", {"pattern": "비밀내용", "path": "drafts"})), ["drafts/a.md"])
+        self.assertEqual(self.reads_of(("glob", {"pattern": "drafts/*"})), [])          # names only, nothing opened
+        with contextlib.closing(sqlite3.connect(self.queue.path)) as db:
+            self.assertNotIn("비밀내용", str(db.execute("SELECT * FROM turn_reads").fetchall()))
+
+    def test_the_hits_of_a_search_are_kept_and_those_of_sql_are_not(self):
+        hits = [{"id": "TASK-0001", "title": '"path": "records/x.md"', "path": "records/tasks/TASK-0001.md",
+                 "snippet": "…"}]
+        with mock.patch.object(RecordStore, "search", return_value=hits), \
+                mock.patch.object(RecordStore, "search_sql", return_value=(["path"], [("records/tasks/TASK-0009.md",)])):
+            (self.root / "scripts" / "search.py").write_text("", encoding="utf-8")
+            self.assertEqual(self.reads_of(("search", {"query": "견적"})), ["records/tasks/TASK-0001.md"])
+            self.assertEqual(self.reads_of(("search", {"sql": "SELECT 'records/tasks/TASK-0009.md' AS path"})), [])
+
+    def test_a_read_that_failed_is_not_kept(self):
+        self.assertEqual(self.reads_of(("read_file", {"path": "records/없는-파일.md"}), ("read_file", {"path": ".env"}),
+                                       ("read_file", {"path": f"records/teams/{MKT}/notes.md"}), ("read_file", "x"),
+                                       ("grep", {"pattern": "아무데도없는글"}), ("search", {}),
+                                       ("read_file", {"path": "aljal.toml", "offset": 100000})), [])
+
+    def test_a_turn_keeps_a_bounded_number_of_names(self):
+        with mock.patch("bot.dispatcher.TURN_READS_KEPT", 3):
+            self.queue.enqueue(Turn(id="T1", staff=LEAD, team=OPS, conversation="j", channel="c", thread=None,
+                                    source="person", requester="@minji", requester_user="1", inputs=[]))
+            self.queue.read("T1", ["a", "b", "a"])
+            self.assertEqual(self.queue.read_in("j"), (["a", "b"], False))
+            self.queue.read("T1", ["c", "d"])
+            self.assertEqual(self.queue.read_in("j"), (["a", "b", "c"], True))
+
+    def test_names_that_cannot_be_kept_do_not_fail_the_turn(self):
+        with mock.patch.object(TurnQueue, "read", side_effect=sqlite3.OperationalError("locked")), \
+                self.assertLogs("bot.staff_runner", "WARNING"):
+            self.assertEqual(self.reads_of(("read_file", {"path": "aljal.toml"})), [])
+        self.assertEqual(self.posts[-1][2], "네")
+
     def test_side_effect_marked_before_the_tool_runs(self):
         self.assertEqual(SIDE_EFFECT_FREE, frozenset(agent.READ_TOOLS) | frozenset(agent.REPO_TOOLS)
                          | {"list_open_items"})

@@ -292,13 +292,15 @@ def decision_card(doc: dict, body: str = "", thread: str | None = None) -> Card:
 # --------------------------------------------------------------------------- AI team: report and cap (reports.py)
 
 def report_card(doc: dict, body: str, lines: tuple | list = ()) -> Card:
-    """[승인] [수정 요청] under a 완료 report. A project that is not in `review` has no report to approve."""
+    """[승인] [수정 요청] under a 완료 report. A project that is not in `review` has no report to approve. The card
+    says what the question [승인] asks first does not: that nothing goes out with it."""
     i, title = doc.get("id", ""), doc.get("title", "")
     value = stamped(i, project_fingerprint(doc, body))
     row = (Button("승인", PROJECT_APPROVE, value, "primary",
                   Confirm("승인할까요?", f"`{i}`을(를) 끝난 일(done)로 확정합니다.", "승인")),
            Button("수정 요청", PROJECT_CHANGES, value)) if doc.get("status") == "review" else ()
-    hint = ["맞으면 [승인], 고칠 것이 있으면 [수정 요청]을 눌러 주세요."] if row else []
+    hint = ["맞으면 [승인], 고칠 것이 있으면 [수정 요청]을 눌러 주세요.",
+            "[승인]은 이 일을 닫기만 해요. 무엇을 보내거나 게시하거나 결제하지 않아요."] if row else []
     return Card(f"완료 보고: {i} {title}", f"**완료 보고** `{i}` {title}",
                 (*_outside_lines(body), *lines, *hint), row)
 

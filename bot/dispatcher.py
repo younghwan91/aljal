@@ -52,6 +52,7 @@ REPEAT_LIMIT = 3                # the same tool with the same arguments this oft
 TURN_COST_DEFAULT = 0.12        # USD; the estimate of a turn with no price (a Sonnet turn, spec §6)
 EST_WINDOW = 20                 # finished turns of a staff member behind its cost estimate
 MAX_ATTEMPTS = 3                # a turn the bot died in this often is not run again
+TURN_READS_KEPT = 200           # names of opened files kept for a turn
 CLAIM_RETRY = 5.0               # seconds before a worker tries again after a claim failed
 MERGEABLE = ("ask", "result")   # kinds whose queued turns may run as one (never an ask with a result)
 WEB = "web:"                    # the history key of a web turn starts with this: web:<job>
@@ -201,6 +202,8 @@ class TurnQueue(StateDB):
         # the records and drafts a turn wrote; `made`: it created them, it did not only change them
         "CREATE TABLE IF NOT EXISTS turn_records (turn TEXT NOT NULL, doc TEXT NOT NULL, "
         "made INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn, doc))",
+        # the files whose text a read tool returned to a turn (staff_runner.names_read): paths, never contents
+        "CREATE TABLE IF NOT EXISTS turn_reads (turn TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (turn, name))",
     )
 
     def __init__(self, path):
@@ -301,6 +304,27 @@ class TurnQueue(StateDB):
     def records_of(self, turn: str) -> list[str]:
         with self._db() as db:
             return [r[0] for r in db.execute("SELECT doc FROM turn_records WHERE turn = ? ORDER BY rowid", (turn,))]
+
+    def wrote_in(self, job: str) -> list[str]:
+        """The records and drafts the job's turns made or changed."""
+        with self._db() as db:
+            return [r[0] for r in db.execute("SELECT DISTINCT r.doc FROM turn_records r JOIN turns t ON t.id = r.turn "
+                                             "WHERE t.job = ? OR (t.job = '' AND t.conversation = ?)", (job, job))]
+
+    def read(self, turn: str, names: list[str]) -> None:
+        """The files a read tool returned text of to a running turn; at most TURN_READS_KEPT a turn."""
+        with self._db() as db:
+            db.executemany("INSERT OR IGNORE INTO turn_reads (turn, name) SELECT ?, ? WHERE "
+                           "(SELECT COUNT(*) FROM turn_reads WHERE turn = ?) < ?",
+                           [(turn, name, turn, TURN_READS_KEPT) for name in names])
+
+    def read_in(self, job: str) -> tuple[list[str], bool]:
+        """(the files the job's turns opened, oldest first, whether a turn may have opened more than were kept)."""
+        with self._db() as db:
+            rows = db.execute("SELECT r.turn, r.name FROM turn_reads r JOIN turns t ON t.id = r.turn WHERE "
+                              "t.job = ? OR (t.job = '' AND t.conversation = ?) ORDER BY r.rowid", (job, job)).fetchall()
+        full = max(Counter(turn for turn, _ in rows).values(), default=0) >= TURN_READS_KEPT
+        return list(dict.fromkeys(name for _, name in rows)), full
 
     def mark_answering(self, turn: str) -> None:
         """Called before the turn's answer is stored and posted: after a restart it is not run again, so the person
