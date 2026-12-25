@@ -494,6 +494,8 @@ class Secretary:
             route = classify(dataclasses.replace(msg, addressed=True) if team_file else msg,
                              waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
+        if route is None and self.team is not None and self.team.turns_away(msg):
+            route = Route.of(msg, "team")   # `take` says once that only owners give work
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)

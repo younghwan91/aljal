@@ -22,6 +22,9 @@ it allowed) starts no turn: from an owner, code ends what waits and runs in the 
 (`Collab.stop`), and where no job can be told it says to write it in the job's thread. It is claimed there also
 when nobody is named, and also when it is addressed to the bot.
 
+What someone who is no owner writes in a team's channel and no other flow takes is claimed last (`turns_away`), only
+for that one notice.
+
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
 the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
@@ -107,6 +110,12 @@ class TeamDesk:
         """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
         staff turn."""
         return bool(msg.files) and not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+
+    def turns_away(self, msg: Incoming) -> bool:
+        """Whether someone who is no owner wrote in a team's channel what no other flow takes."""
+        parent = parent_of(msg.conversation)
+        return (not msg.is_dm and self.org.leads_channel not in (msg.channel, parent) and not address_in(msg.text)
+                and self.org.team_of(msg.channel, parent) is not None and not self._is_owner(msg.user))
 
     def tell_file(self, route: Route) -> None:
         """What was written with such a file goes to its flow, not to the lead: said once per conversation."""

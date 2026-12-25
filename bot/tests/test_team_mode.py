@@ -26,7 +26,7 @@ from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
-from bot.team_flow import FILES_NOT_PASSED
+from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY
 from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
@@ -413,10 +413,20 @@ class TeamModeTests(TeamBase):
         (post,) = self.client.webhook_sends
         self.assertEqual((post.username, post.thread.id), ("aljal (Secretary · Lead)", thread.id))
 
-    def test_non_owner_plain_text_in_a_team_channel_is_not_claimed(self):
-        self.assertIsNone(self.send(fd.message(D_HANA, "오늘 회의실 비어 있나요?", channel=OPS_CHANNEL, guild=True)))
-        self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.turns()),
-                         ([], [], [], []))
+    def test_a_non_owner_writing_in_a_team_channel_is_told_once_and_starts_nothing(self):
+        for line in ("노트북 품의 올려 주세요", "오늘 회의실 비어 있나요?"):
+            self.send(fd.message(D_HANA, line, channel=OPS_CHANNEL, guild=True))
+        self.send(fd.message(D_HANA, channel=OPS_CHANNEL, guild=True, attachments=[fd.attachment("r.png", "image/png")]))
+        (notice,) = self.client.sent
+        self.assertEqual((notice.channel, notice.content), (int(OPS_CHANNEL), OWNERS_ONLY))
+        self.assertEqual((self.client.threads, self.client.reactions, self.turns(), self.llm.calls), ([], [], [], []))
+
+    def test_a_non_owner_is_not_told_where_no_team_works_or_when_another_flow_answers(self):
+        self.send(self.leads("오늘 회의실 비어 있나요?", user=D_HANA))
+        self.send(fd.message(D_HANA, "점심 뭐 먹지", channel="300000000000000998", guild=True))
+        asked = self.bot.questions.ask(OPS_CHANNEL, None, D_HANA)
+        self.assertEqual(self.send(fd.message(D_HANA, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
+        self.assertEqual((asked.result(1), self.client.sent), ("법인카드요", []))
 
     def test_a_non_owner_is_told_once_per_conversation(self):
         thread = "400000000000000001"                            # a thread a person opened in the team channel

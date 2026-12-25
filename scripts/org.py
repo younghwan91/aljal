@@ -119,6 +119,7 @@ def load_role(root: Path, name: str) -> dict:
 HANDLE = re.compile(r"^@[A-Za-z0-9_.-]+$")
 CHANNEL = re.compile(r"[0-9]+")   # a Discord channel id (team mode is Discord only)
 MAX_MEMBERS, MAX_TOOLS, MAX_SPONSORED = 3, 20, 5
+TURN_USD = 0.12   # what a staff turn is taken to cost before any has run (bot/dispatcher.py TURN_COST_DEFAULT)
 
 
 def label(name: str, team: str, role_name: str, title: str) -> str:
@@ -318,6 +319,17 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
                          "decision with buttons (update roles/lead/role.toml)")
         if len(others) > MAX_MEMBERS:
             warns.append(f"team {n}: {len(others)} members besides the lead, more than {MAX_MEMBERS}")
+    active = [t for t in teams if t.get("active", True)]
+    for t in active:
+        if t["channel"] and t["channel"] == org["leads_channel"]:
+            warns.append(f"company.leads_channel is also the channel of team {t['name']}: a message there that names no "
+                         "staff member starts nothing. Give the leads a channel of their own")
+    days = [("company.budget_usd_per_day", org.get("budget_usd_per_day", 10.0)),
+            *((f"[[team]] {t['name']} budget_usd_per_day", t["budget_usd_per_day"]) for t in active)]
+    for key, usd in days if active else []:
+        if usd < TURN_USD:
+            warns.append(f"{key}: ${usd:.2f} is less than one staff turn is expected to cost (${TURN_USD}), so work may "
+                         "never start. Raise it, or set active = false for a team that should not work")
     for who, count in sponsored.items():
         if count > MAX_SPONSORED:
             warns.append(f"sponsor {who}: sponsors {count} teams, more than {MAX_SPONSORED}")
