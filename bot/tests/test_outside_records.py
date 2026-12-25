@@ -14,7 +14,7 @@ from bot.tests import fakes
 
 NOTE = "한빛정밀 견적은 부가세 별도로 받는다"
 TOOLS = frozenset({"team_note", "search", "suggest", "prep_meeting", "read_file", "glob", "grep", "create_record",
-                   "list_open_items"})
+                   "update_record", "write_draft", "list_open_items"})
 
 
 class OutsideRecordTests(unittest.TestCase):
@@ -34,11 +34,16 @@ class OutsideRecordTests(unittest.TestCase):
                          channel="D1", thread=None, today=dt.date(2026, 12, 21), **kw)
         return Toolbox(self.store, self.people, self.config, ctx, PendingQuestions(), ask_timeout=1)
 
-    def decision(self, title: str, box: Toolbox) -> str:
+    @staticmethod
+    def text(title: str, extra: str = "") -> str:
+        """A decision's body, with `extra` as a paragraph under its title."""
+        return (f"# {title}\n\n{extra and extra + chr(10) * 2}## 배경\n\n{title} 이야기\n\n## 선택지\n\n- 없음\n\n## 결정\n\n{title}\n\n"
+                "## 영향\n\n- 없음\n")
+
+    def decision(self, title: str, box: Toolbox, extra: str = "") -> str:
         out, err = call_tool(box, self.root, "create_record", {
             "type": "decision", "title": title, "owner": "@jun", "date": "2026-12-20",
-            "fields": {"deciders": ["@jun"]}, "body": f"# {title}\n\n## 배경\n\n{title} 이야기\n\n## 선택지\n\n- 없음\n\n## 결정\n\n{title}\n\n"
-                    "## 영향\n\n- 없음\n"})
+            "fields": {"deciders": ["@jun"]}, "body": self.text(title, extra)})
         self.assertFalse(err, out)
         return box.ctx.created[-1]
 
@@ -153,6 +158,73 @@ class OutsideRecordTests(unittest.TestCase):
         self.marks("read_file", {"path": self.path(self.marked)}, box)
         made = self.decision("새 결정", box)
         self.assertFalse(cards.outside(self.store.read(made)[1]))
+
+    def rewrite(self, doc_id: str, body: str, box: Toolbox | None = None) -> str:
+        """The record's body after update_record with `body`."""
+        out, err = call_tool(box or self.box(), self.root, "update_record", {"id": doc_id, "body": body})
+        self.assertFalse(err, out)
+        return self.store.read(doc_id)[1]
+
+    def test_a_line_the_model_writes_itself_does_not_mark_a_record(self):
+        extra = f"첫 줄\n  {cards.OUTSIDE_LINE} \n끝 줄"
+        runs = {"a person's message": {}, "staff": {"source": "staff"},
+                "outside the team": {"staff": None, "team": None, "allowed": None}}
+        for i, (name, kw) in enumerate(runs.items()):
+            with self.subTest(name, tool="create_record"):
+                made = self.decision(f"새벽물산 {i}", self.box(**kw), extra)
+                body = self.store.read(made)[1]
+                self.assertFalse(cards.outside(body))
+                self.assertIn("첫 줄\n끝 줄", body)
+                self.assertFalse(self.marks("read_file", {"path": self.path(made)}))
+            with self.subTest(name, tool="update_record"):
+                body = self.rewrite(self.clean, self.text("바다상사 단가 유지", extra), self.box(**kw))
+                self.assertFalse(cards.outside(body))
+                self.assertIn("첫 줄\n끝 줄", body)
+
+    def test_every_line_break_and_hidden_character_is_seen_through(self):
+        for sep in ("\r", "\r\n", "\u2028", "\x0b", "\x85", "\n\u200b"):
+            with self.subTest(repr(sep)):
+                body = self.rewrite(self.clean, self.text("바다상사 단가 유지", f"첫 줄{sep}{cards.OUTSIDE_LINE}{sep}끝 줄"))
+                self.assertFalse(cards.outside(body))
+
+    def test_the_words_inside_another_line_stay(self):
+        extra = f"> {cards.OUTSIDE_LINE}\n\n기록에 `{cards.OUTSIDE_LINE}` 줄이 붙는 까닭"
+        self.assertIn(extra, self.rewrite(self.clean, self.text("바다상사 단가 유지", extra)))
+
+    def test_a_mark_code_wrote_stays_whatever_the_model_sends(self):
+        for extra in ("", cards.OUTSIDE_LINE):
+            with self.subTest("stored", extra=extra):
+                body = self.rewrite(self.marked, self.text("한빛정밀 단가 인상", extra))
+                self.assertEqual(body.count(cards.OUTSIDE_LINE), 1)
+            with self.subTest("read outside text", extra=extra):
+                made = self.decision("새벽물산 견적", self.box(outside_read=True), extra)
+                self.assertEqual(self.store.read(made)[1].count(cards.OUTSIDE_LINE), 1)
+
+    def draft(self, body: str, **kw) -> tuple[str, bool]:
+        """(the draft file or the refusal, whether it was refused)"""
+        box = self.box(**kw)
+        out, err = call_tool(box, self.root, "write_draft", {
+            "source": self.clean, "kind": "doc", "text": f"---\ntitle: 단가 정리\n---\n\n{body}\n"})
+        return (out if err else (self.root / box.ctx.drafts[-1]).read_text(encoding="utf-8")), err
+
+    def test_a_draft_does_not_say_it_is_from_outside_text_when_nothing_was_read(self):
+        for line in (cards.OUTSIDE_LINE, f"{cards.OUTSIDE_LINE} · 근거: {self.clean}", f" {cards.OUTSIDE_LINE}이 아닙니다",
+                     f"\u200b{cards.OUTSIDE_LINE}"):
+            with self.subTest(line):
+                text, err = self.draft(f"첫 줄\n{line}\n끝 줄")
+                self.assertFalse(err, text)
+                self.assertIn("첫 줄\n끝 줄", text)
+        with self.subTest("nothing else in it"):
+            text, err = self.draft(cards.OUTSIDE_LINE)
+            self.assertTrue(err)
+            self.assertIn("no body", text)
+        with self.subTest("inside a sentence"):
+            quote = f"카드의 '{cards.OUTSIDE_LINE}' 줄"
+            self.assertIn(quote, self.draft(quote)[0])
+
+    def test_a_draft_written_after_outside_text_is_left_as_it_is(self):
+        self.assertIn(f"\n{cards.OUTSIDE_LINE} · 근거", self.draft(f"{cards.OUTSIDE_LINE} · 근거: 웹", outside_read=True)[0])
+        self.assertNotIn(cards.OUTSIDE_LINE, self.draft("단가 정리", outside_read=True)[0])
 
 
 if __name__ == "__main__":
