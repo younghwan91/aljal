@@ -178,6 +178,8 @@ class Actions:
         if sent == "failed":
             return f"{who}에게 카드를 보내지 못했어요. DM이 막혀 있을 수 있어요"
         if sent.startswith("no_id:"):
+            if why := self.people.unreachable_by(who):
+                return f"{who}에게 카드를 보내지 못했어요. {why}"
             return f"{who}의 {self.messenger.id_column}가 없어 카드를 보내지 못했어요"
         return ""
 
@@ -276,6 +278,9 @@ class Actions:
 
     def on_form(self, sub: Submission) -> str:
         try:
+            if why := self.people.clash(sub.user):
+                sub.reject(why)
+                return "denied"
             return self._form(sub)
         except Exception:
             log.exception("form %s on %s failed", sub.form, sub.meta.get("id"))
@@ -294,6 +299,9 @@ class Actions:
 
     def _click(self, click: Click) -> str:
         aid, doc_id = click.action_id, click.value
+        if why := self.people.clash(click.user):
+            self.messenger.reply_private(click, why)
+            return "denied"
         handler = {
             cards.EXPENSE_CONFIRM: self.expense_confirm,
             cards.EXPENSE_FIX: self.expense_fix,

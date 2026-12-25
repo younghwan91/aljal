@@ -371,7 +371,8 @@ class ThreadTasks:
             for it in items:
                 sent = self.a.try_card(it["task"], new=True)
                 if self.a.not_sent(sent, it["owner"]):
-                    notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
+                    notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column,
+                                                  self.a.people.unreachable_by(it["owner"])))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
 

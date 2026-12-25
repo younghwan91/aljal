@@ -660,6 +660,26 @@ class PeopleTests(Base):
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Slack ID' cell 'jun'", errs[0])
 
+    def test_two_people_with_one_chat_id(self):
+        same = PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | 7000000001 | | | |")
+        self.write("inventory/INV-PEOPLE.md", same)
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 2, errs)   # one line for each column; empty cells are no ID
+        for column, err in zip(("Slack ID", "Telegram ID"), errs):
+            for word in ("@minji", "@jun", column):
+                self.assertIn(word, err)
+        # who left keeps the ID in their row, and one person may have two rows
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", "CTO | 2025-09-01 | 퇴사 2026-12-01"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+        self.write("inventory/INV-PEOPLE.md", same.replace("| @jun |", "| @minji |"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+
+    def test_a_shared_chat_id_is_no_error_of_other_records(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | | | | |"))
+        self.write("decisions/DEC-0001.md", GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(list(self.errors()), ["inventory/INV-PEOPLE.md"])
+
     def test_discord_id_column(self):
         self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | @jun | | | | |"))
         errs = self.errors()["inventory/INV-PEOPLE.md"]

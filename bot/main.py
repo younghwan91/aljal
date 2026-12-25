@@ -250,6 +250,9 @@ class Secretary:
         person = self.people.by_user(route.user)
         if person is None:
             column, listed = self.messenger.id_column, self.people.mentions(route.user)
+            if route.is_dm and (why := self.people.clash(route.user)):
+                self.say(route, why)
+                return None
             if listed is not None and (not route.is_dm or self.people.who(route.user)):
                 # others read a channel, and there a leaver gets a stranger's answer; in a DM no help that is not true
                 ask = "봇을 관리하는 분에게" if route.is_dm else "등록하는 방법은 저에게 DM으로"
@@ -986,15 +989,18 @@ _good_config: dict[Path, tuple[AppConfig, tuple, str]] = {}
 _config_lock = threading.Lock()
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
+_clash_told: dict[Path, str] = {}   # records dir -> the shared chat ids its admin heard of
+CLASH_EFFECT = ("\n고칠 때까지 이 사람들의 버튼과 DM은 멈춰 있어요. `records/inventory/INV-PEOPLE.md`를 고치면 바로 풀려요.")
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
 ADMIN_TRIES = 120
 
 
-def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> bool:
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str, shared: bool = False) -> bool:
     """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, the team
-    settings have errors, or the API refused the key. False: the admin has no messenger ID."""
+    settings have errors, or the API refused the key. False: the admin has no messenger ID. `shared`: whoever else
+    has the admin's ID may read it too (people.py)."""
     person = people.by_handle(handle)
-    user = people.address(person) if person else None
+    user = people.address(person, shared) if person else None
     if not user:
         log.error("%s has no messenger ID in INV-PEOPLE to be told: %s", handle, text.splitlines()[0])
         return False
@@ -1003,13 +1009,13 @@ def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) ->
 
 
 def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: str,
-                     undelivered: Callable[[], None] = lambda: None) -> None:
+                     undelivered: Callable[[], None] = lambda: None, shared: bool = False) -> None:
     """`_tell_admin` now, or once the messenger can send: build runs before Discord connects (hub.run), and its
     messenger refuses calls until then (RuntimeError). The tries after the first run in a thread.
     `undelivered` is called when the notice is given up."""
     def send() -> bool:
         try:
-            if not _tell_admin(people, messenger, handle, text):
+            if not _tell_admin(people, messenger, handle, text, shared):
                 undelivered()
         except RuntimeError:   # not connected yet
             return False
@@ -1046,6 +1052,20 @@ def _key_notice(settings: Settings, people: People, messenger: Messenger,
             _key_told[settings.records_dir] = cfg.today()
         _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver,
                          f"{KEY_REJECTED}\n(HTTP {error.status_code} {error.type})", forget)
+    return tell
+
+
+def _clash_notice(settings: Settings, people: People, messenger: Messenger,
+                  config: Callable[[], AppConfig]) -> Callable[[str], None]:
+    """What People calls when the register changed: one DM to the admin about chat ids that two people have."""
+    def tell(text: str) -> None:
+        with _key_told_lock:   # each messenger's core reads the register
+            told = _clash_told.get(settings.records_dir, "")
+            _clash_told[settings.records_dir] = text
+        if text and text != told:
+            log.error("INV-PEOPLE: %s", text)
+            _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
+                             text + CLASH_EFFECT, shared=True)
     return tell
 
 
@@ -1121,6 +1141,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
+    people.on_clash = _clash_notice(settings, people, messenger, config)
     state = State(settings.state_db)
     questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
