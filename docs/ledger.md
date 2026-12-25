@@ -31,7 +31,7 @@ a test that failed before it, merged to develop with checks green, and this ledg
    fake tokens.
 9. Eval, 20 cases x 3 runs: `lead-alone` 59/60 runs (19 of 20 cases 3/3, $0.178); `single` 53/54 (17 of 18 measured
    cases 3/3, 2 not applicable, $0.148). The one miss in both was `approval-1`, 1 run of 3: the approval was not
-   raised to `requested`.
+   raised to `requested`. Measured before the eval compared values: it saw only type, status and links.
 10. Review: the guardrail design and the collaboration branch got a whole-diff review; the round 2 fixes above were
     merged one PR at a time with no review of them as a whole.
 
@@ -124,6 +124,8 @@ report with [승인] [수정 요청]. Requests to teams whose lab channels are f
 Eval `bot.bench.team_eval --mode team`, 3 runs each, about $0.06 a pass: `collab-assign` 3/3, `collab-discuss` 3/3,
 `collab-request` 0/3 before #149. After it, 2 of 5 runs of that case passed: the request and the answer work, and the
 lead writes the follow-up draft only when it judges the facts sufficient.
+These cases name who to use, so they show that hand-offs work, not that a team helps. `--mode pair` compares a lead
+alone with the same lead and its members on ten cases (`pair-short-*`, `pair-long-*`); not run live yet.
 
 Decisions taken while building (each can be changed):
 
