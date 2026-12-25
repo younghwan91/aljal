@@ -354,6 +354,36 @@ class AgentBodyTests(unittest.TestCase):
         self.assertIn("기한 변경", self.body())
 
 
+class StartWithoutSyncTests(unittest.TestCase):
+    """GIT_PUSH=0: no sync ever finds what blocks the writes, so the start does."""
+
+    def start(self, prepare) -> list:
+        root, told, told_by = fakes.make_repo(), [], threading.Event()
+        prepare(root)
+        store = RecordStore(root, git_push=False)
+        store.INDEX_LOCK_DELAYS = (0.01,)
+
+        def tell(text):   # Discord refuses a send from the thread that starts the scheduler: its event loop
+            told.append((text, threading.current_thread() is threading.main_thread()))
+            told_by.set()
+        store.on_sync_failure = tell
+        store.start_sync()
+        told_by.wait(1)
+        return told
+
+    def test_a_lock_a_kill_left_is_told_at_the_start(self):
+        self.assertEqual(self.start(lambda root: (root / ".git" / "index.lock").touch()), [(SYNC_TEXT["locked"], False)])
+
+    def test_an_ordinary_start_says_nothing(self):
+        self.assertEqual(self.start(lambda root: None), [])
+
+    def test_a_copy_is_told_from_another_thread(self):
+        ref = RecordStore.COPY_REF + "20270104-090000"
+        (text, on_main), = self.start(lambda root: (root / ".git" / RecordStore.COPIES).write_text(ref, encoding="utf-8"))
+        self.assertIn(ref, text)
+        self.assertFalse(on_main)
+
+
 class SyncWithAPersonTests(unittest.TestCase):
     """The person on the server is merging or rebasing by hand, as the conflict message asks them to."""
 
