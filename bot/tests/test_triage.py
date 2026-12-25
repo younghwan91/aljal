@@ -43,6 +43,23 @@ def text_of(result: dict) -> str:
     return result["content"][0]["text"]
 
 
+class OutsideTests(unittest.TestCase):
+    def test_a_task_picked_from_a_meeting_made_from_a_transcript_keeps_its_line(self):
+        for line in ("", cards.OUTSIDE_LINE):
+            with self.subTest(line):
+                root = fakes.make_repo()
+                fakes.write_record(root, "meetings", MEETING, MEETING_BODY.replace("## 목적", f"{line}\n\n## 목적", 1))
+                store, people = RecordStore(root), People(root)
+                actions = Actions(store, people, SlackMessenger(fakes.FakeSlack()), State(root / ".aljal/state.db"),
+                                  lambda: load_app_config(root))
+                items = actions.triage.book.save(MEETING["id"], "@minji", [{"title": "가격 조사하기"}])
+                due = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+                for action, choice in ((cards.TRIAGE_OWNER, "@jun"), (cards.TRIAGE_DUE, due)):
+                    self.assertEqual(actions.triage.apply(items[0], action, choice, "@minji", "", ""), ("ok", []))
+                self.assertEqual(cards.outside(store.read("TASK-0001")[1]), bool(line))
+                self.assertEqual(cards.outside(store.read(MEETING["id"])[1]), bool(line))
+
+
 class HelperTests(unittest.TestCase):
     def test_friday_buttons(self):
         self.assertEqual(triage.fridays(dt.date(2026, 12, 7)),

@@ -24,6 +24,8 @@ CARDS = (
     re.compile(rf"(?<!\d)(?:\d{{4}}{_DIGIT_GAP}){{3}}\d{{4}}(?!\d)"),
     re.compile(rf"(?<!\d)3[47]\d{{2}}{_DIGIT_GAP}\d{{6}}{_DIGIT_GAP}\d{{5}}(?!\d)"),      # 15 digits (Amex)
 )
+# where a tag such as </thread> or <record id="x"> starts; an address (<a@b.com>, <https://…>) or <@U1> is none
+TAG_START = re.compile(r"[<\uff1c\ufe64](?=\s*/|[A-Za-z][\w-]*(?:[\s/>\uff1e\ufe65]|$))")
 SECRETS = (
     re.compile(r"(?<!\d)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]) ?[-\u2010-\u2015] ?[1-8]\d{6}(?!\d)"),  # 주민번호
     re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}"
@@ -59,6 +61,12 @@ def unmarked(text: str) -> str:
     while "<!--" in text or "-->" in text:   # again: taking one out can put another together
         text = text.replace("<!--", "").replace("-->", "")
     return text
+
+
+def untagged(text: str) -> str:
+    """Text somebody else wrote, for a `<tag>…</tag>` block of a prompt: `visible`, and no tag in it opens or closes
+    a block (`‹/thread>`)."""
+    return TAG_START.sub("‹", visible(text))
 
 
 def folded(text: str) -> str:
