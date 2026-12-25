@@ -2,6 +2,7 @@
 get their card back, and no model runs again by itself. Each cut is a real one: a forked child does the work and
 exits at the given call."""
 import os
+import time
 import sqlite3
 import time
 import unittest
@@ -113,6 +114,35 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((card["channel"], card["ts"], card["blocks"][-1]["type"]), ("DU0SEO", "111.1", "actions"))
         self.assertIn("[고칠게요]를 다시 눌러 주세요", said[0][1])
         self.assertEqual(self.restart(), [])
+
+    def test_a_correction_cut_while_the_model_works_brings_the_card_back(self):
+        """The run is in a thread of its own: the press returned long ago."""
+        for view, text in ((cards.VIEW_EXPENSE_FIX, "금액은 1,480,000원"), (cards.VIEW_NO_RECEIPT, "영수증을 잃어버렸어요")):
+            with self.subTest(view):
+                self.start()
+                self.actions.state.set_card("EXP-20261207-01", "DU0SEO", "111.1")
+                if view == cards.VIEW_NO_RECEIPT:
+                    res = self.store.update("EXP-20261207-01", {"match_state": "matched", "match_ref": "cards/a.csv#2"},
+                                            body="## 용도\n\n누구와 썼는지 (확인 필요)\n")   # left for the agent
+                    self.assertTrue(res.ok, res.errors)
+
+                def work():
+                    later = []
+                    self.actions.background = later.append   # the thread gets to run once the press is over
+                    self.actions.on_form(submit(view, "EXP-20261207-01", SEO, text))
+                    later[0]()
+                self.cut(self.sec.agent, "run", work)
+                said = self.restart()
+                self.assertIn("[고칠게요]를 다시 눌러 주세요", str(said))
+                self.assertEqual(self.slack.named("chat_update")[0]["blocks"][-1]["type"], "actions")
+                self.assertEqual(self.restart(), [])
+
+    def test_a_finished_correction_is_not_told(self):
+        self.sec.agent.run.return_value = mock.Mock(text="고쳤어요")
+        self.actions.on_form(submit(cards.VIEW_EXPENSE_FIX, "EXP-20261207-01", SEO, "금액은 1,480,000원"))
+        self.sec.agent.run.assert_called_once()
+        with mock.patch.object(restart.OpenWork, "RUN", "next"):
+            self.assertEqual(self.restart(), [])
 
     # ------------------------------------------------------------------ 기록할까요?
 

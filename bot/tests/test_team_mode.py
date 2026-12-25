@@ -411,6 +411,20 @@ class TeamModeTests(TeamBase):
                 self.assertEqual((queued, asked.done()), (["team"], False) if kind == "team" else ([], True))
                 self.bot.questions.cancel(OPS_CHANNEL, None, asked)
 
+    def test_a_persons_handle_answers_although_staff_have_that_name(self):
+        path = self.root / "records" / "inventory" / "INV-PEOPLE.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("@hana", "@taylor"), encoding="utf-8")
+        self.assertIsNotNone(self.bot.people.by_handle("@taylor"))
+        for line, answer in (("@taylor", True), ("4821 @taylor", True), ("@Taylor 배포 일정 정리해 줘", False)):
+            with self.subTest(line=line):
+                asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
+                now = lambda fn, *a: bool(fn(*a)) or True   # noqa: E731
+                self.inbox.receive(self.messenger.incoming(
+                    fd.message(D_JUN, line, channel=OPS_CHANNEL, guild=True)), now, now)
+                self.settle()
+                self.assertEqual(asked.done(), answer)
+                self.bot.questions.cancel(OPS_CHANNEL, None, asked)
+
     def test_duplicate_delivery_makes_one_turn(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
         msg = self.leads("@aljal 이번 주 할 일 정리해 줘")
