@@ -231,6 +231,27 @@ class OrgTests(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertTrue(any("5" in w and "@minji" in w for w in warns), warns)
 
+    def test_one_channel_for_the_leads_and_a_team_is_warned_about(self):
+        shared = self.BASE.replace('leads_channel = "1"', 'leads_channel = "2"') + self.team() + self.staff()
+        errs, (warn,) = self.run_check(shared)
+        self.assertEqual(errs, [])
+        self.assertIn("company.leads_channel", warn)
+        self.assertIn("team Secretary", warn)
+        self.assertEqual(self.run_check(shared.replace('channel = "2"\nlead =', 'channel = "2"\nactive = false\nlead =')),
+                         ([], []))   # a team that is off reads nothing there
+
+    def test_a_day_budget_no_turn_fits_in_is_warned_about(self):
+        def warned(company="", team=""):
+            errs, warns = self.run_check(self.BASE + company + self.team(extra=team) + self.staff())
+            self.assertEqual(errs, [])
+            return warns
+        (company,) = warned("budget_usd_per_day = 0.1\n")
+        self.assertIn("company.budget_usd_per_day: $0.10", company)
+        (team,) = warned(team="budget_usd_per_day = 0")
+        self.assertIn("[[team]] Secretary budget_usd_per_day: $0.00", team)
+        self.assertEqual(warned("budget_usd_per_day = 0.12\n"), [])
+        self.assertEqual(warned("budget_usd_per_day = 0\n", "active = false"), [])
+
     def test_a_lead_that_cannot_discuss_is_warned_about_only_with_another_team(self):
         def company(teams, tools):
             names = [f"T{i}" for i in range(teams)]

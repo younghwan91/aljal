@@ -84,6 +84,11 @@ def with_reason(body: str, reason: str) -> str:
     return body[:start] + "\n\n" + (kept + "\n" if kept else "") + line + "\n" + ("\n" if nxt else "") + body[end:]
 
 
+def _row(ref: str) -> str:
+    """'cards/card.csv#4' -> '4행'."""
+    return f"{ref.rsplit('#', 1)[-1]}행"
+
+
 def _approval(v) -> str:
     return re.sub(r"\s", "", str(v or "")).lstrip("0")
 
@@ -249,18 +254,18 @@ class ExpenseChase:
     def _ask(self, route: Route, question: str) -> str | None:
         """Ask the uploader in the DM and wait for their next message there (the same as ask_user)."""
         q = self.sec.questions
-        fut = q.ask(route.channel, route.thread, route.user)
-        try:
-            self.sec.say(route, f"{self.messenger.mention(route.user)} {question}")
+        fut = q.ask(route.channel, route.thread, route.user)   # before the send: an answer can be faster
+        try:   # the question names merchants and suppliers from a file
+            self.sec.say(route, f"{self.messenger.mention(route.user)} {cards.no_link(question)}")
         except Exception:   # nobody saw it: their next message is not its answer
-            q.cancel(route.channel, route.thread)
+            q.cancel(route.channel, route.thread, fut)
             raise
         try:
             answer = fut.result(timeout=self.sec.settings.ask_timeout)
         except concurrent.futures.TimeoutError:
             answer = None
         if answer is None:
-            q.cancel(route.channel, route.thread)
+            q.cancel(route.channel, route.thread, fut)
         return answer
 
     # ---------------------------------------------------------------- drafts
@@ -333,10 +338,15 @@ class ExpenseChase:
             lines.append(f"• 결제가 취소됐는데 지출로 남아 있는 {len(gone)}건 (사람이 확인해 주세요): "
                          + ", ".join(f"`{c['id']}`" for c in gone[:10]))
         if unread := result.get("unread"):
-            lines.append(f"• 금액을 원으로 읽지 못한 {len(unread)}건 (외화일 수 있어요, 직접 확인해 주세요): "
-                         + ", ".join(f"{r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
+            lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
+                         + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
+        if odd := result.get("cancel_unpaired"):
+            lines.append(f"• 어느 결제의 취소인지 확실하지 않은 {len(odd)}건은 그대로 뒀어요 (직접 확인해 주세요): " + ", ".join(
+                f"{_row(c['ref'])} {c['date']} {c['merchant']} {cards.won(c['amount'])}"
+                + (" (부분취소, 남은 금액 확인 필요)" if c["partial"] else "") + (" ↔ " if c["payments"] or c["expenses"] else "")
+                + ", ".join([*map(_row, c["payments"]), *(f"`{i}`" for i in c["expenses"])]) for c in odd[:5]))
         lines.append("돈은 움직이지 않았고, 확정은 쓴 사람이 버튼으로만 해요.")
-        return "\n".join(lines)
+        return cards.no_link("\n".join(lines))
 
     # ---------------------------------------------------------------- the receipt photo, later
 
@@ -399,7 +409,7 @@ class ExpenseChase:
         if x is not None and not x.is_expense:
             store.discard_attachment(rel)
             self.actions.state.wait_photo(route.user, doc_id)
-            sec.say(route, f"{x.reason or '영수증이 아니에요.'} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
+            sec.say(route, f"{cards.no_link(x.reason or '영수증이 아니에요.')} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
                            "보내 주세요.")
             return
         with store.doc_lock(doc_id):   # the card was open while the model read: confirmed meanwhile?
@@ -431,4 +441,4 @@ class ExpenseChase:
                 lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id)
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
-        sec.say(route, "\n".join(lines) + note)
+        sec.say(route, cards.no_link("\n".join(lines)) + note)

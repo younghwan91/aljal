@@ -72,6 +72,7 @@ KEPT: dict[str, str] = {
     "turns_answering": "turn",
     "turn_records": "turn doc",                                    # record ids and draft paths
     "stopped_turns": "turn",
+    "cut_runs": "turn at",
     "staff_state": "staff",
     "conversation_state": "conversation paused capped_by",
     "job_limits": "job",

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from bot import dispatcher
 from bot.dispatcher import NOTICES, Dispatcher, Said, Turn, TurnQueue
-from bot.staff import Org, Team
+from bot.staff import Org, Team, org_script
 
 SEOUL = ZoneInfo("Asia/Seoul")
 OPS = "Secretary"
@@ -176,7 +176,7 @@ class QueueTests(Base):
         self.set_finished_at(old, "2026-01-01T00:00:00+00:00")
         for _ in range(20):
             self.spend("@daon", None)
-        self.assertEqual(dispatcher.TURN_COST_DEFAULT, 0.12)
+        self.assertEqual((dispatcher.TURN_COST_DEFAULT, org_script.TURN_USD), (0.12, 0.12))
         self.assertAlmostEqual(self.queue.est_turn_cost("@daon"), 0.12)
         self.spend("@bora", 0.20)
         self.spend("@bora", None)

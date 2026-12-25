@@ -76,6 +76,8 @@ class Route:
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
     skipped: list[str] = field(default_factory=list)   # names of files sent along that this flow does not take
 
+    made: list[str] = field(default_factory=list)      # ids the flow recorded (shared by copies of the route)
+
     def take(self, kinds: list[str], wanted: tuple[str, ...]) -> None:
         """Keep the files of the wanted kinds; the names of the others go to `skipped`."""
         self.skipped = [f.name for f, k in zip(self.files, kinds) if k not in wanted]

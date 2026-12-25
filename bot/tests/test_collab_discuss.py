@@ -814,7 +814,7 @@ class DroppedTests(DiscussBase):
 
     def test_a_chair_that_left_is_said_once_where_the_person_asked(self):
         notice = self.dropped_with(lambda org: {"staff": {h: s for h, s in org.staff.items() if h != CASEY}})
-        self.assertIn("진행자(@mkt-lead)", notice)
+        self.assertIn("진행자(Casey)", notice)
 
     def test_a_requester_who_is_no_longer_an_owner_is_told_too(self):
         notice = self.dropped_with(lambda org: {"owners": tuple(o for o in org.owners if o != "@minji")})

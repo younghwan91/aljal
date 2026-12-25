@@ -5,7 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -260,6 +260,87 @@ class FormatTests(unittest.TestCase):
             with self.subTest(fmt=fmt):
                 self.assertIn("영수증 없는 카드 내역 (3)", buf.getvalue())
                 self.assertIn("승인 대기 품의 (1)", buf.getvalue())
+
+    def test_fields_of_the_wrong_kind_do_not_stop_the_brief(self):
+        good = "---\ntype: task\nid: TASK-0009\ntitle: 견적\nowner: \"@jun\"\nstatus: open\ndue: 2026-12-14\n---\n"
+        kinds = {"task": "due: 2026-12-14\nstatus: open", "expense": "date: 2026-12-01\nstatus: needs_info\namount: 5",
+                 "approval": "status: requested\namount: 5"}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "TASK-0009.md").write_text(good, encoding="utf-8")
+            n = 0
+            for kind, rest in kinds.items():
+                for key in ("id", "title", "owner", "approver", "status", "approval", "match_ref", "expenses"):
+                    for value in ("", " [a, b]", " 5"):
+                        n += 1
+                        lines = {"id": f" X-{n}", "title": " t", "owner": ' "@jun"', "approver": ' "@jun"', key: value}
+                        lines.update(x.split(":", 1) for x in rest.split("\n") if x.split(":")[0] != key)
+                        text = "\n".join(f"{k}:{v}" for k, v in lines.items())
+                        Path(tmp, f"X-{n}.md").write_text(f"---\ntype: {kind}\n{text}\n---\n", encoding="utf-8")
+            docs = report.load(Path(tmp))
+            for owner in (None, "@jun"):
+                rep = run(owner=owner, docs=docs)
+                self.assertIn("TASK-0009", ids(rep["tasks_today"]))
+                self.assertIn("TASK-0009 견적", text := report.to_markdown(rep, MONDAY, owner))
+                self.assertNotIn("None", text)
+
+    def test_an_unreadable_statement_hides_no_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = Path(tmp, "records"), Path(tmp, "cards")
+            root.mkdir()
+            folder.mkdir()
+            (folder / "a.csv").write_text("이용일자,가맹점명,이용금액\n2026-12-03,카페,5000\n", encoding="utf-8")
+            (folder / "b.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                report.main([str(root), "--today", "2026-12-14"])
+            self.assertIn("5,000원 카페 (cards/a.csv#2)", buf.getvalue())
+            self.assertIn("- cards/b.csv", buf.getvalue())
+
+    def test_a_matched_expense_of_an_unreadable_statement_does_not_stop_the_brief(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = Path(tmp, "records"), Path(tmp, "cards")
+            root.mkdir()
+            folder.mkdir()
+            head = "이용일자,가맹점명,이용금액\n"
+            (folder / "a.csv").write_text(head + "2026-12-03,카페,5000\n", encoding="utf-8")
+            (folder / "b.csv").write_text(head + '2026-12-04,"서점,7000\n' + "x" * 140000, encoding="utf-8")
+            (root / "EXP-20261204-01.md").write_text(
+                "---\ntype: expense\nid: EXP-20261204-01\ntitle: 책\nowner: \"@jun\"\nstatus: recorded\n"
+                "date: 2026-12-04\namount: 7000\nmerchant: 서점\npayment_method: corp_card\n"
+                "match_state: matched\nmatch_ref: cards/b.csv#2\n---\n", encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                report.main([str(root), "--today", "2026-12-14"])
+            self.assertIn("5,000원 카페 (cards/a.csv#2)", buf.getvalue())
+            self.assertIn("- cards/b.csv", buf.getvalue())
+
+    def test_money_over_the_threshold_without_a_standing_approval_is_named(self):
+        def paid(n, amount, date="2026-12-10", **k):
+            return doc({"type": "expense", "id": f"EXP-20261210-{n:02d}", "title": f"지출{n}", "owner": "@jun",
+                        "status": "recorded", "date": date, "amount": amount, **k})
+
+        def asked(n, status, **k):
+            return doc({"type": "approval", "id": f"APR-000{n}", "title": "품의", "owner": "@jun", "approver": "@minji",
+                        "status": status, "amount": 500000, **k})
+        docs = [asked(1, "rejected"), asked(2, "approved", expenses=["EXP-20261210-04"]), asked(3, "requested"),
+                paid(1, 500000, approval="APR-0001"), paid(2, 500000), paid(3, 299999), paid(4, 500000),
+                paid(5, 500000, approval="APR-0003"), paid(6, 500000, status="needs_info"),
+                paid(7, 500000, date="2026-12-06"), paid(8, 500000, owner="@minji")]
+        approval = {"threshold": 300000, "approver": "@minji", "second_approver": "", "second_over": 3000000}
+        for owner, want in ((None, 0), ("@jun", 2), ("@minji", 2), ("@seoyeon", 0)):
+            rep = report.build(docs, MONDAY, 7, owner, approval=approval)
+            self.assertEqual(ids(rep["expenses_unapproved"]), ["EXP-20261210-01", "EXP-20261210-02"][:want], owner)
+        text = report.to_markdown(rep := report.build(docs, MONDAY, 7, "@jun", approval=approval), MONDAY, "@jun")
+        self.assertIn("- @jun EXP-20261210-01 지출1 500,000원 (2026-12-10): APR-0001 반려됨, 승인자 @minji", text)
+        self.assertIn("- @jun EXP-20261210-02 지출2 500,000원 (2026-12-10): 품의 없음, 승인자 @minji", text)
+
+    def test_an_approver_above_the_spender_still_hears_of_it(self):
+        docs = [doc({"type": "expense", "id": "EXP-20261207-01", "title": "서버", "owner": "@minji", "status": "recorded",
+                     "date": "2026-12-07", "amount": 5000000})]   # 7 days before MONDAY
+        approval = {"threshold": 300000, "approver": "@minji", "second_approver": "@hana", "second_over": 3000000}
+        for owner, want in (("@minji", ["@hana"]), ("@hana", ["@hana"]), (None, [])):
+            rows = report.build(docs, MONDAY, 7, owner, approval=approval)["expenses_unapproved"]
+            self.assertEqual([r["approver"] for r in rows], want, owner)
 
     def test_a_file_that_is_not_utf8_does_not_stop_the_brief(self):
         with tempfile.TemporaryDirectory() as tmp:

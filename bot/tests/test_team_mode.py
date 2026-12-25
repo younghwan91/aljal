@@ -26,6 +26,7 @@ from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
+from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY
 from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
@@ -332,6 +333,63 @@ class TeamModeTests(TeamBase):
         self.assertIn("EXP-20261207-01", reply_.content)
         self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
 
+    def test_an_owners_file_without_a_mention_uses_todays_flow(self):
+        """In a team channel an owner writes without a mention, files too: docs/discord.md says they are answered."""
+        photo = fd.message(D_JUN, channel=OPS_CHANNEL, guild=True, attachments=[fd.attachment("r.png", "image/png")])
+        self.assertEqual(self.send(photo), "receipt")
+        (reply_,) = self.client.posts_to(OPS_CHANNEL)
+        self.assertIn("EXP-20261207-01", reply_.content)
+        self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
+
+    def test_a_file_in_a_staff_thread_says_the_lead_does_not_get_it(self):
+        self.llm.responses = [(reply(text("네, 볼게요")), usage())]
+        self.send(self.leads("@aljal 거래처 답장 준비하자"))
+        self.settle()
+        (thread,) = self.client.threads
+        for line in ("이 파일 참고해줘", "이것도요"):
+            self.assertEqual(self.send(fd.message(D_MINJI, line, channel=thread.id, guild=True, thread_of=LEADS,
+                                                  attachments=[fd.attachment("a.docx", "application/x-docx")])),
+                             "unsupported")
+        said = [m.content for m in self.client.posts_to(thread.id)]
+        self.assertEqual(sum(FILES_NOT_PASSED in s for s in said), 2, said)   # each time: each one's words are lost
+        self.assertEqual(sum("아직 다룰 수 없어요" in s for s in said), 2, said)
+        self.assertEqual(len(self.turns()), 1)
+
+    def team_photo(self, line: str) -> list[str]:
+        """What the bot says to an owner's photo with `line` in a team channel."""
+        before = len(self.client.sent)
+        self.assertEqual(self.send(fd.message(D_JUN, line, channel=OPS_CHANNEL, guild=True,
+                                              attachments=[fd.attachment("r.png", "image/png")])), "receipt")
+        return [m.content for m in self.client.sent[before:] if m.content]
+
+    def test_words_beside_a_recorded_receipt_get_no_notice_unless_they_name_staff(self):
+        self.assertNotIn(FILES_NOT_PASSED, self.team_photo("회의 커피"))
+        self.messenger.fetch = lambda url: IMAGE + b"2"          # another photo
+        self.assertIn(FILES_NOT_PASSED, self.team_photo("@aljal 이거 처리해 줘"))
+
+    def test_a_request_beside_a_picture_that_is_no_receipt_says_so_each_time(self):
+        self.bot.secretary.l1 = fakes.FakeL1(self.bot.settings, {"receipt": fakes.expense_answer(is_expense=False)})
+        for line in ("이 시안으로 가자. 문구 다듬어 줘", "이걸로 해 줘"):
+            self.assertEqual(self.team_photo(line)[-1], FILES_NOT_PASSED)
+
+    def test_a_non_owners_sticker_gets_no_notice(self):
+        self.assertIsNone(self.send(fd.message(D_HANA, channel=OPS_CHANNEL, guild=True)))
+        self.assertEqual(self.client.sent, [])
+
+    def test_a_file_without_a_mention_elsewhere_or_from_others_starts_nothing(self):
+        def photo(user, channel, line="", **kw):
+            return fd.message(user, line, channel=channel, guild=True,
+                              attachments=[fd.attachment("r.png", "image/png")], **kw)
+        for msg in (photo(D_HANA, OPS_CHANNEL), photo("123456789012345678", OPS_CHANNEL),
+                    photo(D_JUN, LEADS, "회의실 사진"), photo(D_JUN, "300000000000000998")):
+            self.assertNotEqual(self.send(msg), "receipt")
+        self.assertEqual((self.bot.secretary.l1.runs, self.turns(), self.llm.calls), ([], [], []))
+
+    def test_a_file_alone_is_read_while_a_question_waits(self):
+        self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
+        self.assertEqual(self.send(fd.message(D_JUN, channel=OPS_CHANNEL, guild=True,
+                                              attachments=[fd.attachment("r.png", "image/png")])), "receipt")
+
     def test_answers_and_calendar_addresses_stay_todays_flows(self):
         asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)   # a flow of today's bot asked @jun here
         self.assertEqual(self.send(fd.message(D_JUN, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
@@ -339,6 +397,19 @@ class TeamModeTests(TeamBase):
         ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
         self.assertIsNone(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)))   # never to a model
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
+
+    def test_an_order_or_a_stop_word_is_no_answer_to_a_waiting_question(self):
+        for line, kind in (("@Taylor 배포 일정 정리해 줘", "team"), ("멈춰", "team"), ("@jun", "answer"),
+                           ("@aljal 제가 썼어요", "answer")):
+            with self.subTest(line=line):
+                asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
+                queued: list = []
+                now = lambda fn, *a: queued.append(fn(*a)) or True   # noqa: E731
+                self.inbox.receive(self.messenger.incoming(
+                    fd.message(D_JUN, line, channel=OPS_CHANNEL, guild=True)), now, now)
+                self.settle()
+                self.assertEqual((queued, asked.done()), (["team"], False) if kind == "team" else ([], True))
+                self.bot.questions.cancel(OPS_CHANNEL, None, asked)
 
     def test_duplicate_delivery_makes_one_turn(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
@@ -376,10 +447,20 @@ class TeamModeTests(TeamBase):
         (post,) = self.client.webhook_sends
         self.assertEqual((post.username, post.thread.id), ("aljal (Secretary · Lead)", thread.id))
 
-    def test_non_owner_plain_text_in_a_team_channel_is_not_claimed(self):
-        self.assertIsNone(self.send(fd.message(D_HANA, "오늘 회의실 비어 있나요?", channel=OPS_CHANNEL, guild=True)))
-        self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.turns()),
-                         ([], [], [], []))
+    def test_a_non_owner_writing_in_a_team_channel_is_told_once_and_starts_nothing(self):
+        for line in ("노트북 품의 올려 주세요", "오늘 회의실 비어 있나요?"):
+            self.send(fd.message(D_HANA, line, channel=OPS_CHANNEL, guild=True))
+        self.send(fd.message(D_HANA, channel=OPS_CHANNEL, guild=True, attachments=[fd.attachment("r.png", "image/png")]))
+        (notice,) = self.client.sent
+        self.assertEqual((notice.channel, notice.content), (int(OPS_CHANNEL), OWNERS_ONLY))
+        self.assertEqual((self.client.threads, self.client.reactions, self.turns(), self.llm.calls), ([], [], [], []))
+
+    def test_a_non_owner_is_not_told_where_no_team_works_or_when_another_flow_answers(self):
+        self.send(self.leads("오늘 회의실 비어 있나요?", user=D_HANA))
+        self.send(fd.message(D_HANA, "점심 뭐 먹지", channel="300000000000000998", guild=True))
+        asked = self.bot.questions.ask(OPS_CHANNEL, None, D_HANA)
+        self.assertEqual(self.send(fd.message(D_HANA, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
+        self.assertEqual((asked.result(1), self.client.sent), ("법인카드요", []))
 
     def test_a_non_owner_is_told_once_per_conversation(self):
         thread = "400000000000000001"                            # a thread a person opened in the team channel

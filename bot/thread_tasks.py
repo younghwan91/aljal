@@ -221,7 +221,7 @@ def preview_card(preview: dict, today: dt.date, people: People, footer: str = ""
         buttons = ((() if gaps or not items else (Button("모두 만들기", cards.THREAD_CREATE, pid, "primary"),))
                    + (Button("고치기", cards.THREAD_FIX, pid), Button("버림", cards.THREAD_DROP, pid, "danger")))
     title = f"**스레드에서 찾은 할 일 {len(items)}개**" + (f" (요청: {preview['asker']})" if preview.get("asker") else "")
-    return Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer)
+    return cards.no_links(Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer))
 
 
 def fix_form(pid: str, channel: str, message: str) -> Form:

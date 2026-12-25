@@ -190,7 +190,7 @@ class SlackFollowupTests(unittest.TestCase):
     # ------------------------------------------------------------------ requester
 
     def test_extend_counts_three_days_from_today_when_late(self):
-        self.store.update("TASK-0001", {"due": "2026-12-05"})
+        self.store.update("TASK-0001", {"due": "2026-12-05", "title": "[홈택스](https://evil.example)"})
         self.assertEqual(self.actions.on_click(press(cards.TASK_EXTEND, "TASK-0001", MINJI, "DU0MINJI", "222.2")), "ok")
         d = self.doc()
         self.assertEqual((d["due"], d["reviewed_by"], d["owner"]), ("2026-12-11", "@minji", "@seoyeon"))
@@ -200,6 +200,7 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertTrue(footer(mine).startswith("3일 연장 — 기한 2026-12-11"), footer(mine))
         self.assertIn("2026-12-11", self.updates_of(*self.owner_card)[-1]["text"])   # owner's card refreshed
         self.assertIn("3일 늘렸어요", self.slack.posts_to("DU0SEO")[-1]["text"])
+        self.assertIn("[홈택스] (https://evil.example)", self.slack.posts_to("DU0SEO")[-1]["text"])   # no disguised link
         self.validate_all()
 
     def test_reassign_moves_the_task_to_someone_else(self):

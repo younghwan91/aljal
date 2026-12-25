@@ -21,9 +21,9 @@ from bot import cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config
-from bot.hub import Routed
+from bot.hub import Inbox, Routed
 from bot.main import Secretary
-from bot.messenger import Card, Click, FileRef, Persona, Sent
+from bot.messenger import Capabilities, Card, Click, FileRef, Persona, Sent
 from bot.people import People
 from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
@@ -678,7 +678,7 @@ class LimitTests(DiscordBase):
 
 @unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")
 class EndpointTests(unittest.TestCase):
-    def serve(self, run):
+    def serve(self, run, inbox=None):
         """endpoint().serve with a client whose `run` is `run(events)` instead of the Gateway."""
         import discord
 
@@ -703,7 +703,7 @@ class EndpointTests(unittest.TestCase):
         with mock.patch.object(discord, "Client", Client):
             settings = Settings("", "", fakes.REPO, messenger="discord", discord_bot_token="t")
             endpoint = discord_adapter.endpoint(settings)
-            endpoint.serve(SimpleNamespace(bot=bot, message=lambda msg: None))
+            endpoint.serve(inbox or SimpleNamespace(bot=bot, message=lambda msg: None))
         return endpoint.messenger, clients[0]
 
     def test_the_client_never_pings_everyone_or_roles(self):
@@ -712,6 +712,24 @@ class EndpointTests(unittest.TestCase):
         _, client = self.serve(nothing)
         allowed = client.allowed_mentions.to_dict()   # edits and interaction answers use the client's default
         self.assertEqual(allowed["parse"], ["users"])
+
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        free, answered = threading.Event(), threading.Event()
+        taken = lambda msg: msg.text == "54000원" and (answered.set() or True)
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=None,
+                              actions=SimpleNamespace(confirm_for=None),
+                              secretary=SimpleNamespace(take_answer=taken, on_message=lambda msg: free.wait(20)))
+        inbox = Inbox(bot, Routed(SimpleNamespace(name="discord", label="", id_column="", card_field="",
+                                                  capabilities=Capabilities())))
+
+        async def busy(events):
+            await events["setup_hook"]()
+            for text in ["지출 알려줘"] * 12 + ["54000원"]:
+                await events["on_message"](fd.message(D_JUN, text))
+            got = await asyncio.to_thread(answered.wait, 5)
+            free.set()
+            self.assertTrue(got)
+        self.serve(busy, inbox)
 
     def test_the_messenger_is_bound_before_the_first_event(self):
         """Messages and clicks can arrive before on_ready (discord.py waits for the guilds first)."""

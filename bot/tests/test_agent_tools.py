@@ -209,6 +209,20 @@ class ToolboxTests(unittest.TestCase):
         self.assertIn("no answer", text_of(r))
         self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
 
+    def test_an_answer_that_is_faster_than_the_send_call_counts(self):
+        tb = self.box()
+        tb.ask_timeout = 0.2
+        tb.ctx.say = lambda _: tb.questions.answer("D1", None, "U0JUN", "어제요")
+        self.assertIn("어제요", text_of(asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))))
+
+    def test_a_replaced_question_leaves_the_newer_one_waiting(self):
+        tb = self.box()
+        tb.ask_timeout, newer = 5, []
+        tb.ctx.say = lambda _: newer.append(tb.questions.ask("D1", None, "U0JUN"))   # another run asks in the same DM
+        self.assertIn("no answer", text_of(asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))))
+        self.assertTrue(tb.questions.answer("D1", None, "U0JUN", "어제요"))
+        self.assertEqual(newer[0].result(0), "어제요")
+
     def test_a_question_that_was_not_posted_waits_for_nothing(self):
         tb = self.box()
 

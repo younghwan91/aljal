@@ -39,8 +39,8 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/search.py` | Searches the index: `search.py 노트북`, `--type expense`, `--json`, read-only `--sql "SELECT ..."` |
 | `scripts/suggest.py` | Prefill for an expense: what confirmed expenses at the same merchant used (`suggest.py "카페 오후" --owner @jun --card 4821`) |
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
-| `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref` |
-| `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new (read-only) |
+| `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref`; prints rows it could not read (date, amount, a currency other than won) and cancellations that are not surely one payment's |
+| `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new, cancelled (an invoice and the correction that takes it all back), correction (a person looks); unread rows are listed (read-only) |
 | `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |
@@ -116,6 +116,10 @@ arrive, but nothing follows from it. Where no job can be told (the bare channel)
 thread and starts no work. A sentence that only holds the word is ordinary work.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
+When the person who gave a job is marked `퇴사` or is no longer in `[company] owners`, or its lead's team is turned
+off, no hand-off, result turn or discussion follows in it: code says why once in the thread they asked in, with the
+answers that had come. What was meant for someone who left (that notice, a report) goes to the team's sponsor, else another
+current owner.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
 member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
 reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.
@@ -158,7 +162,8 @@ Its 사람 결정 필요 becomes a `proposed` decision with a card to the person
 own message it is who that person named (else the person). A person
 sets the project `done` or `dropped`; nothing is written in it after that.
 The project's lead reports the job with `report` (`완료` or `결정 필요`, seven cells, `없음` counts). It is refused
-while a hand-off, request or discussion has not been given back to the lead or a person's message waits, and a `완료`
+while a hand-off, request or discussion has not been given back to the lead or a person's message waits (a `완료` one
+filed just before they wrote is not posted, and the lead is told), and a `완료`
 one also while a work line is open, `validate.py` fails or an id or path in `done` does not exist. After the lead's
 turn the bot posts it under the lead where the person asked, adds a `## 보고` line, and sets `review` for 완료 (new
 work sets `active` again). Only an owner's [승인] on it sets `done` and `reviewed_by`; [수정 요청] sets `active`; a

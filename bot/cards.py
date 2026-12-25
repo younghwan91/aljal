@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 
 from .messenger import Button, Card, Confirm, Form
 
@@ -148,6 +149,20 @@ def won(v) -> str:
         return "-"
 
 
+MASKED_LINK = re.compile(r"\](?=[`*]*\()")
+
+
+def no_link(text: str) -> str:
+    """Text people outside may have written (a merchant, a mail, a transcript): Discord and Teams would draw
+    `[홈택스](https://evil)` as a link that hides where it goes. A space keeps it text; an address as it is stays."""
+    return MASKED_LINK.sub("] ", text)
+
+
+def no_links(card: Card) -> Card:
+    """`no_link` for everything a card made from a record says."""
+    return replace(card, text=no_link(card.text), title=no_link(card.title), lines=tuple(map(no_link, card.lines)))
+
+
 def section(body: str, heading: str, limit: int = 300) -> str:
     """First lines of `## heading` in a record body, without comments."""
     m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", body or "", re.M | re.S)
@@ -173,6 +188,27 @@ def table_lines(text: str) -> list[str]:
 
 def rule_line(warnings) -> str:
     return f"회사 규칙 확인: {', '.join(warnings)}. 사유를 함께 적어 주세요. 확인은 그대로 할 수 있어요."
+
+
+def _late_line(doc: dict) -> str:
+    if doc.get("approval"):   # offered with one linked only when that one was turned down (approvals.late_approver)
+        return "품의 기준 이상인데 연결된 품의가 반려되거나 취소됐어요. 사후 품의를 다시 올릴 수 있어요."
+    return "품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요."
+
+
+def _late_button(doc: dict, approver: str) -> Button:
+    return Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, doc.get("id", ""), None,
+                  Confirm("사후 품의를 올릴까요?",
+                          f"`{doc.get('id', '')}` {won(doc.get('amount'))}을 품의로 올려 {approver}에게 승인 카드를 보냅니다.",
+                          "올리기"))
+
+
+def confirmed_card(card: Card, doc: dict, late_approval: str = "") -> Card:
+    """The card of a confirmed expense: no buttons, except [사후 품의 올리기] while it still needs one."""
+    done = card.closed(f"확인됨 — {doc.get('reviewed_by') or doc.get('owner')}")
+    if not late_approval:
+        return done
+    return replace(done, lines=(*card.lines, _late_line(doc)), buttons=(_late_button(doc, late_approval),))
 
 
 def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),
@@ -209,15 +245,13 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
     late = buttons and bool(late_approval)
     confirm = stamped(i, expense_fingerprint(doc, body))
     if late:
-        lines.append("품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요.")
+        lines.append(_late_line(doc))
     row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, confirm, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
            if buttons else ())
     if late:
-        row += (Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, i, None,
-                       Confirm("사후 품의를 올릴까요?",
-                               f"`{i}` {won(doc.get('amount'))}을 품의로 올려 {late_approval}에게 승인 카드를 보냅니다.",
-                               "올리기")),)
-    return Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines), row)
+        row += (_late_button(doc, late_approval),)
+    return no_links(Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
+                         row))
 
 
 # --------------------------------------------------------------------------- card payment without a receipt
@@ -231,8 +265,9 @@ FORM_ACTIONS += (EXPENSE_NO_RECEIPT,)
 
 
 def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), buttons: bool = True,
-               warnings: list[str] | tuple = ()) -> Card:
-    """[이대로 확정] only when nothing is missing; [사진 보낼게요]; [영수증 없음 + 사유]."""
+               warnings: list[str] | tuple = (), late_approval: str = "") -> Card:
+    """[이대로 확정] only when nothing is missing; [사진 보낼게요]; [영수증 없음 + 사유]; [사후 품의 올리기] as on
+    `expense_card`."""
     i = doc.get("id", "")
     card = f"법인카드 ({doc['card_last4']})" if doc.get("card_last4") else PAYMENT.get(doc.get("payment_method"), "-")
     title = f"**영수증이 없는 카드 결제예요** `{i}`"
@@ -257,12 +292,15 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
     else:
         lines.append("맞으면 [이대로 확정], 영수증이 있으면 [사진 보낼게요]를 눌러 주세요.")
     row: tuple = ()
+    if buttons and late_approval:
+        lines.append(_late_line(doc))
     if buttons:
         confirm = stamped(i, expense_fingerprint(doc, body))
         row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, confirm, "primary"),))
-               + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i)))
-    return Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
-                row)
+               + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i))
+               + ((_late_button(doc, late_approval),) if late_approval else ()))
+    return no_links(Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title,
+                         tuple(lines), row))
 
 
 def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tuple = ()) -> Form:
@@ -294,7 +332,7 @@ def decision_card(doc: dict, body: str = "", thread: str | None = None) -> Card:
         lines.append(f"협의 스레드: <#{thread}>")
     lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
                  "reviewed_by에 본인 핸들을 적어 주세요.")
-    return Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines))
+    return no_links(Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines)))
 
 
 # --------------------------------------------------------------------------- AI team: report and cap (reports.py)
@@ -357,7 +395,7 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, spend: str = 
                 Confirm("승인할까요?", f"`{i}` {won(amount)}을 승인합니다.", "승인")),
         Button("반려", APPROVAL_REJECT, value, "danger"),   # opens the reason form, which is its confirmation
     ) if buttons else ()
-    return Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row)
+    return no_links(Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row))
 
 
 # --------------------------------------------------------------------------- task
@@ -396,8 +434,8 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
         lines.append(f"> {doc['quote']}")
     if status == "blocked" and doc.get("blocked_reason"):
         lines.append(f"막힌 이유: {doc['blocked_reason']}")
-    return Card(f"{header}: {i} {doc.get('title', '')} (기한 {doc.get('due', '-')})", title, tuple(lines),
-                tuple(task_buttons(status, i, stamped(i, task_fingerprint(doc)))))
+    return no_links(Card(f"{header}: {i} {doc.get('title', '')} (기한 {doc.get('due', '-')})", title, tuple(lines),
+                         tuple(task_buttons(status, i, stamped(i, task_fingerprint(doc))))))
 
 
 # --------------------------------------------------------------------------- forms

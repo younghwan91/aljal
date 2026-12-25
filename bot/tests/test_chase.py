@@ -86,6 +86,7 @@ class SlackChaseTests(unittest.TestCase):
         self.state = State(self.root / ".aljal/state.db")
         self.actions = Actions(self.store, self.people, self.messenger, self.state, config,
                                clock=fakes.fixed_clock(hour=14, minute=30))
+        self.actions.background = lambda job: job()
         settings = Settings("x", "y", self.root, receipt_model="claude-haiku-5-5")
         self.l1 = fakes.FakeL1(settings, {"receipt_attach": ATTACH})
         self.sec = Secretary(settings, self.store, self.people, self.messenger, self.agent, self.actions,
@@ -329,6 +330,37 @@ class SlackChaseTests(unittest.TestCase):
         self.assertIn("회사 규칙 확인: 주말(토) 사용, 심야(23:40) 사용", text)
         self.assertNotIn("회사 규칙", self.cards_to("DU0JUN")[0]["blocks"][0]["text"]["text"])   # a Thursday lunch
 
+    def test_what_could_not_be_read_or_paired_is_told(self):
+        self.upload(("이용일자,이용카드,가맹점명,이용금액,승인번호,통화\n"
+                     "2026.12.05,****4821,OPENAI,20.00,31000001,USD\n12/05,****4821,카페,5000,31000002,KRW\n"
+                     "2026.12.05,****4821,하늘전자,90000,31000003,KRW\n"
+                     "2026.12.06,****4821,하늘전자,-90000,31000009,KRW\n").encode())
+        self.assertEqual([d["merchant"] for d in self.store.all_of("expense") if d["status"] == "needs_info"],
+                         ["하늘전자"])
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("읽지 못한 2건", text)
+        self.assertIn("2행 2026-12-05 OPENAI 20.00 (통화 칸: USD)", text)
+        self.assertIn("3행 12/05 카페 5000", text)
+        self.assertIn("어느 결제의 취소인지 확실하지 않은 1건", text)
+        self.assertIn("5행 2026-12-06 하늘전자 90,000원 ↔ 4행", text)
+        self.assertNotIn("취소된 승인", text)
+
+    def test_a_partly_cancelled_payment_is_told(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호,승인상태,취소금액\n"
+                    '2026.12.05,****4821,하늘전자,"900,000",31000001,부분취소,"100,000"\n'.encode())
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("2행 2026-12-05 하늘전자 900,000원 (부분취소, 남은 금액 확인 필요)", text)
+        self.assertNotIn("취소된 승인", text)
+
+    def test_a_large_card_payment_offers_the_late_approval(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.05,****4821,새가게,900000,31\n".encode())
+        post = self.cards_to("DU0JUN")[0]
+        self.assertEqual(self.buttons(post)[-1], cards.EXPENSE_LATE_APPROVAL)
+        self.assertIn("연결된 품의가 없어요", str(post["blocks"]))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261205-01", JUN)), "ok")
+        self.assertEqual(self.store.read("APR-0001")[0]["status"], "requested")
+        self.assertNotIn(cards.EXPENSE_LATE_APPROVAL, self.buttons(self.slack.named("chat_update")[-1]))
+
     def test_unanswered_question_leaves_the_unknown_cards(self):
         self.answer = None
         self.upload(STATEMENT.encode("utf-8"))
@@ -379,6 +411,7 @@ class DiscordChaseTests(unittest.TestCase):
         self.messenger.bind(self.loop.loop, "700000000000000001")
         self.actions = Actions(self.store, self.people, self.messenger, State(self.root / ".aljal/state-discord.db"),
                                config, clock=fakes.fixed_clock(hour=14, minute=30))
+        self.actions.background = lambda job: job()
         self.messenger.confirm_for = self.actions.confirm_for
         questions = PendingQuestions()
         self.agent = FakeAgent(self.store, self.people, config, questions, fix_behaviour)

@@ -67,6 +67,18 @@ class StopBase(ReportBase):
 
 
 class WordTests(StopBase):
+    def test_the_stop_word_with_a_screenshot_stops_the_job(self):
+        self.llm.add(CASEY, assigns(MIKA), self.hold(says(GOT_IT)))
+        job = self.job(self.ask(ASK))
+        self.running()
+        msg = fd.message(D_MINJI, "멈춰", channel=job, guild=True, thread_of=LEADS,
+                         attachments=[fd.attachment("r.png", "image/png")])
+        self.assertEqual(self.send(msg), "team")
+        self.assertIn(STOPPED, "\n".join(self.answers(msg)))
+        self.go()
+        self.assertEqual(self.llm.of(MIKA), [])
+        self.assertEqual(self.bot.secretary.l1.runs, [])
+
     def test_only_a_whole_message_that_is_a_stop_word_counts(self):
         desk = self.bot.secretary.team
         for text_ in ("멈춰", "멈춰줘", "멈춰 줘", "멈춤", "멈춰!", "멈춰 줘...", "멈춰 주세요", " 멈춤. ", "@Casey 멈춰",

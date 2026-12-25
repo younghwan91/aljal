@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import anthropic
 import httpx2 as httpx
 
-from bot import agent, meter, staff, team_memory, team_notes
+from bot import agent, dispatcher, meter, staff, team_memory, team_notes
 from bot.agent import AgentRunner, PendingQuestions
 from bot.config import Settings, load_app_config
 from bot.dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, STOP_CODES, Said, Turn, TurnQueue
@@ -894,6 +894,69 @@ class StaffRunnerTests(unittest.TestCase):
             t = self.crash_while_posting(LLM(RuntimeError("overloaded")))
         requeued, interrupted = self.queue.recover()
         self.assertEqual((requeued, [x.id for x in interrupted]), ([], [t.id]))
+
+    def crash_after_a_paid_call(self, t: Turn, *before, paid=None):
+        """The process dies while the turn's next call is out, after one that was paid for."""
+        look = reply(*before, tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        paid = paid or usage(inp=100_000)
+        llm = LLM((look, paid))
+        real = llm.stream
+
+        def stream(**kw):
+            if not llm.responses:
+                raise Crash
+            return real(**kw)
+        llm.stream = stream
+        with self.assertRaises(Crash):
+            self.runner(llm).run(t)
+        return paid.cost_usd()
+
+    def spent(self) -> tuple[float, float, float]:
+        """What the job's, the team's and the company's budget see as spent."""
+        day = dt.datetime.now(dt.timezone.utc).date()
+        return (self.queue.spent_in("th1"), self.queue.spent_today(OPS, day, dt.timezone.utc),
+                self.queue.spent_today(None, day, dt.timezone.utc))
+
+    def test_what_a_cut_off_turn_had_spent_counts_in_every_budget(self):
+        t, total = self.turn(), 0.0
+        for _ in range(2):   # cut off twice and run again: no side effect had run
+            total += self.crash_after_a_paid_call(t)
+            self.assertEqual([x.id for x in self.queue.recover()[0]], [t.id])
+            for spent in self.spent():
+                self.assertAlmostEqual(spent, total)
+            t = self.queue.claim(set(), {})
+        last = usage(inp=10_000)
+        self.runner(LLM((reply(text("다 했어요")), last))).run(t)
+        for spent in self.spent():
+            self.assertAlmostEqual(spent, total + last.cost_usd())
+        self.assertAlmostEqual(self.queue.est_turn_cost(LEAD), last.cost_usd())   # what one whole run costs
+
+    def test_an_interrupted_turn_counts_what_it_spent(self):
+        t = self.turn()
+        self.queue.mark_side_effect(t.id)
+        cost = self.crash_after_a_paid_call(t)
+        self.assertEqual([x.id for x in self.queue.recover()[1]], [t.id])
+        for spent in self.spent():
+            self.assertAlmostEqual(spent, cost)
+
+    def test_an_unpriced_call_of_a_cut_off_turn_counts_at_the_default(self):
+        self.crash_after_a_paid_call(self.turn(), paid=usage(model="claude-unknown-9"))
+        self.queue.recover()
+        self.assertAlmostEqual(self.queue.spent_in("th1"), dispatcher.TURN_COST_DEFAULT)
+
+    def test_a_turn_that_ends_counts_each_call_once(self):
+        look = reply(tool_use("r", "read_file", {"path": "aljal.toml"}), stop="tool_use")
+        calls_ = [usage(inp=50_000), usage(inp=60_000)]
+        self.runner(LLM((look, calls_[0]), (reply(text("네")), calls_[1]))).run(self.turn())
+        for spent in self.spent():
+            self.assertAlmostEqual(spent, sum(u.cost_usd() for u in calls_))
+
+    def test_a_cost_that_cannot_be_kept_does_not_stop_the_turn(self):
+        t = self.turn()
+        with mock.patch.object(self.queue, "spend", side_effect=sqlite3.OperationalError("locked")), \
+                self.assertLogs("bot.staff_runner", "WARNING"):
+            self.runner(LLM((reply(text("네")), usage()))).run(t)
+        self.assertEqual(self.queue.get(t.id).status, "done")
 
     def test_a_person_writing_while_a_turn_runs_starts_its_failure_count_again(self):
         def search(q):

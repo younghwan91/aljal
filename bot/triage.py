@@ -208,7 +208,7 @@ def triage_card(meeting: dict, items: list[Item], today: dt.date, owners: list[s
         buttons.append(Button("버림", cards.TRIAGE_DROP, v, "danger"))
     left = sum(1 for it in items if it.state == "open")
     title = f"**회의에서 담당·기한이 빠진 할 일** `{mid}` {meeting.get('title', '')}"
-    return Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer)
+    return cards.no_links(Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer))
 
 
 # --------------------------------------------------------------------------- bookkeeping
