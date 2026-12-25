@@ -405,7 +405,7 @@ class Invoices:
                else "INV-SAAS에 없는 서비스예요" if x.service else "서비스 인보이스가 아니에요")
         answer = self.ask(route, f"`{name}` ({x.merchant or '?'}, {x.amount or '?'}원)은 누구의 지출인가요? {why}. "
                                  "@핸들로 알려 주세요.")
-        handles = [h for h in HANDLE.findall(answer or "") if self.people.by_handle(h)]
+        handles = [h for h in HANDLE.findall(answer or "") if not self.people.gone(h)]
         return handles[0] if len(set(handles)) == 1 else None
 
     # ---------------------------------------------------------------- the Hometax list
@@ -531,7 +531,7 @@ class Invoices:
                         + "\n".join(lines) + f"\n{how} 알려 주세요. 모르면 '모름'이라고 해 주세요. "
                         "모르는 곳은 기록하지 않고 남겨 둘게요.")
             picked = parse_numbered(self.ask(route, question), len(unknown),
-                                    lambda h: self.people.by_handle(h) is not None)
+                                    lambda h: not self.people.gone(h))
             for i, e in enumerate(unknown.values(), 1):
                 for r in e["rows"]:
                     if picked.get(i):
