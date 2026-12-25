@@ -169,6 +169,8 @@ class LeaverTests(unittest.TestCase):
         rows = f"| @minji | {status} |\n| @jun | 재직 |\n| @hana | 재직 |\n"
         approval = ('---\ntype: approval\nid: APR-000{n}\ntitle: 노트북\ndate: 2026-12-07\nowner: "@jun"\n'
                     'status: requested\namount: 1000000\napprover: "{who}"\n---\n')
+        expense = ('---\ntype: expense\nid: EXP-202612{n}\ntitle: 커피\ndate: 2026-12-10\nowner: "{who}"\n'
+                   'status: needs_info\namount: 5000\nmatch_state: {match}\nmatch_ref: "cards/a.csv#2"\n---\n')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp, "records")
             root.mkdir()
@@ -177,6 +179,9 @@ class LeaverTests(unittest.TestCase):
                     ("INV-SAAS", "---\ntype: saas-inventory\nid: INV-SAAS\n---\n## 목록\n\n| 서비스 | 관리자 | 월 비용 | 갱신일 |\n"
                                  "|---|---|---|---|\n| Slack | @minji | 1 | 2026-12-20 |\n"
                                  "| Notion | @minji, @jun | 1 | 2026-12-21 |\n| Figma | @jun | 1 | 2026-12-22 |\n"),
+                    ("EXP-20261210-01", expense.format(n="10-01", who="@minji", match="")),
+                    ("EXP-20261211-01", expense.format(n="11-01", who="@minji", match="matched")),
+                    ("EXP-20261212-01", expense.format(n="12-01", who="@jun", match="matched")),
                     ("APR-0001", approval.format(n=1, who="@minji")), ("APR-0002", approval.format(n=2, who="@jun"))):
                 (root / f"{name}.md").write_text(text, encoding="utf-8")
             Path(tmp, "aljal.toml").write_text(f'[approval]\napprover = "@hana"\n[brief]\nchannel = "{channel}"\n',
@@ -188,6 +193,7 @@ class LeaverTests(unittest.TestCase):
                     report.main([str(root), "--today", today, "--format", fmt, *(["--owner", owner] if owner else [])])
                 out.append(buf.getvalue())
         rep = json.loads(out[0])
+        self.expenses = ids(rep["expenses_to_confirm"]) + ids(rep["expenses_to_explain"])
         return ids(rep["approvals_pending"]), [r["service"] for r in rep["renewals"]], out[1]
 
     def test_the_first_approver_gets_them(self):
@@ -195,6 +201,16 @@ class LeaverTests(unittest.TestCase):
         self.assertEqual((approvals, renewals), (["APR-0001"], ["Slack"]))   # Notion still has @jun
         self.assertIn("승인자 @minji 지금 구성원 아님", text)
         self.assertIn("관리자 @minji, 지금 구성원 아님", text)
+
+    def test_their_open_expenses_too(self):
+        text = self.cli("퇴사 2026-12-13")[2]
+        self.assertEqual(self.expenses, ["EXP-20261210-01", "EXP-20261211-01"])
+        self.assertEqual(text.count("쓴 사람 @minji 지금 구성원 아님"), 2)
+        for status, kw, listed in (("퇴사 2026-12-13", {"channel": "#ops"}, []), ("재직", {}, []),
+                                   ("퇴사 2026-12-13", {"owner": "@jun"}, ["EXP-20261212-01"])):
+            with self.subTest(status=status, **kw):
+                self.cli(status, **kw)
+                self.assertEqual(self.expenses, listed)
 
     def test_nobody_else_gets_them(self):
         self.assertEqual(self.cli("퇴사 2026-12-13", owner="@jun")[:2], (["APR-0002"], ["Notion", "Figma"]))
@@ -314,6 +330,10 @@ class RegisterTests(unittest.TestCase):
 
 
 class FormatTests(unittest.TestCase):
+    def test_record_text_hides_no_link(self):
+        line = "- @jun [홈택스](https://evil.example) 5,000원"
+        self.assertEqual(report.to_chat(line, None, "**"), "- @jun [홈택스] (https://evil.example) 5,000원")
+
     def test_slack_format(self):
         md = report.to_markdown(run(), MONDAY, None)
         text = report.to_chat(md, {"@jun": "U01EXAMPLE2"}, "*")

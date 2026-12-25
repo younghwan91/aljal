@@ -115,6 +115,18 @@ class SlackChaseTests(unittest.TestCase):
     def buttons(post):
         return [e["action_id"] for b in post["blocks"] if b["type"] == "actions" for e in b["elements"]]
 
+    def test_a_card_of_someone_who_left_is_asked_about(self):
+        """Nobody can confirm a draft in the name of a person who is gone, although every receipt so far is theirs."""
+        fakes.set_status(self.root, "@jun", "퇴사 2020-01-01")
+        for answer, owner in (("4821 @jun", None), ("4821 @minji", "@minji")):
+            with self.subTest(answer=answer):
+                self.asked.clear()
+                self.answer = answer
+                self.upload(STATEMENT.encode("cp949"), ts=f"17966052{len(answer):02d}.000100")
+                self.assertRegex(self.asked[0], r"끝 4821 \d건 \(지난 기록: @jun\)")
+                found = self.store.read("EXP-20261203-01")
+                self.assertEqual(found and found[0]["owner"], owner)
+
     def test_statement_to_one_card_per_payment(self):
         self.assertEqual(self.upload(STATEMENT.encode("cp949")), "card_statement")
         csv = sorted((self.root / "cards").glob("*.csv"))

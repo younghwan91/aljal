@@ -329,6 +329,14 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertIn("`생각공구.pdf` (주식회사 생각공구, 120000원)은 누구의 지출인가요?", self.asked[0])
         self.assertEqual(self.by_invoice("SG-1203")["owner"], "@jun")
 
+    def test_someone_who_left_is_no_answer(self):
+        fakes.set_status(self.root, "@minji", "퇴사 2020-01-01")
+        self.l1.answers["invoice"] = fakes.expense_answer(evidence="invoice", invoice_no="NEW-3", service="없는 도구")
+        self.answer = "@minji"
+        self.upload(PDF, name="x.pdf")
+        self.assertIsNone(self.by_invoice("NEW-3"))
+        self.assertIn("누구의 지출인지 몰라서", self.slack.posts_to("D1")[-1]["text"])
+
     def test_no_answer_about_the_owner_records_nothing(self):
         self.l1.answers["invoice"] = fakes.expense_answer(evidence="invoice", invoice_no="NEW-1", service="없는 도구")
         self.answer = None

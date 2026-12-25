@@ -247,7 +247,7 @@ class ExpenseChase:
         for card in counts:
             found = self.store.suggest(card=card).get("card_owner") if card else None
             value = (found or {}).get("value")
-            if value and self.people.by_handle(value):
+            if value and not self.people.gone(value):   # a leaver could not confirm it
                 owners[card] = value
             else:
                 unknown[card] = list((found or {}).get("owners") or {})
@@ -261,7 +261,7 @@ class ExpenseChase:
                         f"쓴 사람을 {how} 알려 주세요. 모르면 '모름'이라고 해 주세요. "
                         f"그 결제는 {self._brief()}의 '영수증 없는 카드 내역'에 남겨 둘게요.")
             owners.update(parse_owners(self.ask(route, question), list(unknown),
-                                       lambda h: self.people.by_handle(h) is not None, uploader))
+                                       lambda h: not self.people.gone(h), uploader))
         return owners
 
     def _ask(self, route: Route, question: str) -> str | None:

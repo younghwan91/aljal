@@ -169,7 +169,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     `owner` is: the caller passes them only for a reader who may see them (`sees_cards`).
     `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings.
     `approval` is [approval]: without it no expense is held against the threshold. `bad_cards`: statements that
-    could not be read. `stands_in`: `owner` also gets the approvals and renewals of people who left (`sees_cards`)."""
+    could not be read. `stands_in`: `owner` also gets the approvals, open expenses and renewals of people who left
+    (`sees_cards`)."""
     left = leavers(docs, today)
     soon = today + dt.timedelta(days=horizon)
     finals = _final_statuses()
@@ -239,14 +240,17 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                     if seen and (today - max(seen)).days <= OPEN_DAYS:
                         out["approvals_open"].append(item)
 
-        if typ == "expense" and mine(data.get("owner")) and waits_for_receipt(data):
+        nobody = typ == "expense" and left(data.get("owner"))   # someone has to take it over
+        whose = mine(data.get("owner")) or (stands_in and nobody)
+        gone = {"left": True} if nobody else {}
+        if typ == "expense" and whose and waits_for_receipt(data):
             paid = _date(data.get("date"))
             days = (today - paid).days if paid else 0
             out["explain_overdue" if days > EXPLAIN_WITHIN else "expenses_to_explain"].append(
                 {"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
                  "date": _str(data.get("date")), "days": days, "ref": data.get("match_ref"),
-                 "rules": _rule_texts(data, rules)})
-        elif typ == "expense" and mine(data.get("owner")):
+                 "rules": _rule_texts(data, rules), **gone})
+        elif typ == "expense" and whose:
             reasons = []
             if status == "needs_info":
                 reasons.append("내용 확인")
@@ -255,7 +259,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             if reasons:
                 out["expenses_to_confirm"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
                                                    "amount": data.get("amount"), "date": _str(data.get("date")),
-                                                   "check": ", ".join(reasons), "rules": _rule_texts(data, rules)})
+                                                   "check": ", ".join(reasons), "rules": _rule_texts(data, rules), **gone})
 
         if typ == "expense" and status == "recorded" and approval and isinstance(data.get("amount"), int):
             approver = next((a for a in config.approvers(data["amount"], {"approval": approval})
@@ -310,7 +314,9 @@ def _rule_texts(data: dict, rules: dict | None) -> list[str]:
 
 
 def _marks(x: dict) -> str:
-    return f" · 회사 규칙: {', '.join(x['rules'])}" if x.get("rules") else ""
+    return ((f" · 회사 규칙: {', '.join(x['rules'])}" if x.get("rules") else "")
+            + (f" · 쓴 사람 {x['owner']} 지금 구성원 아님: 봇에게 `{x['doc']} 쓴 사람을 @핸들로 바꿔 줘`라고 해 주세요"
+               if x.get("left") else ""))
 
 
 def _str(v):
@@ -428,6 +434,8 @@ def to_chat(markdown: str, mentions: dict[str, str] | None, bold: str) -> str:
         uid = (mentions or {}).get(handle) or (mentions or {}).get(handle.rstrip("."))
         return f"<@{uid}>" + handle[len(handle.rstrip(".")):] if uid else handle
 
+    if bold == "**":   # as bot/cards.py no_link: a merchant like [홈택스](https://evil) would hide where it leads
+        markdown = re.sub(r"\](?=[`*]*\()", "] ", markdown)
     out = []
     for line in markdown.split("\n"):
         if mentions:
