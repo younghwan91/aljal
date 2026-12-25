@@ -194,6 +194,36 @@ class RestartTests(unittest.TestCase):
         self.assertIn("영수증 읽기", said[0][1])
         self.assertIn("다시 보내 주세요", said[0][1])
 
+    def waiting(self):
+        """@jun's card payment from a statement, with [사진 보낼게요] pressed."""
+        fakes.write_record(self.root, "expenses", {
+            "type": "expense", "id": "EXP-20261203-01", "title": "카페", "date": "2026-12-03", "owner": "@jun",
+            "status": "needs_info", "created_by": "agent", "reviewed_by": "", "amount": 12000, "merchant": "카페",
+            "payment_method": "corp_card", "evidence": "none", "category": "복리후생비", "match_state": "matched",
+            "match_ref": "cards/c.csv#2"}, "# 카페\n\n## 용도\n\n커피\n")
+        self.actions.state.set_card("EXP-20261203-01", "DU0JUN", "5.5")
+        self.actions.state.wait_photo(JUN, "EXP-20261203-01")
+        self.sec.l1.answers["receipt_attach"] = {**RECEIPT, "date": "2026-12-03", "amount": 12000}
+
+    def test_a_photo_cut_while_it_was_read_is_still_waited_for(self):
+        self.waiting()
+        self.cut(self.sec.l1, "run", self.photo)
+        self.assertIsNone(self.actions.state.photo_wait(JUN))
+        self.assertIn("다시 보내 주세요", self.restart()[0][1])
+        self.assertEqual(self.actions.state.photo_wait(JUN), "EXP-20261203-01")   # not a second expense
+
+    def test_a_photo_attached_before_the_stop_brings_the_new_card(self):
+        for name in ("redraw", "send_card"):
+            with self.subTest(name):
+                self.setUp()
+                self.waiting()
+                self.cut(self.actions, name, self.photo)
+                said = self.restart()
+                self.assertTrue(self.doc("EXP-20261203-01")["attachment"])
+                self.assertEqual([c for c, _ in said], ["DU0JUN", "D1"])
+                self.assertIn("`EXP-20261203-01`까지는 기록했고", said[1][1])
+                self.assertIsNone(self.actions.state.photo_wait(JUN))
+
     def test_a_finished_message_is_not_told(self):
         self.photo()
         with mock.patch.object(restart.OpenWork, "RUN", "next"):

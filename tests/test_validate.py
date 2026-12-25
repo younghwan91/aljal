@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -586,6 +587,26 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no='"30012345"').replace(
             "amount: 3780000", "amount: 1"))
         self.assertTrue(any("approval_no + card_last4" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
+
+    def test_a_card_approval_written_another_way_is_the_same(self):
+        first = EXPENSE.replace("match_state:", 'approval_no: "01234567"\nmatch_state:')
+        no_card = lambda text: re.sub(r"^card_last4:.*\n", "", text, flags=re.M)
+        self.write("expenses/EXP-20261205-01.md", first)
+        cases = {   # name: (the second expense, whether it is the same payment)
+            "Excel dropped the zero": (self.second_expense(approval_no='"1234567"'), True),
+            "no card digits": (no_card(self.second_expense(approval_no='"01234567"')), True),
+            "no card digits, another amount": (no_card(self.second_expense(approval_no='"01234567"')).replace(
+                "amount: 3780000", "amount: 1"), False),
+            "another card": (re.sub(r"^card_last4:.*$", 'card_last4: "0001"', self.second_expense(
+                approval_no='"01234567"'), flags=re.M), False),
+            "another number": (self.second_expense(approval_no='"7654321"'), False),
+            "no number": (self.second_expense(), False),
+        }
+        for name, (text, same) in cases.items():
+            with self.subTest(name):
+                self.write("expenses/EXP-20261205-02.md", text)
+                errs = self.errors().get("expenses/EXP-20261205-02.md", [])
+                self.assertEqual(any("same card approval" in e and "EXP-20261205-01" in e for e in errs), same, errs)
 
     def test_same_invoice_is_rejected(self):
         # a 국세청 approval number is one document, whatever merchant name each record wrote

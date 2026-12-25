@@ -6,11 +6,14 @@ never disagree. A records repo without the script simply shows no warnings.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 
+from . import expense_chase
 from .store import RecordStore, ScriptError
 
 log = logging.getLogger(__name__)
@@ -50,3 +53,71 @@ def check(store: RecordStore, doc_id: str) -> Checks:
         return Checks()
     return Checks(tuple(w["text"] for w in found.get("warnings", [])),
                   tuple(m["label"] for m in found.get("missing", [])))
+
+
+# --------------------------------------------------------------------------- the same payment, recorded twice
+
+def same_approval(a: dict, b: dict) -> bool:
+    """The same rule as scripts/validate.py `same_approval`: the approval number and the card's last 4 digits, or
+    (one has no card digits) the number with the same amount and day."""
+    no = expense_chase._approval(a.get("approval_no"))
+    if not no or no != expense_chase._approval(b.get("approval_no")):
+        return False
+    if a.get("card_last4") and b.get("card_last4"):
+        return str(a["card_last4"]) == str(b["card_last4"])
+    return a.get("amount") == b.get("amount") and str(a.get("date")) == str(b.get("date"))
+
+
+TWIN_DAYS = 3        # as scripts/match.py NEAR_DAYS
+
+
+def may_be_same(doc: dict, draft: dict) -> bool:
+    """Whether an expense may be the payment of a card statement's draft: nothing the two hold says otherwise."""
+    if draft.get("owner") != doc.get("owner") or draft.get("amount") != doc.get("amount"):
+        return False
+    a, b = (expense_chase._approval(x.get("approval_no")) for x in (doc, draft))
+    if a and b and a != b:   # two approvals are two payments
+        return False
+    if doc.get("card_last4") and draft.get("card_last4") and str(doc["card_last4"]) != str(draft["card_last4"]):
+        return False
+    try:
+        days = dt.date.fromisoformat(str(doc.get("date"))) - dt.date.fromisoformat(str(draft.get("date")))
+    except ValueError:
+        return False
+    return abs(days.days) <= TWIN_DAYS
+
+
+def twins(store: RecordStore, doc: dict) -> list[dict]:
+    """The payments drafted from a card statement that wait for their receipt and may be this expense (its photo came
+    without [사진 보낼게요])."""
+    if doc.get("match_state") == "matched" or doc.get("payment_method") not in ("corp_card", "personal_card"):
+        return []
+    return [e for e in store.all_of("expense") if e.get("id") != doc.get("id") and expense_chase.is_card_draft(e)
+            and may_be_same(doc, e)][:3]
+
+
+def twin_line(store: RecordStore, doc: dict) -> str:
+    """A line for the owner that names the `twins`; "" when there is none. Two equal payments are real, so the person
+    decides and nothing is refused."""
+    found = twins(store, doc)
+    if not found:
+        return ""
+    names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, {e.get('date')})" for e in found)
+    return (f"카드 내역으로 만든 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 이 지출은 확정하지 말고, 그 카드의 "
+            "[사진 보낼게요]를 누른 뒤 이 사진 파일을 그대로 다시 보내 주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.")
+
+
+DUPLICATE = re.compile(r"(?:(?P<id>EXP-\d{8}-\d+)\.md: )?duplicate: the same (?P<what>receipt image|card approval|invoice)\b.* as "
+                       r"(?P<other>EXP-\d{8}-\d+)")
+
+
+def for_person(error: str) -> str:
+    """A validate.py error as a person reads it: a double (two records from before they were compared this way) names
+    the other record and what to do. Any other error stays as it is."""
+    m = DUPLICATE.search(error)
+    if not m:
+        return error
+    what = {"receipt image": "같은 영수증 파일", "card approval": "같은 카드 승인", "invoice": "같은 인보이스 번호"}[m["what"]]
+    mine = f"`{m['id']}`은(는) " if m["id"] else ""
+    return (f"{mine}`{m['other']}`와(과) {what}이에요. 같은 결제면 둘 중 하나만 남기도록 관리자에게 기록 파일을 지워 달라고 해 "
+            "주세요. 다른 결제면 잘못 적힌 번호를 고친 뒤 다시 해 주세요.")

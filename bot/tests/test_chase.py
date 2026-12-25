@@ -4,6 +4,8 @@ Runs against this repository's real scripts (match.py, suggest.py, new.py, valid
 through the Slack adapter and the Discord adapter, into the same core.
 """
 import json
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -272,6 +274,283 @@ class SlackChaseTests(unittest.TestCase):
                                                                 url_private="https://files.example/other")])
         self.sec.on_message(self.messenger.incoming(other))
         self.assertEqual(self.l1.runs[-1][0], "receipt")
+
+    def receipt_after_the_statement(self, csv_no="01234567", more="", text="", **answer):
+        """(the bot's reply, the receipt's own expense or None): @jun's receipt sent without [사진 보낼게요]."""
+        self.answer = "@jun"
+        self.upload(("이용일자,이용카드,가맹점명,이용금액,승인번호\n"
+                     f"2026.12.03,****-****-****-4821,스타벅스코리아,12000,{csv_no}\n" + more).encode())
+        before = {e["id"] for e in self.store.all_of("expense")}
+        self.l1.answers["receipt"] = fakes.expense_answer(**{
+            "title": "스타벅스 · 커피", "date": "2026-12-03", "amount": 12000, "merchant": "스타벅스 강남점",
+            "card_last4": "4821", "approval_no": "01234567", "category": "복리후생비", "purpose": "커피", **answer})
+        self.files["https://files.example/late"] = b"a late receipt"
+        self.sec.on_message(self.messenger.incoming(
+            {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+             "text": text, "ts": "1796609999.000100",
+             "files": [{"id": "F9", "name": "r.jpg", "mimetype": "image/jpeg", "filetype": "jpg",
+                        "url_private": "https://files.example/late"}]}))
+        made = [e for e in self.store.all_of("expense") if e["id"] not in before]
+        return self.slack.posts_to("DU0JUN")[-1]["text"], made[0] if made else None
+
+    def test_the_same_approval_number_is_one_payment_however_it_is_written(self):
+        for name, args in {"zero dropped": {"csv_no": "1234567"}, "masked card": {"card_last4": None}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(**args)
+                self.assertIsNone(made)
+                self.assertIn("이미 `EXP-20261203-01`", reply)
+                self.assertIn("[사진 보낼게요]", reply)
+
+    def test_a_receipt_that_may_be_a_statement_payment_warns_on_the_card_and_in_the_reply(self):
+        for name, args in {"no number read": {}, "the day before, masked": {"card_last4": None, "date": "2026-12-02"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(approval_no=None, **args)
+                card = json.dumps(self.cards_to("DU0JUN")[-1]["blocks"], ensure_ascii=False)
+                for text in (reply, card):
+                    self.assertIn("`EXP-20261203-01`", text)
+                    self.assertIn("같은 결제일 수 있어요", text)
+                    self.assertIn("[사진 보낼게요]", text)
+                self.assertIn(made["id"], card)
+                self.assertIn(cards.EXPENSE_CONFIRM, self.buttons(self.cards_to("DU0JUN")[-1]))   # still recordable
+                self.assertFalse(self.doc("EXP-20261203-01").get("attachment"))
+
+    def send_photo(self, data=b"a late receipt", ts="1796620000.000100"):
+        """@jun's photo in the DM; the bot's replies to it."""
+        self.files[f"https://files.example/{ts}"] = data
+        before = len(self.slack.posts_to("DU0JUN"))
+        self.sec.on_message(self.messenger.incoming(
+            {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+             "text": "", "ts": ts, "files": [{"id": "F" + ts, "name": "r.jpg", "mimetype": "image/jpeg",
+                                              "filetype": "jpg", "url_private": f"https://files.example/{ts}"}]}))
+        return "\n".join(p["text"] for p in self.slack.posts_to("DU0JUN")[before:])
+
+    A, B = "EXP-20261203-01", "EXP-20261203-02"
+
+    def warned(self, csv_no="", read=None, **answer):
+        """Statement draft A, its receipt sent without the button (B, with a warning), then A's button."""
+        f, body = expense("EXP-20261120-01", "@jun", "스타벅스코리아", "4821", category="복리후생비", purpose="팀 커피")
+        fakes.write_record(self.root, "expenses", f, body)
+        reply, made = self.receipt_after_the_statement(csv_no=csv_no, **answer)
+        self.assertEqual(made["id"], self.B)
+        self.assertIn("같은 결제일 수 있어요", reply)
+        self.l1.answers["receipt_attach"] = {**self.l1.answers["receipt"], **(read or {})}
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, self.A, JUN)), "ok")
+
+    def script(self, name, *args):
+        return subprocess.run([sys.executable, str(self.root / "scripts" / name), *args], capture_output=True,
+                              text=True, cwd=self.root).stdout
+
+    def test_the_same_photo_after_the_button_makes_the_two_drafts_one_payment(self):
+        self.warned()     # the statement has no approval number, the receipt has one
+        reply = self.send_photo()
+        self.assertIn(f"`{self.B}`은(는) `{self.A}`와(과) 같은 결제라서 지우고", reply)
+        self.assertNotIn("not updated", reply)
+        self.assertIsNone(self.store.read(self.B))
+        a = self.doc(self.A)
+        self.assertEqual((a["evidence"], a["approval_no"], bool(a["attachment"])), ("card_slip", "01234567", True))
+        self.assertTrue((self.root / a["attachment"]).is_file())
+        gone = fakes._git(self.root, "log", "--diff-filter=D", "--name-only", "--format=%H").split()
+        self.assertEqual(gone[1:], [f"records/expenses/{self.B}.md"])
+        self.assertIn(f"{self.A}.md", fakes._git(self.root, "show", "--name-only", "--format=", gone[0]))
+        self.assertIn(f"`{self.A}`와(과) 같은 결제", json.dumps(self.slack.named("chat_update"), ensure_ascii=False))
+        self.assertIsNone(self.state.card(self.B))        # a later record may get this id
+        fresh = next(e for b in self.cards_to("DU0JUN")[-1]["blocks"] if b["type"] == "actions" for e in b["elements"]
+                     if e["action_id"] == cards.EXPENSE_CONFIRM)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, fresh["value"], JUN)), "ok")
+        same = [e for e in self.store.all_of("expense") if e["amount"] == 12000]
+        self.assertEqual([(e["id"], e["status"]) for e in same], [(self.A, "recorded")])
+        self.assertIn(", ok", self.script("validate.py", "records"))
+        self.assertIn("챙길 것이 없습니다", self.script("report.py", "--today", "2026-12-08"))
+        self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_a_new_photo_with_the_same_approval_does_the_same(self):
+        self.warned()
+        self.assertIn("같은 결제라서 지우고", self.send_photo(b"taken again"))
+        self.assertIsNone(self.store.read(self.B))
+        self.assertTrue(self.doc(self.A)["attachment"])
+
+    def test_a_new_photo_without_the_same_approval_leaves_the_draft_and_names_it(self):
+        """Two equal coffees of one day at one shop differ only by what a photo may not show."""
+        for name, (first, read) in {"another number": ("01234567", {"approval_no": "7654321"}),
+                                    "no number on either": (None, {}), "none on the second": ("01234567", {"approval_no": None}),
+                                    "none on the first": (None, {"approval_no": "01234567"})}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.warned(approval_no=first, read=read)
+                reply = self.send_photo(b"another cup")
+                self.assertIsNotNone(self.store.read(self.B))
+                self.assertIn(f"`{self.B}`은(는) 그대로", reply)
+                self.assertTrue(self.doc(self.A)["attachment"])
+
+    def edit(self, doc_id, purpose=None, **fields):
+        """What [고칠게요] leaves: the person's words, committed."""
+        _, body = self.store.read(doc_id)
+        res = self.store.update(doc_id, fields, body=l1.with_purpose(body, purpose) if purpose else None)
+        self.assertTrue(res.ok, res.errors)
+
+    def test_what_the_person_wrote_on_the_removed_draft_moves_with_the_photo(self):
+        for data in (b"a late receipt", b"taken again"):
+            with self.subTest(data=data):
+                self.setUp()
+                self.warned()
+                self.edit(self.B, "한빛정밀 계약 미팅 커피", category="기업업무추진비", attendees=["@jun", "@minji"],
+                          counterparty="한빛정밀", vat=1000)
+                reply = self.send_photo(data)
+                self.assertIsNone(self.store.read(self.B))
+                doc, body = self.store.read(self.A)
+                self.assertEqual((doc["category"], doc["attendees"], doc["counterparty"], doc["vat"]),
+                                 ("기업업무추진비", ["@jun", "@minji"], "한빛정밀", 1000))
+                self.assertIn("한빛정밀 계약 미팅 커피", body)
+                self.assertNotIn("팀 커피", body)            # the guess from the last time
+                for told in ("기업업무추진비", "@minji", "한빛정밀 계약 미팅 커피", "부가세 1000"):
+                    self.assertIn(told, reply)
+                self.assertEqual(len(fakes._git(self.root, "log", "--diff-filter=D", "--format=%H").split()), 1)
+
+    def test_the_words_sent_with_the_first_photo_move_too(self):
+        self.warned(text="한빛정밀 미팅, 민지랑", purpose="한빛정밀 미팅", category="회의비", attendees=["@jun", "@minji"],
+                    from_message=["purpose", "category", "attendees"], read={"from_message": []})
+        self.send_photo()
+        doc, body = self.store.read(self.A)
+        self.assertEqual((doc["category"], doc["attendees"]), ("회의비", ["@jun", "@minji"]))
+        self.assertIn("한빛정밀 미팅", body)
+
+    def test_words_on_both_drafts_that_differ_keep_both(self):
+        for name, on_a, on_b, also in (("purpose", {"purpose": "팀 간식"}, {"purpose": "거래처 커피"}, "팀 간식"),
+                                       ("category", {"category": "소모품비"}, {"category": "회의비"}, "소모품비")):
+            for data in (b"a late receipt", b"taken again"):
+                with self.subTest(name, data=data):
+                    self.setUp()
+                    self.warned()
+                    self.edit(self.A, **on_a)
+                    self.edit(self.B, **on_b)
+                    before = self.store.read(self.B)
+                    reply = self.send_photo(data)
+                    self.assertEqual(self.store.read(self.B), before)
+                    self.assertIn(f"`{self.B}`", reply)
+                    self.assertIn(also, reply)
+                    self.assertEqual(self.doc(self.A).get("category"), on_a.get("category", "복리후생비"))
+
+    def test_what_only_the_kept_draft_says_stays(self):
+        self.warned(purpose="(확인 필요)")
+        self.edit(self.A, "팀 간식", attendees=["@jun"])
+        self.send_photo()
+        self.assertIsNone(self.store.read(self.B))
+        self.assertIn("팀 간식", self.store.read(self.A)[1])
+        self.assertEqual(self.doc(self.A)["attendees"], ["@jun"])
+
+    def test_a_section_the_person_added_keeps_the_draft(self):
+        self.warned()
+        _, body = self.store.read(self.B)
+        self.assertTrue(self.store.update(self.B, {}, body=body + "\n## 메모\n\n사람이 적은 말\n").ok)
+        self.assertIn(f"`{self.B}`", self.send_photo())
+        self.assertIsNotNone(self.store.read(self.B))
+
+    def test_what_a_person_or_a_record_holds_on_to_is_never_removed(self):
+        def confirmed():
+            self.assertTrue(self.store.update(self.B, {"status": "recorded", "reviewed_by": "@jun"}).ok)
+
+        def approval():
+            made = self.store.create("approval", title="커피", owner="@jun", date="2026-12-01", fields={
+                "amount": 12000, "approver": "@minji", "payment_method": "corp_card"}, body="## 목적\n\n커피\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n| 커피 | 1 | 12000 | 12000 |\n\n## 첨부\n\n없음\n")
+            self.assertTrue(made.ok, made.errors)
+            self.assertTrue(self.store.update(self.B, {"approval": made.id}).ok)
+
+        def referred():
+            body = self.store.read("EXP-20261201-01")[1]
+            self.assertTrue(self.store.update("EXP-20261201-01", {}, body=body + f"\n{self.B} 참고\n").ok)
+
+        def uncommitted():
+            path = self.store.path_of(self.B)
+            path.write_text(path.read_text(encoding="utf-8") + "\n손으로 적은 말\n", encoding="utf-8")
+        for hold in (confirmed, approval, referred, uncommitted):
+            for data in (b"a late receipt", b"taken again"):
+                with self.subTest(hold.__name__, data=data):
+                    self.setUp()
+                    self.warned()
+                    hold()
+                    reply = self.send_photo(data)
+                    self.assertIsNotNone(self.store.read(self.B))
+                    self.assertIn(f"`{self.B}`", reply)
+                    for english in ("already", "not updated", "duplicate", "records/"):
+                        self.assertNotIn(english, reply)
+                    self.assertEqual(bool(self.doc(self.A).get("attachment")), data == b"taken again")
+
+    def test_a_photo_that_cannot_be_read_again_or_is_no_receipt_changes_nothing(self):
+        for name, answer in {"no receipt": fakes.not_an_expense(), "failed": l1.L1Error("지금은 읽지 못해요.")}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.warned()
+                self.l1.answers["receipt_attach"] = answer
+                self.send_photo()
+                self.assertIsNotNone(self.store.read(self.B))
+                self.assertTrue((self.root / self.doc(self.B)["attachment"]).is_file())
+                self.assertFalse(self.doc(self.A).get("attachment"))
+                self.assertEqual(self.state.photo_wait(JUN), self.A)
+
+    def test_the_receipt_of_another_payment_is_not_moved(self):
+        self.warned(approval_no=None)
+        self.assertTrue(self.store.update(self.B, {"card_last4": "1111"}).ok)   # corrected with [고칠게요]
+        self.assertIn(f"이미 등록된 영수증이에요 (`{self.B}`)", self.send_photo())
+        self.assertIsNotNone(self.store.read(self.B))
+
+    def test_another_payment_is_not_warned_about(self):
+        for name, args in {"another amount": {"amount": 12500}, "another card": {"card_last4": "1111"},
+                           "four days later": {"date": "2026-12-07"}, "cash": {"text": "현금으로 냈어요", "payment_method": "cash",
+                                                                              "from_message": ["payment_method"]},
+                           "another number": {"approval_no": "7654321"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                reply, made = self.receipt_after_the_statement(**{"approval_no": None, **args})
+                self.assertIsNotNone(made)
+                self.assertNotIn("같은 결제일 수 있어요", reply)
+
+    def test_two_equal_coffees_on_one_day_stay_two_payments(self):
+        self.receipt_after_the_statement(more="2026.12.03,****-****-****-4821,스타벅스코리아,12000,7654321\n",
+                                         approval_no="55555555")
+        same = [e for e in self.store.all_of("expense") if e["amount"] == 12000]
+        self.assertEqual(sorted(str(e["approval_no"]) for e in same), ["01234567", "55555555", "7654321"])
+
+    def test_a_payment_recorded_with_masked_card_digits_is_not_drafted_from_the_statement(self):
+        f, body = expense("EXP-20261205-07", "@jun", "새 가게 본점", "4821", amount=12000, method="personal_card",
+                          approval_no="030000002")
+        del f["card_last4"]
+        fakes.write_record(self.root, "expenses", f, body)
+        self.upload(STATEMENT.encode())
+        self.assertIsNone(self.store.read("EXP-20261205-01"))
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("이미 기록된 결제 2건", summary)
+        self.assertNotIn("기록하지 못한", summary)
+
+    def test_an_old_double_is_told_in_korean(self):
+        """Records from before validate.py compared approvals this way: [맞아요] on one, and a statement for one."""
+        for i, no, status in (("EXP-20261110-01", "01234567", "recorded"), ("EXP-20261110-02", "1234567", "needs_info")):
+            f, body = expense(i, "@jun", "스타벅스", "4821", amount=12000, category="복리후생비", approval_no=no)
+            if status == "needs_info":
+                f.update(status=status, created_by="agent", reviewed_by="")
+            fakes.write_record(self.root, "expenses", f, body)
+        self.actions.send_card("EXP-20261110-02")
+        value = next(e["value"] for b in self.cards_to("DU0JUN")[-1]["blocks"] if b["type"] == "actions"
+                     for e in b["elements"] if e["action_id"] == cards.EXPENSE_CONFIRM)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, value, JUN)), "invalid")
+        told = json.dumps(self.slack.calls[-1], ensure_ascii=False, default=str)
+        self.answer = "@jun"
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.11.10,****-4821,스타벅스,12000,1234567\n".encode())
+        for text in (told, self.slack.posts_to("D1")[-1]["text"]):
+            if "맞춰 봤어요" in text:
+                continue
+            self.assertIn("`EXP-20261110-01`", text)
+            self.assertIn("같은 카드 승인", text)
+            self.assertNotIn("duplicate", text)
+
+    def test_foreign_payments_without_a_won_amount_are_told(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,해외이용금액(US$)\n2026.12.04,****-4821,OPENAI,,20.00\n"
+                    "2026.12.05,****-4821,AWS,0,41.10\n".encode())
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("2건은 기록하지 않았어요", text)
+        self.assertIn("2행 2026-12-04 OPENAI 빈칸", text)
+        self.assertIn("3행 2026-12-05 AWS 0", text)
 
     def test_the_purpose_sent_with_a_photo_keeps_the_rest_of_the_body(self):
         body = ("# 택시\n\n## 용도\n\n모름\n부분취소된 1,000원을 뺀 금액이에요.\n영수증 없음: 분실\n\n"

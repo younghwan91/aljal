@@ -48,8 +48,9 @@ match_ref: ""
 """
 
 
-def xlsx(rows: list[list]) -> bytes:
-    """A minimal .xlsx (first sheet only), as Excel writes it: shared strings, numbers, a skipped row."""
+def xlsx(rows: list[list], others: dict[str, str] | None = None) -> bytes:
+    """A minimal .xlsx, as Excel writes it: shared strings, numbers, a skipped row. `others`: {sheet name: its
+    sheetData} after the first."""
     strings: list[str] = []
 
     def ref(col: int, row: int) -> str:
@@ -74,15 +75,21 @@ def xlsx(rows: list[list]) -> bytes:
     shared = (f'<?xml version="1.0"?><sst {ns}>'
               + "".join(f"<si><t>{s}</t></si>" for s in strings) + "</sst>")
     workbook = (f'<?xml version="1.0"?><workbook {ns} xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
-                '2006/relationships"><sheets><sheet name="목록" sheetId="1" r:id="rId1"/></sheets></workbook>')
+                '2006/relationships"><sheets><sheet name="목록" sheetId="1" r:id="rId1"/>'
+                + "".join(f'<sheet name="{n}" sheetId="{i}" r:id="rId{i}"/>' for i, n in enumerate(others or {}, 2))
+                + "</sheets></workbook>")
     rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+            '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>'
+            + "".join(f'<Relationship Id="rId{i}" Type="worksheet" Target="worksheets/sheet{i}.xml"/>'
+                      for i, _ in enumerate(others or {}, 2)) + "</Relationships>")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
         z.writestr("xl/workbook.xml", workbook)
         z.writestr("xl/_rels/workbook.xml.rels", rels)
         z.writestr("xl/worksheets/sheet1.xml", sheet)
         z.writestr("xl/sharedStrings.xml", shared)
+        for i, data in enumerate((others or {}).values(), 2):
+            z.writestr(f"xl/worksheets/sheet{i}.xml", f"<worksheet {ns}><sheetData>{data}</sheetData></worksheet>")
     return out.getvalue()
 
 
@@ -289,6 +296,21 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual([(r["row"], r["amount"], r["why"]) for r in got["unread"]],
                          [(2, "1100000", "date"), (3, "△1100000", "amount"), (4, "1100.50", "amount"),
                           (5, "5000", "invoice_no")])
+
+    def test_an_approval_number_excel_rounded_is_unread(self):
+        got = self.read("2026-12-10,2.02612E+23,부품상사,11000", "2026-12-17,2.02612E+23,부품상사,22000")
+        self.assertEqual((got["rows"], [(r["row"], r["why"]) for r in got["unread"]]),
+                         ([], [(2, "invoice_no_rounded"), (3, "invoice_no_rounded")]))
+
+    def test_sheets_that_were_not_read_are_named(self):
+        head = ["작성일자", "승인번호", "공급자사업자등록번호", "상호", "합계금액"]
+        data = xlsx([head, ["2026-11-30", "20261130-10000000-00000001", "123-45-67890", "부품상사", 11000]],
+                    {"12월": '<row r="1"><c r="A1"><v>5</v></c></row>', "빈 시트": '<row r="1"><c r="A1" s="1"/></row>'})
+        path = self.dir / "list.xlsx"
+        path.write_bytes(data)
+        code, out, _ = self.run_cli(str(path), "--json")
+        self.assertEqual((code, len(json.loads(out)["rows"]), json.loads(out)["other_sheets"]), (0, 1, ["12월"]))
+        self.assertIn("읽지 않은 시트: 12월", self.run_cli(str(path))[1])
 
     def test_text_output_and_exit_codes(self):
         code, out, _ = self.run_cli(str(EXAMPLE))

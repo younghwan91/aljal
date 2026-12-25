@@ -212,8 +212,9 @@ def confirmed_card(card: Card, doc: dict, late_approval: str = "") -> Card:
 
 
 def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),
-                 missing: tuple | list = (), late_approval: str = "") -> Card:
-    """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always.
+                 missing: tuple | list = (), late_approval: str = "", twin: str = "") -> Card:
+    """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always. `twin`: the line about
+    a card statement's payment this one may be (expense_checks.twin_line).
     `late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
     i = doc.get("id", "")
     pay = PAYMENT.get(doc.get("payment_method"), doc.get("payment_method") or "-")
@@ -240,6 +241,8 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
         lines.append(f"용도: {purpose}")
     if missing:
         lines.append(f"확정하려면 필요: {', '.join(missing)}. [고칠게요]로 알려 주세요.")
+    if twin:
+        lines.append(twin)
     if warnings:
         lines.append(rule_line(warnings))
     late = buttons and bool(late_approval)

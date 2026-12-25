@@ -6,6 +6,7 @@ runs a model again: the person decides. Team mode's turns have their own recover
 thread preview's corrections (thread_tasks.py).
 
 - a message being worked on (FLOWS): the person is told where they asked; the records it had made get their cards;
+- a photo for [사진 보낼게요]: the expense waits for it again, or gets its new card when the photo was attached;
 - "기록할까요?" pressed: the card gets its buttons back, unless a record was made;
 - [고칠게요] submitted: the expense's card comes back with its buttons;
 - a button on an approval or a task: when the record changed, the other people in it hear what it is now. They may
@@ -82,6 +83,10 @@ class OpenWork(StateDB):
         self._write("UPDATE open_work SET docs = trim(docs || ' ' || ?) WHERE platform = ? AND key = ?",
                     (doc_id, self.platform, key))
 
+    def refer(self, key: str, ref: str) -> None:
+        """What the work is about, when that is known only after it began."""
+        self._write("UPDATE open_work SET ref = ? WHERE platform = ? AND key = ?", (ref, self.platform, key))
+
     def end(self, key: str) -> None:
         self._ended.add(key)
         self._write("DELETE FROM open_work WHERE platform = ? AND key = ?", (self.platform, key))
@@ -139,6 +144,8 @@ def _recover_one(a: "Actions", row: dict) -> None:
     if kind == "followup":
         a.messenger.send_dm(row["user"], FOLLOWUP_AGAIN)
         return
+    if kind in ("receipt", "invoice") and row["ref"] and row["ref"] not in docs:
+        docs += _photo(a, row["ref"], row["user"])
     for doc_id in docs:
         if a.state.card(doc_id) is None:
             a.try_card(doc_id)
@@ -150,6 +157,19 @@ def _recover_one(a: "Actions", row: dict) -> None:
     what = FLOWS.get(kind, "기록")
     text = SAVED.format(what=what, ids=", ".join(f"`{d}`" for d in docs)) if docs else AGAIN.format(what=what)
     a.messenger.post(row["channel"], text, row["reply_to"] or None)
+
+
+def _photo(a: "Actions", doc_id: str, user: str) -> list[str]:
+    """[사진 보낼게요] was pressed for this expense and the photo was being read. Attached already: the expense, whose
+    old card asks for a photo. Not yet: it waits for one again, or the next photo would make a second expense."""
+    loaded = a.store.read(doc_id)
+    if not loaded or loaded[0].get("status") != "needs_info":
+        return []
+    if loaded[0].get("attachment"):
+        a.state.forget_card(doc_id)
+        return [doc_id]
+    a.state.wait_photo(user, doc_id)
+    return []
 
 
 def _tell(a: "Actions", doc_id: str, row: dict) -> None:
