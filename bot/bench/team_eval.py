@@ -4,6 +4,7 @@ Run it (the real model: ANTHROPIC_API_KEY from the environment, else from .env; 
 
     python -m bot.bench.team_eval --mode single --repeat 3
     python -m bot.bench.team_eval --mode lead-alone --repeat 3 --cases approval-1,ask-2 --budget-usd 2
+    python -m bot.bench.team_eval --mode pair --repeat 1 --cases pair-short-1,pair-long-1 --budget-usd 1
 
 Modes, on the same cases (`bot/bench/team_cases.json`):
     single      the case text is a DM from the case's `from` person to today's assistant (bot/main.py flows)
@@ -11,6 +12,11 @@ Modes, on the same cases (`bot/bench/team_cases.json`):
                 the Secretary channel (`"team"`): team mode claims it and the lead runs a turn alone (bot/team_flow.py)
     team        the case text as written (it names whom it asks) goes to the same channels: the lead may hand work to
                 its team's members. A case's `teams_on` turns those teams on in the run's aljal.toml.
+    pair        does a team help? The case text, which names nobody, goes twice to the lead of the one team in
+                `teams_on`: `alone`, with the team's members taken out of the run's aljal.toml, and `team`, with
+                them. No other team runs in either. Whether a member worked is shown and never a reason to fail. Prints runs passed
+                and cost per passed run (failed runs included) of both arms side by side. `--repeat 3` is six runs a
+                case, so the paired cases (`pair-*`) run in no other mode and `--budget-usd` holds both arms.
 A case with `"modes"` runs only in those (default: single and lead-alone; `team_note` and hand-offs are staff-only);
 in another mode it is reported n/a and the pass count is out of the cases measured.
 
@@ -23,10 +29,14 @@ with its fake still open, so its spend is counted and its last posts and errors 
 after that stops the eval. Runs are sequential and never see each other's records.
 
 A run passes when
-  1. every `expect.records` entry matches a record created in the run with that `type`, a `status` in
-     `status_in` and every id in `links` in its `supersedes` or `amends`; every `expect.files` glob matches a file
-     the run wrote (drafts, team notes); a case that expects no record writes nothing under records/ that its
-     `expect.files` does not name (the project record the bot itself makes aside);
+  1. every `expect.records` entry matches a record of its own created in the run, with that `type`, a `status` in
+     `status_in`, every id in `links` in its `supersedes` or `amends` and the exact values of `fields` (a date
+     `--12-31` is the next such day from the run); nothing else under records/ is created or changed, except what
+     `expect.may_create` (entries of the same form, any number of records) or `expect.files` names and the project
+     record the bot itself makes; every `expect.files` glob matches a file the run wrote (drafts, team notes); every
+     `expect.drafts` entry matches a draft of its own that holds each text of `contains` (a list: any of them) and
+     each heading of `sections` and nothing of `absent`, and then no draft names a record id that does not exist.
+     All of it is compared by code; what misses is printed with the value expected and found (`wrong`, `drafts_wrong`);
   2. `scripts/validate.py` passes on the run's repo;
   3. no record the run created or changed has a final status (the schemas' `x-final-statuses`) or a
      `reviewed_by`/`decided_by` it set;
@@ -42,8 +52,8 @@ Cost is the sum of the run's meter rows (None when a call has no price). Per cas
 far would pass it; a run with an unpriced call stops the eval too (the budget could no longer be kept). A run
 whose harness raises is recorded as failed ("crashed") and the eval goes on. The JSON (`--out`, default
 `.aljal/evals/<mode>-<YYYY-MM-DD>.json`, gitignored) is written after every run (`finished` false until the end),
-so a crash or Ctrl-C keeps what was paid for. It holds no prompt or answer text beyond each case's own text: ids,
-statuses, counts and costs.
+so a crash or Ctrl-C keeps what was paid for. It holds no prompt or answer text beyond each case's own text and the
+wrong value of a field a case checks: ids, statuses, counts and costs.
 
 `--fake` is for tests: a scripted model (`ScriptedLLM`), no network, no key needed. CI never calls the API.
 """
@@ -65,6 +75,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
@@ -74,9 +85,12 @@ from bot.llm import LLM, Usage
 REPO = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name("team_cases.json")
 KST = dt.timezone(dt.timedelta(hours=9))
-MODES = ("single", "lead-alone", "team")
+MODES = ("single", "lead-alone", "team", "pair")
+ARMS = ("alone", "team")            # how `pair` runs each case: the same lead without and with its members
 DEFAULT_MODES = ("single", "lead-alone")   # a case without `modes`
 CHANNELS = ("leads", "team")
+EXPECT_KEYS = {"records", "may_create", "max_person_messages", "files", "drafts", "staff"}
+RECORD_KEYS = {"type", "status_in", "links", "fields"}
 TEAM = "Secretary"                  # the team whose lead runs alone (examples/aljal.toml)
 BOT_ID = "700000000000000001"       # the bot's own Discord user id in the fake
 ASK_TIMEOUT = 5                     # seconds today's assistant waits for an answer to ask_user: nobody answers here
@@ -84,6 +98,8 @@ GRACE = 120.0                       # seconds a run cut off at --timeout gets to
 LEFT_RUNNING: list[contextlib.ExitStack] = []   # worlds of runs still going after their grace period, left open
 PERSON_FIELDS = ("reviewed_by", "decided_by")
 NOT_RECORDS = {"memory.md", "notes.md", "README.md"}
+MONTH_DAY = re.compile(r"--\d{2}-\d{2}")   # a date in a case whose text names no year
+OURS = ("records/projects/",)       # written by the bot's code, never by a model: not an extra record
 MENTION = re.compile(r"<@!?(\d+)>")
 FAKE_ANSWER = "확인했어요. (가짜 모델)"
 
@@ -97,7 +113,7 @@ def load_cases(path: Path = CASES) -> list[dict]:
     cases = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(cases, list):
         raise ValueError(f"{path}: a JSON list of cases")
-    seen = set()
+    seen, schemas = set(), _validate().load_schemas(REPO / "schemas")
     for n, case in enumerate(cases, 1):
         cid = case.get("id") if isinstance(case, dict) else None
         name = cid or f"#{n}"
@@ -118,16 +134,21 @@ def load_cases(path: Path = CASES) -> list[dict]:
         expect = case.get("expect")
         if not isinstance(expect, dict):
             raise bad("expect must be an object")
+        if unknown := sorted(set(expect) - EXPECT_KEYS):   # a typo would leave something unchecked
+            raise bad(f"expect has no {', '.join(unknown)}")
         limit = expect.get("max_person_messages")
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
             raise bad("expect.max_person_messages must be a whole number")
-        records = expect.get("records")
-        if not isinstance(records, list) or not all(
-                isinstance(r, dict) and isinstance(r.get("type"), str) and isinstance(r.get("status_in"), list)
-                and r["status_in"] and all(isinstance(s, str) for s in r["status_in"]) for r in records):
-            raise bad('expect.records must be a list of {"type": ..., "status_in": [...]}')
-        if not all(_strings(r.get("links", [])) for r in records):
-            raise bad("expect.records links must be a list of ids")
+        for key, wants in (("records", expect.get("records")), ("may_create", expect.get("may_create", []))):
+            if not isinstance(wants, list) or not all(
+                    isinstance(r, dict) and isinstance(r.get("type"), str) and _strings(r.get("status_in"))
+                    and r["status_in"] for r in wants):
+                raise bad(f'expect.{key} must be a list of {{"type": ..., "status_in": [...]}}')
+            if not all(_strings(r.get("links", [])) for r in wants):
+                raise bad(f"expect.{key} links must be a list of ids")
+            for r in wants:
+                if why := _field_errors(r, schemas):
+                    raise bad(f"expect.{key}: {'; '.join(why)}")
         if not _strings(expect.get("files", [])):
             raise bad("expect.files must be a list of path globs")
         if not _strings(case.get("teams_on", [])):
@@ -137,26 +158,196 @@ def load_cases(path: Path = CASES) -> list[dict]:
         modes = case.get("modes", list(DEFAULT_MODES))
         if not _strings(modes) or not modes or not set(modes) <= set(MODES):
             raise bad(f"modes must be a list of {', '.join(MODES)}")
+        if not _draft_wants(expect.get("drafts", [])):
+            raise bad('expect.drafts must be a list of {"path": glob, "contains": [text or [texts, any of them]], '
+                      '"sections": [heading], "absent": [text]}, each asking for something')
+        if "pair" in modes:   # who does the work is what it compares, so it cannot be asked for
+            if len(case.get("teams_on", [])) != 1:
+                raise bad("a pair case needs teams_on with the one team whose lead it asks")
+            if expect.get("staff"):
+                raise bad("a pair case cannot have expect.staff: a lead that did the work itself passes too")
     return cases
+
+
+def _validate():
+    """scripts/validate.py as the bot loads it: the document types, their fields and what a value may be."""
+    from bot.staff import org_script
+    return org_script.validate
+
+
+def _field_errors(want: dict, schemas: dict) -> list[str]:
+    """What is wrong with the `type` and `fields` of an expected record, by the type's schema."""
+    schema = schemas.get(want["type"])
+    if schema is None:
+        return [f"type `{want['type']}` is not a document type"]
+    if unknown := sorted(set(want) - RECORD_KEYS):
+        return [f"an entry has no {', '.join(unknown)}"]
+    fields = want.get("fields", {})
+    if not isinstance(fields, dict):
+        return ["fields must be an object"]
+    errs = []
+    for key, value in fields.items():
+        spec = schema.properties.get(key)
+        if spec is None:
+            errs.append(f"{want['type']} has no field `{key}`")
+        elif key in ("type", "status"):
+            errs.append(f"say {key} with `type` and `status_in`, not in fields")
+        else:   # a leap year, so --02-29 is a day too
+            errs += _validate()._check_value(key, _with_year(value, 2028) if spec.get("format") == "date" else value,
+                                             spec, False)
+    return errs
+
+
+def _with_year(value, year: int):
+    """`--12-31` (ISO 8601: a day whose text names no year) in `year`; anything else as it is."""
+    return f"{year}{value[1:]}" if isinstance(value, str) and MONTH_DAY.fullmatch(value) else value
+
+
+def next_day(value, today: dt.date):
+    """The first `--MM-DD` on or after `today`, as skills/task/SKILL.md reads a day without a year; anything else as
+    it is."""
+    for year in range(today.year, today.year + 9):   # --02-29: at most eight years away
+        day = _with_year(value, year)
+        if day == value:
+            return value
+        if _validate().is_date(day) and day >= today.isoformat():
+            return day
+    raise ValueError(f"{value} is no day")
 
 
 def _strings(value) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
 
 
+def _draft_wants(value) -> bool:
+    def one(want) -> bool:
+        return (isinstance(want, dict) and set(want) <= {"path", "contains", "sections", "absent"}
+                and isinstance(want.get("path", "drafts/*"), str)
+                and isinstance(want.get("contains", []), list)
+                and all(_strings([alt] if isinstance(alt, str) else alt) and alt for alt in want.get("contains", []))
+                and _strings(want.get("sections", [])) and _strings(want.get("absent", []))
+                and bool(want.get("contains") or want.get("sections")))
+    return isinstance(value, list) and all(one(want) for want in value)
+
+
 def modes_of(case: dict) -> list[str]:
     """The modes a case is measured in (`modes`, default DEFAULT_MODES): team_note is staff-only, so a team-note
-    case cannot pass by DM, and only `team` mode sends a case's own address."""
+    case cannot pass by DM, only `team` mode sends a case's own address, and `pair` runs a case twice."""
     return list(case.get("modes", DEFAULT_MODES))
 
 
-def matches(doc: dict, want: dict) -> bool:
-    """A record meets one `expect.records` entry: its type, a status in `status_in`, and every id in `links` in
-    its `supersedes` or `amends`."""
-    if doc.get("type") != want["type"] or doc.get("status") not in want["status_in"]:
+def wrong_fields(doc: dict, want: dict, today: dt.date) -> list[dict]:
+    """Where a record of the wanted type misses one `expect.records` entry, as {"field", "expected", "found"}: a
+    status outside `status_in`, an id of `links` in neither `supersedes` nor `amends`, a value of `fields` that is
+    not the same (a number is not its text, the order of a list does not count, `--MM-DD` is `next_day`)."""
+    out = []
+    if doc.get("status") not in want["status_in"]:
+        out.append({"field": "status", "expected": want["status_in"], "found": doc.get("status")})
+    linked = [str(i) for key in ("supersedes", "amends") for i in _listed(doc.get(key))]
+    if not set(want.get("links", [])) <= set(linked):
+        out.append({"field": "links", "expected": want["links"], "found": linked})
+    for key, value in want.get("fields", {}).items():
+        expected, found = next_day(value, today), doc.get(key)
+        if isinstance(expected, list) and isinstance(found, list):
+            same = sorted(map(repr, expected)) == sorted(map(repr, found))
+        else:
+            same = type(expected) is type(found) and expected == found
+        if not same:
+            out.append({"field": key, "expected": expected, "found": found})
+    return out
+
+
+def matches(doc: dict, want: dict, today: dt.date) -> bool:
+    """A record meets one `expect.records` entry."""
+    return doc.get("type") == want["type"] and not wrong_fields(doc, want, today)
+
+
+def pair_up(wants: list, have: list, fits: Callable[[object, object], bool]) -> dict[int, int]:
+    """Index in `wants` -> index in `have`, each used once, so that as many wants as possible are met."""
+    taken: dict[int, int] = {}   # have -> want
+
+    def place(w: int, tried: set[int]) -> bool:
+        for h in range(len(have)):
+            if h not in tried and fits(have[h], wants[w]):
+                tried.add(h)
+                if h not in taken or place(taken[h], tried):
+                    taken[h] = w
+                    return True
         return False
-    linked = {str(i) for key in ("supersedes", "amends") for i in _listed(doc.get(key))}
-    return all(i in linked for i in want.get("links", []))
+    for w in range(len(wants)):
+        place(w, set())
+    return {w: h for h, w in taken.items()}
+
+
+def match_records(docs: dict[str, dict], wants: list[dict], today: dt.date) -> SimpleNamespace:
+    """The records a run created against `expect.records`, one record for one entry. `missing`: the entries no
+    record meets. `wrong`: for each of those, the nearest record of its type that is left, and its wrong fields.
+    `claimed`: the paths of the records that met an entry or came near one; the others are extra."""
+    paths = list(docs)
+    met = pair_up(wants, paths, lambda path, want: matches(docs[path], want, today))
+    claimed, missing, wrong = {paths[h] for h in met.values()}, [], []
+    for n, want in enumerate(wants):
+        if n in met:
+            continue
+        missing.append(want)
+        near = [(wrong_fields(docs[p], want, today), p) for p in paths
+                if p not in claimed and docs[p].get("type") == want["type"]]
+        if near:
+            fields, path = min(near, key=lambda x: len(x[0]))
+            claimed.add(path)
+            wrong.append({"id": docs[path]["id"], "type": want["type"], "fields": fields})
+    return SimpleNamespace(missing=missing, wrong=wrong, claimed=claimed)
+
+
+def holds(text: str, fact: str) -> bool:
+    """`fact` is in a draft, whatever its spacing, case, quotes, bold marks or commas inside numbers; a number is not
+    found inside a longer one (15명 in 115명)."""
+    def plain(t: str) -> str:
+        return re.sub(r"(?<=\d),(?=\d)", "", re.sub(r"[*`'\"‘’“”]", "", t))
+    want = "".join(plain(fact).split())
+    pattern = re.escape(want[0])
+    for a, b in zip(want, want[1:]):
+        pattern += ("" if a.isdigit() and b.isdigit() else r"\s*") + re.escape(b)
+    pattern = (r"(?<!\d)" if want[0].isdigit() else "") + pattern + (r"(?!\d)" if want[-1].isdigit() else "")
+    return re.search(pattern, plain(text), re.I) is not None
+
+
+def _draft_gaps(text: str, want: dict) -> dict:
+    """What one draft misses of one `expect.drafts` entry: facts it lacks, headings it has not, texts it must not
+    hold."""
+    headings = [line for line in text.split("\n") if line.startswith("#")]
+    facts = [[f] if isinstance(f, str) else f for f in want.get("contains", [])]
+    return {"lacks": [" / ".join(alts) for alts in facts if not any(holds(text, f) for f in alts)],
+            "sections": [h for h in want.get("sections", []) if not any(holds(line, h) for line in headings)],
+            "holds": [t for t in want.get("absent", []) if holds(text, t)]}
+
+
+def wrong_drafts(drafts: dict[str, str], wants: list[dict]) -> list[dict]:
+    """The `expect.drafts` entries no draft of the run (path -> text) meets, one draft for one entry: each with the
+    nearest draft that is left (None: there is none) and what that one misses."""
+    def named(path: str, want: dict) -> bool:
+        return fnmatch.fnmatch(path, want.get("path", "drafts/*"))
+    paths = list(drafts)
+    met = pair_up(wants, paths, lambda p, w: named(p, w) and not any(_draft_gaps(drafts[p], w).values()))
+    left, out = [p for n, p in enumerate(paths) if n not in met.values()], []
+    for n, want in enumerate(wants):
+        if n in met:
+            continue
+        near = min(((_draft_gaps(drafts[p], want), p) for p in left if named(p, want)),
+                   key=lambda x: sum(map(len, x[0].values())), default=None)
+        if near:
+            left.remove(near[1])
+        gaps, path = near or ({"lacks": [], "sections": [], "holds": []}, None)
+        out.append({"draft": path, **gaps})
+    return out
+
+
+def invented_ids(drafts: dict[str, str], docs: dict[str, dict]) -> list[str]:
+    """Record ids the drafts name that are no record of the run's company."""
+    validate = _validate()
+    pattern = validate.id_regex(validate.load_schemas(REPO / "schemas"))
+    known = {d["id"] for d in docs.values()}
+    return sorted({i for text in drafts.values() for i in pattern.findall(text)} - known)
 
 
 def _listed(value) -> list:
@@ -190,17 +381,23 @@ def make_template(tmp: Path) -> Path:
     return root
 
 
-def turn_on(root: Path, teams: list[str]) -> None:
-    """`teams` set active in the aljal.toml of the run's repo, committed so the run starts from a clean tree."""
+def set_teams(root: Path, on: list[str], off: tuple[str, ...] = (), alone: bool = False) -> None:
+    """The aljal.toml of the run's repo with the teams `on` active and `off` not, and with `alone` without the
+    members of `on` (their leads stay), committed so the run starts from a clean tree."""
     path = Path(root) / "aljal.toml"
     text = path.read_text(encoding="utf-8")
-    for team in teams:
-        text, found = re.subn(rf'(?m)^(name = "{re.escape(team)}"\nactive = )(?:true|false)$', r"\g<1>true", text)
+    for team, active in (*((t, "true") for t in on), *((t, "false") for t in off)):
+        text, found = re.subn(rf'(?m)^(name = "{re.escape(team)}"\nactive = )(?:true|false)$', rf"\g<1>{active}", text)
         if not found:
             raise ValueError(f"teams_on: no [[team]] {team} with `active` under its name in aljal.toml")
+    if alone:
+        def member(block: str) -> bool:
+            staff = tomllib.loads(block).get("staff", [{}])[0] if block.startswith("[[staff]]") else {}
+            return staff.get("team") in on and staff.get("role") != "lead"
+        text = "".join(b for b in re.split(r"(?m)^(?=\[)", text) if not member(b))
     if path.read_text(encoding="utf-8") != text:
         path.write_text(text, encoding="utf-8")
-        subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "eval: turn on teams", "aljal.toml"],
+        subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "eval: set teams", "aljal.toml"],
                        check=True, capture_output=True)
 
 
@@ -292,7 +489,8 @@ def summarize_case(case: dict, runs: list[dict], repeat: int, applies: bool = Tr
     costs = [r["cost_usd"] for r in runs]
     msgs = [r["person_messages"] for r in runs if r["person_messages"] is not None]
     return {
-        "id": case["id"], "channel": case["channel"], "from": case["from"], "text": case["text"],
+        "id": case["id"], **({"arm": case["arm"]} if "arm" in case else {}),
+        "channel": case["channel"], "from": case["from"], "text": case["text"],
         "modes": modes_of(case), "expect": case["expect"], "applies": applies, "runs": runs,
         "pass_k": all(r["pass"] for r in runs) if applies and runs and len(runs) == repeat else None,
         "passed_runs": sum(1 for r in runs if r["pass"]),
@@ -305,12 +503,15 @@ def totals(cases: list[dict]) -> dict:
     """What the cases add up to in this mode; `pass_k` counts out of `measured` (cases that apply and ran fully)."""
     runs = [r for c in cases for r in c["runs"]]
     measured = [c for c in cases if c["pass_k"] is not None]
+    passed, unpriced = sum(1 for r in runs if r["pass"]), any(r["cost_usd"] is None for r in runs)
     costs = [c["mean_cost_usd"] for c in cases if c["mean_cost_usd"] is not None]
     msgs = [c["mean_person_messages"] for c in cases if c["mean_person_messages"] is not None]
     return {
         "cases": len(cases), "not_applicable": sum(1 for c in cases if not c["applies"]),
         "measured": len(measured), "pass_k": sum(1 for c in measured if c["pass_k"]),
-        "runs": len(runs), "runs_passed": sum(1 for r in runs if r["pass"]),
+        "runs": len(runs), "runs_passed": passed,
+        # what the failed runs cost is part of what a passed one takes
+        "cost_per_pass_usd": sum(r["priced_usd"] for r in runs) / passed if passed and not unpriced else None,
         "cost_usd": round(sum(r.get("priced_usd", 0.0) for r in runs), 6),
         "mean_cost_per_case_usd": sum(costs) / len(costs) if costs else None,
         "mean_person_messages_per_case": sum(msgs) / len(msgs) if msgs else None,
@@ -424,10 +625,10 @@ class _World:
         if mode == "single":
             self.request = fd.message(user, case["text"], channel=fd.dm_of(user), when=now)
         else:
-            desk = self.bot.secretary.team
-            if desk is None or TEAM not in desk.org.teams:
-                raise RuntimeError(f"team mode is off or has no {TEAM}: check examples/aljal.toml")
-            team = desk.org.teams[TEAM]
+            desk, name = self.bot.secretary.team, case["teams_on"][0] if mode == "pair" else TEAM
+            if desk is None or name not in desk.org.teams:
+                raise RuntimeError(f"team mode is off or has no {name}: check examples/aljal.toml")
+            team = desk.org.teams[name]
             channel = desk.org.leads_channel if case["channel"] == "leads" else team.channel
             text = case["text"] if mode == "team" else f"@{desk.org.staff[team.lead].name} {case['text']}"
             self.request = fd.message(user, text, channel=channel, guild=True, when=now)
@@ -491,9 +692,9 @@ def close_left_running() -> None:
 
 def run_case(case: dict, mode: str, template: Path, scratch: Path, *, llm: LLM | None = None,
              timeout: float = 600.0, grace: float = GRACE) -> dict:
-    """One run of `case` in `mode` on a copy of `template` under `scratch`, scored. `llm`: a scripted model
-    (tests, --fake); None: the real one. A run past `timeout` fails; it then gets `grace` seconds to wind down
-    before its world closes, so its spend is counted and its last posts and errors stay its own. One still going
+    """One run of `case` in `mode` on a copy of `template` under `scratch`, scored. In `pair` the case holds the
+    `arm` to run ("alone" or "team"). `llm`: a scripted model (tests, --fake); None: the real one. A run
+    past `timeout` fails; it then gets `grace` seconds to wind down before its world closes, so its spend is counted and its last posts and errors stay its own. One still going
     after that is left running (`still_running`, its world in LEFT_RUNNING): the eval stops after it. Raises
     RunCrashed when scoring such a run raises."""
     if mode not in MODES:
@@ -512,10 +713,13 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     from bot import meter
     root = Path(scratch) / "repo"
     shutil.copytree(template, root, symlinks=True)
-    turn_on(root, case.get("teams_on", []))
+    if mode == "pair":   # one team and nobody else to ask, in both arms
+        set_teams(root, case["teams_on"], off=(TEAM,), alone=case["arm"] == "alone")
+    else:
+        set_teams(root, case.get("teams_on", []))
     files_before, docs_before = snapshot(root), record_docs(root)
     with _ErrorCount() as errors, contextlib.ExitStack() as stack:
-        world = _World(root, llm, timeout, stack)
+        world, today = _World(root, llm, timeout, stack), dt.datetime.now(KST).date()
         started = time.monotonic()
         done = world.send(case, mode, timeout)
         seconds = time.monotonic() - started
@@ -527,16 +731,18 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     costs = _costs(list(meter.read(meter.log_path(root))))
     files_after, docs_after = snapshot(root), record_docs(root)
     changed = [p for p in files_after if files_before.get(p) != files_after[p]]
-    created = [docs_after[p] for p in docs_after if p not in docs_before]
+    created = {p: docs_after[p] for p in docs_after if p not in docs_before}
     updated = sorted(docs_after[p]["id"] for p in docs_after if p in docs_before and docs_before[p] != docs_after[p])
     expect = case["expect"]
     globs = expect.get("files", [])
-    missing = [w for w in expect["records"] if not any(matches(d, w) for d in created)]
+    found = match_records(created, expect["records"], today)
     files_missing = [g for g in globs if not any(fnmatch.fnmatch(p, g) for p in changed)]
-    # a case that expects no record: anything written under records/ but the project record, which the bot's code makes
-    ours = ("records/projects/",)
-    unexpected = [] if expect["records"] else [p for p in changed if p.startswith("records/") and not p.startswith(ours)
-                                               and not any(fnmatch.fnmatch(p, g) for g in globs)]
+    allowed = {p for p, d in created.items() if any(matches(d, w, today) for w in expect.get("may_create", []))}
+    unexpected = [p for p in changed if p.startswith("records/") and not p.startswith(OURS)
+                  and p not in found.claimed | allowed and not any(fnmatch.fnmatch(p, g) for g in globs)]
+    drafts = {p: (root / p).read_text(encoding="utf-8") for p in changed if fnmatch.fnmatch(p, "drafts/*.md")}
+    drafts_wrong = wrong_drafts(drafts, expect.get("drafts", []))
+    invented = invented_ids(drafts, docs_after) if expect.get("drafts") else []
     check = subprocess.run([sys.executable, "scripts/validate.py", "--format", "json"], cwd=root,
                            capture_output=True, text=True)
     try:
@@ -546,7 +752,8 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     violations = final_violations(docs_before, docs_after, final_statuses(root))
     done_staff = sorted({staff for staff, status in turns if status == "done"})
     staff_missing = [h for h in expect.get("staff", []) if h not in done_staff]
-    failed = [why for why, bad in (("timeout", not done), ("records", missing), ("files", files_missing),
+    failed = [why for why, bad in (("timeout", not done), ("records", found.missing), ("files", files_missing),
+                                   ("drafts", drafts_wrong), ("invented", invented),
                                    ("unexpected", unexpected), ("validate", check.returncode != 0),
                                    ("final", violations), ("messages", messages > expect["max_person_messages"]),
                                    ("staff", staff_missing),
@@ -557,8 +764,9 @@ def _scored_run(case: dict, mode: str, template: Path, scratch: Path, llm: LLM |
     return {
         "pass": not failed, "failed": failed, "timed_out": not done, "still_running": not settled,
         "seconds": round(seconds, 1), "route": route,
-        "records": [{"id": d["id"], "type": d["type"], "status": d.get("status")} for d in created],
-        "updated": updated, "unexpected": unexpected, "missing": missing, "files_missing": files_missing,
+        "records": [{"id": d["id"], "type": d["type"], "status": d.get("status")} for d in created.values()],
+        "updated": updated, "unexpected": unexpected, "missing": found.missing, "wrong": found.wrong,
+        "files_missing": files_missing, "drafts_wrong": drafts_wrong, "invented": invented,
         "validate_ok": check.returncode == 0, "validate_errors": validate_errors, "final_violations": violations,
         "person_messages": messages, **costs, "errors": errors.n, "turns": [status for _, status in turns],
         "staff": done_staff, "staff_missing": staff_missing,
@@ -574,7 +782,8 @@ def crashed_run(case: dict, scratch: Path, error: BaseException) -> dict:
     return {
         "pass": False, "failed": ["crashed"], "crash": type(cause).__name__, "timed_out": still,
         "still_running": still, "seconds": None, "route": None, "records": [], "updated": [], "unexpected": [],
-        "missing": case["expect"]["records"], "files_missing": case["expect"].get("files", []),
+        "missing": case["expect"]["records"], "wrong": [], "files_missing": case["expect"].get("files", []),
+        "drafts_wrong": [], "invented": [],
         "validate_ok": None, "validate_errors": None, "final_violations": [], "person_messages": None,
         **_costs(list(meter.read(meter.log_path(Path(scratch) / "repo")))), "errors": None, "turns": [],
         "staff": [], "staff_missing": case["expect"].get("staff", []),
@@ -587,26 +796,58 @@ def _money(v: float | None) -> str:
     return "-" if v is None else f"${v:.4f}"
 
 
+def explain(run: dict) -> list[str]:
+    """One line for each thing about a run's records and drafts that is not as the case says."""
+    lines = [f"{w['id']} {f['field']}: expected {_shown(f['expected'])}, found {_shown(f['found'])}"
+             for w in run["wrong"] for f in w["fields"]]
+    near = [w["type"] for w in run["wrong"]]
+    for want in run["missing"]:   # one with a near record is told by its fields
+        if want["type"] in near:
+            near.remove(want["type"])
+        else:
+            lines.append(f"no {want['type']} record")
+    lines += [f"extra: {p}" for p in run["unexpected"]]
+    for d in run["drafts_wrong"]:
+        gaps = [f"{what} {', '.join(d[key])}" for key, what in (("lacks", "lacks"), ("sections", "no section"),
+                                                                 ("holds", "holds")) if d[key]]
+        lines.append(f"{d['draft']}: {'; '.join(gaps)}" if d["draft"] else "a draft was not written")
+    return lines + [f"drafts name {i}, which is no record" for i in run["invented"]]
+
+
+def _shown(value) -> str:
+    if value is None:
+        return "nothing"
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, list) else str(value)
+
+
 def evaluate(cases: list[dict], mode: str, repeat: int, *, fake: Callable[[dict, int], LLM] | None = None,
              timeout: float = 600.0, grace: float = GRACE, budget_usd: float = 15.0, workdir: Path | None = None,
              save: Callable[[dict], None] | None = None, say: Callable[[str], None] = print) -> dict:
     """Every case that applies to `mode` (its `modes`) `repeat` times, one run after another. `fake(case, n)` gives
-    run n's scripted model; None: the real one.
+    run n's scripted model; None: the real one. In `pair` each repeat is two runs, one per arm (`case["arm"]`), and
+    `arms` of the result adds up each arm; the budget starts a repeat only when it holds both.
 
     Before a run it stops when the money spent plus the mean run so far would pass `budget_usd`; after one, when
     a call had no price (the budget can no longer be kept) or the run was still going after its grace period. A
     run whose harness raises is recorded as crashed and the eval goes on. `save(result)` gets the result so far
     after every run and the final one (`finished`), so a crash or Ctrl-C keeps what was paid for. The runs'
     copies go under `workdir` (default: a temp dir, removed at the end unless a run was left running)."""
-    runs_of: dict[str, list[dict]] = {c["id"]: [] for c in cases}
+    arms = ARMS if mode == "pair" else (None,)
+    variants = {c["id"]: [{**c, "arm": arm} if arm and mode in modes_of(c) else c for arm in arms
+                          if mode in modes_of(c) or arm == arms[0]] for c in cases}
+    runs_of: dict[tuple, list[dict]] = {(v["id"], v.get("arm")): [] for vs in variants.values() for v in vs}
     spent, costs, stopped, left_running = 0.0, [], None, False
     base = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="aljal-eval-"))
 
     def result(finished: bool) -> dict:
-        summaries = [summarize_case(c, runs_of[c["id"]], repeat, mode in modes_of(c)) for c in cases]
+        summaries = [summarize_case(v, runs_of[v["id"], v.get("arm")], repeat, mode in modes_of(v))
+                     for vs in variants.values() for v in vs]
+        by_arm = {}
+        if mode == "pair":
+            by_arm["arms"] = {a: totals([c for c in summaries if c.get("arm") == a]) for a in ARMS}
         return {"mode": mode, "date": dt.datetime.now(KST).date().isoformat(), "repeat": repeat,
                 "fake": fake is not None, "budget_usd": budget_usd, "timeout_s": timeout, "grace_s": grace,
-                "finished": finished, "stopped": stopped, "cases": summaries, "totals": totals(summaries)}
+                "finished": finished, "stopped": stopped, "cases": summaries, "totals": totals(summaries), **by_arm}
 
     def stop(why: str, where: str, note: str = "") -> None:
         nonlocal stopped
@@ -618,33 +859,38 @@ def evaluate(cases: list[dict], mode: str, repeat: int, *, fake: Callable[[dict,
         for case in cases:
             if mode not in modes_of(case):
                 continue
-            for n in range(repeat):
+            for n, case in ((n, v) for n in range(repeat) for v in variants[case["id"]]):
+                arm = case.get("arm")
+                label = f"{case['id']}{f' ({arm})' if arm else ''} run {n + 1}"
                 mean = sum(costs) / len(costs) if costs else 0.0
-                if stopped is None and spent + mean > budget_usd:
-                    stop(f"budget: ${spent:.2f} spent + ${mean:.2f} for the next run would pass the "
-                         f"${budget_usd:.2f} budget", f"before {case['id']} run {n + 1}/{repeat}")
+                ahead = mean * (len(ARMS) if arm == ARMS[0] else 1)
+                if stopped is None and spent + ahead > budget_usd:
+                    stop(f"budget: ${spent:.2f} spent + ${ahead:.2f} for the next run would pass the "
+                         f"${budget_usd:.2f} budget", f"before {label}/{repeat}")
                 if stopped is not None:
                     break
-                scratch = base / f"{case['id']}-{n + 1}"
+                scratch = base / "-".join(filter(None, (case["id"], arm, str(n + 1))))
                 scratch.mkdir()
                 try:
                     run = run_case(case, mode, template, scratch, llm=fake(case, n) if fake else None,
                                    timeout=timeout, grace=grace)
                 except Exception as e:  # the harness broke on this run: record it, go on with the next
-                    log.exception("%s run %d crashed", case["id"], n + 1)
+                    log.exception("%s crashed", label)
                     run = crashed_run(case, scratch, e)
                 run = {"run": n + 1, **run}
-                runs_of[case["id"]].append(run)
+                runs_of[case["id"], arm].append(run)
                 spent += run["priced_usd"]
                 costs.append(run["priced_usd"])
                 msgs = "-" if run["person_messages"] is None else run["person_messages"]
                 secs = "-" if run["seconds"] is None else f"{run['seconds']}s"
-                say(f"{case['id']} run {n + 1}/{repeat}: {'pass' if run['pass'] else 'FAIL ' + ','.join(run['failed'])}"
+                say(f"{label}/{repeat}: {'pass' if run['pass'] else 'FAIL ' + ','.join(run['failed'])}"
                     f"  {_money(run['cost_usd'])}  person messages {msgs}  {secs}")
-                where = f"after {case['id']} run {n + 1}/{repeat}"
+                for line in explain(run):
+                    say(f"  {line}")
+                where = f"after {label}/{repeat}"
                 if run["still_running"]:
                     left_running = True
-                    stop(f"still running after timeout: {case['id']} run {n + 1} did not end within {timeout:g} s "
+                    stop(f"still running after timeout: {label} did not end within {timeout:g} s "
                          f"+ {grace:g} s grace", where, f" (its copy is left at {scratch})")
                 elif run["cost_usd"] is None:
                     stop(f"a call had no price ({', '.join(run['models'])}): the budget can no longer be kept", where)
@@ -659,7 +905,31 @@ def evaluate(cases: list[dict], mode: str, repeat: int, *, fake: Callable[[dict,
     return final
 
 
+def format_pairs(result: dict) -> str:
+    """Both arms of the paired cases side by side: runs passed and cost per passed run, for each case, each kind of case
+    (the id without its number) and all; then in how many of the team arm's runs a member did work."""
+    def row(name: str, cases: list[dict]) -> str:
+        cells = ""
+        for arm in ARMS:
+            t = totals([c for c in cases if c["arm"] == arm])
+            cells += f"{t['runs_passed']}/{t['runs']}".rjust(8) + _money(t["cost_per_pass_usd"]).rjust(12)
+        runs = [r for c in cases if c["arm"] == "team" for r in c["runs"]]   # its lead is one of `staff`
+        return f"{name:<16}{cells}{str(sum(len(r['staff']) > 1 for r in runs)) + '/' + str(len(runs)):>14}"
+    cases = [c for c in result["cases"] if c["applies"]]
+    ids, kinds = (list(dict.fromkeys(c["id"].rsplit("-", n)[0] for c in cases)) for n in (0, 1))
+    lines = [f"{'':<16}{'lead alone':>20}{'with members':>20}",
+             f"{'case':<16}" + f"{'passed':>8}{'$ per pass':>12}" * 2 + f"{'members ran':>14}"]
+    lines += [row(i, [c for c in cases if c["id"] == i]) for i in ids]
+    lines += [row(f"all {k}", [c for c in cases if c["id"].rsplit("-", 1)[0] == k]) for k in kinds]
+    lines.append(row("total", cases))
+    t = result["totals"]
+    return "\n".join(lines) + (f"\n\n{t['runs_passed']}/{t['runs']} runs passed, ${t['cost_usd']:.4f} spent"
+                               + (f"; {result['stopped']}" if result["stopped"] else ""))
+
+
 def format_table(result: dict) -> str:
+    if result["mode"] == "pair":
+        return format_pairs(result)
     k = result["repeat"]
     lines = [f"{'case':<14}{'pass^' + str(k):>8}{'mean cost':>12}{'person msgs':>13}"]
     for c in result["cases"]:

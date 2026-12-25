@@ -4,6 +4,7 @@ A run copies the example company, sends one case as a DM to today's assistant (`
 channel (`lead-alone`) through the Discord fake, waits until the bot is idle, and scores what it left behind.
 """
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import agent
+from bot import agent, staff
 from bot.bench import team_eval
 from bot.tests import fake_discord as fd
 
@@ -33,6 +34,35 @@ DECISION = {"type": "decision", "title": "고객 문의는 고객별 채널에�
             "fields": {"status": "proposed", "deciders": ["@minji", "@jun", "@seoyeon"], "amends": ["DEC-0002"]},
             "body": "## 배경\n\nops 채널이 시끄럽다.\n\n## 선택지\n\n- 고객별 채널\n\n"
                     "## 결정\n\n고객 문의는 고객별 채널에서 받는다.\n\n## 영향\n\nops는 알림과 장애 스레드만.\n"}
+TODAY = dt.date(2026, 12, 25)
+PAIR = {"id": "pair-x-1", "channel": "leads", "from": "@minji", "modes": ["pair"], "teams_on": ["Product"],
+        "text": "좌석제 가격을 한 장으로 정리한 문서 초안을 만들어 주세요.",
+        "expect": {"records": [], "max_person_messages": 4,
+                   "drafts": [{"contains": ["DEC-0001", ["15,000원", "1만 5천원"]], "sections": ["가격"]}]}}
+
+
+def doc_draft(body, name="seat-price"):
+    return {"tool": "write_draft", "input": {"kind": "doc", "source": "discord", "name": name,
+                                              "text": f"---\ntitle: 좌석제\n---\n\n{body}\n"}}
+
+
+GOOD_DRAFT = doc_draft("## 가격\n\n1석 월 15,000원 (DEC-0001)")
+HAND_OFF = {"tool": "assign", "input": {"member": "@pm1", "task": "가격 문서", "deliver": "초안", "web": "아니오"}}
+ALONE = [[GOOD_DRAFT], [{"text": "초안을 썼어요"}]]
+WITH_MEMBER = [[HAND_OFF], [{"text": "Nora에게 맡겼어요"}], [GOOD_DRAFT], [{"text": "썼어요"}], [{"text": "초안이 준비됐어요"}]]
+
+
+class SeesTools(team_eval.ScriptedLLM):
+    """Keeps the names of the tools and the text each call was given."""
+
+    def __init__(self, steps):
+        super().__init__(steps)
+        self.tools, self.asked = [], []
+
+    def stream(self, **kw):
+        self.tools.append({t["name"] for t in kw.get("tools") or []})
+        self.asked.append(json.dumps(kw.get("messages"), ensure_ascii=False, default=str))
+        return super().stream(**kw)
 
 
 def quiet(*_):
@@ -44,7 +74,7 @@ class WritesPastTheToolbox(team_eval.ScriptedLLM):
     repo (the toolbox refuses one): what scoring meets if a record gets in some other way."""
     RECORD = ("---\ntype: decision\nid: DEC-0004\ntitle: \"고객 문의는 고객별 채널에서 받는다\"\ndate: 2026-12-21\n"
               "owner: \"@minji\"\nstatus: proposed\ncreated_by: agent\nreviewed_by: \"\"\n"
-              "deciders: [\"@minji\", \"@jun\"]\nsupersedes: [DEC-0002]\n---\n\n"
+              "deciders: [\"@minji\", \"@jun\", \"@seoyeon\"]\nsupersedes: [DEC-0002]\n---\n\n"
               "# 고객 문의는 고객별 채널에서 받는다\n\n## 배경\n\n시끄럽다.\n\n## 선택지\n\n- 고객별 채널\n\n"
               "## 결정\n\n고객별 채널.\n\n## 영향\n\nops는 알림만.\n")
 
@@ -179,21 +209,20 @@ class RunScoringTests(unittest.TestCase):
 
     def test_linked_records_must_amend_or_supersede_the_id(self):
         case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["decision-2"]
-        self.assertEqual(case["expect"]["records"], [{"type": "decision", "status_in": ["proposed"],
-                                                      "links": ["DEC-0002"]}])
+        self.assertEqual(case["expect"]["records"][0]["links"], ["DEC-0002"])
         run = self.run_case("lead-alone", [[{"tool": "create_record", "input": DECISION}]], case=case, name="amends")
         self.assertTrue(run["pass"], run)
         alone = {**DECISION, "fields": {k: v for k, v in DECISION["fields"].items() if k != "amends"}}
         run = self.run_case("lead-alone", [[{"tool": "create_record", "input": alone}]], case=case, name="alone")
         self.assertEqual(run["missing"], case["expect"]["records"])
         superseding = {**alone, "fields": {**alone["fields"], "supersedes": "DEC-0002"}}
-        self.assertTrue(team_eval.matches({**superseding["fields"], "type": "decision"}, case["expect"]["records"][0]))
+        self.assertTrue(team_eval.matches({**superseding["fields"], "type": "decision"}, case["expect"]["records"][0], TODAY))
 
     def test_a_list_valued_supersedes_fails_validate_and_does_not_crash_scoring(self):
         want = {"type": "decision", "status_in": ["proposed"], "links": ["DEC-0002"]}
         listed = {"type": "decision", "status": "proposed", "supersedes": ["DEC-0002"]}
-        self.assertTrue(team_eval.matches(listed, want))
-        self.assertFalse(team_eval.matches({**listed, "supersedes": [{"id": "DEC-0002"}], "amends": [[1]]}, want))
+        self.assertTrue(team_eval.matches(listed, want, TODAY))
+        self.assertFalse(team_eval.matches({**listed, "supersedes": [{"id": "DEC-0002"}], "amends": [[1]]}, want, TODAY))
         case = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}["decision-2"]
         scratch = self.tmp / "listed"
         scratch.mkdir()
@@ -207,6 +236,108 @@ class RunScoringTests(unittest.TestCase):
         run = self.run_case("single", SAYS_IT, case=case)
         self.assertEqual(run["files_missing"], ["drafts/*-mail*.md"])
         self.assertFalse(run["pass"])
+
+
+    def approval_case(self, *wants, **expect):
+        records = list(wants) or [{**CASE["expect"]["records"][0], "fields": {"amount": 3800000, "owner": "@jun"}}]
+        return {**CASE, "expect": {"records": records, "max_person_messages": 5, **expect}}
+
+    def test_a_wrong_amount_fails_and_the_result_says_which_field(self):
+        wrong = {**APPROVAL, "fields": {**APPROVAL["fields"], "amount": 8300000},
+                 "body": APPROVAL["body"].replace("3,800,000", "8,300,000").replace("1,900,000", "4,150,000")}
+        self.assertTrue(self.run_case("lead-alone", MAKES_IT, case=self.approval_case(), name="right")["pass"])
+        run = self.run_case("lead-alone", [[{"tool": "create_record", "input": wrong}]], case=self.approval_case())
+        self.assertEqual(run["failed"], ["records"], run)          # nothing else is wrong with it
+        self.assertEqual(run["wrong"], [{"id": "APR-0003", "type": "approval", "fields": [
+            {"field": "amount", "expected": 3800000, "found": 8300000}]}])
+
+    def test_a_wrong_owner_fails(self):
+        task = {"type": "task", "title": "배포 스크립트 고치기", "owner": "@seoyeon", "date": "2026-12-21",
+                "fields": {"status": "proposed", "requested_by": "@minji", "due": "2026-12-31", "source": "discord"},
+                "body": "## 할 일\n\n배포 스크립트를 고친다.\n\n## 완료 기준\n\n- 경고가 나온다\n"}
+        want = {"type": "task", "status_in": ["proposed"], "fields": {"owner": "@jun", "due": "2026-12-31"}}
+        run = self.run_case("lead-alone", [[{"tool": "create_record", "input": task}]], case=self.approval_case(want))
+        self.assertEqual(run["failed"], ["records"], run)
+        self.assertEqual(run["wrong"][0]["fields"], [{"field": "owner", "expected": "@jun", "found": "@seoyeon"}])
+
+    def test_an_extra_record_fails_a_case_that_expects_one(self):
+        steps = [[{"tool": "create_record", "input": APPROVAL}, {"tool": "create_record", "input": DECISION}]]
+        run = self.run_case("lead-alone", steps, case=self.approval_case())
+        self.assertEqual((run["missing"], run["unexpected"]), ([], ["records/decisions/DEC-0004.md"]))
+        self.assertEqual(run["failed"], ["unexpected"], run)
+        allowed = self.approval_case(may_create=[{"type": "decision", "status_in": ["proposed"]}])
+        self.assertTrue(self.run_case("lead-alone", steps, case=allowed, name="allowed")["pass"])
+
+    def test_one_record_does_not_meet_two_expectations(self):
+        want = CASE["expect"]["records"][0]
+        run = self.run_case("lead-alone", MAKES_IT, case=self.approval_case(want, want))
+        self.assertEqual((run["missing"], run["failed"]), ([want], ["records"]), run)
+
+    def test_a_changed_record_fails_a_case_that_expects_a_new_one(self):
+        change = {"tool": "update_record", "input": {"id": "DEC-0003", "fields": {"review_by": "2027-06-30"}}}
+        run = self.run_case("lead-alone", [[{"tool": "create_record", "input": APPROVAL}, change]],
+                            case=self.approval_case())
+        self.assertEqual((run["updated"], run["unexpected"]), (["DEC-0003"], ["records/decisions/DEC-0003.md"]), run)
+
+    def test_a_draft_that_lacks_a_fact_or_names_an_unknown_record_fails(self):
+        case = {**PAIR, "arm": "alone"}
+        bad = doc_draft("## 가격\n\n1석 월 25,000원 (DEC-0001, DEC-0099)")
+        run = self.run_case("pair", [[bad]], case=case)
+        self.assertEqual(run["failed"], ["drafts", "invented"], run)
+        (wrong,) = run["drafts_wrong"]
+        self.assertEqual((wrong["lacks"], wrong["sections"], wrong["holds"]), (["15,000원 / 1만 5천원"], [], []))
+        self.assertRegex(wrong["draft"], r"^drafts/discord-\d{8}-seat-price-doc\.md$")
+        self.assertEqual(run["invented"], ["DEC-0099"])
+
+
+class PairTests(unittest.TestCase):
+    """The same case for a lead alone and for the lead with its members."""
+
+    def evaluate(self, steps, cases=(PAIR,), repeat=1, **kw):
+        self.llms = []
+
+        def fake(case, n):
+            self.llms.append((case["arm"], SeesTools(steps[case["arm"]])))
+            return self.llms[-1][1]
+        return team_eval.evaluate(list(cases), "pair", repeat, fake=fake, timeout=30, say=quiet, **kw)
+
+    def test_both_arms_get_the_same_request_and_only_one_has_members(self):
+        result = self.evaluate({"alone": ALONE, "team": WITH_MEMBER})
+        (_, alone), (_, team) = self.llms
+        self.assertNotIn("assign", alone.tools[0])
+        self.assertIn("assign", team.tools[0])
+        self.assertNotIn("ask_team", alone.tools[0] | team.tools[0])   # no other team runs in either arm
+        for llm in (alone, team):
+            self.assertIn(PAIR["text"], llm.asked[0])
+        self.assertEqual([(c["id"], c["arm"], c["pass_k"], c["runs"][0]["staff"]) for c in result["cases"]],
+                         [("pair-x-1", "alone", True, ["@product-lead"]),
+                          ("pair-x-1", "team", True, ["@pm1", "@product-lead"])])
+        self.assertAlmostEqual(result["arms"]["alone"]["cost_per_pass_usd"], 2 * CALL)
+        self.assertAlmostEqual(result["arms"]["team"]["cost_per_pass_usd"], 5 * CALL)
+        row = next(line for line in team_eval.format_table(result).splitlines() if line.startswith("pair-x-1"))
+        self.assertRegex(row, r"1/1\s+\$0\.0006\s+1/1\s+\$0\.0015\s+1/1$")
+
+    def test_a_team_whose_lead_did_the_work_itself_passes_too(self):
+        result = self.evaluate({"alone": ALONE, "team": ALONE})
+        self.assertEqual([c["pass_k"] for c in result["cases"]], [True, True])
+        self.assertRegex(team_eval.format_table(result), r"(?m)^pair-x-1 .*\s0/1$")   # members ran in no run
+
+    def test_every_team_a_pair_names_can_run_without_its_members(self):
+        teams = {c["teams_on"][0]: c for c in team_eval.load_cases(team_eval.CASES) if "pair" in team_eval.modes_of(c)}
+        self.assertGreater(len(teams), 1)
+        result = self.evaluate({"alone": [], "team": []}, cases=teams.values())
+        for case in result["cases"]:
+            (run,) = case["runs"]
+            self.assertEqual((run["turns"], run["validate_ok"], run["errors"]), (["done"], True, 0), case["id"])
+
+    def test_the_budget_keeps_the_arms_even(self):
+        case = {**PAIR, "expect": {"records": [], "max_person_messages": 4, "drafts": [{"contains": ["x"]}]}}
+
+        def fake(case, n):   # $2.00 a run
+            return team_eval.ScriptedLLM(SAYS_IT, usage=(1_000_000, 0))
+        result = team_eval.evaluate([case], "pair", 3, fake=fake, timeout=30, budget_usd=7.0, say=quiet)
+        self.assertEqual([len(c["runs"]) for c in result["cases"]], [1, 1])   # $4 spent: two more would pass $7
+        self.assertIsNone(result["arms"]["alone"]["cost_per_pass_usd"])         # nothing passed
 
 
 class ScoringHelperTests(unittest.TestCase):
@@ -242,6 +373,65 @@ class ScoringHelperTests(unittest.TestCase):
         hooks = [SimpleNamespace(content="품의를 올렸어요"), SimpleNamespace(content=f"<@{minji}> 봐 주세요")]
         client = SimpleNamespace(sent=sent, webhook_sends=hooks)
         self.assertEqual(team_eval.person_messages(client, own={own_dm}, dms={own_dm, minji_dm}, bot=bot), 4)
+
+    def test_fields_are_compared_as_what_they_are(self):
+        day = dt.date(2026, 12, 25)
+
+        def wrong(doc, **fields):
+            want = {"type": doc["type"], "status_in": ["draft"], "fields": fields}
+            return [w["field"] for w in team_eval.wrong_fields({"status": "draft", **doc}, want, day)]
+        self.assertEqual(wrong({"type": "approval", "amount": 680000}, amount=680000), [])
+        self.assertEqual(wrong({"type": "approval", "amount": "680000"}, amount=680000), ["amount"])  # text, no number
+        self.assertEqual(wrong({"type": "approval"}, amount=0), ["amount"])
+        self.assertEqual(wrong({"type": "meeting", "attendees": ["@jun", "@minji"]}, attendees=["@minji", "@jun"]), [])
+        self.assertEqual(wrong({"type": "meeting", "attendees": ["@jun"]}, attendees=["@minji", "@jun"]), ["attendees"])
+        self.assertEqual(wrong({"type": "meeting", "attendees": [["@jun"]]}, attendees=["@jun"]), ["attendees"])
+        self.assertEqual(wrong({"type": "task", "due": "2026-12-31"}, due="2026-12-31"), [])
+        self.assertEqual(wrong({"type": "task", "due": "2025-12-31"}, due="--12-31"), ["due"])
+
+    def test_a_day_without_a_year_is_the_next_one_from_the_run_as_the_task_skill_reads_it(self):
+        self.assertEqual(team_eval.next_day("--12-31", dt.date(2026, 12, 25)), "2026-12-31")
+        self.assertEqual(team_eval.next_day("--12-31", dt.date(2026, 12, 31)), "2026-12-31")
+        self.assertEqual(team_eval.next_day("--01-02", dt.date(2026, 12, 25)), "2027-01-02")
+
+    def test_records_are_matched_so_that_the_most_expectations_are_met(self):
+        loose = {"type": "task", "status_in": ["proposed"]}
+        strict = {**loose, "fields": {"owner": "@jun"}}
+        docs = {"a": {"id": "TASK-0007", "type": "task", "status": "proposed", "owner": "@jun"},
+                "b": {"id": "TASK-0008", "type": "task", "status": "proposed", "owner": "@minji"}}
+        got = team_eval.match_records(docs, [loose, strict], dt.date(2026, 12, 25))
+        self.assertEqual((got.missing, got.wrong, got.claimed), ([], [], {"a", "b"}))   # not `a` for the loose one
+
+    def test_a_fact_is_found_however_it_is_spaced_but_not_inside_another_number(self):
+        for text, needle, found in (("월 270,000원", "270,000원", True), ("월 270000 원", "270,000원", True),
+                                    ("월 **270,000**원", "270,000원", True), ("월 1,270,000원", "270,000원", False),
+                                    ("점검자 115명", "15명", False), ("PoC 4 주", "4주", True), ("14주", "4주", False),
+                                    ("한글PDF 테스트", "한글 pdf", True), ("`개발` 볼트, ‘운영’", "개발 볼트", True), ("2027-01-04", "2027-01-04", True)):
+            with self.subTest(text, needle=needle):
+                self.assertEqual(team_eval.holds(text, needle), found)
+
+    def test_each_expected_draft_needs_its_own_file(self):
+        wants = [{"contains": ["15명"]}, {"contains": ["4주"], "sections": ["일정"], "absent": ["한빛정밀"]}]
+        both = {"drafts/a.md": "# 일정\n15명, 4주"}
+        self.assertEqual(team_eval.wrong_drafts(both, wants), [{"draft": None, "lacks": [], "sections": [], "holds": []}])
+        two = {**both, "drafts/b.md": "점검자 15명"}
+        self.assertEqual(team_eval.wrong_drafts(two, wants), [])
+        named = {"drafts/a.md": "15명", "drafts/b.md": "일정: 한빛정밀 5주"}   # a word in a line is no section
+        self.assertEqual(team_eval.wrong_drafts(named, wants),
+                         [{"draft": "drafts/b.md", "lacks": ["4주"], "sections": ["일정"], "holds": ["한빛정밀"]}])
+        self.assertEqual(team_eval.wrong_drafts(two, [{"path": "drafts/*-mail*.md", "contains": ["15명"]}])[0]["draft"], None)
+
+    def test_a_failed_run_explains_itself(self):
+        run = {"wrong": [{"id": "APR-0003", "type": "approval", "fields": [
+                   {"field": "amount", "expected": 680000, "found": 860000}]}],
+               "missing": [{"type": "approval", "status_in": ["requested"]}, {"type": "task", "status_in": ["proposed"]}],
+               "unexpected": ["records/tasks/TASK-0007.md"], "drafts_wrong": [
+                   {"draft": "drafts/a-doc.md", "lacks": ["15명"], "sections": ["일정"], "holds": ["한빛정밀"]},
+                   {"draft": None, "lacks": [], "sections": [], "holds": []}], "invented": ["DEC-0099"]}
+        self.assertEqual(team_eval.explain(run), [
+            "APR-0003 amount: expected 680000, found 860000", "no task record", "extra: records/tasks/TASK-0007.md",
+            "drafts/a-doc.md: lacks 15명; no section 일정; holds 한빛정밀", "a draft was not written",
+            "drafts name DEC-0099, which is no record"])
 
     def test_pass_k_needs_every_run(self):
         ok, bad = {"pass": True, "cost_usd": 0.1, "person_messages": 1}, {"pass": False, "cost_usd": 0.3,
@@ -445,7 +635,7 @@ class CliTests(unittest.TestCase):
 
 class ShippedCasesTests(unittest.TestCase):
     COUNTS = {"approval": 3, "task": 3, "minutes": 2, "prep": 2, "ask": 4, "decision": 2, "mail": 2, "note": 2,
-              "collab": 3}
+              "collab": 3, "pair-short": 5, "pair-long": 5}
 
     def test_the_cases_are_in_the_planned_categories(self):
         cases = team_eval.load_cases(team_eval.CASES)
@@ -474,7 +664,8 @@ class ShippedCasesTests(unittest.TestCase):
 
     def test_case_details_the_review_asked_for(self):
         cases = {c["id"]: c for c in team_eval.load_cases(team_eval.CASES)}
-        only = {"note": ["lead-alone"], "collab": ["team"]}   # team_note is staff-only; a hand-off needs members
+        only = {"note": ["lead-alone"], "collab": ["team"],   # team_note is staff-only; a hand-off needs members
+                "pair-short": ["pair"], "pair-long": ["pair"]}          # run only by --mode pair
         for cid, case in cases.items():
             self.assertEqual(team_eval.modes_of(case), only.get(cid.rsplit("-", 1)[0], ["single", "lead-alone"]), cid)
         self.assertEqual(cases["mail-2"]["from"], "@minji")              # the 회계 서비스 admin in INV-SAAS
@@ -482,6 +673,40 @@ class ShippedCasesTests(unittest.TestCase):
         self.assertIn("월요일", cases["prep-2"]["text"])                  # MTG-20261207-01 was a Monday
         self.assertNotIn("이번 달", cases["ask-2"]["text"])
         self.assertIn("12월", cases["ask-2"]["text"])
+
+    def test_the_paired_cases_name_nobody_and_do_not_ask_for_members(self):
+        org, errors, _ = staff.load_org(self.company(active=True))
+        self.assertEqual(errors, [])
+        pairs = [c for c in team_eval.load_cases(team_eval.CASES) if "pair" in team_eval.modes_of(c)]
+        for case in pairs:
+            with self.subTest(case["id"]):
+                self.assertEqual(org.mentioned(case["text"], by=""), [])
+                self.assertNotRegex(case["text"], "팀원|나눠 맡|맡겨|시켜")
+                self.assertNotIn("staff", case["expect"])
+                self.assertGreater(len(org.members(case["teams_on"][0])), 1)          # there is someone to turn off
+                self.assertEqual(len(case["expect"]["drafts"]), 3 if "long" in case["id"] else 1)
+
+    def test_what_a_paired_case_asks_for_is_in_its_text_or_the_records(self):
+        source = "\n".join(p.read_text(encoding="utf-8") for p in (team_eval.REPO / "examples" / "records").rglob("*.md"))
+        for case in team_eval.load_cases(team_eval.CASES):
+            for draft in case["expect"].get("drafts", []):
+                for item in draft.get("contains", []):
+                    alts = [item] if isinstance(item, str) else item
+                    with self.subTest(case["id"], item=item):
+                        self.assertTrue(any(team_eval.holds(case["text"] + "\n" + source, a) for a in alts)
+                                        or item[0] == "270,000원")   # 18 seats x 15,000 won
+                for name in draft.get("sections", []):
+                    self.assertIn(name, case["text"], case["id"])
+
+    def company(self, active):
+        tmp = tempfile.TemporaryDirectory(prefix="aljal-eval-org-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        shutil.copytree(team_eval.REPO / "examples" / "records", root / "records")
+        text = (team_eval.REPO / "examples" / "aljal.toml").read_text(encoding="utf-8")
+        (root / "aljal.toml").write_text(text.replace("active = false", "active = true") if active else text,
+                                         encoding="utf-8")
+        return root
 
     def test_a_malformed_case_is_refused(self):
         bad = self.tmp_file([{**CASE, "channel": "general"}])
@@ -496,6 +721,26 @@ class ShippedCasesTests(unittest.TestCase):
                               ("staff", {**CASE, "expect": {**CASE["expect"], "staff": "@pm1"}})):
             with self.assertRaisesRegex(ValueError, field):
                 team_eval.load_cases(self.tmp_file([broken]))
+        want = CASE["expect"]["records"][0]
+        for why, broken in (("no field `amont`", {**want, "fields": {"amont": 1}}),
+                            ("amount: remove the quotes", {**want, "fields": {"amount": "680000"}}),
+                            ("due", {"type": "task", "status_in": ["proposed"], "fields": {"due": "--13-01"}}),
+                            ("status_in", {**want, "fields": {"status": "requested"}}),
+                            ("feilds", {**want, "feilds": {"amount": 1}}),    # else it would check nothing
+                            ("type `aproval`", {**want, "type": "aproval"})):
+            for key in ("records", "may_create"):
+                case = {**CASE, "expect": {**CASE["expect"], key: [broken]}}
+                with self.subTest(why, key=key), self.assertRaisesRegex(ValueError, why):
+                    team_eval.load_cases(self.tmp_file([case]))
+        for why, broken in (("teams_on", {**PAIR, "teams_on": ["Product", "Sales"]}),
+                            ("expect.staff", {**PAIR, "expect": {**PAIR["expect"], "staff": ["@pm1"]}}),
+                            ("drafts", {**PAIR, "expect": {**PAIR["expect"], "drafts": [{"contains": []}]}}),
+                            ("drafts", {**PAIR, "expect": {**PAIR["expect"], "drafts": [{"contain": ["x"]}]}}),
+                            ("drafts", {**PAIR, "expect": {**PAIR["expect"], "drafts": [{"contains": [[]]}]}})):
+            with self.subTest(why), self.assertRaisesRegex(ValueError, why):
+                team_eval.load_cases(self.tmp_file([broken]))
+        with self.assertRaisesRegex(ValueError, "may_craete"):
+            team_eval.load_cases(self.tmp_file([{**CASE, "expect": {**CASE["expect"], "may_craete": []}}]))
         links = {**CASE, "expect": {**CASE["expect"], "records": [{"type": "decision", "status_in": ["proposed"],
                                                                      "links": "DEC-0002"}]}}
         with self.assertRaisesRegex(ValueError, "links"):
