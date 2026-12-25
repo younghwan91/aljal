@@ -516,8 +516,9 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     return doc_id, [head, *notes, *x.notes]
 
 
-def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
-    """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement."""
+def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=()) -> list[str]:
+    """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement.
+    `keep`: fields just moved here from the draft of the same receipt (expense_merge.py), which stay."""
     loaded = tb.store.read(doc_id)
     if not loaded:
         return [f"`{doc_id}`을(를) 찾지 못했어요."]
@@ -548,7 +549,7 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str) -> list[str]:
         fields["category"] = x.category
     if "attendees" in stated and x.attendees:
         fields["attendees"] = _known(tb.people, x.attendees)[0]
-    fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
+    fields = {k: v for k, v in fields.items() if v not in (None, "", []) and k not in keep}
     args = {"id": doc_id, "fields": fields}
     if "purpose" in stated and x.purpose.strip():
         args["body"] = with_purpose(body, x.purpose.strip(), receipt=True)   # the other sections may hold a person's words

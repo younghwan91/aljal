@@ -1652,6 +1652,16 @@ class RecordStore:
         rel = self.rel(path)
         return self.is_tracked(rel) and not self._git("status", "--porcelain", "--", rel, check=False).stdout.strip()
 
+    def first_version(self, doc_id: str) -> tuple[dict, str] | None:
+        """The record as it was first committed: what a person changed since differs from it. None: git cannot say."""
+        path = self.path_of(doc_id)
+        if path is None or not self.is_git():
+            return None
+        rel = self.rel(path)
+        made = self._git("log", "-1", "--diff-filter=A", "--format=%H", "--", rel, check=False).stdout.strip()
+        shown = self._git("show", f"{made}:./{rel}", check=False) if made else None
+        return parse(shown.stdout) if shown is not None and shown.returncode == 0 else None
+
     @staticmethod
     def _why(e: Exception) -> str:
         """An error as people may read it: git's words, and a failed file's path on the server, stay in the log."""

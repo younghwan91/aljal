@@ -38,6 +38,7 @@ from urllib.parse import unquote
 
 from . import cards
 from .expense_chase import HANDLE, MAX_DRAFTS
+from .expense_checks import for_person
 from .messenger import FileRef
 from .router import Route, file_kind
 from .store import Change, ScriptError, table_rows
@@ -594,7 +595,7 @@ class Invoices:
             lines.append("• 같은 결제로 보이는 기존 지출에 세금계산서 번호를 이었어요: "
                          + ", ".join(f"`{r['expense']}` ({row(r)})" for r in linked))
         if link_errors:
-            lines.append(f"• 기존 지출에 번호를 잇지 못했어요: {link_errors[0]}")
+            lines.append(f"• 기존 지출에 번호를 잇지 못했어요: {for_person(link_errors[0])}")
         if by_state["candidate"]:
             lines.append(f"• 맞는 지출이 여럿이거나 공급자가 다르거나 날짜가 멀어 그대로 둔 {len(by_state['candidate'])}건 (사람이 확인해 주세요): "
                          + "; ".join(f"{row(r)} ↔ " + ", ".join(f"`{c}`" for c in r["candidates"])
@@ -606,7 +607,7 @@ class Invoices:
             lines.append(f"• 누구 지출인지 몰라 남긴 {len(left)}건: " + ", ".join(row(r) for r in left[:5])
                          + ". 정해지면 목록을 다시 보내 주세요 (이미 기록된 건 건너뛰어요)")
         if failed:
-            lines.append(f"• 기록하지 못한 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
+            lines.append(f"• 기록하지 못한 {len(failed)}건: {for_person(failed[0][1][0]) if failed[0][1] else ''}")
         if unsent:
             lines.append(f"• 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))

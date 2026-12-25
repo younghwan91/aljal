@@ -104,54 +104,20 @@ def twin_line(store: RecordStore, doc: dict) -> str:
         return ""
     names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, {e.get('date')})" for e in found)
     return (f"카드 내역으로 만든 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 이 지출은 확정하지 말고, 그 카드의 "
-            "[사진 보낼게요]를 누른 뒤 이 영수증을 다시 보내 주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.")
+            "[사진 보낼게요]를 누른 뒤 이 사진 파일을 그대로 다시 보내 주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.")
 
 
-def _same_receipt(read: dict, doc: dict) -> bool:
-    """Whether a photo just read (`read`) shows the receipt an expense was made from."""
-    if read["amount"] != doc.get("amount") or read["date"] != str(doc.get("date")):
-        return False
-    if any(read[k] and doc.get(k) and read[k] != str(doc[k]) for k in ("card_last4", "time")):
-        return False
-    a, b = (expense_chase._approval(x.get("approval_no")) for x in (read, doc))
-    if a and b and a != b:
-        return False
-    a, b = (re.sub(r"\W", "", str(x.get("merchant") or "")).lower() for x in (read, doc))
-    return a in b or b in a
+DUPLICATE = re.compile(r"(?:(?P<id>EXP-\d{8}-\d+)\.md: )?duplicate: the same (?P<what>receipt image|card approval|invoice)\b.* as "
+                       r"(?P<other>EXP-\d{8}-\d+)")
 
 
-def receipt_twins(store: RecordStore, read: dict, draft: dict) -> tuple[dict | None, list[dict]]:
-    """(the unconfirmed expense made from an earlier photo of this receipt, others the person has to look at) for a
-    new photo sent for a statement's `draft`: the one with the same approval, else the one whose warning named the
-    draft when the two photos say the same."""
-    same, named, left = [], [], []
-    for e in store.all_of("expense"):
-        if (e.get("id") == draft.get("id") or e.get("status") != "needs_info" or not e.get("attachment")
-                or e.get("owner") != draft.get("owner") or e.get("amount") != draft.get("amount")):
-            continue
-        if same_approval(read, e):
-            same.append(e)
-        elif any(t.get("id") == draft.get("id") for t in twins(store, e)):
-            (named if _same_receipt(read, e) else left).append(e)
-    sure = same or named
-    return (sure[0], left) if len(sure) == 1 else (None, sure + left)
-
-
-def kept_because(store: RecordStore, doc: dict) -> str:
-    """Why the bot may not remove this expense as a double (a Korean clause), "" when it may: only an unconfirmed one
-    it made itself, that nothing else needs and git can bring back."""
-    doc_id = str(doc.get("id"))
-    if doc.get("status") != "needs_info" or doc.get("reviewed_by"):
-        return "이미 확정된 지출이라"
-    if doc.get("created_by") != "agent":
-        return "사람이 만든 기록이라"
-    if doc.get("approval"):
-        return f"품의 `{doc['approval']}`이(가) 이어져 있어"
-    if doc.get("match_state") == "matched":
-        return "다른 카드 내역과 맞춰진 지출이라"
-    if used := store.referring(doc_id):
-        return ", ".join(f"`{i}`" for i in used[:3]) + "에 적혀 있는 기록이라"
-    path = store.path_of(doc_id)
-    if path is None or not store.in_git(path):
-        return "아직 커밋되지 않은 내용이 있어"
-    return ""
+def for_person(error: str) -> str:
+    """A validate.py error as a person reads it: a double (two records from before they were compared this way) names
+    the other record and what to do. Any other error stays as it is."""
+    m = DUPLICATE.search(error)
+    if not m:
+        return error
+    what = {"receipt image": "같은 영수증 파일", "card approval": "같은 카드 승인", "invoice": "같은 인보이스 번호"}[m["what"]]
+    mine = f"`{m['id']}`은(는) " if m["id"] else ""
+    return (f"{mine}`{m['other']}`와(과) {what}이에요. 같은 결제면 둘 중 하나만 남기도록 관리자에게 기록 파일을 지워 달라고 해 "
+            "주세요. 다른 결제면 잘못 적힌 번호를 고친 뒤 다시 해 주세요.")

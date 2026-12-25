@@ -365,25 +365,87 @@ class SlackChaseTests(unittest.TestCase):
         self.assertIn("챙길 것이 없습니다", self.script("report.py", "--today", "2026-12-08"))
         self.assertEqual(fakes.git_status(self.root), "")
 
-    def test_a_new_photo_of_the_same_receipt_does_the_same(self):
-        for name, args in {"equal numbers": {}, "no number, named by the warning": {"approval_no": None}}.items():
-            with self.subTest(name):
-                self.setUp()
-                self.warned(**args)
-                self.assertIn("같은 결제라서 지우고", self.send_photo(b"taken again"))
-                self.assertIsNone(self.store.read(self.B))
-                self.assertTrue(self.doc(self.A)["attachment"])
+    def test_a_new_photo_with_the_same_approval_does_the_same(self):
+        self.warned()
+        self.assertIn("같은 결제라서 지우고", self.send_photo(b"taken again"))
+        self.assertIsNone(self.store.read(self.B))
+        self.assertTrue(self.doc(self.A)["attachment"])
 
-    def test_a_new_photo_of_another_receipt_leaves_the_draft_and_names_it(self):
-        for name, read in {"another number": {"approval_no": "7654321"}, "another time": {"time": "18:20"},
-                           "another shop": {"merchant": "김밥집"}, "no date read": {"date": None}}.items():
+    def test_a_new_photo_without_the_same_approval_leaves_the_draft_and_names_it(self):
+        """Two equal coffees of one day at one shop differ only by what a photo may not show."""
+        for name, (first, read) in {"another number": ("01234567", {"approval_no": "7654321"}),
+                                    "no number on either": (None, {}), "none on the second": ("01234567", {"approval_no": None}),
+                                    "none on the first": (None, {"approval_no": "01234567"})}.items():
             with self.subTest(name):
                 self.setUp()
-                self.warned(approval_no="01234567" if name == "another number" else None, time="09:10", read=read)
+                self.warned(approval_no=first, read=read)
                 reply = self.send_photo(b"another cup")
                 self.assertIsNotNone(self.store.read(self.B))
                 self.assertIn(f"`{self.B}`은(는) 그대로", reply)
                 self.assertTrue(self.doc(self.A)["attachment"])
+
+    def edit(self, doc_id, purpose=None, **fields):
+        """What [고칠게요] leaves: the person's words, committed."""
+        _, body = self.store.read(doc_id)
+        res = self.store.update(doc_id, fields, body=l1.with_purpose(body, purpose) if purpose else None)
+        self.assertTrue(res.ok, res.errors)
+
+    def test_what_the_person_wrote_on_the_removed_draft_moves_with_the_photo(self):
+        for data in (b"a late receipt", b"taken again"):
+            with self.subTest(data=data):
+                self.setUp()
+                self.warned()
+                self.edit(self.B, "한빛정밀 계약 미팅 커피", category="기업업무추진비", attendees=["@jun", "@minji"],
+                          counterparty="한빛정밀", vat=1000)
+                reply = self.send_photo(data)
+                self.assertIsNone(self.store.read(self.B))
+                doc, body = self.store.read(self.A)
+                self.assertEqual((doc["category"], doc["attendees"], doc["counterparty"], doc["vat"]),
+                                 ("기업업무추진비", ["@jun", "@minji"], "한빛정밀", 1000))
+                self.assertIn("한빛정밀 계약 미팅 커피", body)
+                self.assertNotIn("팀 커피", body)            # the guess from the last time
+                for told in ("기업업무추진비", "@minji", "한빛정밀 계약 미팅 커피", "부가세 1000"):
+                    self.assertIn(told, reply)
+                self.assertEqual(len(fakes._git(self.root, "log", "--diff-filter=D", "--format=%H").split()), 1)
+
+    def test_the_words_sent_with_the_first_photo_move_too(self):
+        self.warned(text="한빛정밀 미팅, 민지랑", purpose="한빛정밀 미팅", category="회의비", attendees=["@jun", "@minji"],
+                    from_message=["purpose", "category", "attendees"], read={"from_message": []})
+        self.send_photo()
+        doc, body = self.store.read(self.A)
+        self.assertEqual((doc["category"], doc["attendees"]), ("회의비", ["@jun", "@minji"]))
+        self.assertIn("한빛정밀 미팅", body)
+
+    def test_words_on_both_drafts_that_differ_keep_both(self):
+        for name, on_a, on_b, also in (("purpose", {"purpose": "팀 간식"}, {"purpose": "거래처 커피"}, "팀 간식"),
+                                       ("category", {"category": "소모품비"}, {"category": "회의비"}, "소모품비")):
+            for data in (b"a late receipt", b"taken again"):
+                with self.subTest(name, data=data):
+                    self.setUp()
+                    self.warned()
+                    self.edit(self.A, **on_a)
+                    self.edit(self.B, **on_b)
+                    before = self.store.read(self.B)
+                    reply = self.send_photo(data)
+                    self.assertEqual(self.store.read(self.B), before)
+                    self.assertIn(f"`{self.B}`", reply)
+                    self.assertIn(also, reply)
+                    self.assertEqual(self.doc(self.A).get("category"), on_a.get("category", "복리후생비"))
+
+    def test_what_only_the_kept_draft_says_stays(self):
+        self.warned(purpose="(확인 필요)")
+        self.edit(self.A, "팀 간식", attendees=["@jun"])
+        self.send_photo()
+        self.assertIsNone(self.store.read(self.B))
+        self.assertIn("팀 간식", self.store.read(self.A)[1])
+        self.assertEqual(self.doc(self.A)["attendees"], ["@jun"])
+
+    def test_a_section_the_person_added_keeps_the_draft(self):
+        self.warned()
+        _, body = self.store.read(self.B)
+        self.assertTrue(self.store.update(self.B, {}, body=body + "\n## 메모\n\n사람이 적은 말\n").ok)
+        self.assertIn(f"`{self.B}`", self.send_photo())
+        self.assertIsNotNone(self.store.read(self.B))
 
     def test_what_a_person_or_a_record_holds_on_to_is_never_removed(self):
         def confirmed():
@@ -460,6 +522,27 @@ class SlackChaseTests(unittest.TestCase):
         summary = self.slack.posts_to("D1")[-1]["text"]
         self.assertIn("이미 기록된 결제 2건", summary)
         self.assertNotIn("기록하지 못한", summary)
+
+    def test_an_old_double_is_told_in_korean(self):
+        """Records from before validate.py compared approvals this way: [맞아요] on one, and a statement for one."""
+        for i, no, status in (("EXP-20261110-01", "01234567", "recorded"), ("EXP-20261110-02", "1234567", "needs_info")):
+            f, body = expense(i, "@jun", "스타벅스", "4821", amount=12000, category="복리후생비", approval_no=no)
+            if status == "needs_info":
+                f.update(status=status, created_by="agent", reviewed_by="")
+            fakes.write_record(self.root, "expenses", f, body)
+        self.actions.send_card("EXP-20261110-02")
+        value = next(e["value"] for b in self.cards_to("DU0JUN")[-1]["blocks"] if b["type"] == "actions"
+                     for e in b["elements"] if e["action_id"] == cards.EXPENSE_CONFIRM)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, value, JUN)), "invalid")
+        told = json.dumps(self.slack.calls[-1], ensure_ascii=False, default=str)
+        self.answer = "@jun"
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.11.10,****-4821,스타벅스,12000,1234567\n".encode())
+        for text in (told, self.slack.posts_to("D1")[-1]["text"]):
+            if "맞춰 봤어요" in text:
+                continue
+            self.assertIn("`EXP-20261110-01`", text)
+            self.assertIn("같은 카드 승인", text)
+            self.assertNotIn("duplicate", text)
 
     def test_foreign_payments_without_a_won_amount_are_told(self):
         self.upload("이용일자,이용카드,가맹점명,이용금액,해외이용금액(US$)\n2026.12.04,****-4821,OPENAI,,20.00\n"
