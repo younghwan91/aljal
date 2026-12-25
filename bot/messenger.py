@@ -19,12 +19,14 @@ from __future__ import annotations
 import collections
 import re
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
+LIMIT_WAIT = 60   # seconds one send may wait for a platform's rate limit, all its tries together
 # adapters normalise their mentions to this form; Teams user ids look like `29:1AbC-dEf_…`, NAVER WORKS ids have -
 MENTION = re.compile(r"<@([A-Za-z0-9-]+|29:[A-Za-z0-9_.:=+/-]+)>")
 BOLD = re.compile(r"\*\*(.+?)\*\*")   # the neutral markup's **bold**
@@ -184,6 +186,22 @@ def chunks(text: str, limit: int) -> list[str]:
     return [piece for piece in out if piece.strip()]   # no platform takes a blank message
 
 
+def wait_out(call: Callable[[], Any], wait_of: Callable[[Exception], float | None]) -> Any:
+    """`call()`, tried again after the pause the platform's rate limit asks for: `wait_of(error)` in seconds, None for
+    any other error. A refused call did nothing, so nothing goes out twice. Past LIMIT_WAIT the error is raised."""
+    left = LIMIT_WAIT
+    while True:
+        try:
+            return call()
+        except Exception as e:
+            wait = wait_of(e)
+            if wait is None or max(wait, 1) > left:
+                raise
+        wait = max(wait, 1)
+        left -= wait
+        time.sleep(wait)
+
+
 class History:
     """The messages this process saw, per chat, newest kept, for platforms whose API cannot read history.
     Bounded; lost on restart."""
@@ -244,6 +262,7 @@ class Capabilities:
     reactions: bool = False   # `react` works (the 👀 on a received message)
     files_in: bool = False    # people can send files the bot downloads (receipts, transcripts)
     dm: bool = False          # the bot can open a DM with a person by user id (`send_dm`)
+    text_in: bool = True      # what people type reaches the bot, so it can ask and wait for the answer (ask_user)
     text_edit: bool = True    # with `edit`: plain messages can be edited too (`edit_text`); else only cards
     edit_within: int = 0      # seconds after sending that `update` can still edit (0: no limit); later it re-sends
 

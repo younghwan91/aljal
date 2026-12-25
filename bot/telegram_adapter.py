@@ -33,13 +33,14 @@ import re
 import secrets
 import ssl
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
 from . import limits
 from .hub import Endpoint, StartError
 from .messenger import (BOLD, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
-                        Sent, after_confirm, chunks, plain)
+                        Sent, after_confirm, chunks, plain, wait_out)
 from .statedb import StateDB
 from .webhooks import Workers
 
@@ -420,6 +421,12 @@ class TelegramMessenger(Messenger):
 
     # ---------------------------------------------------------------- sending
 
+    def _call(self, method: str, **params) -> Any:
+        """A send or a card edit, waiting out a rate limit (429). Progress edits and what the click's own spinner
+        waits for go straight to `api.call`: late, they are worth nothing."""
+        return wait_out(lambda: self.api.call(method, **params),
+                        lambda e: (e.retry_after or 1) if isinstance(e, TelegramError) and e.code == 429 else None)
+
     def _remember(self, msg: dict | None, text: str, bot: bool = True) -> None:
         if isinstance(msg, dict) and msg.get("message_id"):
             chat = str((msg.get("chat") or {}).get("id", ""))
@@ -433,12 +440,12 @@ class TelegramMessenger(Messenger):
         if reply_to:
             params["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
         try:
-            msg = self.api.call("sendMessage", text=rendered, parse_mode="HTML", **params)
+            msg = self._call("sendMessage", text=rendered, parse_mode="HTML", **params)
         except TelegramError as e:
             if "parse" not in e.description.lower():
                 raise
             log.warning("Telegram refused the HTML of a message; sending it as plain text")
-            msg = self.api.call("sendMessage", text=plain(source)[:MESSAGE_LIMIT], **params)
+            msg = self._call("sendMessage", text=plain(source)[:MESSAGE_LIMIT], **params)
         self._remember(msg, source)
         return msg
 
@@ -467,8 +474,8 @@ class TelegramMessenger(Messenger):
     def update(self, channel: str, message: str, card: Card) -> None:
         markup = keyboard(self.callbacks, card.buttons) if card.buttons else {"inline_keyboard": []}
         try:
-            self.api.call("editMessageText", chat_id=channel, message_id=int(message), text=card_html(card, self.name_of),
-                          parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
+            self._call("editMessageText", chat_id=channel, message_id=int(message), text=card_html(card, self.name_of),
+                       parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
         except TelegramError as e:
             if "not modified" not in e.description:
                 raise
@@ -608,7 +615,8 @@ START_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업�
 
 
 class Receiver:
-    """Routes updates to bounded worker pools: messages and clicks apart, so clicks never wait behind agent runs."""
+    """Routes updates to bounded worker pools: messages in one, clicks and answers in the other, so neither waits
+    behind agent runs."""
 
     def __init__(self, messenger: TelegramMessenger, inbox, messages: Workers | None = None,
                  clicks: Workers | None = None):
@@ -637,7 +645,8 @@ class Receiver:
             msg = self.m.incoming(m)
             if msg is None:
                 return True
-            return self.messages.submit(self.inbox.message, msg, block=block, timeout=timeout)
+            return self.inbox.receive(msg, partial(self.clicks.submit, block=block, timeout=timeout),
+                                      partial(self.messages.submit, block=block, timeout=timeout))
         if "callback_query" in update:
             return self.clicks.submit(self.m.on_callback, update["callback_query"], self.inbox, block=block,
                                       timeout=timeout)

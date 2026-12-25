@@ -30,6 +30,7 @@ import logging
 import threading
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -311,7 +312,7 @@ class TeamsMessenger(Messenger):
 # --------------------------------------------------------------------------- the webhook
 
 class Receiver:
-    """One activity in, the HTTP answer out. Messages and clicks go to separate bounded pools."""
+    """One activity in, the HTTP answer out. Messages go to one bounded pool, clicks and answers to another."""
 
     def __init__(self, messenger: TeamsMessenger, inbox, messages: Workers | None = None,
                  clicks: Workers | None = None, wait: float = DIALOG_WAIT):
@@ -335,9 +336,11 @@ class Receiver:
                 self._recent.popitem(last=False)
         return False
 
-    def _queue(self, pool: Workers, fn, *args) -> None:
-        if not pool.submit(fn, *args, block=True, timeout=QUEUE_WAIT):
+    def _queue(self, pool: Workers, fn, *args) -> bool:
+        queued = pool.submit(fn, *args, block=True, timeout=QUEUE_WAIT)
+        if not queued:
             log.warning("Teams activity dropped: the bot is busy")
+        return queued
 
     def _run(self, fn: Callable[[], Any], dialog: _Dialog) -> bool | None:
         """Run fn in the click pool; wait until it gives an answer or ends, at most `wait`. None: no room."""
@@ -376,7 +379,7 @@ class Receiver:
             if msg.is_dm and msg.text.strip().lower() in ID_COMMANDS and not msg.files:
                 self._queue(self.messages, self.m.post, msg.channel, GREETING.format(user=msg.user))
                 return None
-            self._queue(self.messages, self.inbox.message, msg)
+            self.inbox.receive(msg, partial(self._queue, self.clicks), partial(self._queue, self.messages))
             return None
         if kind == "click" and act.get("type") != "invoke":    # a plain button: nothing to say in the response
             if not self._duplicate(act):

@@ -376,11 +376,12 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - `endpoint(settings, web) -> hub.Endpoint(messenger, serve)`: `settings`는 이 메신저용(`messenger`가 이 이름, `state_db`가 이 메신저의 파일). 웹훅 플랫폼은 여기서 `web.add(path, verify, handle)`로 경로를 등록한다(서버가 뜨기 전). `serve(inbox)`는 연결하고 `inbox.bot.scheduler.start()`를 부른 뒤, 소켓 플랫폼은 블로킹하고 웹훅 플랫폼은 돌아온다. 받은 메시지는 `inbox.message`, 클릭은 `inbox.click`(또는 `inbox.bot.actions.on_click`), 폼은 `inbox.form`으로 넘긴다.
 - `hub.ADAPTERS`와 `config.MESSENGERS`(필요한 환경변수), `people.ID_COLUMNS`(열 이름과 ID 형식), INV-PEOPLE 스키마·템플릿·예시에 열을 더한다.
 
-**Capabilities와 코어의 대체**: `threads, edit, modal, home, pin, reactions, files_in, dm, edit_within`. 코어는 어댑터를 `hub.Routed`로 감싸서 쓰고, 없는 기능은 이렇게 대신한다.
+**Capabilities와 코어의 대체**: `threads, edit, modal, home, pin, reactions, files_in, dm, text_in, text_edit, edit_within`. 코어는 어댑터를 `hub.Routed`로 감싸서 쓰고, 없는 기능은 이렇게 대신한다.
 
 | 없음 | 대신 |
 |---|---|
-| `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다 |
+| `modal` | 폼의 질문을 그 대화에 메시지로 보내고, 누른 사람이 같은 대화에 보내는 다음 메시지를 `Submission`으로 넘긴다(`PendingForms`, 사람·대화마다 하나, 15분, 최대 500). `reject`면 다시 묻고, `취소`면 그만둔다. 파일이 붙은 메시지는 답이 아니라서 평소대로 처리하고 질문은 남겨 둔다 |
+| `text_in`(사람이 쓴 글을 받기, 카카오워크는 없음) | `ask_user`가 기다리지 않고 바로 "여기서는 물을 수 없다"를 돌려준다. 에이전트는 빠진 것을 알려 주고 끝낸다 |
 | `edit` | `update`가 새 카드를, `edit_text`가 새 글을 새 메시지로 보낸다. 진행 메시지는 몇 개만 보낸다(아래) |
 | `text_edit`(글 메시지 수정, NAVER WORKS는 템플릿만 고칠 수 있어 없음) | `edit_text`가 새 메시지로. 진행 표시는 수정 없는 플랫폼처럼 |
 | `reactions` | 접수 표시는 "접수했어요" 메시지로. 그 밖의 반응은 건너뛴다 |
@@ -396,7 +397,9 @@ meeting-notes(회의록 + TASK 생성), decision-record, task(업무 지시), ap
 - 스케줄러: 각 메신저의 스케줄러는 home이 자기인 사람만 챙기고(`People.own()`), 팀 브리핑(`[brief] channel`)은 첫 메신저만 올린다. 사람별 설정·반복 요청·캘린더는 메신저별 상태 DB에 있어 그 사람의 home에서 정한 것이 쓰인다.
 - 한 기록의 카드는 받는 사람의 home 한 곳에만 간다. INV-PEOPLE의 ID가 바뀌어 옛 카드가 다른 메신저에 남으면, 그 카드를 누를 때 "이미 처리됐어요"가 나온다.
 
-**동시성**: 바깥(웹소켓, 웹훅 서버)만 asyncio. 코어는 스레드에서 돈다. 어댑터는 메시지와 클릭을 따로 상한 있는 풀(`webhooks.Workers`)에 넘겨 클릭이 에이전트 실행 뒤에서 기다리지 않게 한다.
+**동시성**: 바깥(웹소켓, 웹훅 서버)만 asyncio. 코어는 스레드에서 돈다. 어댑터는 메시지와 클릭을 따로 풀에 넘겨 클릭이 에이전트 실행 뒤에서 기다리지 않게 한다. 실행은 답을 기다리는 동안(`ask_user`)에도 스레드를 쥐고 있으므로, 실행이 기다리는 답은 줄을 세우지 않고 받은 자리에서 바로 넘기고(`Secretary.take_answer`), 폼의 답은 클릭 쪽 풀로 보낸다(`Inbox.receive`). 답 바로 뒤에 온 말은 답이 아니므로 메시지 풀로 간다. Slack에서는 Bolt의 스레드 5개가 답·클릭·폼을 맡고 나머지 메시지는 따로 둔 풀이 맡는다. [고칠게요]의 에이전트 실행은 폼을 받은 스레드 밖(`Actions.background`)에서 돈다.
+
+**속도 제한(429)**: 보내기와 카드 고치기는 플랫폼이 말한 만큼 기다렸다가 다시 한다(호출 하나에 모두 합쳐 60초까지, 그 뒤는 오류. Slack·Telegram은 `messenger.wait_out`, 나머지는 각 클라이언트). 거절된 호출은 실행되지 않았으므로 두 번 나가지 않는다. Slack·Telegram의 진행 메시지 수정은 기다리지 않는다. 답은 묻는 글을 보내기 전부터 기다리고(보내기가 끝나기 전에 답이 올 수 있다), 글이 나가지 못하면 기다리기를 거둔다.
 
 **웹훅 서버(`webhooks.WebhookServer`)**: 플랫폼이 경로를 등록할 때만 `WEBHOOK_HOST:WEBHOOK_PORT`(기본 0.0.0.0:8080)에서 뜬다. 요청마다 본문 1MB 초과 413, 10초 안에 다 못 받으면 408, `verify(headers, body)`가 거짓이면 401(스레드에서, 플랫폼의 서명·비밀값 확인), JSON이 아니면 400. 통과하면 경로의 작업 풀에 넘기고 바로 200, 풀이 차면 503(플랫폼이 다시 보냄). 응답 본문이 필요한 플랫폼(Teams invoke 등)은 `reply=True`로 등록하면 핸들러의 반환값을 10초 안에 JSON으로 돌려준다. 헤더와 본문은 로그에 남기지 않는다. `GET /healthz`는 `ok`.
 

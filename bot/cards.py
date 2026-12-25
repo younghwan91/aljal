@@ -149,6 +149,20 @@ def won(v) -> str:
         return "-"
 
 
+MASKED_LINK = re.compile(r"\](?=[`*]*\()")
+
+
+def no_link(text: str) -> str:
+    """Text people outside may have written (a merchant, a mail, a transcript): Discord and Teams would draw
+    `[홈택스](https://evil)` as a link that hides where it goes. A space keeps it text; an address as it is stays."""
+    return MASKED_LINK.sub("] ", text)
+
+
+def no_links(card: Card) -> Card:
+    """`no_link` for everything a card made from a record says."""
+    return replace(card, text=no_link(card.text), title=no_link(card.title), lines=tuple(map(no_link, card.lines)))
+
+
 def section(body: str, heading: str, limit: int = 300) -> str:
     """First lines of `## heading` in a record body, without comments."""
     m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", body or "", re.M | re.S)
@@ -236,7 +250,8 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
            if buttons else ())
     if late:
         row += (_late_button(doc, late_approval),)
-    return Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines), row)
+    return no_links(Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
+                         row))
 
 
 # --------------------------------------------------------------------------- card payment without a receipt
@@ -284,8 +299,8 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
         row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, confirm, "primary"),))
                + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i))
                + ((_late_button(doc, late_approval),) if late_approval else ()))
-    return Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
-                row)
+    return no_links(Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title,
+                         tuple(lines), row))
 
 
 def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tuple = ()) -> Form:
@@ -317,7 +332,7 @@ def decision_card(doc: dict, body: str = "", thread: str | None = None) -> Card:
         lines.append(f"협의 스레드: <#{thread}>")
     lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
                  "reviewed_by에 본인 핸들을 적어 주세요.")
-    return Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines))
+    return no_links(Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines)))
 
 
 # --------------------------------------------------------------------------- AI team: report and cap (reports.py)
@@ -380,7 +395,7 @@ def approval_card(doc: dict, body: str = "", buttons: bool = True, spend: str = 
                 Confirm("승인할까요?", f"`{i}` {won(amount)}을 승인합니다.", "승인")),
         Button("반려", APPROVAL_REJECT, value, "danger"),   # opens the reason form, which is its confirmation
     ) if buttons else ()
-    return Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row)
+    return no_links(Card(f"품의 승인 요청: {i} {won(doc.get('amount'))}", title, tuple(lines), row))
 
 
 # --------------------------------------------------------------------------- task
@@ -419,8 +434,8 @@ def task_card(doc: dict, body: str = "", header: str = "업무 요청") -> Card:
         lines.append(f"> {doc['quote']}")
     if status == "blocked" and doc.get("blocked_reason"):
         lines.append(f"막힌 이유: {doc['blocked_reason']}")
-    return Card(f"{header}: {i} {doc.get('title', '')} (기한 {doc.get('due', '-')})", title, tuple(lines),
-                tuple(task_buttons(status, i, stamped(i, task_fingerprint(doc)))))
+    return no_links(Card(f"{header}: {i} {doc.get('title', '')} (기한 {doc.get('due', '-')})", title, tuple(lines),
+                         tuple(task_buttons(status, i, stamped(i, task_fingerprint(doc))))))
 
 
 # --------------------------------------------------------------------------- forms

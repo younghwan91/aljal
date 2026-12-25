@@ -470,7 +470,7 @@ class Invoices:
         if later:
             summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 목록을 다시 보내면 이어서 "
                         "처리해요.")
-        self.sec.say(route, summary)
+        self.sec.say(route, cards.no_link(summary))   # it names suppliers from the list
 
     def _owners(self, route: Route, rows: list[dict]) -> tuple[dict, dict, list]:
         """({row: @owner}, {row: Service}, rows nobody owns). The INV-SAAS admin of the service, else the one

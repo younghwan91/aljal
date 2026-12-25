@@ -26,7 +26,7 @@ from typing import Callable
 
 from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
                team_memory, team_notes, textguard, thread_tasks, transcripts)
-from .actions import Actions
+from .actions import FAILED, Actions
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
 from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .dispatcher import Dispatcher, TurnQueue
@@ -138,7 +138,7 @@ class Secretary:
         self._seen_lock = threading.Lock()
         self._reading: set[str] = set()   # sha256 of the files being read right now (claim)
         self._progress: BoundedCache = BoundedCache(512)   # (channel, message) -> Progress, while its flow runs
-        actions.on_fix = self.fix_expense
+        actions.on_fix = self.start_fix
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
         actions.proactive.record = self.record_offer
@@ -317,7 +317,8 @@ class Secretary:
         if ("owner" in answer.from_message and answer.owner not in (None, owner) and "owner" not in x.from_message
                 and ctx.created):
             lines.append(f"메시지에 다른 사람이 썼다는 말이 없어 {owner} 지출로 적었어요. 다르면 [고칠게요]를 눌러 주세요.")
-        return AgentOutcome(bool(ctx.created), "\n".join(lines), ctx.created, ctx.updated)
+        # the lines quote the receipt (merchant, reason, notes)
+        return AgentOutcome(bool(ctx.created), cards.no_link("\n".join(lines)), ctx.created, ctx.updated)
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
@@ -486,6 +487,28 @@ class Secretary:
 
     # ------------------------------------------------------------------ entry
 
+    def take_answer(self, msg: Incoming) -> bool:
+        """Give `msg` to the run that waits for it (ask_user); False: nobody does, it is an ordinary message. Adapters
+        call this as messages arrive, before any queue: runs that wait keep the workers. It takes the answer in one
+        step, so what follows an answer is not taken for one, and it sends nothing itself, so it never waits."""
+        route = classify(msg, waiting=self.questions.waiting)
+        if route is None or route.kind != "answer":
+            return False
+        if not self._first_time(route):   # delivered twice
+            return True
+        if not self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text)):
+            with self._seen_lock:   # somebody else's word came first: an ordinary message after all
+                self._seen.pop((route.channel, route.id), None)
+            return False
+        log.info("event answer from %s in %s", route.user, route.channel)
+        if route.skipped:
+            self.actions.background(lambda: self._say_skipped(route))
+        return True
+
+    def _say_skipped(self, route: Route) -> None:
+        names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
+        self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
+
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
@@ -502,8 +525,7 @@ class Secretary:
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
         try:
             if route.skipped:
-                names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
-                self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
+                self._say_skipped(route)
             getattr(self, f"flow_{route.kind}")(route)
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
@@ -896,6 +918,17 @@ class Secretary:
     def flow_ask(self, route: Route) -> None:
         self._text_flow(route, "ask")
 
+    def start_fix(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
+        """`fix_expense` off the thread the form came in on: the run may wait for an answer, and everyone's clicks
+        share those threads."""
+        def run() -> None:
+            try:
+                self.fix_expense(doc_id, owner, user, text, channel)
+            except Exception:
+                log.exception("correcting %s failed", doc_id)
+                self.say(channel, FAILED)
+        self.actions.background(run)
+
     def fix_expense(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
         """'고칠게요' modal submitted: the agent corrects the draft, then a fresh card goes out."""
         loaded = self.store.read(doc_id)
@@ -1066,7 +1099,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
     state = State(settings.state_db)
-    questions = PendingQuestions()
+    questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
         config()
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
