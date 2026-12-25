@@ -486,7 +486,7 @@ class Projects(StateDB):
         """None: there is nobody to run it for."""
         org, turn = self.collab.org(), self.collab.queue.get(h.from_turn)
         lead = org.staff.get(h.from_staff)
-        if turn is None or lead is None or turn.requester not in org.owners:
+        if turn is None or lead is None or self.collab.no_requester(turn.requester):
             return None
         return self.open(h.job, lead.team.name, lead.handle, turn.requester, self._words(h.job, turn.requester, turn),
                          h.task, h.deliver, web=h.web, from_turn=turn.id)
@@ -494,7 +494,7 @@ class Projects(StateDB):
     def _open_for_discussion(self, d: Discussion) -> str | None:
         org = self.collab.org()
         chair = org.staff.get(d.chair)
-        if chair is None or d.requester not in org.owners:
+        if chair is None or self.collab.no_requester(d.requester):
             return None
         turn = self.collab.queue.get(d.from_turn) if d.from_turn else None
         words = self._words(d.job, d.requester, turn)
@@ -516,7 +516,7 @@ class Projects(StateDB):
         """The `proposed` decision of a discussion only a person can settle, made once: its id, "" when it cannot be
         written, None when nobody can decide it."""
         org = self.collab.org()
-        if d.requester not in org.owners:
+        if self.collab.no_requester(d.requester):
             return None
         marker = f"<!-- aljal job={d.job} D{d.id} -->"
         if found := self._holding("decisions", "DEC-*.md", marker):

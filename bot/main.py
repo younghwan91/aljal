@@ -1029,6 +1029,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     collab = Collab(settings.state_db, queue=queue, dispatcher=dispatcher, org=lambda: org, desk=desk)
     desk.collab = collab
     dispatcher.settle = collab.settle
+    dispatcher.barred = collab.barred
     dispatcher.capped = collab.reports.capped
     dispatcher.cards_turn_cap = collab.reports.cards_turn_cap
     secretary.actions.reports = Buttons(secretary.actions, collab)

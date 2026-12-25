@@ -508,6 +508,10 @@ class Reports(StateDB):
         return (f"예산 ${queue.spent_in(row.job):.2f}/${budget:.2f} · 직원 차례 {min(queue.staff_turns(row.job), limit)}"
                 f"/{limit} · 남은 작업 줄 {left} · 열린 팀 간 요청 {asked}")
 
+    def _reader(self, doc: dict) -> str:
+        """Who the project's report is for: its owner, or who reads for them once they have left."""
+        return self.collab.desk.reader(doc.get("owner") or "", doc.get("team") or "")
+
     @staticmethod
     def _left(row: Row, body: str) -> list:
         """The open work lines; for a cap also those it kept from starting."""
@@ -586,7 +590,7 @@ class Reports(StateDB):
         """The seven cells as the person reads them, mentioning them once, a 완료 report's under the person's words;
         `where`: where to answer a 결정 필요."""
         c = {k: [_under(x) for x in v] if isinstance(v, list) else _under(v) for k, v in row.cells.items()}
-        lines = [f"{self.collab.desk.mention(doc.get('owner'))} **{row.prj} 보고 · {row.kind}**",
+        lines = [f"{self.collab.desk.mention(self._reader(doc))} **{row.prj} 보고 · {row.kind}**",
                  *(self._request(row.prj, body) if row.kind == DONE else []),
                  f"- 상태 신호: {c['status']} — {self._facts(row, doc, body)}", f"- 한 일·산출물: {c['done']}",
                  f"- 하지 않은 것: {c['not_done']}", f"- 다음: {c['next']}", f"- 막힌 것·위험: {c['risks']}",
@@ -609,7 +613,7 @@ class Reports(StateDB):
     def _send(self, row: Row, doc: dict, body: str) -> None:
         desk, sec = self.collab.desk, self.collab.desk.sec
         lead = self.collab.org().staff.get(doc.get("lead"))
-        owner = doc.get("owner")
+        owner = self._reader(doc)
         channel, thread, conversation = self.home(row.job, doc)
         self._update(row.id, state="sending")
         link = f"<#{thread or channel}>"   # a DM is not the thread: it says where to answer
@@ -699,7 +703,7 @@ class Reports(StateDB):
         loaded = self.store.read(row.prj)
         doc = loaded[0] if loaded else {}
         turn = self.collab.queue.get(row.turn) if row.turn else self.collab.queue.first_in(row.job)
-        owner = doc.get("owner") or (turn.requester if turn else "")
+        owner = self._reader(doc) or (turn.requester if turn else "")
         try:
             channel, thread, conversation = self.home(row.job, doc)
             user = self.collab.desk.sec.people.user_for(owner)

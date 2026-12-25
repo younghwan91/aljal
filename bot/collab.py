@@ -65,6 +65,12 @@ NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널�
                    "다시 말씀해 주세요.")
 UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했어요. aljal.toml에 적은 그 팀의 채널 ID와 봇의 채널 "
               "권한을 확인해 주세요.")
+NOT_AN_OWNER = "일을 맡긴 사람({requester})이 aljal.toml [company] owners에 없어서"
+REQUESTER_LEFT = "일을 맡긴 사람({requester})이 퇴사해서"
+LEAD_GONE = "이 일을 하던 팀장({lead})이 aljal.toml에 없거나 팀이 꺼져서"
+GIVE_AGAIN = "계속하려면 owners에 있는 사람이 새로 맡겨 주세요."
+NOT_GOING_ON = "{why} 이 일을 더 이어 가지 않아요. " + GIVE_AGAIN
+NOT_STARTED = "{why} 맡긴 일을 시작하지 않았어요. " + GIVE_AGAIN
 POST_ATTEMPTS = 3       # a post a hand-off or discussion cannot go on without, when the connection is lost
 POST_RETRY_WAIT = 1.0   # seconds before the second try, doubled before the third
 ENDED_BY_PERSON = "사람이 이 일을 멈춰서 닫았어요."   # the text of a discussion closed by `drop_waiting`
@@ -607,7 +613,10 @@ class Collab(StateDB):
             self._close_requests(quiet)
             self.discussions.advance()   # before `_deliver`: one that closes now is delivered in this pass
             self._record()
-            self._deliver()
+            while self._deliver():   # what was dropped under a request lets that request close, and be told in turn
+                self._close_requests([h.id for h in self._where("state = 'running' AND kind = 'request'")
+                                      if self._turns(h)])
+                self._record()
             try:   # last: a report sees what this pass queued, and a cap it hit
                 self.reports.settle()
             except Exception:
@@ -627,6 +636,29 @@ class Collab(StateDB):
         turn = self.queue.get(h.from_turn)
         return turn.requester if turn else ""
 
+    def no_requester(self, handle: str) -> str:
+        """Why no work runs in this person's name any more (they left, or are no longer an owner); "" when it does."""
+        if self.desk.has_left(handle):
+            return REQUESTER_LEFT.format(requester=handle)
+        return "" if handle in self.org().owners else NOT_AN_OWNER.format(requester=handle)
+
+    def tell(self, handle: str, team: str, back: tuple[str, str | None, str], text: str) -> None:
+        """A notice where a person asked (`back`: channel, thread, conversation) to `handle`, or who reads for them
+        (`TeamDesk.reader`); by DM when it cannot be posted there."""
+        desk = self.desk
+        who = desk.reader(handle, team)
+        channel, thread, conversation = back
+        try:
+            retried(lambda: desk.notice(channel, thread, conversation, desk.sec.people.user_for(who), desk.shown(text)))
+        except Exception:
+            log.warning("could not post a notice in %s; sending it to %s", thread or channel, who, exc_info=True)
+            desk.dm(who, text)
+
+    def barred(self, turn: Turn) -> str:
+        """For the dispatcher: the notice of a person's message that waited until they were no longer an owner."""
+        why = self.no_requester(turn.requester) if turn.source == "person" else ""
+        return self.desk.named(NOT_STARTED.format(why=why)) if why else ""
+
     def _hand_named(self) -> None:
         """A named member always gets the words: the lead's turn holding them ended `done` without a hand-off to
         them, so code hands them over. When that cannot be posted, the person, whom the lead's reply told otherwise,
@@ -637,7 +669,7 @@ class Collab(StateDB):
         org = self.org()
         for (job, staff, speaker), words in pending.items():
             member = org.staff.get(staff)
-            if member is None or speaker not in org.owners or self.queue.paused(job):
+            if member is None or self.no_requester(speaker) or self.queue.paused(job):
                 continue
             if any(h.state == "new" and self._requester(h) == speaker for h in self.of(job, staff)):
                 continue   # it takes the words with it
@@ -682,9 +714,10 @@ class Collab(StateDB):
         if turn is not None and turn.status not in TERMINAL:
             return
         lead, member = org.staff.get(h.from_staff), org.staff.get(h.to_staff)
-        if turn is None or lead is None or turn.requester not in org.owners:
+        if turn is None or lead is None or self.no_requester(turn.requester):
             log.warning("hand-off %s dropped: no lead or no owner to run it for", h.id)
-            self._update(h.id, was={"state": "new"}, state="delivered", outcome="dropped")
+            # `done`: `_result` tells the person, with whatever else the same turn handed out
+            self._update(h.id, was={"state": "new"}, state="done" if turn else "delivered", outcome="dropped")
             return
         if self.queue.paused(h.job):
             return
@@ -768,9 +801,10 @@ class Collab(StateDB):
         turns = self._turns(h)
         status = self.queue.outcome_of(turns[-1][0])
         outcome = h.outcome if h.outcome in (DECLINE, NEED_INPUT) else ANSWERED if status == "done" else NOT_DONE
-        answer = h.answer or NO_ANSWER.get(status, "답이 없어요.")
+        answer = h.answer or NO_ANSWER.get(status, "")
         if outcome not in (DECLINE, NEED_INPUT):
-            answer = "\n\n".join([answer, *self._not_in(h.answer, made)])
+            answer = "\n\n".join(filter(None, [answer, *self._not_in(h.answer, made)]))
+        answer = answer or "답이 없어요."
         # the team's name is enough, also when it has been turned off since
         answer = self.scrub(self.queue.get(turns[0][0]).team, answer)
         outputs = list(dict.fromkeys([*h.outputs, *(o for c in made for o in c.outputs or
@@ -814,7 +848,9 @@ class Collab(StateDB):
                     self.queue.pause(h.job, "result_refused" if outcome in REFUSED else "interrupted")
                 self._update(h.id, was=read, state="done", result="")
 
-    def _deliver(self) -> None:
+    def _deliver(self) -> bool:
+        """Whether results that belong to another team's request were dropped: that request can close now."""
+        dropped = False
         groups: dict[tuple[str, str, str, str, int], list[Handoff]] = {}
         for h in self._where("state IN ('new', 'running', 'done')"):
             groups.setdefault((h.job, h.from_staff, self._requester(h), h.back, h.request), []).append(h)
@@ -822,19 +858,26 @@ class Collab(StateDB):
             if any(h.state != "done" for h in group) or self.queue.paused(job):
                 continue
             try:
-                self._result(job, from_staff, requester, back, request, group)
+                dropped |= self._result(job, from_staff, requester, back, request, group)
             except Exception:
                 log.exception("job %s: could not give %s the results", job, from_staff)
+        return dropped
 
     def _result(self, job: str, from_staff: str, requester: str, back: str, request: int,
-                group: list[Handoff]) -> None:
-        org, turn = self.org(), self.queue.get(group[-1].from_turn)
-        lead = org.staff.get(from_staff)
-        if lead is None or turn is None or requester not in org.owners:
+                group: list[Handoff]) -> bool:
+        """Queue the lead's turn with the results of `group`. True when they were dropped and belong to a request."""
+        turn = self.queue.get(group[-1].from_turn)
+        lead = self.org().staff.get(from_staff)
+        why = self.no_requester(requester) or ("" if lead else LEAD_GONE.format(lead=from_staff))
+        if turn is None or why:
             log.warning("job %s: results for %s dropped: no lead or no owner", job, from_staff)
-            for h in group:
-                self._update(h.id, state="delivered")
-            return
+            # first: it is told at most once, and not when a person stopped the work meanwhile
+            group = [h for h in group if self._update(h.id, was={"state": "done"}, state="delivered")]
+            if turn is not None and group and not request:   # a request's own answer holds them, and is told
+                self.tell(requester, turn.team, (turn.channel, turn.thread, back), self._left_over(why, group))
+            if request:   # the reply so far was written before these results
+                self._update(request, answer="")
+            return bool(request)
         base = tid = f"X{max(h.id for h in group)}"
         n = 1
         while self.queue.outcome_of(tid) in NOT_GIVEN:   # refused or cut off before: a person has written since
@@ -850,11 +893,26 @@ class Collab(StateDB):
                 memory="" if job == back else job,
                 ref=f"{REQUEST_REF}{request}" if request else ",".join(str(h.id) for h in group))
             if not all(self._still(h, state="done") for h in group):
-                return   # stopped while the turn was put together
+                return False   # stopped while the turn was put together
             if self.dispatcher.submit(result) is None:
-                return   # refused: the cap told the person, and the job is paused
+                return False   # refused: the cap told the person, and the job is paused
         for h in group:
             self._update(h.id, was={"state": "done"}, state="delivered", result=tid)
+        return False
+
+    def _left_over(self, why: str, group: list[Handoff]) -> str:
+        """The person's notice of results no lead will tell them: why, and what each one answered."""
+        lines = [NOT_GOING_ON.format(why=why)]
+        for h in group:
+            if h.kind == "discuss":   # its conclusion is posted already
+                continue
+            if h.outcome == "dropped":
+                lines.append(f"{h.to_staff}: 맡은 일을 시작하지 않았어요.")
+                continue
+            lines += [f"{h.to_staff} 답:", *quoted(h.answer or h.reason or NO_ANSWER.get(h.outcome, "답이 없어요."))]
+            if made := h.outputs or tuple(self.queue.records_of(h.turn)):
+                lines.append(f"산출물: {', '.join(made)}")
+        return "\n".join(lines)
 
     def _result_input(self, h: Handoff) -> Said:
         """One member's result, or another team's answer, built by code: how it ended, what was made, and the final

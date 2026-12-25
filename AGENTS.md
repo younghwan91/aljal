@@ -116,6 +116,10 @@ arrive, but nothing follows from it. Where no job can be told (the bare channel)
 thread and starts no work. A sentence that only holds the word is ordinary work.
 The bot's runs outside the team (`@aljal`, DM, routine requests) cannot read `records/teams/`; an owner lists a
 team's lines with `노트 목록` in its channel.
+When the person who gave a job is marked `퇴사` or is no longer in `[company] owners`, or its lead's team is turned
+off, no hand-off, result turn or discussion follows in it: code says why once in the thread they asked in, with the
+answers that had come. What was meant for someone who left (that notice, a report) goes to the team's sponsor, else another
+current owner.
 A lead hands work to its own team's members with `assign` (policy `staff-collab`; a member cannot hand it on). The
 member starts after the lead's turn ends, answers in the team's thread under its own name, and the bot gives its
 reply and what it made back to the lead; `forward` posts that reply word for word in a thread that does not have it.

@@ -660,6 +660,8 @@ class Dispatcher:
         self.capped: Callable[[Turn], bool] = lambda turn: False
         # whether a cap card with [계속] follows the turn cap's notice (reports.py)
         self.cards_turn_cap: Callable[[Turn], bool] = lambda turn: False
+        # why a person's turn must not start: they left, or are no longer an owner (bot/collab.py); "" when it may
+        self.barred: Callable[[Turn], str] = lambda turn: ""
         self._closing: set[str] = set()   # ids in `_running` whose turn has ended: they count against no budget
         self.tz = tz
         self.workers = workers
@@ -817,6 +819,10 @@ class Dispatcher:
                 return
             if turn.source == "staff" and self.queue.paused(turn.job_id):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
+                return
+            if notice := self.barred(turn):
+                self.queue.finish(turn.id, "refused_cap", None)
+                self._tell(turn, notice)
                 return
             if notice := self._over_budget(turn, *busy):
                 # a speaking turn the job's budget stopped is given again after [계속], like one the turn cap refused

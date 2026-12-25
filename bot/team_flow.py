@@ -337,10 +337,23 @@ class TeamDesk:
         return re.sub(rf"(?<![A-Za-z0-9_.@-])(?:{handles})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
                       lambda m: names[m[0].casefold()], text, flags=re.I)
 
+    def has_left(self, handle: str) -> bool:
+        """Whether INV-PEOPLE marks this person as gone (`퇴사`): `Org.owners` is as aljal.toml was at the start."""
+        person = self.sec.people.by_handle(handle)
+        return person is not None and person.left(self.sec.people.today)
+
+    def reader(self, handle: str, team: str = "") -> str:
+        """Who is told what is meant for `handle`: they, or once they have left `team`'s sponsor, else another
+        current owner."""
+        if not self.has_left(handle):
+            return handle
+        sponsor = [self.org.teams[team].sponsor] if team in self.org.teams else []
+        return next((h for h in (*sponsor, *self.org.owners) if not self.has_left(h)), handle)
+
     def dm(self, handle: str, text: str) -> None:
         """A direct message to a person, with staff names and each record id's status as in a staff post."""
         if user := self.sec.people.user_for(handle):
-            self.sec.messenger.send_dm(user, self._with_statuses(self.named(text)))
+            self.sec.messenger.send_dm(user, self.shown(text))
         else:
             log.warning("no messenger account for %s: no DM sent", handle)
 
@@ -352,7 +365,11 @@ class TeamDesk:
 
     def post_to(self, member: Staff, channel: str, thread: str | None, text: str) -> Sent:
         """The one place staff text is posted."""
-        return self.sec.messenger.post_as(channel, member.persona, self._with_statuses(self.named(text)), thread)
+        return self.sec.messenger.post_as(channel, member.persona, self.shown(text), thread)
+
+    def shown(self, text: str) -> str:
+        """Text that may hold what staff said, as a person reads it."""
+        return self._with_statuses(self.named(text))
 
     def _with_statuses(self, text: str) -> str:
         """`text` with every record id followed by the record's status now (없는 기록: no such record), so no wording
@@ -386,9 +403,12 @@ class TeamDesk:
     def refuse(self, turn: Turn, text: str) -> None:
         """A notice about the turn, as the bot, in its thread (or as a reply to the message), mentioning the
         requester."""
-        self.notice(turn.channel, turn.thread, turn.conversation, turn.requester_user, text)
+        who = self.reader(turn.requester, turn.team)
+        user = turn.requester_user if who == turn.requester else self.sec.people.user_for(who)
+        self.notice(turn.channel, turn.thread, turn.conversation, user, text)
 
-    def notice(self, channel: str, thread: str | None, conversation: str, user: str, text: str) -> None:
-        """A line as the bot where a person asked, mentioning them."""
+    def notice(self, channel: str, thread: str | None, conversation: str, user: str | None, text: str) -> None:
+        """A line as the bot where a person asked, mentioning them (`user` None: nobody to mention)."""
         reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
-        self.sec.messenger.post(thread or channel, f"{self.sec.messenger.mention(user)} {text}", reply_to)
+        text = f"{self.sec.messenger.mention(user)} {text}" if user else text
+        self.sec.messenger.post(thread or channel, text, reply_to)
