@@ -8,8 +8,19 @@ Fast path (docs/superpowers/specs/2026-12-13-v2-runtime-design.md §4):
   (`new.create`, `validate.Validator`, `index.update`): only the written files are checked against the cached
   rest, and only their rows of .aljal/index.db change. An older records repo whose scripts lack these gets
   the subprocesses as before (`script(name, *needs)` is how to ask).
-- Locks: one per document id (`doc_lock`), a worktree lock (writes share it from their first file write to
-  their commit; the background rebase takes it alone) and one git lock. A write that fails validation, or
+- Locks, always taken in this order: the worktree lock, then document ids, then the git lock, then the short ones
+  inside a method (index, validator, index.db).
+  * worktree (`TreeLock`): the background rebase takes it alone, everyone else shares it, reentrant per thread. A
+    `doc_lock` shares it for its whole read-check-write, so no rebase changes a record between the check and the
+    write; `writing` shares it from the first file write to the commit; `reading` for one read. A read waits only
+    while a rebase is changing files; fetch and push hold no lock.
+  * documents (`doc_lock`): one lock per id, several at once all-or-nothing.
+  * git (`git_lock`): validate and commit as one step. Nothing that shares the worktree lock for the first time may
+    be called while holding it.
+  Whoever holds a document or the git lock holds the worktree lock already, so it never waits for a rebase that
+  waits for it. Locks of other modules (projects.py, collab.py) are taken on either side of these: a waiting rebase
+  steps back every `TreeLock.PRIORITY` seconds, so it cannot close a circle with them.
+- A write that fails validation, or
   whose commit fails (hook, identity, a stale index.lock, a merge someone left open), is rolled back (new
   files removed, changed files restored), nothing is committed, and the errors go back to the caller.
   Files are replaced whole (`write_atomic`), so no reader sees half a record.
@@ -36,6 +47,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -109,14 +121,14 @@ def parse(text: str) -> tuple[dict, str]:
             continue
         item = re.match(r"^\s*-\s+(.*)$", line)
         if item and list_key:
-            data[list_key].append(_scalar(_strip_comment(item.group(1))))
+            data[list_key] = [*(data[list_key] or []), _scalar(_strip_comment(item.group(1)))]
             continue
         m = KEY_LINE.match(line)
         if not m:
             continue
         key, raw = m.group(1), _strip_comment(m.group(2)).strip()
         if raw == "":
-            data[key] = []
+            data[key] = None   # as in YAML: a list only once an item follows
             list_key = key
             continue
         list_key = None
@@ -273,6 +285,7 @@ class Change:
     body: str | None = None
     create: dict | None = None
     line: str = ""   # a line the body must hold, whatever `body` says (add_body_line)
+    remove: bool = False   # delete the record; refused while another names it or git does not have it as it is
 
 
 class ScriptError(RuntimeError):
@@ -281,6 +294,14 @@ class ScriptError(RuntimeError):
 
 class QueryError(ValueError):
     """search.py or prep.py refused the query (empty, not one SELECT, an SQL error)."""
+
+
+class GitError(ScriptError):
+    """git refused or failed a commit. The message is git's own words and paths: for the log, not for staff."""
+
+
+NOT_STORED = ("서버의 기록 저장소에 문제가 있어 저장하지 못했어요. 잠시 뒤에 다시 해 보고, 계속 안 되면 관리자에게 알려 "
+              "주세요.")
 
 
 class LockBusy(RuntimeError):
@@ -339,25 +360,33 @@ class DocLocks:
 
 
 class TreeLock:
-    """Shared/exclusive lock over the working tree. Writes hold it shared (reentrant per thread) while they
-    have files on disk that are not committed yet; the background rebase holds it alone, so it never stashes
-    or rewrites a write in progress. A waiting exclusive holder goes before new shared ones."""
+    """Shared/exclusive lock over the working tree. Writes and `doc_lock`s hold it shared (reentrant per thread);
+    the background rebase holds it alone, so it never stashes or rewrites a write in progress.
+
+    A waiting exclusive holder goes before new shared ones, but only for PRIORITY seconds at a time: a holder may be
+    in a slow chat call, and everyone else must not stand still behind it. `urgent` (reads, over at once) steps back
+    only when nothing but other reads is in its way: it never waits behind a slow holder, and a stream of reads does
+    not keep the rebase out."""
+
+    PRIORITY = 0.25
 
     def __init__(self):
         self._cond = threading.Condition()
-        self._readers = 0
+        self._readers = 0    # everyone who shares it, `urgent` ones included
+        self._slow = 0       # those who are not
         self._writer = False
         self._waiting = 0
         self._local = threading.local()
 
     @contextlib.contextmanager
-    def shared(self):
+    def shared(self, urgent: bool = False):
         depth = getattr(self._local, "depth", 0)
         if depth == 0:
             with self._cond:
-                while self._writer or self._waiting:
+                while self._writer or (self._waiting and not (urgent and self._slow)):
                     self._cond.wait()
                 self._readers += 1
+                self._slow += not urgent
         self._local.depth = depth + 1
         try:
             yield
@@ -366,19 +395,30 @@ class TreeLock:
             if self._local.depth == 0:
                 with self._cond:
                     self._readers -= 1
+                    self._slow -= not urgent
                     self._cond.notify_all()
 
     @contextlib.contextmanager
     def exclusive(self, timeout: float | None = None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def turn() -> float:
+            return self.PRIORITY if deadline is None else min(self.PRIORITY, max(0.0, deadline - time.monotonic()))
+
+        def free() -> bool:
+            return not self._writer and self._readers == 0
         with self._cond:
-            self._waiting += 1
-            try:
-                ok = self._cond.wait_for(lambda: not self._writer and self._readers == 0, timeout)
-            finally:
-                self._waiting -= 1
-                self._cond.notify_all()
-            if not ok:
-                raise LockBusy("records are being written")
+            while not free():
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise LockBusy("records are being written")
+                self._waiting += 1
+                try:
+                    if self._cond.wait_for(free, turn()):
+                        break
+                finally:
+                    self._waiting -= 1
+                    self._cond.notify_all()
+                self._cond.wait(turn())   # those who stood behind us go first now
             self._writer = True
         try:
             yield
@@ -507,7 +547,14 @@ SYNC_TEXT = {
             "이 서버의 기록(커밋)은 그대로 있고, 봇이 계속 다시 시도해요.",
     "unfinished": "원격 동기화 실패: 기록 레포에 끝나지 않은 merge/rebase나 충돌 난 파일이 있어요. 그동안은 새 기록을 "
                   "저장하지 못해요. 서버의 기록 레포에서 `git status`로 확인하고 마무리해 주세요.",
+    "locked": "기록 저장 막힘: 기록 레포에 git 잠금 파일(`index.lock` 같은 `*.lock`)이 남아 있어서 새 기록을 저장하지 못해요. "
+              "실행 중인 git이 없으면 서버의 기록 레포 `.git`에서 그 파일을 지워 주세요.",
 }
+COPY_TEXT = ("봇이 멈춘 사이 기록 레포에서 고친 파일이 있어서, 멈추기 전 상태로 되돌리기 전에 사본을 `{ref}`에 남겨 두었어요.")
+
+
+def _is_git(name: str) -> bool:
+    return name == "git" or name.startswith("git-")
 
 
 def redact(text: str) -> str:
@@ -519,7 +566,8 @@ class GitSync:
     """Pull (rebase) and push in one worker thread. Requests coalesce in a queue of one, so a burst of
     commits is one sync. `fetch` and `push` run outside the store's locks; only the local rebase takes them.
     A network or push error is retried after each of `delays`; a rebase conflict is aborted at once (the
-    local commits stay). Entering a failed state calls `store.on_sync_failure(text)` once."""
+    local commits stay). A sync after which a lock file still blocks writes is a failed one.
+    Entering a failed state calls `store.on_sync_failure(text)` once."""
 
     DELAYS = (5, 30, 120)
     INTERVAL = 300        # idle: sync this often anyway, so records others pushed arrive
@@ -581,6 +629,8 @@ class GitSync:
 
     def _attempt(self) -> str:
         s = self.store
+        if not s.recover_rebase():
+            return "retry"
         if s.unfinished():   # a person's merge or rebase: rebasing or aborting here would destroy their work
             return "unfinished"
         if s._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False).returncode != 0:
@@ -595,14 +645,17 @@ class GitSync:
                 return "unfinished"
             behind = s._git("rev-list", "--count", "HEAD..@{u}", check=False)
             if behind.returncode == 0 and behind.stdout.strip() not in ("", "0"):
-                rebase = s._git("rebase", "--autostash", "-q", "@{u}", check=False)
-                if rebase.returncode != 0:
-                    if "index.lock" in rebase.stderr:   # someone else's git is running: not a conflict
+                with s.own_rebase() as env:
+                    rebase = s._git("rebase", "--autostash", "-q", "@{u}", check=False, env=env)
+                    if rebase.returncode < 0:   # killed (out of memory): the next try takes it back
                         return "retry"
-                    log.error("git rebase onto the remote failed; local commits kept: %s",
-                              redact((rebase.stderr or rebase.stdout).strip())[-500:])
-                    s._git("rebase", "--abort", check=False)
-                    return "conflict"
+                    if rebase.returncode != 0:
+                        if "index.lock" in rebase.stderr:   # someone else's git is running: not a conflict
+                            return "retry"
+                        log.error("git rebase onto the remote failed; local commits kept: %s",
+                                  redact((rebase.stderr or rebase.stdout).strip())[-500:])
+                        s._git("rebase", "--abort", check=False)
+                        return "conflict"
                 if s.unfinished():   # --autostash exits 0 when putting a hand edit back conflicts
                     return "unfinished"
             ahead = s._git("rev-list", "--count", "@{u}..HEAD", check=False)
@@ -615,7 +668,13 @@ class GitSync:
         return "ok"
 
     def run_once(self) -> bool:
-        """One sync with its retries. True when local and remote ended up the same."""
+        """One sync with its retries. True when local and remote ended up the same and records can be written."""
+        try:
+            return self._sync()
+        finally:
+            self.store.tell_copies()
+
+    def _sync(self) -> bool:
         for attempt in range(len(self.delays) + 1):
             try:
                 outcome = self._attempt()
@@ -623,7 +682,7 @@ class GitSync:
                 outcome = "retry"
             except subprocess.TimeoutExpired:
                 outcome = "retry"
-            if outcome == "ok":
+            if outcome == "ok" and not self.store.write_locks():
                 self._recovered()
                 return True
             if outcome in ("conflict", "unfinished"):
@@ -631,7 +690,7 @@ class GitSync:
                 return False
             if attempt < len(self.delays) and self._stop.wait(self.delays[attempt]):
                 return False
-        self._failed("push")
+        self._failed("unfinished" if self.store.unfinished() else "locked" if self.store.write_locks() else "push")
         return False
 
     def _failed(self, kind: str) -> None:
@@ -661,6 +720,7 @@ class RecordStore:
     SQL_SECONDS = 5.0               # one SELECT from the model: a recursive one would otherwise never end
     SQL_MAX_BYTES = 1_000_000       # one value
     SQL_MAX_COLUMNS = 64
+    GIT_TIMEOUT = 120               # seconds for one local git command
     INDEX_LOCK_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5)   # waits for another git process to let index.lock go
     UNFINISHED = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 
@@ -686,18 +746,25 @@ class RecordStore:
         self._validator = None
         self._validator_lock = threading.Lock()
         self._git_dirs: tuple[Path, Path] | None = None
-        self.on_sync_failure: Callable[[str], None] | None = None
+        self.on_sync_failure: Callable[[str], bool | None] | None = None   # False: there is nobody to tell
         self.sync = GitSync(self) if git_push else None
 
     # ---------------------------------------------------------------- locks
 
+    @contextlib.contextmanager
     def doc_lock(self, *keys: str):
-        """Hold these documents (ids, or `file:<path>`) for a read-check-write; raises LockBusy past the deadline."""
-        return self.locks.hold(*keys)
+        """Hold these documents (ids, or `file:<path>`) for a read-check-write; raises LockBusy past the deadline.
+        The background rebase waits: what was read stays true until the write."""
+        with self._tree.shared(), self.locks.hold(*keys):
+            yield
 
     def writing(self):
         """Hold while files you write are not committed yet (the background rebase waits)."""
         return self._tree.shared()
+
+    def reading(self):
+        """Hold while reading files of the repo: waits only while a rebase is changing them."""
+        return self._tree.shared(urgent=True)
 
     # ---------------------------------------------------------------- scripts as modules
 
@@ -816,6 +883,10 @@ class RecordStore:
 
     def _fresh(self) -> None:
         """Before a read: load the index once, and again (changed files only) when git HEAD moved."""
+        with self.reading():
+            self._refresh_index()
+
+    def _refresh_index(self) -> None:
         head = self.head()
         with self.index.lock:
             if self.index.loaded and head is not None and head == self.index.head:
@@ -844,6 +915,10 @@ class RecordStore:
     def path_of(self, doc_id: str) -> Path | None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", doc_id or ""):
             return None
+        with self.reading():
+            return self._path_of(doc_id)
+
+    def _path_of(self, doc_id: str) -> Path | None:
         self._fresh()
         path = self.index.path_of(doc_id)
         if path is not None and path.exists():
@@ -855,13 +930,19 @@ class RecordStore:
         return path
 
     def read(self, doc_id: str) -> tuple[dict, str] | None:
-        path = self.path_of(doc_id)
-        if path is None:
-            return None
-        try:
-            return parse(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
+        with self.reading():
+            path = self.path_of(doc_id)
+            if path is None:
+                return None
+            try:
+                return parse(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return None
+
+    def bodies(self) -> dict[str, str]:
+        """{file name without .md: body} of every record as it is now (the strings the index holds, no copies)."""
+        self._fresh()
+        return {path.stem: e.body for path, e in self.index.entries()}
 
     def all_of(self, doc_type: str) -> list[dict]:
         self._fresh()
@@ -979,8 +1060,9 @@ class RecordStore:
         script = self.scripts / name
         if not script.exists():
             raise ScriptError(f"scripts/{name} is missing in the records repo")
-        return subprocess.run([self.python, str(script), *args], cwd=self.root, capture_output=True,
-                              text=True, timeout=timeout)
+        with self._tree.shared():
+            return subprocess.run([self.python, str(script), *args], cwd=self.root, capture_output=True,
+                                  text=True, timeout=timeout)
 
     def validate(self, paths: list[Path], hold: list[Path] = ()) -> dict[Path, list[str]]:
         """Errors of `paths`, checked with every record under records/ (so references resolve). In process
@@ -1009,7 +1091,7 @@ class RecordStore:
 
     def check_all(self) -> dict[Path, list[str]]:
         """{path: errors} of every record, as `validate.py records/` reports them; a write in progress is left out."""
-        with self.git_lock:
+        with self.reading(), self.git_lock:
             pending = set(self._pend([], False))
             paths = [p for p in sorted(self.records.rglob("*.md")) if p.name != "README.md" and p not in pending]
             return self.validate(paths, hold=list(pending))
@@ -1044,9 +1126,10 @@ class RecordStore:
 
     # ---------------------------------------------------------------- git
 
-    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True,
-                              timeout=120, check=check)
+    def _git(self, *args: str, check: bool = True, env: dict | None = None,
+             text: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=text,
+                              timeout=self.GIT_TIMEOUT, check=check, env={**os.environ, **env} if env else None)
 
     def is_git(self) -> bool:
         if self._git_dirs is not None:
@@ -1058,8 +1141,21 @@ class RecordStore:
 
     def start_sync(self) -> None:
         """Bot start: pull and push once now, then after every commit and every few minutes."""
-        if self.sync is not None and self.is_git():
+        if not self.is_git():
+            return
+        if self.sync is not None:
             self.sync.request()
+        else:   # in a thread: Discord starts the scheduler on its event loop, where a DM cannot be sent
+            threading.Thread(target=self._tell_at_start, name="aljal-start", daemon=True).start()
+
+    def _tell_at_start(self) -> None:
+        """Without a sync nothing else finds a lock file that a kill during a commit left: every write is refused."""
+        self.tell_copies()
+        if self.write_locks() and self.on_sync_failure is not None:
+            try:
+                self.on_sync_failure(SYNC_TEXT["locked"])
+            except Exception:   # the log has it (write_locks)
+                log.exception("telling the admin about a lock file failed")
 
     def sync_problem(self) -> str | None:
         """The 원격 동기화 실패 line for the morning brief while the last sync failed, else None."""
@@ -1076,39 +1172,318 @@ class RecordStore:
             return found
         return "unmerged files" if self._git("ls-files", "-u", "--", *paths, check=False).stdout.strip() else None
 
-    def _git_wait(self, *args: str) -> subprocess.CompletedProcess:
+    # A rebase of ours that was killed is told from a person's by HEAD's reflog: before ours, its last line goes into
+    # the REBASING file of the git dir, and ours logs its steps as SYNC_ACTION. Any other step after that line is a
+    # person's (their abort, their own rebase): then the repo is theirs and is left alone.
+    # That file's time also tells what the killed git left: lock files and a half-written file are ours only when
+    # they were made within GIT_TIMEOUT after it, as a rebase of ours never runs longer.
+    REBASING = "aljal-rebase"
+    SYNC_ACTION = "aljal sync"
+    COPIES = "aljal-copies"         # in the git dir: refs of copies (_keep_copy) the admin has not been told about
+    COPY_REF = "refs/aljal/cut-rebase-"
+
+    def _head_log(self) -> list[str]:
+        try:
+            return (self._git_dir()[0] / "logs" / "HEAD").read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, TypeError):   # no reflog, no git dir
+            return []
+
+    @contextlib.contextmanager
+    def own_rebase(self):
+        """Around the background rebase, under its locks: leaves the mark `recover_rebase` needs if it is cut off."""
+        gitdir = self._git_dir()[0]
+        mark = gitdir / self.REBASING
+        write_atomic(mark, (self._head_log() or [""])[-1])
+        yield {"GIT_REFLOG_ACTION": self.SYNC_ACTION}
+        if not (gitdir / "rebase-merge").exists() and not self._cut_locks(mark.stat().st_mtime):
+            mark.unlink(missing_ok=True)
+
+    def recover_rebase(self) -> bool:
+        """Take back a background rebase that a kill or a timeout cut off: until then the records read as the
+        remote's and every write is refused. The local commits and a person's stashed edits come back; what a person
+        changed since is kept in a copy. False: something of it is still there, to be tried again."""
+        dirs = self._git_dir()
+        if dirs is None or not (dirs[0] / self.REBASING).exists():
+            return True
+        mark, state = dirs[0] / self.REBASING, dirs[0] / "rebase-merge"
+        with self._tree.exclusive(GitSync.LOCK_TIMEOUT), self.git_lock:
+            for delay in (*self.INDEX_LOCK_DELAYS, None):   # killed alone, the bot leaves a git that finishes by itself
+                if not self._git_running(ours=True):
+                    break
+                if delay is None:
+                    log.warning("the git of the last background rebase is still running")
+                    return False
+                time.sleep(delay)
+            if not state.exists() or self._is_own_rebase(mark.read_text(encoding="utf-8", errors="replace")):
+                since = mark.stat().st_mtime
+                if not self._drop_locks(since):
+                    log.warning("the last background rebase left lock files, and another git is running: left alone")
+                    return False
+                if state.exists() and not self._take_back(state, mark, since):
+                    return False
+            mark.unlink(missing_ok=True)
+            with self.index.lock:
+                self.index.head = None
+        return True
+
+    def _take_back(self, state: Path, mark: Path, since: float) -> bool:
+        log.warning("the last background rebase was cut off; taking it back")
+        env = {"GIT_REFLOG_ACTION": self.SYNC_ACTION}   # cut off itself, this is still ours
+        onto = self._word(state / "onto")
+        moved = (state / "head-name").exists()          # else cut before it moved HEAD: at most edits are stashed
+        whole, half = self._leftovers(onto, since) if moved and onto else ([], [])
+        try:
+            copy, in_the_way = self._keep_copy(state, half)
+        except (GitError, OSError, subprocess.TimeoutExpired) as e:
+            log.error("could not copy what changed since; the rebase stays as it is: %s", redact(str(e))[-500:])
+            return False
+        for path in (self.root / rel for rel in whole + in_the_way):   # git refuses to overwrite them
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+        os.utime(mark)   # the locks a kill from here on leaves are ours too
+        if moved:
+            r = self._git_wait("rebase", "--abort", env=env)
+        else:
+            stashed = (state / "autostash").exists()
+            r = self._git_wait("rebase", "--quit", env=env)
+            if r.returncode == 0 and stashed:
+                r = self._git("stash", "pop", "-q", check=False)
+                if r.returncode != 0 and not copy:   # cut while stashing: some of the edits are still in the files
+                    self._git_wait("reset", "-q", "--hard", env=env)
+                    r = self._git("stash", "pop", "-q", check=False)
+        if r.returncode != 0:
+            log.error("could not take back the rebase: %s", redact((r.stderr or r.stdout).strip())[-500:])
+        return not state.exists()
+
+    @staticmethod
+    def _word(path: Path) -> str:
+        """The one line of a file of git's, "" without it."""
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _blobs(self, *args: str, env: dict | None = None) -> list[tuple[str, str]]:
+        """(path, blob) of `git ls-tree -r <tree>` or `git ls-files -s`."""
+        out = self._git(*args, "-z", check=False, env=env, text=False).stdout
+        rows = [os.fsdecode(row).partition("\t") for row in out.split(b"\0") if row]
+        return [(path, info.split()[2 if args[0] == "ls-tree" else 1]) for info, _, path in rows]
+
+    def _leftovers(self, onto: str, since: float) -> tuple[list[str], list[str]]:
+        """New files of the remote that a cut checkout wrote but did not list yet: untracked, they would refuse every
+        later pull. (whole ones, the one it was writing). Whole: byte for byte the remote's. Half: the beginning of
+        the remote's, written while our rebase ran and after all the others."""
+        theirs, whole, half = dict(self._blobs("ls-tree", "-r", onto)), [], []
+        out = self._git("ls-files", "-o", "-z", "--exclude-standard", check=False, text=False).stdout
+        for rel in (os.fsdecode(x) for x in out.split(b"\0") if x):
+            path = self.root / rel
+            if rel not in theirs or path.is_symlink() or not path.is_file():
+                continue
+            if self._git("hash-object", "--", rel, check=False).stdout.strip() == theirs[rel]:
+                whole.append(rel)
+            elif since <= path.stat().st_mtime <= since + self.GIT_TIMEOUT:
+                full = self._git("cat-file", "--filters", f"{onto}:{rel}", check=False, text=False)
+                if full.returncode == 0 and full.stdout.startswith(path.read_bytes()):
+                    half.append(rel)
+        last = max((self.root / rel).stat().st_mtime_ns for rel in whole + half) if half else 0
+        return whole, half if len(half) == 1 and (self.root / half[0]).stat().st_mtime_ns == last else []
+
+    def _keep_copy(self, state: Path, half: list[str]) -> tuple[str, list[str]]:
+        """Before the abort resets the files: when a person changed some since the rebase was cut off, commit all
+        tracked files, and untracked ones in the abort's way, to a ref of their own (never pushed). Returns
+        it, or "" when every file is as the rebase left it, and those untracked files (`half` included). Uses an index
+        of its own; raises GitError when it cannot."""
+        ours = self._word(state / "orig-head")
+        stashed = self._word(state / "autostash")
+        steps = [x.split() for x in self._word(state / "done").splitlines()]
+        picked = steps[-1][1] if steps and len(steps[-1]) > 1 else ""
+        known: dict[str, set[str]] = {}
+        for tree in filter(None, ("HEAD", self._word(state / "onto"), ours, stashed, "AUTO_MERGE", picked)):
+            for path, blob in self._blobs("ls-tree", "-r", tree):
+                known.setdefault(path, set()).add(blob)
+        with tempfile.TemporaryDirectory(prefix="aljal-copy-", dir=state.parent) as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_LITERAL_PATHSPECS": "1"}
+
+            def run(*args: str) -> str:
+                r = self._git(*args, check=False, env=env)
+                if r.returncode != 0:
+                    raise GitError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
+                return r.stdout.strip()
+            if (state.parent / "index").exists():   # it lists new files a person staged
+                shutil.copy2(state.parent / "index", env["GIT_INDEX_FILE"])
+            else:
+                run("read-tree", "HEAD")
+            run("add", "-u")
+            listed = {path for path, _ in self._blobs("ls-files", "-s", env=env)}
+            back = {path for tree in (ours, stashed) if tree for path, _ in self._blobs("ls-tree", "-r", tree)}
+            loose = [p for p in sorted(back - listed) if os.path.lexists(self.root / p)] + half
+            for n in range(0, len(loose), 500):
+                run("add", "-f", "--", *loose[n:n + 500])
+            changed = [path for path, blob in self._blobs("ls-files", "-s", env=env) if blob not in known.get(path, ())
+                       and not ((self.root / path).is_file() and (self.root / path).stat().st_size == 0)]
+            if not changed:
+                return "", loose
+            tree = run("write-tree")
+            for line in run("for-each-ref", "--format=%(tree) %(refname)", self.COPY_REF + "*").splitlines():
+                if line.startswith(tree + " "):   # kept by an earlier try
+                    return line.partition(" ")[2], loose
+            commit = run("commit-tree", tree, "-p", "HEAD", "-m", "aljal: files before a cut-off rebase was taken back")
+            ref = f"{self.COPY_REF}{dt.datetime.now():%Y%m%d-%H%M%S}"
+            run("update-ref", ref, commit, "")   # "": it must not exist yet
+        log.warning("%d files changed since the rebase was cut off; copied to %s", len(changed), ref)
+        copies = state.parent / self.COPIES
+        write_atomic(copies, "\n".join(filter(None, (self._word(copies), ref))))
+        return ref, loose
+
+    def tell_copies(self) -> None:
+        """Tell the admin once of each copy; kept for the next sync while the messenger cannot send."""
+        dirs = self._git_dir()
+        refs = self._word(dirs[0] / self.COPIES).splitlines() if dirs else []
+        if not refs or self.on_sync_failure is None:
+            return
+        try:
+            told = self.on_sync_failure(COPY_TEXT.format(ref="`, `".join(refs)))
+        except Exception:  # a failed DM must not stop the worker
+            log.exception("telling the admin about a copy failed")
+            return
+        if told is not False:   # False: the admin has no messenger ID
+            (dirs[0] / self.COPIES).unlink(missing_ok=True)
+
+    # ---- lock files
+
+    @staticmethod
+    def _stats(paths) -> dict[Path, os.stat_result]:
+        out = {}
+        for path in paths:
+            with contextlib.suppress(OSError):
+                out[path] = path.stat()
+        return out
+
+    def _branch_lock(self) -> Path:
+        gitdir, common = self._git_dir()
+        ref = self._word(gitdir / "rebase-merge" / "head-name") or self._word(gitdir / "HEAD").removeprefix("ref: ")
+        return common / f"{ref}.lock"
+
+    def _cut_locks(self, since: float) -> dict[Path, os.stat_result]:
+        """Lock files made while the rebase begun at `since` may have run."""
+        gitdir, common = self._git_dir()
+        paths = {*gitdir.glob("*.lock"), *common.glob("*.lock"), self._branch_lock(), common / "refs" / "stash.lock"}
+        return {p: st for p, st in self._stats(paths - {common / "config.lock"}).items()
+                if since <= st.st_mtime <= since + self.GIT_TIMEOUT}
+
+    def _lasting(self, find: Callable[[], dict[Path, os.stat_result]]) -> list[Path]:
+        """The lock files of `find` that stay the same for the whole INDEX_LOCK_DELAYS."""
+        def seen() -> dict:
+            return {path: (st.st_ino, st.st_mtime_ns) for path, st in find().items()}
+        locks = seen()
+        for delay in self.INDEX_LOCK_DELAYS:
+            if not locks:
+                break
+            time.sleep(delay)
+            now = seen()
+            locks = {path: key for path, key in locks.items() if now.get(path) == key}
+        return list(locks)
+
+    def write_locks(self) -> list[Path]:
+        """Lock files that refuse every write now, whoever left them; not one that is held for a moment."""
+        dirs = self._git_dir()
+        if dirs is None:
+            return []
+
+        def find():
+            return self._stats((dirs[0] / "index.lock", dirs[0] / "HEAD.lock", self._branch_lock()))
+        locks = self._lasting(find)
+        if locks:
+            with self.git_lock:   # a commit of ours with a slow hook is over now
+                locks = [p for p in locks if p.exists()]
+        if locks:
+            log.error("lock files refuse every write: %s", ", ".join(map(str, locks)))
+        return locks
+
+    def _drop_locks(self, since: float) -> bool:
+        """Remove what the killed git of the rebase begun at `since` left. False: a running git may hold them."""
+        locks = self._lasting(lambda: self._cut_locks(since))
+        if locks and self._git_running():
+            return False
+        for path in locks:
+            log.warning("removing %s, left by the last background rebase", path.name)
+            path.unlink(missing_ok=True)
+        return True
+
+    def _git_running(self, ours: bool = False) -> bool:
+        """Whether a git process may be working in this repo (`ours`: one of the background rebase). When it cannot
+        be told, yes; for `ours`, no."""
+        if not Path("/proc/self/cwd").exists():
+            if ours:
+                return False
+            try:
+                names = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, timeout=10, check=True)
+            except (OSError, subprocess.SubprocessError):
+                return True
+            return any(_is_git(Path(x.strip()).name) for x in names.stdout.splitlines())
+        places = [str(p.resolve()) for p in (self.root, *self._git_dir())]
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                if not _is_git((proc / "comm").read_text(errors="replace").strip()):
+                    continue
+                if ours and f"GIT_REFLOG_ACTION={self.SYNC_ACTION}".encode() not in (proc / "environ").read_bytes():
+                    continue
+                cwd = os.readlink(proc / "cwd")
+                words = [cwd, *os.fsdecode((proc / "cmdline").read_bytes()).split("\0"), self._word(Path(cwd) / ".git")]
+            except PermissionError:   # another user's
+                if ours:
+                    continue
+                return True
+            except OSError:   # it has ended
+                continue
+            # the last word is the .git file of a linked worktree: it names this repo
+            if any(f"{place}/" in f"{word}/" for word in words for place in places):
+                return True
+        return False
+
+    def _is_own_rebase(self, before: str) -> bool:
+        lines = self._head_log()
+        if before:
+            if before not in lines:
+                return False
+            lines = lines[len(lines) - lines[::-1].index(before):]
+        elif not lines:   # no reflog to tell by
+            return False
+        return all(x.partition("\t")[2].startswith(self.SYNC_ACTION) for x in lines)
+
+    def _git_wait(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         """`_git`, tried again while another git process (a person's, an editor's) holds index.lock."""
         for delay in (*self.INDEX_LOCK_DELAYS, None):
-            r = self._git(*args, check=False)
+            r = self._git(*args, check=False, env=env)
             if r.returncode == 0 or delay is None or "index.lock" not in r.stderr:
                 return r
             time.sleep(delay)
 
     def commit(self, paths: list[str], message: str) -> bool:
         """Commit exactly `paths` with the records repo's own author settings; the push follows in the
-        background (GitSync). Raises ScriptError when it cannot, leaving nothing of `paths` staged."""
+        background (GitSync). Raises GitError when it cannot, leaving nothing of `paths` staged."""
         if not self.is_git():
             log.warning("%s is not a git repository; writes are not committed", self.root)
             return False
         with self.git_lock:
             if what := self.unfinished(*paths):
-                raise ScriptError(f"git commit refused: the records repo has an unfinished {what}; "
-                                  "finish or abort it (git status)")
+                raise GitError(f"git commit refused: the records repo has an unfinished {what}; "
+                               "finish or abort it (git status)")
             before = self.head()
             try:
                 r = self._git_wait("add", "--", *paths)
                 if r.returncode != 0:
-                    raise ScriptError(f"git add failed: {r.stderr.strip()}")
+                    raise GitError(f"git add failed: {r.stderr.strip()}")
                 if self._git("diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
                     return False  # the write changed nothing
                 r = self._git_wait("commit", "-q", "-m", message, "--", *paths)
                 if r.returncode != 0:
                     self._git_wait("reset", "-q", "--", *paths)
-                    raise ScriptError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
+                    raise GitError(f"git commit failed: {(r.stderr or r.stdout).strip()}")
             except subprocess.TimeoutExpired as e:
                 if self.head() == before:   # else the commit is in and only something after it hung
                     self._git_wait("reset", "-q", "--", *paths)
-                    raise ScriptError(f"git timed out: {e}") from None
+                    raise GitError(f"git timed out: {e}") from None
             after = self.head()
             with self.index.lock:
                 if self.index.loaded and before is not None and self.index.head == before:
@@ -1164,6 +1539,7 @@ class RecordStore:
         created: list[Path] = []
         backups: dict[Path, str] = {}
         touched: list[Path] = []
+        removed: list[Path] = []
         ids: list[str] = []
         try:
             try:
@@ -1184,8 +1560,14 @@ class RecordStore:
                         if path is None:
                             raise ScriptError(f"{ch.doc_id} does not exist")
                         text = path.read_text(encoding="utf-8")
+                        if ch.remove and not self.in_git(path):
+                            raise ScriptError(f"{ch.doc_id} is not removed: git does not have it as it is now")
                         backups.setdefault(path, text)
                         self._pend([path], True)
+                        if ch.remove:
+                            path.unlink()
+                            removed.append(path)
+                            continue
                         if ch.body is not None:
                             text = replace_body(text, ch.body)
                         text = set_fields(text, ch.fields)
@@ -1196,19 +1578,22 @@ class RecordStore:
                     ids.append(parse(text)[0].get("id") or path.stem)
 
                 with self.git_lock:   # validate and commit as one step: the next write's check sees this one
-                    errors = self.validate(touched, hold=self._pend(created + touched, True))
+                    errors = self.validate(touched, hold=self._pend(created + touched + removed, True))
+                    for p in removed:
+                        if used := self.referring(p.stem):
+                            errors[p] = [f"not removed: {', '.join(used)} refers to it"]
                     if errors:
                         self._rollback(created, backups)
                         flat = [f"{self.rel(p)}: {e}" for p, errs in errors.items() for e in errs]
                         return WriteResult(False, ids, [self.rel(p) for p in touched], flat)
                     message = message.replace("{ids}", ", ".join(ids))
-                    rel_paths = [self.rel(p) for p in touched] + list(extra_paths or [])
+                    rel_paths = [self.rel(p) for p in touched + removed] + list(extra_paths or [])
                     committed = self.commit(rel_paths, message)
                     return WriteResult(True, ids, rel_paths, committed=committed)
             except (ScriptError, ValueError, KeyError, StopIteration, OSError, subprocess.TimeoutExpired) as e:
                 log.warning("write refused: %s", e)
                 self._rollback(created, backups)
-                return WriteResult(False, ids, errors=[str(e)])
+                return WriteResult(False, ids, errors=[self._why(e)])
             except BaseException:   # a bug or a shutdown: still leave no half-done write behind
                 self._rollback(created, backups)
                 raise
@@ -1220,9 +1605,11 @@ class RecordStore:
 
     def create(self, doc_type: str, *, title: str, owner: str, date: str, fields: dict | None = None,
                body: str | None = None, by: str = "agent", message: str | None = None,
-               extra_paths: list[str] | None = None, line: str = "") -> WriteResult:
+               extra_paths: list[str] | None = None, line: str = "", handle: str = "") -> WriteResult:
+        """`handle`: whose onboarding or offboarding it is; it goes into the id ("" = the owner's, as in new.py)."""
         change = Change(fields=fields or {}, body=body, line=line,
-                        create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by})
+                        create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by,
+                                "handle": handle})
         return self.write([change], message or f"records: add {doc_type} by {by}", extra_paths)
 
     def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None,
@@ -1242,7 +1629,8 @@ class RecordStore:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     write_atomic(path, text)
                 except (OSError, ValueError) as e:
-                    return WriteResult(False, errors=[str(e)])
+                    log.warning("write of %s refused: %s", rel, e)
+                    return WriteResult(False, errors=[self._why(e)])
                 back = ([path], {}) if old is None else ([], {path: old})
                 with self.git_lock:
                     try:
@@ -1254,7 +1642,7 @@ class RecordStore:
                     except (ScriptError, OSError, subprocess.TimeoutExpired) as e:
                         log.warning("write of %s refused: %s", rel, e)
                         self._rollback(*back)
-                        return WriteResult(False, paths=[rel], errors=[str(e)])
+                        return WriteResult(False, paths=[rel], errors=[self._why(e)])
                     except BaseException:
                         self._rollback(*back)
                         raise
@@ -1263,6 +1651,32 @@ class RecordStore:
                         self.index.refresh([path])
         except LockBusy as e:
             return WriteResult(False, errors=[str(e)])
+
+    def referring(self, doc_id: str) -> list[str]:
+        """The other files under records/ that name this record, by id, as they are on disk."""
+        named = re.compile(rf"(?<![\w-]){re.escape(doc_id)}(?![\w-])")
+        return [p.stem for p in sorted(self.records.rglob("*.md"))
+                if p.stem != doc_id and named.search(p.read_text(encoding="utf-8", errors="replace"))]
+
+    def in_git(self, path: Path) -> bool:
+        """Whether git holds the file exactly as it is on disk: deleted, it can be brought back."""
+        rel = self.rel(path)
+        return self.is_tracked(rel) and not self._git("status", "--porcelain", "--", rel, check=False).stdout.strip()
+
+    def first_version(self, doc_id: str) -> tuple[dict, str] | None:
+        """The record as it was first committed: what a person changed since differs from it. None: git cannot say."""
+        path = self.path_of(doc_id)
+        if path is None or not self.is_git():
+            return None
+        rel = self.rel(path)
+        made = self._git("log", "-1", "--diff-filter=A", "--format=%H", "--", rel, check=False).stdout.strip()
+        shown = self._git("show", f"{made}:./{rel}", check=False) if made else None
+        return parse(shown.stdout) if shown is not None and shown.returncode == 0 else None
+
+    @staticmethod
+    def _why(e: Exception) -> str:
+        """An error as people may read it: git's words, and a failed file's path on the server, stay in the log."""
+        return NOT_STORED if isinstance(e, (GitError, OSError, subprocess.TimeoutExpired)) else str(e)
 
     def _rollback(self, created: list[Path], backups: dict[Path, str]) -> None:
         """Best effort, file by file: one that cannot be put back does not keep the rest from it."""
@@ -1322,6 +1736,10 @@ class State(StateDB):
         with self._db() as db:
             db.execute("INSERT OR IGNORE INTO sent (key, at) VALUES (?, ?)", (key, self._now()))
 
+    def unmark_sent(self, key: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM sent WHERE key = ?", (key,))
+
     def card(self, doc_id: str) -> tuple[str, str] | None:
         with self._db() as db:
             row = db.execute("SELECT channel, ts FROM cards WHERE doc_id = ?", (doc_id,)).fetchone()
@@ -1339,6 +1757,12 @@ class State(StateDB):
             db.execute("INSERT OR REPLACE INTO photo_waits (user, doc_id, at) VALUES (?, ?, ?)",
                        (user, doc_id, self._now()))
 
+    def wait_photo_again(self, user: str, doc_id: str) -> None:
+        """The photo that ended this wait was not its receipt. The button pressed for another expense meanwhile counts."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO photo_waits (user, doc_id, at) VALUES (?, ?, ?)",
+                       (user, doc_id, self._now()))
+
     def photo_wait(self, user: str, hours: int = 24) -> str | None:
         """The expense `user`'s next photo belongs to, if they pressed [사진 보낼게요] within `hours`."""
         with self._db() as db:
@@ -1351,6 +1775,13 @@ class State(StateDB):
     def clear_photo_wait(self, user: str) -> None:
         with self._db() as db:
             db.execute("DELETE FROM photo_waits WHERE user = ?", (user,))
+
+    def forget_card(self, doc_id: str) -> None:
+        """The next card of this record is a new message: the record is gone and its id free again, or its card is in
+        the DM of someone who left. What approvals.py told about that approver may be told again."""
+        with self._db() as db:
+            db.execute("DELETE FROM cards WHERE doc_id = ?", (doc_id,))
+            db.execute("DELETE FROM sent WHERE key LIKE ?", (f"approval-left:{doc_id}:%",))
 
     def card_sent_at(self, doc_id: str) -> dt.datetime | None:
         """When the record's current card went out (aware, UTC), or None."""

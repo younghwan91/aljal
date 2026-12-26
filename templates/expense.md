@@ -41,8 +41,8 @@ match_ref: ""
 - time은 영수증의 거래일시나 카드 내역의 승인시간(HH:MM, 따옴표). 회사 규칙(aljal.toml [expense_rules])의 심야 사용 경고에 쓴다.
 - 품의(APR)를 거친 구매면 approval에 그 ID를 적고, 품의서의 expenses에도 이 ID를 넣는다.
 - 에이전트는 needs_info로만 만든다. 쓴 사람이 [맞아요]를 누르면 봇이 recorded로 바꾸고 reviewed_by를 채운다.
-- match_state, match_ref는 scripts/match.py가 카드 내역과 대조해 쓴다. 손으로 고치지 않는다.
-- 같은 영수증 이미지(sha256)나 같은 카드 승인(approval_no + card_last4)이 이미 있으면 validate.py가 거부한다.
+- match_state, match_ref는 scripts/match.py가 카드 내역과 대조해 쓴다. 손으로 고치지 않는다. unmatched인데 match_ref가 있으면 쓴 사람이 아니라고 답한 행이다.
+- 같은 영수증 이미지(sha256)나 같은 카드 승인(approval_no + card_last4, 카드 끝자리가 없으면 approval_no + 금액 + 날짜)이 이미 있으면 validate.py가 거부한다.
 - 세금계산서·서비스 인보이스는 evidence를 tax_invoice·invoice로, 문서의 번호를 invoice_no(따옴표)로 적는다.
   같은 국세청 승인번호, 또는 같은 가맹점의 같은 인보이스 번호가 이미 있으면 validate.py가 거부한다.
 - service는 INV-SAAS 목록의 서비스 이름 그대로. 그 서비스 관리자가 owner다. 목록에 없거나 관리자가 여럿이면 묻는다.

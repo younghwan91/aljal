@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from bot import dispatcher
 from bot.dispatcher import NOTICES, Dispatcher, Said, Turn, TurnQueue
-from bot.staff import Org, Team
+from bot.staff import Org, Team, org_script
 
 SEOUL = ZoneInfo("Asia/Seoul")
 OPS = "Secretary"
@@ -176,7 +176,7 @@ class QueueTests(Base):
         self.set_finished_at(old, "2026-01-01T00:00:00+00:00")
         for _ in range(20):
             self.spend("@daon", None)
-        self.assertEqual(dispatcher.TURN_COST_DEFAULT, 0.12)
+        self.assertEqual((dispatcher.TURN_COST_DEFAULT, org_script.TURN_USD), (0.12, 0.12))
         self.assertAlmostEqual(self.queue.est_turn_cost("@daon"), 0.12)
         self.spend("@bora", 0.20)
         self.spend("@bora", None)
@@ -365,7 +365,35 @@ class DispatcherTests(Base):
         self.assertEqual([text for _, text in self.refused],
                          [NOTICES["budget_conversation"].format(budget=0.50, spent=0.45)])
         self.assertTrue(self.refused[0][1].startswith("이 일에 정한 비용 $0.50 중 $0.45을 써서"))
+        self.assertIn("이 스레드 밖, 채널에 새 글로", self.refused[0][1])   # in the thread it is the same job again
         self.assertEqual(self.status(tid), "refused_budget")
+
+    def test_a_job_budget_below_one_turn_says_to_raise_it(self):
+        """A new message would be refused just the same."""
+        self.spend("@daon", 0.60, conversation="c1")
+        d = self.dispatcher(the_org=org(team(project=0.50)))
+        d.submit(make("@daon", "c2"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        ((_, text),) = self.refused
+        self.assertIn("`budget_usd_per_project`를 올리고 봇을 다시 시작", text)
+        self.assertNotIn("새 글로", text)
+
+    def test_a_day_budget_below_one_turn_says_to_raise_it(self):
+        """Tomorrow it would be refused just the same."""
+        self.spend("@daon", 0.60)
+        with contextlib.closing(sqlite3.connect(self.path)) as db, db:   # yesterday: nothing is spent today
+            db.execute("UPDATE turns SET finished_at = '2026-01-01T00:00:00+00:00'")
+        for the_org in (org(team(day=0.50)), replace(org(team()), budget_usd_per_day=0.50)):
+            self.refused.clear()
+            d = self.dispatcher(the_org=the_org)
+            d.submit(make("@daon", "c2"))
+            d.start()
+            self.assertTrue(d.wait_idle(WAIT))
+            ((_, text),) = self.refused
+            self.assertIn("`budget_usd_per_day`를 올리고 봇을 다시 시작", text)
+            self.assertNotIn("내일", text)
+            self.assertNotIn("$0.00", text)
 
     def test_budget_conversation_reserves_only_for_turns_of_that_conversation(self):
         self.spend("@old", 0.15, conversation="c2")   # 0.15 of 0.30 left: one 0.12 turn fits, two do not

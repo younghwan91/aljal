@@ -78,7 +78,6 @@ CLOSING_REASONS = {"failed": "진행자의 마지막 차례가 실패했어요."
                    "interrupted": "봇이 다시 시작되면서 진행자의 마지막 차례가 끊겼어요.", "refused_budget": CHAIR_REFUSED}
 DROPPED = "{why} 협의를 닫았어요. 결론은 올라오지 않아요."
 NO_CHAIR = "진행자({chair})가 aljal.toml에 없거나 팀이 꺼져서"
-NOT_AN_OWNER = "일을 맡긴 사람({requester})이 aljal.toml [company] owners에 없어서"
 UNWRITABLE_THREAD = ("협의 스레드에 글을 쓸 수 없어서 멈췄어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 "
                      "확인해 주세요.")
 
@@ -345,10 +344,10 @@ class Discussions(StateDB):
                 return
             org = self.collab.org()
             chair = org.staff.get(d.chair)
-            if chair is None or d.requester not in org.owners:
+            nobody = self.collab.no_requester(d.requester)
+            if chair is None or nobody:
                 log.warning("discussion %s dropped: no chair or no owner to run it for", d.id)
-                self._drop(d, NO_CHAIR.format(chair=d.chair) if chair is None
-                           else NOT_AN_OWNER.format(requester=d.requester))
+                self._drop(d, nobody or NO_CHAIR.format(chair=d.chair))
                 return
             tid, turn = self._next_turn(d)
             if turn is not None and turn.status not in TERMINAL:
@@ -434,8 +433,9 @@ class Discussions(StateDB):
             db.execute("UPDATE discussions SET state = ? WHERE id = ?", (CLOSED, d.id))
             db.execute("UPDATE handoffs SET state = 'delivered', outcome = 'dropped' WHERE id = ?", (d.handoff,))
         try:    # after the row is closed: it is said once
-            retried(lambda: self.collab.desk.notice(d.back_channel, d.back_thread, d.back, d.requester_user,
-                                                    DROPPED.format(why=why)))
+            chair = self.collab.org().staff.get(d.chair)
+            self.collab.tell(d.requester, chair.team.name if chair else "", (d.back_channel, d.back_thread, d.back),
+                             DROPPED.format(why=why))
         except Exception:
             log.exception("discussion %s: could not say that it was dropped", d.id)
 
@@ -443,7 +443,7 @@ class Discussions(StateDB):
         """Close the row and hand the chair its result in one transaction, then post: a restart between the two
         loses the post rather than sending it twice."""
         lines, web = self.lines(d.id), self.holds_web(d)
-        sponsor = chair.team.sponsor
+        sponsor = self.collab.desk.reader(chair.team.sponsor)
         block = self._conclusion(d, org, lines, outcome, text, sponsor, web)
         with self._db() as db:
             if not db.execute("UPDATE discussions SET state = ?, outcome = ?, text = ? WHERE id = ? AND state <> ?",

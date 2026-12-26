@@ -84,6 +84,23 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(config.ConfigError):
                     config.load(start=self.dir)
 
+    def test_brief_time(self):
+        for time in ("08:30", "23:59", "00:05"):
+            with self.subTest(time=time):
+                self.write(f'[brief]\ntime = "{time}"\n')
+                self.assertEqual(config.load(start=self.dir)["brief"]["time"], time)
+        # "9:00" too: older copies of the scripts in a company's repo refuse it, and its briefs would stop
+        for text in ('"9:00"', '"0:05"', '"24:00"', '"25:00"', '"08:60"', '"8:5"', '"아침 9시"', "9"):
+            with self.subTest(text=text):
+                self.write(f"[brief]\ntime = {text}\n")
+                with self.assertRaisesRegex(config.ConfigError, 'brief.time: .*like "09:00"'):
+                    config.load(start=self.dir)
+
+    def test_an_unknown_timezone(self):
+        self.write('timezone = "Asia/Seol"\n')
+        with self.assertRaisesRegex(config.ConfigError, "timezone"):
+            config.load(start=self.dir)
+
     def test_expense_rules(self):
         self.write('[expense_rules]\nweekend = true\nlate_night = [22, 6]\nper_person = { "회의비" = 30000 }\n')
         rules = config.load(start=self.dir)["expense_rules"]

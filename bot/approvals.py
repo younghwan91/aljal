@@ -6,8 +6,10 @@
 - Reminder: an approval still `requested` 24 hours after its card went to the current approver gets
   the card again, at most once a day (`Scheduler.remind_approvals` adds weekdays and quiet hours).
   The old card loses its buttons, so one live card stays. What was sent is kept in the state db.
-- After-the-fact (사후 품의): an expense at or above [approval] threshold that no approval names gets
-  a [사후 품의 올리기] button on its confirm card. `late_approval_draft` turns the expense into a
+  When the approver left, the requester hears it once, with how to ask again.
+- After-the-fact (사후 품의): an expense at or above [approval] threshold that no approval names, or only a
+  rejected or cancelled one, gets a [사후 품의 올리기] button on its card. An unspent approval the spender has already
+  (`unspent_for`) is named there first, with how to link it. `late_approval_draft` turns the expense into a
   requested approval; `actions.Actions.expense_late_approval` checks the clicker and writes it.
 
 Nothing here calls the LLM or writes a record by itself.
@@ -86,16 +88,19 @@ def refresh_card(store: RecordStore, state: State, messenger: Messenger, apr_id:
 # --------------------------------------------------------------------------- after-the-fact approval
 
 def linked_approval(store: RecordStore, expense: dict) -> str | None:
-    """The approval this expense counts toward: its own `approval`, or one whose `expenses` names it."""
-    if expense.get("approval"):
-        return expense["approval"]
-    return next((a.get("id") for a in store.all_of("approval") if expense.get("id") in (a.get("expenses") or [])),
-                None)
+    """The approval this expense counts toward: its own `approval`, or one whose `expenses` names it. One that was
+    rejected or cancelled covers nothing: the spender may ask again."""
+    return spend.standing(expense, store.all_of("approval"))
+
+
+def unspent_for(store: RecordStore, expense: dict) -> list[dict]:
+    """The approvals the spender already has that may be this purchase's: named before a second one is made."""
+    return spend.unspent_for(expense, store.all_of("approval") + store.all_of("expense"))
 
 
 def late_approver(store: RecordStore, rules: ApprovalRules, expense: dict) -> str:
     """Who an after-the-fact approval of `expense` goes to; "" when none is needed (below the
-    threshold, or an approval already names it)."""
+    threshold, or an approval that was not turned down already names it)."""
     amount = expense.get("amount")
     if not _whole(amount) or amount < rules.threshold or linked_approval(store, expense):
         return ""
@@ -142,28 +147,65 @@ def waiting_since(state: State, doc: dict, tz: dt.tzinfo) -> dt.datetime | None:
 
 
 def remind_waiting(store: RecordStore, people: People, messenger: Messenger, state: State,
-                   now: dt.datetime, held: Callable[[str], bool] = lambda handle: False) -> list[str]:
-    """Send the card again to approvers of approvals waiting 24 hours or more, once per approval a day.
-    `held(approver)`: their quiet hours (person_settings.py); the card waits for a later run."""
+                   now: dt.datetime, rules: ApprovalRules, held: Callable[[str], bool] = lambda handle: False) -> list[str]:
+    """Send the card again to approvers of approvals waiting 24 hours or more, once per approval a day. When the
+    approver left, the requester hears once instead. `held(handle)`: the reader's quiet hours (person_settings.py);
+    the message waits for a later run."""
     sent = []
     for doc in store.all_of("approval"):
         doc_id = doc.get("id")
         if doc.get("status") != "requested" or not doc_id:
             continue
-        key = f"approval-wait:{doc_id}:{now.date().isoformat()}"
+        left = people.gone(doc.get("approver"))
+        key = f"approval-left:{doc_id}:{doc.get('approver')}" if left else f"approval-wait:{doc_id}:{now.date().isoformat()}"
         if state.was_sent(key):
             continue
         since = waiting_since(state, doc, now.tzinfo)
-        if since is None or now - since < REMIND_AFTER or held(doc.get("approver")):
+        if since is None or now - since < REMIND_AFTER or held(doc.get("owner" if left else "approver")):
             continue
         try:
             with store.doc_lock(doc_id):   # a click on the card is either done before this or sees the new card
-                if _remind_one(store, people, messenger, state, doc_id, now):
+                if _tell_left(store, people, messenger, doc_id, rules) if left \
+                        else _remind_one(store, people, messenger, state, doc_id, now):
                     state.mark_sent(key)
                     sent.append(key)
         except Exception:  # one approver's failed DM must not stop the others
             log.exception("approval reminder for %s failed", doc_id)
     return sent
+
+
+FIRST_APPROVAL = re.compile(r"\n*^> 1차 승인: @\S+ \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$", re.M)   # actions.approval_approve
+
+
+def settings_first(people: People, rules: ApprovalRules, amount) -> str:
+    """What to change before an approval of `amount` can be raised again: aljal.toml names an approver who left. Else ""."""
+    left = [h for h in rules.chain(amount if _whole(amount) else 0) if people.gone(h)]
+    if not left:
+        return ""
+    return (f"`aljal.toml`의 `[approval]`에 승인자로 적힌 {', '.join(left)}님이 지금 구성원이 아니에요. "
+            "먼저 봇을 관리하는 분에게 승인자를 바꿔 달라고 해 주세요.")
+
+
+def new_round(body: str) -> str:
+    """The body of an approval raised again: it starts over at the first approver, so an earlier first approval goes."""
+    return FIRST_APPROVAL.sub("", body)
+
+
+def _tell_left(store: RecordStore, people: People, messenger: Messenger, doc_id: str, rules: ApprovalRules) -> bool:
+    loaded = store.read(doc_id)
+    if not loaded or loaded[0].get("status") != "requested" or not people.gone(loaded[0].get("approver")):
+        return False
+    doc = loaded[0]
+    user = people.user_for(doc.get("owner"))
+    if not user:
+        return False
+    # Toolbox._update_draft: raised again, it goes to the first approver aljal.toml names now
+    first = settings_first(people, rules, doc.get("amount"))
+    messenger.send_dm(user, f"`{doc_id}` {doc.get('title', '')}: 승인자 {doc.get('approver')}님이 지금 구성원이 아니라 "
+                            "승인할 사람이 없어요. "
+                      + (f"{first} 그다음 " if first else "")
+                      + f"저에게 `{doc_id} 품의 다시 올려줘`라고 보내면 지금 승인자에게 다시 올릴게요.")
+    return True
 
 
 def _remind_one(store: RecordStore, people: People, messenger: Messenger, state: State, doc_id: str,

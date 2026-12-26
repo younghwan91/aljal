@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection
 
@@ -192,8 +193,17 @@ def _words(it: dict, room: int) -> list[str]:
     return out
 
 
-def preview_card(preview: dict, today: dt.date, people: People, footer: str = "") -> Card:
-    """Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
+def _made_before(it: dict, made: Collection[dict]) -> str:
+    """The TASK of an item in `made` for the same person that has this one's title or rests on the same message, or ""."""
+    def same(key: str, x: dict) -> bool:
+        a, b = ("".join(str(i.get(key) or "").split()) for i in (it, x))
+        return bool(a) and a == b
+    return next((x["task"] for x in made if same("owner", x) and (same("title", x) or same("quote", x))), "")
+
+
+def preview_card(preview: dict, today: dt.date, people: People, footer: str = "",
+                 made: Collection[dict] = ()) -> Card:
+    """`made`: items this thread's earlier previews made. Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
     items, state, pid = preview["items"], preview["state"], str(preview["id"])
     gaps = missing(items, people, today) if state in ("open", "fixing") else []
     if state == "created":
@@ -209,6 +219,9 @@ def preview_card(preview: dict, today: dt.date, people: People, footer: str = ""
     lines = [head]
     if state in ("open", "fixing") and any(it.get("outside") for it in items):
         lines.append(f"INV-PEOPLE에 없는 사람의 말도 읽고 찾은 목록이라, 만드는 업무에 '{cards.OUTSIDE_LINE}' 줄이 붙어요.")
+    if state in ("open", "fixing") and (same := [f"{n}번 `{task}`" for n, it in enumerate(items, 1)
+                                                 if (task := _made_before(it, made))]):
+        lines.append(f"이 스레드에서 이미 만든 업무와 같아 보여요: {', '.join(same)}. 두 번 만들지 않으려면 [고치기]로 빼 주세요.")
     heads = [_item_line(n, it) for n, it in enumerate(items, 1)]
     room = max((MAX_CARD - sum(map(len, lines + heads))) // max(len(items), 1), MIN_ROOM)   # for each item's words
     for line, it in zip(heads, items):
@@ -220,7 +233,7 @@ def preview_card(preview: dict, today: dt.date, people: People, footer: str = ""
         buttons = ((() if gaps or not items else (Button("모두 만들기", cards.THREAD_CREATE, pid, "primary"),))
                    + (Button("고치기", cards.THREAD_FIX, pid), Button("버림", cards.THREAD_DROP, pid, "danger")))
     title = f"**스레드에서 찾은 할 일 {len(items)}개**" + (f" (요청: {preview['asker']})" if preview.get("asker") else "")
-    return Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer)
+    return cards.no_links(Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer))
 
 
 def fix_form(pid: str, channel: str, message: str) -> Form:
@@ -265,6 +278,19 @@ class ThreadBook(StateDB):
         out["items"] = json.loads(out["items"])
         return out
 
+    def tasks(self) -> set[str]:
+        """The TASKs previews have made."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created'").fetchall()
+        return {it["task"] for (items,) in rows for it in json.loads(items) if it.get("task")}
+
+    def made_in(self, channel: str, conversation: str) -> list[dict]:
+        """The items of this conversation that earlier previews made into TASKs."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created' AND channel = ? AND "
+                              "conversation = ?", (channel, conversation)).fetchall()
+        return [it for (items,) in rows for it in json.loads(items) if it.get("task")]
+
     def fixing(self) -> list[int]:
         with self._db() as db:
             return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
@@ -300,7 +326,9 @@ class ThreadTasks:
         return self.a.clock().date()
 
     def card(self, preview: dict, footer: str = "") -> Card:
-        return preview_card(preview, self._today(), self.a.people, footer)
+        made = [it for it in self.book.made_in(preview["channel"], preview["conversation"])
+                if self.a.store.read(it["task"])]
+        return preview_card(preview, self._today(), self.a.people, footer, made)
 
     def offer(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
               items: list[dict]) -> str:
@@ -346,21 +374,44 @@ class ThreadTasks:
                                       quote=it["quote"], detail=it["detail"], source=self.a.messenger.name,
                                       date=today.isoformat(), clicker=clicker, outside=bool(it.get("outside")))
                    for it in items]
-        res = self.a.store.write(changes, f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
-                                          f"confirmed by {clicker}")
-        if not res.ok:
-            return self.a._invalid(click, res.errors)
-        for it, task in zip(items, res.ids):
-            it["task"] = task
-        self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
-        preview.update(state="created", items=items)
+        self._link_made(items, clicker)
+        todo = [(it, change) for it, change in zip(items, changes) if not it["task"]]
+        if todo:
+            res = self.a.store.write([change for _, change in todo],
+                                     f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
+                                     f"confirmed by {clicker}")
+            if not res.ok:
+                return self.a._invalid(click, res.errors)
+            for (it, _), task in zip(todo, res.ids):
+                it["task"] = task
         notes = []
-        for it in items:
-            sent = self.a.try_card(it["task"], new=True)
-            if self.a.not_sent(sent, it["owner"]):
-                notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column))
+        with self.a.work.during("cards", f"thread:{preview['id']}", user=click.user,
+                                docs=tuple(it["task"] for it in items)):
+            self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
+            preview.update(state="created", items=items)
+            for it in items:
+                sent = self.a.try_card(it["task"], new=True)
+                if self.a.not_sent(sent, it["owner"]):
+                    notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column,
+                                                  self.a.people.unreachable_by(it["owner"])))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
+
+    def _link_made(self, items: list[dict], clicker: str) -> None:
+        """Put in each item the TASK an earlier press made for it when a stop, or a locked state db, kept that from
+        the preview: the clicker's, still proposed, on no other preview and never sent as a card."""
+        def key(title, owner, due, quote) -> tuple[str, ...]:   # quotation marks may be stored changed
+            return tuple(re.sub(r"[\s\"']", "", str(x or "")) for x in (title, owner, due, quote))
+        listed = self.book.tasks()
+        free = [t for t in self.a.store.all_of("task")
+                if t.get("status") == "proposed" and t.get("source") == self.a.messenger.name
+                and t.get("requested_by") == clicker and t["id"] not in listed and self.a.state.card(t["id"]) is None]
+        for it in items:
+            wanted = key(it["title"], it["owner"], it["due"], it["quote"])
+            task = next((t for t in free if key(*(t.get(k) for k in ("title", "owner", "due", "quote"))) == wanted), None)
+            if task:
+                free.remove(task)
+                it["task"] = str(task["id"])
 
     def drop(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))

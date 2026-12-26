@@ -3,10 +3,12 @@
 - Weekday brief at [brief].time: `scripts/report.py --format <platform>` to [brief].channel when one
   is set, ending with yesterday's model use ("어제 AI 사용: 23건, $0.41, 평균 2.1초", meter.py; left out
   on a day without calls). Each person's own part (`--owner @x`) goes by DM at their own brief time (person_settings.py,
-  default [brief].time), only when they have something. Checked every minute; a brief a restart
+  default [brief].time), only when they have something. Without a [brief].channel the first approver's part also lists
+  the card payments nobody explains (report.py). Checked every minute; a brief a restart
   missed still goes out within BRIEF_LATE, also past midnight; one that quiet hours hold overnight goes out the next
   morning (Friday's on Saturday). On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
+  An expense whose card line is a guess gets its question with buttons once, a few a day (match_ask.py).
   A person who connected a calendar (calendars.py) then gets the pre-meeting brief (scripts/prep.py) of each
   external meeting still ahead today that the records know about, one card each, at most two.
 - Every 30 minutes, Discord: each person's pinned 내 할 일 DM is edited in place (bot/mywork.py).
@@ -16,7 +18,7 @@
 - Every 30 minutes: open tasks past due get one DM a day to whoever asked for them
   (task_followups.remind_overdue), with [3일 연장] [담당 변경] [취소]. Same state db.
 - Every 30 minutes on weekdays: approvals still `requested` 24 hours after their card went out get
-  the card again, once a day, to the approver (bot/approvals.py).
+  the card again, once a day, to the approver; when the approver left, the requester hears once (bot/approvals.py).
 - Every 30 minutes on weekdays: mail drafts marked sent ([보냄]) [mail_followup] days business days ago
   get one "답장 왔나요?" DM to their person (bot/mail_followup.py). Same state db.
 - Once at start and daily: conversation text finished 30 days ago leaves the state dbs (retention.py).
@@ -34,15 +36,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, meter, person_settings, retention, routines, task_followups
+from . import approvals, calendars, cards, mail_followup, match_ask, meter, person_settings, retention, routines, task_followups
 from .mywork import MyWork
-from .config import AppConfig
+from .config import AppConfig, config_script
 from .messenger import Card, Messenger
 from .people import People
-from .staff import config_script
 from .store import RecordStore, ScriptError, State
 
 log = logging.getLogger(__name__)
@@ -77,6 +79,7 @@ class Scheduler:
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
         self.recover: Callable[[], None] | None = None   # what a restart cut off, once the messenger is connected
         self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
+        self.on_config_error: Callable[[str], None] | None = None   # what report.py said of aljal.toml, "" when it ran
         self.team_brief = True   # several messengers: only the first posts [brief] channel (hub.py)
         self._scheduler = None
 
@@ -84,6 +87,10 @@ class Scheduler:
 
     def _report(self, *args: str) -> str:
         proc = self.store.run_script("report.py", *args, timeout=120)
+        said = (proc.stderr or proc.stdout).strip()
+        wrong = proc.returncode != 0 and re.search(r"config error:|\bConfigError:", said)
+        if self.on_config_error and (wrong or proc.returncode == 0):
+            self.on_config_error(said.splitlines()[-1] if wrong else "")
         if proc.returncode != 0:
             raise ScriptError(f"report.py failed: {(proc.stderr or proc.stdout).strip()[-500:]}")
         return proc.stdout.strip()
@@ -147,7 +154,7 @@ class Scheduler:
                     or prefs.quiet_at(now.time()) or not self._settings_readable():
                 continue
             self.state.mark_sent(key)   # one try a day, like the team post
-            for job in ([self._weekly_dm] if day.weekday() == 0 else []) + [self._brief_dm, self._meeting_prep_dm]:
+            for job in ([self._weekly_dm] if day.weekday() == 0 else []) + [self._brief_dm, self._match_dm, self._meeting_prep_dm]:
                 try:
                     sent += job(person)
                 except (json.JSONDecodeError, ScriptError) as e:
@@ -179,6 +186,11 @@ class Scheduler:
             return 0
         self._dm(self.people.address(person), mine)
         return 1
+
+    def _match_dm(self, person) -> int:
+        """The card lines the brief asks "이 맞는지" about, as cards with buttons, once each, a few a day (match_ask.py)."""
+        return match_ask.ask_waiting(self.store, self.people, self.messenger, self.state, person.handle,
+                                     self.clock().date())
 
     def _meeting_prep_dm(self, person) -> int:
         """Today's external meetings on the person's calendar: the pre-meeting brief of each (calendars.py)."""
@@ -263,7 +275,7 @@ class Scheduler:
         if now.weekday() >= 5 or not (QUIET_BEFORE <= now.hour < QUIET_FROM):
             return []
         return approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now,
-                                        held=lambda handle: self.quiet(handle, now))
+                                        self.config().approval, held=lambda handle: self.quiet(handle, now))
 
     def remind_overdue(self) -> list[str]:
         """DM requesters of open tasks past due, at most once per task a day."""

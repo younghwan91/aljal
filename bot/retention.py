@@ -72,6 +72,7 @@ KEPT: dict[str, str] = {
     "turns_answering": "turn",
     "turn_records": "turn doc",                                    # record ids and draft paths
     "stopped_turns": "turn",
+    "cut_runs": "turn at",
     "staff_state": "staff",
     "conversation_state": "conversation paused capped_by",
     "job_limits": "job",
@@ -103,6 +104,7 @@ KEPT: dict[str, str] = {
     "sent": "key at",                                              # which reminder went out
     "cards": "doc_id channel ts at",
     "photo_waits": "user doc_id at",
+    "open_work": "platform key kind user channel reply_to docs ref run at",   # ids and codes, gone when the work ends
     "naverworks_cards": "key channel message kind origin",
     "telegram_callbacks": "token action value at",                 # button values: record ids
     "telegram_prompts": "chat message user card action value at",  # the same, for the open questions

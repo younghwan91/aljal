@@ -50,6 +50,7 @@ from .collab import DECLINE, NEED_INPUT, QUERIES_HEAD, retried
 from .collab_tools import CollabTools
 from .discussion import KIND as DISCUSS
 from .dispatcher import MAX_CONSECUTIVE_FAILURES, NOTICES, REPEAT_LIMIT, TURN_COST_DEFAULT, Turn, TurnQueue
+from .limits import BoundedCache
 from .llm import ConfigError, Usage, failure_kind, serialize, spent
 from .repo_tools import fold
 from .staff import system_blocks_for, tool_defs_for
@@ -65,9 +66,11 @@ PIN_HEAD = "[원래 요청] "
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 # the loop's stop reasons of a failed turn, as dispatcher.STOP_CODES; one not here (the API's next one): other_stop
-CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal")},
+CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal",
+                             "empty")},
                 "model_context_window_exceeded": "context_full", "failures": "tool_failures"}
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
+UNPOSTED = "스레드에 답을 올리지 못해서 DM으로 보내요."
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
 DISCUSSING = "(협의를 열었어요. 결론은 이 스레드에 올라와요.)"
 ASKED = "(이번 답에서 요청한 팀: {teams}. 답은 따로 와요.)"
@@ -188,6 +191,23 @@ def deny_for(member: Staff, org: Org, root: Path) -> tuple[str, ...]:
     return tuple(str(teams_dir / name) for name in teams)
 
 
+class _Paid(list):
+    """The Usage of every call a turn makes; `keep` gets what they cost so far after each, so a turn that is cut off
+    still counts in the budgets."""
+
+    def __init__(self, keep: Callable[[float], None]):
+        super().__init__()
+        self.keep = keep
+
+    def append(self, usage: Usage) -> None:
+        super().append(usage)
+        cost = _cost(self)
+        try:
+            self.keep(TURN_COST_DEFAULT if cost is None else cost)
+        except Exception:   # `finish` writes it again at the end
+            log.warning("could not keep what a turn has cost so far", exc_info=True)
+
+
 @dataclass
 class _Run:
     """What one turn has done so far, for the error path."""
@@ -201,6 +221,7 @@ class _Run:
     carded: bool = False
     answered: bool = False             # the reply of a hand-off turn was given to the collab
     heard: int | None = None           # thread_lines mark to keep once the message holding them is stored
+    unposted: str = ""                 # the reply, when it could not be posted
     stop_reason: str = ""              # why the turn fails (dispatcher.STOP_CODES): the first reason stays
 
 
@@ -239,12 +260,14 @@ class StaffRunner:
         self.refuse = refuse
         self.now = now or (lambda: self.agent.config().now())
         self.outside_reads = team_notes.OutsideReads(queue.path)   # conversations with outside text in them
+        # (member, conversation) -> RunContext.bodies: its history shows it records it read turns ago
+        self._bodies: BoundedCache = BoundedCache(512)
         self.collab = collab                                # hand-offs; None: nobody hands work over
 
     def run(self, turn: Turn) -> None:
         """Run `turn` to the end and finish it in the queue. Never raises: an error fails the turn and the person
         is told."""
-        state = _Run()
+        state = _Run(usages=_Paid(lambda cost: self.queue.spend(turn.id, cost)))
         status, phase = "failed", "error"
         try:
             self.queue.event(turn.id, "invoke_agent", "start")
@@ -289,6 +312,9 @@ class StaffRunner:
                          tags=tags, usages=state.usages, web_turn=turn.web_turn,
                          outside_read=self.outside_reads.seen(member.handle, turn.history), discuss_turn=turn.kind == DISCUSS)
         state.ctx = ctx
+        if (known := self._bodies.get((member.handle, turn.history))) is None:
+            known = self._bodies[member.handle, turn.history] = ctx.bodies
+        ctx.bodies = known
         if turn.recall and self.outside_reads.seen(member.handle, turn.recall):
             self._read_outside(turn, ctx)
         block = ""
@@ -298,7 +324,7 @@ class StaffRunner:
                 block, web, ctx.decider = self.collab.projects.context(turn.job_id)
                 if web:
                     self._read_outside(turn, ctx)
-        if any(s.web for s in turn.inputs):   # a colleague's outside text comes with its words
+        if any(s.web for s in turn.inputs):   # a colleague's outside text, or what a person pasted, comes with its words
             self._read_outside(turn, ctx)
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
@@ -347,7 +373,7 @@ class StaffRunner:
             try:
                 retried(lambda: self.post(member, turn, reply))
             except Exception:
-                state.stop_reason = state.stop_reason or "post_failed"
+                state.stop_reason, state.unposted = state.stop_reason or "post_failed", reply
                 raise
         elif not self._speech(member, turn, reply):
             state.stop_reason = state.stop_reason or "post_failed"
@@ -375,7 +401,7 @@ class StaffRunner:
 
     def _handed(self, member: Staff, org: Org, turn: Turn, reply: str, stop: str) -> str:
         """The lines under a lead's reply: who this turn really handed work to (code hands over what a person said
-        for a member once the turn ends `done`) and which teams it asked; which named member of another team it did
+        for a member once the turn ends, also with an empty answer) and which teams it asked; which named member of another team it did
         not reach; when the reply names a colleague and nothing was handed over, that nothing was. A discussion's
         speech gets none: it names colleagues and hands nothing over. Nor does a turn a person stopped."""
         if turn.kind == DISCUSS or self.queue.stopped(turn.id):
@@ -384,7 +410,7 @@ class StaffRunner:
         handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]
         under = self.collab.request_of(turn)
         declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
-        if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:
+        if stop in ("end_turn", "empty") and turn.kind in ("ask", "request") and not declined:
             handed += self.collab.named_in(turn, member)
         lines = []
         if names := [org.staff[h].name for h in dict.fromkeys(handed) if h in org.staff]:
@@ -591,7 +617,7 @@ class StaffRunner:
             # for the colleagues this thread may call in later; a hand-off's words were said in the job's thread
             if s.kind == "person" and turn.kind not in ("assign", "request", DISCUSS):
                 self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
-                                 heard=state.member.handle)
+                                 heard=state.member.handle, web=s.web)
         if state.heard is not None:
             self.memory.heard_up_to(state.member.handle, turn.conversation, state.heard)
 
@@ -612,6 +638,17 @@ class StaffRunner:
                 self.post(member, turn, "\n".join(notes))
         except Exception:
             log.exception("turn %s: sending its cards failed", turn.id)
+
+    def _by_dm(self, turn: Turn, text: str) -> None:
+        """An answer its thread does not take, to the person. What answers a lead reaches them through the lead."""
+        if self.collab is None or turn.kind not in ("ask", "result") or self.collab.request_of(turn):
+            return
+        where = f" <#{turn.thread}>" if turn.thread else ""
+        try:
+            desk = self.collab.desk
+            desk.dm(desk.reader(turn.requester, turn.team), f"{UNPOSTED}{where}\n\n{text}")
+        except Exception:
+            log.exception("turn %s: could not DM its answer", turn.id)
 
     def _failed(self, turn: Turn, state: _Run, text: str) -> None:
         """The error path: keep what happened (records it made are in the history and get their cards), tell the
@@ -643,5 +680,9 @@ class StaffRunner:
                 self.refuse(turn, text)
         except Exception:
             log.exception("turn %s: could not tell the person it failed", turn.id)
+            self._by_dm(turn, state.unposted or text)
+        else:
+            if state.unposted:   # the thread has only the error notice
+                self._by_dm(turn, state.unposted)
         if state.member is not None:
             self._cards(state.member, turn, state)

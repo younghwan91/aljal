@@ -1,3 +1,4 @@
+import datetime as dt
 import unittest
 from pathlib import Path
 
@@ -69,6 +70,20 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(load_app_config(Path("/nowhere")), AppConfig())
         self.assertEqual(str(cfg.now().utcoffset()), "9:00:00")
 
+    def test_what_the_scripts_refuse(self):
+        """The same check as scripts/config.py: report.py reads the file too, and refused what the bot took."""
+        root = fakes.make_repo(with_git=False)
+        path = root / "aljal.toml"
+        for key, text in (("brief.time", '[brief]\ntime = "9:00"'), ("brief.time", '[brief]\ntime = "25:00"'), ("approval.approver", '[approval]\napprover = "jun"'),
+                          ("approval.threshold", '[approval]\nthreshold = "300,000"'), ("timezone", 'timezone = "Asia/Seol"'),
+                          ("expense_rules.weekend", '[expense_rules]\nweekend = "yes"'),
+                          ("expense_rules.late_night", "[expense_rules]\nlate_night = [22]"),
+                          ("mail_followup.days", "[mail_followup]\ndays = 0")):
+            with self.subTest(key=key):
+                path.write_text(text + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, key):
+                    load_app_config(root)
+
     def test_approval_chain(self):
         r = ApprovalRules(threshold=300000, approver="@minji", second_approver="@jun", second_over=3000000)
         self.assertEqual(r.chain(500000), ["@minji"])
@@ -132,6 +147,15 @@ class PeopleTests(unittest.TestCase):
         self.assertEqual(tg.own().user_for("@tg"), "5000000002")
         # one messenger: exactly as before
         self.assertEqual(People(root, platform="telegram").user_for("@both"), "5000000001")
+
+    def test_a_person_whose_last_day_is_ahead_still_gets_their_own_brief(self):
+        root = fakes.make_repo(with_git=False)
+        people = People(root, today=lambda: dt.date(2026, 12, 8))
+        for status, reached in (("재직", True), ("퇴사 2026-12-31", True), ("퇴사 2026-12-08", True),
+                                ("퇴사 2026-12-07", False), ("퇴사", False), ("휴직", False), ("입사 예정", False)):
+            with self.subTest(status=status):
+                fakes.set_status(root, "@jun", status)
+                self.assertEqual("@jun" in [p.handle for p in people.reachable()], reached)
 
     def test_register_without_slack_column_still_loads(self):
         text = "## 목록\n\n| 핸들 | 이름 | 부르는 이름 | 역할 | 입사일 | 상태 |\n|---|---|---|---|---|---|\n" \

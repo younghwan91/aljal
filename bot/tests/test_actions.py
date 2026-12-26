@@ -71,7 +71,8 @@ class ActionTests(unittest.TestCase):
                     cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
                     cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
                     cards.TASK_BLOCKED: ("TASK-0001", JUN), cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI),
-                    cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN)}
+                    cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN),
+                    cards.EXPENSE_MATCH_YES: ("EXP-20261207-01", MINJI), cards.EXPENSE_MATCH_NO: ("EXP-20261207-01", JUN)}
         # the follow-through buttons are refused in test_task_followups.py (owner's and requester's),
         # the triage buttons in test_triage.py, the thread preview's in test_thread_tasks.py, the mail draft's
         # in test_mail_followup.py, the settings buttons in test_person_settings.py, the calendar's in test_calendars.py,
@@ -150,7 +151,9 @@ class ActionTests(unittest.TestCase):
             with self.subTest(action=action, case="stale"):
                 user = MINJI if action in requesters else owner[doc_id]
                 self.assertEqual(self.actions.on_click(press(action, doc_id, user)), "stale")
-                self.assertEqual(note(), f"`{doc_id}`는 이미 처리됐어요 (지금 상태: {self.doc(doc_id)['status']}).")
+                late = action == cards.EXPENSE_LATE_APPROVAL   # works on a confirmed expense, not on one with a 품의
+                self.assertEqual(note(), f"`{doc_id}`에는 이미 품의 `APR-0001`가 연결돼 있어요." if late else
+                                 f"`{doc_id}`는 이미 처리됐어요 (지금 상태: {self.doc(doc_id)['status']}).")
         self.assertEqual(self.slack.named("views_open"), [])
 
     def test_every_form_checks_the_person_and_the_state_again_in_its_own_words(self):

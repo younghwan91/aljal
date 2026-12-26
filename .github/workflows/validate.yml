@@ -5,6 +5,8 @@ on:
     branches: [main, develop]
 permissions:
   contents: read
+# A company's copy of this template runs only the check of its records: the kit's own tests expect the files as
+# shipped, and a private repo's Actions minutes are the company's.
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -14,12 +16,16 @@ jobs:
         with:
           python-version: "3.11"
       # PyYAML is only used by the tests, to prove our stdlib parser reads files the way real YAML does
-      - run: pip install pyyaml==6.0.3
+      - if: github.repository == 'younghwan91/aljal'
+        run: pip install pyyaml==6.0.3
       # ruff.toml: files must be opened with an explicit encoding (pinned so new releases do not change the rule)
-      - run: pip install ruff==0.14.0 && ruff check .
+      - if: github.repository == 'younghwan91/aljal'
+        run: pip install ruff==0.14.0 && ruff check .
       - run: python3 scripts/validate.py
-      - run: python3 -m unittest discover -s tests -v
+      - if: github.repository == 'younghwan91/aljal'
+        run: python3 -m unittest discover -s tests -v
   bot-tests:
+    if: github.repository == 'younghwan91/aljal'
     # 3.11 is the oldest version we support, 3.12 the one in deploy/Dockerfile. Every other test file goes to each half
     strategy:
       fail-fast: false
@@ -39,6 +45,7 @@ jobs:
       # unittest + fakes: no network, no Slack, no model calls
       - run: python -m unittest -v $(ls bot/tests/test_*.py | awk 'NR % 2 == ${{ matrix.half }}')
   image:
+    if: github.repository == 'younghwan91/aljal'
     # the image people run: it builds, and the bot's modules load in it
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -49,11 +56,13 @@ jobs:
   bot:
     # the check the branch rules require, by this name
     needs: [bot-tests, image]
-    if: always()
+    # always(): when a job it needs failed or was skipped it must run and fail; skipped, it would count as passed
+    if: always() && github.repository == 'younghwan91/aljal'
     runs-on: ubuntu-latest
     steps:
       - run: test "${{ needs.bot-tests.result }} ${{ needs.image.result }}" = "success success"
   perf:
+    if: github.repository == 'younghwan91/aljal'
     # Latency and memory budgets (bot/bench/budgets.json) on fake clients and a fake model; no network
     runs-on: ubuntu-latest
     timeout-minutes: 5

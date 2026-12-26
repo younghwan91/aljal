@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import datetime as dt
 import io
 import json
@@ -52,8 +53,8 @@ from .dispatcher import TURN_COST_DEFAULT
 from .llm import LLM, Usage, answer_text, failure_kind, spent, system_blocks, with_rolling_breakpoint
 from .people import People
 from .progress import NullProgress, tool_step
-from . import cards, drafts, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
-from .store import QueryError, RecordStore, ScriptError
+from . import approvals, cards, drafts, expense_checks, invoices, reach, repo_tools, person_settings, team_memory, team_notes, textguard, thread_tasks
+from .store import NOT_STORED, QueryError, RecordStore, ScriptError
 from .triage import clean_open_items
 
 log = logging.getLogger(__name__)
@@ -209,7 +210,8 @@ who owns it is unclear, ask_user first.""",
 Follow skills/approval-request/SKILL.md. Purchases of {threshold} or more (VAT included) need one; below that,
 create nothing and tell them to just upload the receipt after buying. The bot chooses the approver. Create the
 approval with status requested once amount, purpose, items and payment_method are known; ask_user for what is
-missing first.""",
+missing first. If they ask to raise an existing approval again (its id, "다시 올려"), create nothing: call
+update_record on it with fields {{"status": "requested"}} and nothing else; the bot picks who approves now.""",
     "ask": """{who} wrote to you in {platform} on {today} ({weekday}, KST): «{text}»
 If it is a question, follow skills/ask-records/SKILL.md: answer only from the records (search, grep, read_file) and
 cite record ids; say so when the records do not have it. If they ask you to make a record (task, purchase
@@ -246,9 +248,11 @@ def system_prompt(platform: str = "slack") -> str:
 # --------------------------------------------------------------------------- pending questions
 
 class PendingQuestions:
-    """ask_user waits here until the person answers in the same thread (or DM)."""
+    """ask_user waits here until the person answers in the same thread (or DM). `reachable`: what people type gets to
+    the bot at all (Capabilities.text_in)."""
 
-    def __init__(self):
+    def __init__(self, reachable: bool = True):
+        self.reachable = reachable
         self._lock = threading.Lock()
         self._items: dict[tuple[str, str], tuple[str, concurrent.futures.Future]] = {}
 
@@ -275,11 +279,14 @@ class PendingQuestions:
         item[1].set_result(text)
         return True
 
-    def cancel(self, channel: str, thread_ts: str | None) -> None:
+    def cancel(self, channel: str, thread_ts: str | None, fut: concurrent.futures.Future) -> None:
+        """Stop waiting for `fut`; a newer question in the same place keeps waiting."""
         with self._lock:
-            item = self._items.pop((channel, thread_ts or ""), None)
-        if item and not item[1].done():
-            item[1].set_result(None)
+            item = self._items.get((channel, thread_ts or ""))
+            if item and item[1] is fut:
+                del self._items[(channel, thread_ts or "")]
+            if not fut.done():
+                fut.set_result(None)
 
 
 # --------------------------------------------------------------------------- run context and tools
@@ -302,6 +309,9 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    handed: dict[str, str | None] = field(default_factory=dict)   # records that wait for another person than before
+                                   # this run (approver, or owner of an expense or a task) -> who it was
+    made: Callable[[str], None] = lambda doc_id: None   # called with each record made (restart.py)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
     settings: list[tuple[str, str]] = field(default_factory=list)  # (key, value) for the person to save
@@ -326,6 +336,8 @@ class RunContext:
     web_turn: bool = False         # a staff turn with web tools and no company records (call_tool refuses them)
     collab: object | None = None   # a lead turn's assign, forward, ask_team, ... (collab_tools.CollabTools)
     discuss_turn: bool = False     # a speaking turn of a discussion: it writes nothing (call_tool)
+    bodies: dict[str, str] = field(default_factory=dict)   # record id -> its body as this conversation last read it
+                                   # whole or wrote it (Toolbox._body_moved); a staff member's outlives the turn
     decider: str = ""              # the owner of the job's project: who decides a decision a staff member records
 
 
@@ -381,6 +393,7 @@ class Toolbox:
         self.questions = questions or PendingQuestions()
         self.ask_timeout = ask_timeout
         self.unanswered = False   # a question in this run got no answer: no more are asked
+        self._at_start = store.bodies()   # what grep, search or the prompt can have shown, at the oldest
 
     # ---------------------------------------------------------------- shared checks
 
@@ -404,9 +417,7 @@ class Toolbox:
                 errors.append(f"this receipt image is already recorded as {e.get('id')}")
             if invoices.same_invoice(fields, e):
                 errors.append(f"invoice {fields['invoice_no']} is already recorded as {e.get('id')}")
-            if (fields.get("approval_no") and fields.get("card_last4")
-                    and str(e.get("approval_no")) == str(fields["approval_no"])
-                    and str(e.get("card_last4")) == str(fields["card_last4"])):
+            if expense_checks.same_approval(fields, e):
                 errors.append(f"card approval number {fields['approval_no']} is already recorded as {e.get('id')}")
             elif (fields.get("amount") is not None and e.get("amount") == fields.get("amount")
                   and str(e.get("date")) == str(fields.get("date")) and e.get("merchant") == fields.get("merchant")):
@@ -575,15 +586,25 @@ class Toolbox:
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
+        person = ""
+        if t in ("onboarding", "offboarding"):   # the record is named after them, as skills/people-checklist says
+            person = str(fields.get("person") or "").strip()
+            if not re.fullmatch(r"@[A-Za-z0-9_.-]+", person):
+                return _result(f"{t} needs fields.person: the @handle of the person who starts or leaves, not of who "
+                               "is responsible. Someone who has not started may not be in INV-PEOPLE yet; if you do "
+                               "not know the handle they will have, ask_user", True)
         line = self._outside_line(t)
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=self._own_body(args, line),
+                                handle=person,
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
                                 extra_paths=self._commit_paths(), line=line)
         self._after_write(res)
         if not res.ok:
-            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+            return self._not_saved(res.errors)
         self.ctx.created.append(res.id)
+        self.ctx.made(res.id)
+        self._knows_body(res.id)
         notes = [f"created {res.id} ({res.paths[0]}), validated" + (" and committed." if res.committed else ".")]
         if ignored:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
@@ -606,6 +627,30 @@ class Toolbox:
         with self.store.doc_lock(doc_id):
             return self._update_draft(doc_id, args)
 
+    def _body_moved(self, doc_id: str, body: str) -> bool:
+        """Whether someone else changed the record's body since this run last knew it: a body the model wrote from
+        the older one would erase their words (a [기한 변경]'s history line, an expense's reason)."""
+        return self.ctx.bodies.get(doc_id, self._at_start.get(doc_id, body)) != body
+
+    def _knows_body(self, doc_id: str) -> None:
+        if loaded := self.store.read(doc_id):
+            self.ctx.bodies[doc_id] = loaded[1]
+
+    def saw_file(self, path, text: str) -> None:
+        """After read_file: a record whose whole body is in `text` is known as it is now."""
+        path, loaded = Path(str(path)), None
+        with contextlib.suppress(ValueError, StopIteration):   # a file without frontmatter
+            loaded = self.store.read(path.stem) if path.suffix == ".md" else None
+        if loaded and loaded[1].strip() and loaded[1].strip() in text:
+            self.ctx.bodies[path.stem] = loaded[1]
+
+    @staticmethod
+    def _not_saved(errors: list[str]) -> dict:
+        if errors == [NOT_STORED]:   # not the model's mistake: trying again would fail again
+            return _result("nothing was saved: the server could not store it. Do not call again; tell the person: "
+                           + NOT_STORED, True)
+        return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(errors), True)
+
     def _update_draft(self, doc_id: str, args: dict) -> dict:
         loaded = self.store.read(doc_id)
         if not loaded:
@@ -616,10 +661,14 @@ class Toolbox:
             return self._project_refusal()
         if refused := self._outside_request(t, doc_id):
             return refused
-        if t not in AGENT_STATUSES or doc.get("created_by") != "agent" or doc.get("status") not in AGENT_STATUSES[t]:
+        # nobody can decide it any more: its requester raises it again as it is, whoever made it and however far it got
+        orphan = (t == "approval" and doc.get("status") == "requested" and self.people.gone(doc.get("approver"))
+                  and args.get("body") is None and (args.get("fields") or {}) == {"status": "requested"})
+        if t not in AGENT_STATUSES or doc.get("status") not in AGENT_STATUSES[t] \
+                or (doc.get("created_by") != "agent" and not orphan):
             return _result(f"{doc_id} is not a draft you made (status {doc.get('status')}); "
                            "only people change it, with buttons or by hand", True)
-        if t == "approval" and "1차 승인" in body:
+        if t == "approval" and "1차 승인" in body and not orphan:
             return _result(f"{doc_id} is already partly approved; ask the requester to make a new request", True)
         args = _shown(args)
         try:
@@ -661,17 +710,33 @@ class Toolbox:
             rules = self.config.approval
             if amount < rules.threshold:
                 return _result(f"{amount:,} won is below the approval threshold {rules.threshold:,}", True)
+            if fields.get("status") == "requested" and self.people.gone(doc.get("approver")) \
+                    and (why := approvals.settings_first(self.people, rules, amount)):
+                return _result(f"not raised, nobody could finish approving it. Tell the person: {why}", True)
             fields["approver"] = rules.chain(amount)[0]
         if not fields and args.get("body") is None:
             return _result("nothing to change", True)
+        moved = self._body_moved(doc_id, body)
+        if moved and args.get("body") is not None:
+            return _result(f"not updated: somebody changed the body of {doc_id} after you last read it. Read "
+                           f"{self.store.rel(self.store.path_of(doc_id))} again with read_file (the whole file), keep "
+                           "what they wrote, and send the new body", True)
         line = self._outside_line(t, body)
-        res = self.store.update(doc_id, fields, body=self._own_body(args, line),
+        new_body = self._own_body(args, line)
+        if orphan and approvals.new_round(body) != body:
+            new_body = approvals.new_round(body)
+        res = self.store.update(doc_id, fields, body=new_body,
                                 message=f"records: update {doc_id} via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}", line=line)
         if not res.ok:
-            return _result("validation failed, nothing was saved. Fix and call again:\n- " + "\n- ".join(res.errors), True)
+            return self._not_saved(res.errors)
+        if not moved:   # else the model still has not seen what the other one wrote
+            self._knows_body(doc_id)
         if doc_id not in self.ctx.updated:
             self.ctx.updated.append(doc_id)
+        role = "approver" if t == "approval" else "owner"
+        if fields.get(role, doc.get(role)) != doc.get(role):
+            self.ctx.handed.setdefault(doc_id, doc.get(role))
         notes = [f"updated {doc_id}, validated" + (" and committed." if res.committed else ".")]
         if ignored:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
@@ -928,6 +993,9 @@ class Toolbox:
         question = str(args.get("question", "")).strip()
         if not question:
             return _result("question is empty", True)
+        if not self.questions.reachable:
+            return _result("the person cannot be asked here: this messenger does not pass on what people type. Keep what "
+                           "you saved and tell the person what is still missing.", True)
         if self.unanswered:
             return _result("the last question got no answer: do not ask again in this run. Keep what you saved and "
                            "tell the person what is still missing.", True)
@@ -935,12 +1003,12 @@ class Toolbox:
         channel, thread = ctx.channel, ctx.thread
         if ctx.dm is not None:   # the answer is waited for in the DM the question went to
             channel, thread = ctx.dm(f"올려 주신 녹취를 정리하다가 여쭤봐요. {question}"), None
-        fut = self.questions.ask(channel, thread, ctx.requester_user)
+        fut = self.questions.ask(channel, thread, ctx.requester_user)   # before the send: an answer can be faster
         try:
             if ctx.dm is None:
                 ctx.say(f"<@{ctx.requester_user}> {question}")
         except Exception:   # nobody saw it: their next message is not its answer
-            self.questions.cancel(channel, thread)
+            self.questions.cancel(channel, thread, fut)
             raise
         try:
             answer = await asyncio.wait_for(asyncio.wrap_future(fut), self.ask_timeout)
@@ -948,7 +1016,7 @@ class Toolbox:
             answer = None
         if answer is None:
             self.unanswered = True
-            self.questions.cancel(channel, thread)
+            self.questions.cancel(channel, thread, fut)
             return _result(f"no answer within {max(self.ask_timeout // 60, 1)} minutes. Stop asking: keep what you "
                            "saved and tell the person what is still missing.")
         return _result(f"{ctx.requester} answered: {answer}")
@@ -1111,7 +1179,10 @@ def call_tool(toolbox: Toolbox, root: Path, name: str, args: dict) -> tuple[str,
         if collab is not None and name in collab.NAMES:
             result = getattr(collab, name)(args)
         elif name in REPO_TOOLS:
-            result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
+            with toolbox.store.reading():   # not the remote's version of a file while the bot pulls
+                result = REPO_TOOLS[name](root, args, toolbox.ctx.deny, toolbox.reach())
+                if name == "read_file" and not result.get("is_error"):
+                    toolbox.saw_file(args.get("path"), result["content"][0]["text"])
             if not toolbox.ctx.outside_read and repo_tools.reads_outside(root, name, args, result):
                 toolbox.ctx.outside_read = True   # StaffRunner keeps it for the conversation, dm_context.py for a DM
         elif name == "team_note":   # staff only: not in TOOL_NAMES, so a flow without `allowed` never has it
@@ -1181,6 +1252,7 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 BUSY = "지금 AI 요청이 많아서 처리하지 못했어요. 잠시 뒤에 다시 해 주세요."
+EMPTY = "빈 답이 와서 아무것도 하지 못했어요. 다시 말해 주세요. 파일이었다면 파일도 다시 보내 주세요."
 REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요. 다시 해도 같을 수 있으니 관리자에게 알려 주세요."
 NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a tool call after `check` ended the turn
 # web searches and page reads (server tools: `check` never sees them) one loop may run; the loop ends after the call
@@ -1302,6 +1374,8 @@ class _TimedOut(Exception):
 
 def reply_text(res: LoopResult) -> str:
     """What the person is told: the model's last text, and why it stopped when it did not finish."""
+    if res.stop == "empty":
+        return EMPTY
     if res.stop == "end_turn":
         return res.text or "끝났어요."
     return (res.text + "\n" if res.text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(res.stop, res.stop)})"
@@ -1389,12 +1463,15 @@ class AgentRunner:
         its answer is finished. Tool results reaching TOOL_OUTPUT_LIMIT characters end it too (`output_limit`), and
         so does a call that takes the cost of `usages` past `cost_limit` USD (`cost_limit`; a call with no price
         counts as TURN_COST_DEFAULT).
+        An answer that ends with nothing said and nothing done (no tool that changes something succeeded) stops as
+        `empty`, not `end_turn`.
         `usages` (optional) is filled as calls are made, so a caller sees them if the loop
         raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
         web = 0                 # web searches and page reads this loop's calls ran
         read = 0                # characters of tool results this loop added
+        acted = False           # a tool that changes something succeeded
         start = len(messages)   # the answer is looked for in what this loop adds, never in older history
         container = None        # the code container the web tools' filtering opened; every later call reuses it
         for _ in range(self.settings.max_turns):
@@ -1455,6 +1532,7 @@ class AgentRunner:
                 args = block.input if isinstance(block.input, dict) else None
                 ctx.progress.step(tool_step(block.name, args if ctx.private else None))   # a file name says something
                 out, is_error = call(block.name, block.input)
+                acted = acted or not (is_error or block.name in SIDE_EFFECT_FREE or block.name == "ask_user")
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                 "is_error": is_error})
                 if check is not None:
@@ -1474,4 +1552,6 @@ class AgentRunner:
         for m in reversed(messages[start:] if stop != "refusal" else []):
             if m["role"] == "assistant" and (text := answer_text(m["content"])):
                 break
+        if stop == "end_turn" and not text and not acted:
+            stop = "empty"
         return LoopResult(messages, usages, stop, text)

@@ -63,7 +63,7 @@ class KakaoWorkMessenger(Messenger):
     id_column = "KakaoWork ID"
     card_field = None    # the card message is kept in the bot's state db only
     capabilities = Capabilities(threads=False, edit=True, modal=True, home=False, pin=False, reactions=False,
-                                files_in=False, dm=True)
+                                files_in=False, dm=True, text_in=False)
 
     def __init__(self, api: KakaoWork):
         self.api = api

@@ -137,7 +137,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if item:
             if list_key is None:
                 raise FrontmatterError(f"line {n}: list item without a key")
-            data[list_key].append(_scalar(_strip_comment(item.group(1))))
+            data[list_key] = [*(data[list_key] or []), _scalar(_strip_comment(item.group(1)))]
             continue
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
         if not m:
@@ -146,7 +146,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if key in data:
             raise FrontmatterError(f"line {n}: duplicate key {key!r}")
         if raw == "":
-            data[key] = []
+            data[key] = None   # as in YAML: a list only once an item follows
             list_key = key
             continue
         list_key = None
@@ -381,8 +381,7 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         return None, [f"type: unknown document type {doc_type!r}; one of {sorted(schemas)}"]
     schema = schemas[doc_type]
     errs = []
-    # `key:` with nothing after it parses as []; for a non-list field that means "empty".
-    # `key: ""` on a number or list field means the same.
+    # `key: []` on a field that is no list, and `key: ""` on a number or list field, mean "empty" like `key:`.
     for k, v in data.items():
         t = schema.properties.get(k, {}).get("type")
         if (v == [] and t != "array") or (v == "" and t in ("integer", "array", "boolean")):
@@ -402,6 +401,8 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         if data.get(a) and data.get(a) == data.get(b) and not (template and PLACEHOLDER.search(str(data.get(a)))):
             errs.append(f"{b}: must be a different person from {a} ({data.get(a)})")
     if not template:
+        if doc_type == "people":
+            errs += check_shared_ids(schema, body)
         errs += check_conditional(schema, data)
         errs += check_title_excludes(schema, data)
         for m in PLACEHOLDER.finditer(text):
@@ -422,6 +423,29 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
             errs.append(f"status: an agent-written document cannot be '{status}' "
                         f"until a person sets reviewed_by (policy.yaml: review-before-final)")
     return Doc(path, data, body, template), errs
+
+
+def check_shared_ids(schema: Schema, body: str) -> list[str]:
+    """Two people of the register with one chat id: the bot cannot tell them apart, so one could approve as the other.
+    Who left does not count (up to the last working day in `퇴사 <날짜>` they are current, as in bot/people.py), and one
+    person may have two rows."""
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()   # in Korea
+
+    def left(status: str) -> bool:
+        day = status.removeprefix("퇴사").strip()
+        return status.startswith("퇴사") and not (is_date(day) and today <= day)
+    header = schema.section_rules["목록"]["table_header"]
+    rows = [r for r in table_rows(sections_of(body).get("목록", []), header) or []
+            if not left(r.get("상태", ""))]
+    errs = []
+    for column in (c for c in header if c.endswith(" ID")):
+        who: dict[str, dict[str, None]] = {}
+        for r in rows:
+            if r.get(column):
+                who.setdefault(r[column], {})[r["핸들"]] = None
+        errs += [f"'## 목록': {', '.join(handles)} have the same {column} ({i}); write each person's own"
+                 for i, handles in who.items() if len(handles) > 1]
+    return errs
 
 
 def check_conditional(schema: Schema, data: dict) -> list[str]:
@@ -507,25 +531,50 @@ def invoice_key(data: dict) -> tuple:
     return ("invoice", no, re.sub(r"[^0-9a-z가-힣]", "", merchant))
 
 
+def norm_approval(v) -> str:
+    """A card approval number as it is compared, however the card company wrote it (="41000001", 41-000001,
+    41000001(신용)); Excel drops leading zeros when it reads one as a number. "" when nobody can tell which it is:
+    masked (4100****) or without a digit (-, 없음)."""
+    v = str(v or "")
+    s = "" if "*" in v else re.sub(r"[^0-9A-Za-z]", "", re.sub(r"\.0+$", "", v.strip()))
+    return s.lstrip("0") if re.search(r"\d", s) else ""
+
+
+def same_approval(a: dict, b: dict) -> bool:
+    """Whether two expenses hold the same card approval: the number and the card's last 4 digits. Where a receipt
+    masks them (one has none), the number with the same amount and day: numbers repeat between cards."""
+    no = norm_approval(a.get("approval_no"))
+    if not no or no != norm_approval(b.get("approval_no")):
+        return False
+    if a.get("card_last4") and b.get("card_last4"):
+        return str(a["card_last4"]) == str(b["card_last4"])
+    return a.get("amount") == b.get("amount") and str(a.get("date")) == str(b.get("date"))
+
+
 def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
     """(errors, warnings) for expenses that record the same payment twice.
 
-    The same receipt image (sha256), the same card approval (approval_no + card_last4)
+    The same receipt image (sha256), the same card approval (`same_approval`)
     or the same invoice (`invoice_key`) is an error. The same date, amount and merchant
     is only a warning: two coffees on one day are real.
     """
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
     seen: dict[tuple, str] = {}
+    approvals: dict[str, list[dict]] = {}
     expenses = sorted((d for d in records if d.data.get("type") == "expense"), key=lambda d: str(d.data.get("id")))
     for d in expenses:
         x = d.data
         keys = []
         if x.get("sha256"):
             keys.append((errors, ("sha256", x["sha256"]), "the same receipt image (sha256) as"))
-        if x.get("approval_no") and x.get("card_last4"):
-            keys.append((errors, ("approval", str(x["approval_no"]), str(x["card_last4"])),
-                         "the same card approval (approval_no + card_last4) as"))
+        if no := norm_approval(x.get("approval_no")):
+            first = next((e for e in approvals.get(no, []) if same_approval(e, x)), None)
+            if first:
+                by = "card_last4" if first.get("card_last4") and x.get("card_last4") else "amount + date"
+                errors.setdefault(d.path, []).append(
+                    f"duplicate: the same card approval (approval_no + {by}) as {first.get('id')}")
+            approvals.setdefault(no, []).append(x)
         if x.get("invoice_no"):
             keys.append((errors, invoice_key(x), "the same invoice (invoice_no) as"))
         if x.get("date") and x.get("amount") is not None and x.get("merchant"):

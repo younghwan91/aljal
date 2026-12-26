@@ -27,6 +27,7 @@ from bot.person_settings import SettingsDB
 from bot.proactive import OfferBook
 from bot.projects import Projects
 from bot.reports import Reports
+from bot.restart import OpenWork
 from bot.routines import RoutineDB, parse
 from bot.scheduler import Scheduler
 from bot.slack_adapter import SlackMessenger
@@ -624,6 +625,7 @@ class InventoryTests(unittest.TestCase):
             RoutineDB, CalendarDB, HomeMessages, OutsideReads, CardStore, TeamsStore, CallbackStore, retention.Retention)]
         built.append(Collab(path, queue=None, dispatcher=None, org=None, desk=None))
         built += [cls(path, None) for cls in (Discussions, Projects, Reports)]
+        built.append(OpenWork(path, "slack"))
 
         def subclasses(cls):
             for sub in cls.__subclasses__():

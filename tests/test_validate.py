@@ -2,6 +2,8 @@
 import datetime as dt
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -110,6 +112,10 @@ class FrontmatterTests(unittest.TestCase):
         data, _, _ = validate.parse_frontmatter(GOOD_MEETING)
         self.assertEqual(data["attendees"], ["@minji", "@jun"])
         self.assertEqual(data["decisions"], ["DEC-0001"])
+
+    def test_a_key_with_nothing_after_it_is_empty_not_a_list(self):
+        data, _, _ = validate.parse_frontmatter('---\napproval:\nexpenses:\n  - EXP-20261205-01\nowner: x\n---\n')
+        self.assertEqual(data, {"approval": None, "expenses": ["EXP-20261205-01"], "owner": "x"})
 
     def test_comma_inside_quoted_list_item(self):
         data, _, _ = validate.parse_frontmatter('---\na: ["x, y", z]\n---\n')
@@ -539,6 +545,12 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'time: "25:00"\nmatch_state:'))
         self.assertTrue(any(e.startswith("time:") for e in self.errors()["expenses/EXP-20261205-01.md"]))
 
+    def test_the_hundredth_expense_of_a_day(self):
+        text = EXPENSE.replace("EXP-20261205-01", "EXP-20261205-100")
+        self.write("expenses/EXP-20261205-100.md", text)
+        self.write("approvals/APR-0001.md", APPROVAL.replace("expenses: []", "expenses: [EXP-20261205-100]"))
+        self.assertEqual(self.errors(), {})
+
     def test_expense_date_must_match_id(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))
         self.assertTrue(any("must be the day in the id" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
@@ -575,6 +587,34 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no='"30012345"').replace(
             "amount: 3780000", "amount: 1"))
         self.assertTrue(any("approval_no + card_last4" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
+
+    def test_a_card_approval_written_another_way_is_the_same(self):
+        first = EXPENSE.replace("match_state:", 'approval_no: "01234567"\nmatch_state:')
+        no_card = lambda text: re.sub(r"^card_last4:.*\n", "", text, flags=re.M)
+        self.write("expenses/EXP-20261205-01.md", first)
+        cases = {   # name: (the second expense, whether it is the same payment)
+            "Excel dropped the zero": (self.second_expense(approval_no='"1234567"'), True),
+            "no card digits": (no_card(self.second_expense(approval_no='"01234567"')), True),
+            "no card digits, another amount": (no_card(self.second_expense(approval_no='"01234567"')).replace(
+                "amount: 3780000", "amount: 1"), False),
+            "another card": (re.sub(r"^card_last4:.*$", 'card_last4: "0001"', self.second_expense(
+                approval_no='"01234567"'), flags=re.M), False),
+            "another number": (self.second_expense(approval_no='"7654321"'), False),
+            "no number": (self.second_expense(), False),
+        }
+        for name, (text, same) in cases.items():
+            with self.subTest(name):
+                self.write("expenses/EXP-20261205-02.md", text)
+                errs = self.errors().get("expenses/EXP-20261205-02.md", [])
+                self.assertEqual(any("same card approval" in e and "EXP-20261205-01" in e for e in errs), same, errs)
+
+    def test_a_number_nobody_can_read_is_no_approval(self):
+        for no in ("-", "없음", "4100****"):
+            with self.subTest(no):
+                self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", f'approval_no: "{no}"\nmatch_state:'))
+                self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no=f'"{no}"').replace(
+                    "amount: 3780000", "amount: 1"))
+                self.assertFalse(any("card approval" in e for e in self.errors().get("expenses/EXP-20261205-02.md", [])))
 
     def test_same_invoice_is_rejected(self):
         # a 국세청 approval number is one document, whatever merchant name each record wrote
@@ -648,6 +688,30 @@ class PeopleTests(Base):
         # 'jun' is not a Slack id; the empty cell written as `||` is still a cell, and empty is allowed
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Slack ID' cell 'jun'", errs[0])
+
+    def test_two_people_with_one_chat_id(self):
+        same = PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | 7000000001 | | | |")
+        self.write("inventory/INV-PEOPLE.md", same)
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 2, errs)   # one line for each column; empty cells are no ID
+        for column, err in zip(("Slack ID", "Telegram ID"), errs):
+            for word in ("@minji", "@jun", column):
+                self.assertIn(word, err)
+        # who left keeps the ID in their row, and one person may have two rows
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", "CTO | 2025-09-01 | 퇴사 2026-12-01"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+        # until their last working day is over the bot counts them as current, so it would know neither
+        ahead = dt.date.today() + dt.timedelta(days=30)
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", f"CTO | 2025-09-01 | 퇴사 {ahead}"))
+        self.assertEqual(len(self.errors()["inventory/INV-PEOPLE.md"]), 2)
+        self.write("inventory/INV-PEOPLE.md", same.replace("| @jun |", "| @minji |"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+
+    def test_a_shared_chat_id_is_no_error_of_other_records(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | | | | |"))
+        self.write("decisions/DEC-0001.md", GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(list(self.errors()), ["inventory/INV-PEOPLE.md"])
 
     def test_discord_id_column(self):
         self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | @jun | | | | |"))
@@ -770,6 +834,14 @@ class NewTests(Base):
 
 class NewCreateTests(Base):
     """new.create: the import path the bot uses instead of running new.py."""
+
+    def test_today_is_the_company_day_not_the_hosts(self):
+        kst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+        for tz in ("Etc/GMT+12", "Pacific/Kiritimati"):   # one of them is always on another day than Seoul
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "new.py"), "task", "--title", "x", "--owner",
+                                  "@jun", "--root", str(self.root)], capture_output=True, text=True, check=True,
+                                 env={**os.environ, "TZ": tz}).stdout.strip()
+            self.assertEqual(validate.parse_frontmatter(Path(out).read_text(encoding="utf-8"))[0]["date"], kst, tz)
 
     def test_create_returns_id_and_path_like_the_cli(self):
         doc_id, path = new.create("task", title="견적서", owner="@jun", date="2026-12-07", root=self.root)

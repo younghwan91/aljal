@@ -127,20 +127,31 @@ def forwarded_mail(*, pdfs=(("invoice-2026-12.pdf", PDF),), nested=True, extra=(
     return outer.as_bytes()
 
 
-def xlsx(rows: list[list]) -> bytes:
-    """A minimal .xlsx with inline strings (the first sheet only)."""
+def xlsx(rows: list[list], second: tuple[str, list[list]] | None = None) -> bytes:
+    """A minimal .xlsx with inline strings. `second`: (name, rows) of another sheet."""
     def cell(c, r, v):
         ref = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[c % 26]
         ref = ("A" + ref if c >= 26 else ref) + str(r)
         if isinstance(v, int):
             return f'<c r="{ref}"><v>{v}</v></c>'
         return f'<c r="{ref}" t="inlineStr"><is><t>{v}</t></is></c>'
-    body = "".join(f'<row r="{r}">' + "".join(cell(c, r, v) for c, v in enumerate(vals) if v != "") + "</row>"
-                   for r, vals in enumerate(rows, start=1))
+    def sheet(rows):
+        body = "".join(f'<row r="{r}">' + "".join(cell(c, r, v) for c, v in enumerate(vals) if v != "") + "</row>"
+                       for r, vals in enumerate(rows, start=1))
+        return f'<worksheet xmlns="{ns}"><sheetData>{body}</sheetData></worksheet>'
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
-        z.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/'
-                                               f'2006/main"><sheetData>{body}</sheetData></worksheet>')
+        z.writestr("xl/worksheets/sheet1.xml", sheet(rows))
+        if second:
+            rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            z.writestr("xl/worksheets/sheet2.xml", sheet(second[1]))
+            z.writestr("xl/workbook.xml", f'<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets><sheet name="목록" r:id="r1"/>'
+                                          f'<sheet name="{second[0]}" r:id="r2"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels",
+                       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       '<Relationship Id="r1" Target="worksheets/sheet1.xml"/>'
+                       '<Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>')
     return out.getvalue()
 
 
@@ -265,6 +276,31 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertEqual(list((self.root / "attachments").rglob("*.eml")), [])       # the mail itself is never kept
         self.assertEqual(fakes.git_status(self.root), "")
 
+    def test_other_attachments_of_a_mail_are_named(self):
+        self.l1.answers["invoice"] = fakes.not_an_expense()
+        mail = forwarded_mail(extra=(("영수증.jpg", b"\xff\xd8 x", "image", "jpeg"), ("명세.xlsx", b"PK", "application", "zip"),
+                                     ("깨짐.pdf", b"garbage", "application", "pdf")))
+        self.upload(mail, name="mail.eml", mimetype="message/rfc822")
+        told = [p["text"] for p in self.slack.posts_to("D1") if "읽지 않았어요" in p["text"]]
+        self.assertEqual(len(told), 1)
+        for name in ("`영수증.jpg`", "`명세.xlsx`", "`깨짐.pdf`"):
+            self.assertIn(name, told[0])
+        self.assertNotIn("invoice-2026-12.pdf", told[0])
+
+    def test_a_signature_image_is_not_named(self):
+        self.l1.answers["invoice"] = fakes.not_an_expense()
+        msg = EmailMessage()
+        msg["Subject"] = "청구서"
+        msg.set_content("본문")
+        msg.add_alternative('<p>본문</p><img src="cid:logo@x"><img src="cid:gmail">', subtype="html")
+        html = msg.get_payload()[1]
+        html.add_related(b"\x89PNG", "image", "png", cid="<logo@x>", filename="logo.png", disposition="inline")
+        html.add_related(b"\x89PNG", "image", "png", cid="<gmail>", filename="sign.png", disposition="attachment")
+        msg.add_attachment(PDF, maintype="application", subtype="pdf", filename="a.pdf")
+        self.upload(msg.as_bytes(), name="mail.eml", mimetype="message/rfc822")
+        self.assertEqual(len(self.l1.runs), 1)
+        self.assertNotIn("읽지 않았어요", "".join(p["text"] for p in self.slack.posts_to("D1")))
+
     def test_mail_without_a_pdf(self):
         self.upload(forwarded_mail(pdfs=(), nested=False), name="mail.eml", mimetype="message/rfc822")
         self.assertEqual(self.l1.runs, [])
@@ -280,6 +316,21 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach"])
         self.assertTrue(self.doc("EXP-20261206-01")["attachment"].startswith("attachments/receipts/2026/12/"))
 
+    def test_a_pdf_of_another_payment_is_read_as_an_invoice(self):
+        f, body = expense("EXP-20261106-01", "@jun", "카카오T택시", 18700, status="needs_info", method="corp_card",
+                          card_last4="4821", match_state="matched", match_ref="cards/c.csv#3", evidence="none",
+                          approval_no="30000003")
+        f["created_by"] = "agent"
+        fakes.write_record(self.root, "expenses", f, body)
+        self.state.wait_photo(JUN, "EXP-20261106-01")
+        self.l1.answers["receipt_attach"] = {**self.l1.answers["invoice"], "approval_no": "30000009"}
+        self.upload(PDF)
+        self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach", "invoice"])
+        self.assertFalse(self.doc("EXP-20261106-01").get("attachment"))
+        self.assertTrue(self.by_invoice("WK-2026-1209")["attachment"].startswith("attachments/invoices/"))
+        self.upload(PDF, ts="1796605300.000100")              # still unconfirmed: its owner gets the card again
+        self.assertEqual(len(self.cards_to("DU0SEO")), 2)
+
     def test_photos_sent_with_a_pdf_are_receipts(self):
         self.upload(PDF, more=(("r.jpg", "image/jpeg", b"\xff\xd8 photo"),))
         self.assertEqual([r[0] for r in self.l1.runs], ["receipt", "invoice"])
@@ -292,6 +343,14 @@ class SlackInvoiceTests(unittest.TestCase):
         self.upload(PDF, name="생각공구.pdf")
         self.assertIn("`생각공구.pdf` (주식회사 생각공구, 120000원)은 누구의 지출인가요?", self.asked[0])
         self.assertEqual(self.by_invoice("SG-1203")["owner"], "@jun")
+
+    def test_someone_who_left_is_no_answer(self):
+        fakes.set_status(self.root, "@minji", "퇴사 2020-01-01")
+        self.l1.answers["invoice"] = fakes.expense_answer(evidence="invoice", invoice_no="NEW-3", service="없는 도구")
+        self.answer = "@minji"
+        self.upload(PDF, name="x.pdf")
+        self.assertIsNone(self.by_invoice("NEW-3"))
+        self.assertIn("누구의 지출인지 몰라서", self.slack.posts_to("D1")[-1]["text"])
 
     def test_no_answer_about_the_owner_records_nothing(self):
         self.l1.answers["invoice"] = fakes.expense_answer(evidence="invoice", invoice_no="NEW-1", service="없는 도구")
@@ -350,7 +409,7 @@ class SlackInvoiceTests(unittest.TestCase):
         summary = self.slack.posts_to("D1")[-1]["text"]
         for part in ("홈택스 세금계산서 목록을 봤어요 (8건)", "이미 기록된 세금계산서 1건", "`EXP-20261211-02` (온새미디자인 1,650,000원)",
                      "@jun 2건, @minji 1건, @seoyeon 1건", "누구 지출인지 몰라 남긴 1건: 새벽인쇄 55,000원",
-                     "0원 이하(수정세금계산서)나 같은 번호가 겹친 1건", "세무 판단"):
+                     "수정세금계산서 1건", "세무 판단"):
             self.assertIn(part, summary)
         # nothing of the list is kept; everything written is committed and valid
         self.assertFalse((self.root / "tax-invoices").exists())
@@ -369,6 +428,20 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertIn("이미 기록된 세금계산서 6건", again)
         self.assertIn("@minji 1건", again)
 
+    def test_corrections_and_unread_rows_are_told(self):
+        self.answer = "@jun"
+        no = "20261210-10000000-aaaaaaa"
+        text = ("작성일자,승인번호,상호,합계금액\n"
+                f"2026-12-03,{no}1,부품상사,1100000\n2026-12-03,{no}2,부품상사,-1100000\n"
+                f"2026-12-03,{no}3,부품상사,990000\n2026-12-05,{no}4,부품상사,-10000\n12/05,{no}5,부품상사,7000\n")
+        self.upload(text.encode(), name="세금계산서.csv", mimetype="text/csv", user=SEO)
+        self.assertEqual(self.by_invoice(f"{no}3")["amount"], 990000)
+        self.assertIsNone(self.by_invoice(f"{no}1"))
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        for part in ("취소된 세금계산서와 그 수정세금계산서 2건은 뺐어요: 부품상사 1,100,000원 (2행, 3행)",
+                     "수정세금계산서 1건", "5행 부품상사 -10,000원", "읽지 못한 1건", "6행 12/05 부품상사 7000"):
+            self.assertIn(part, summary)
+
     def test_hometax_xlsx(self):
         header = HEADER.split(",")
         values = row("2026-12-09", "20261209-45000001-00000001", "1234567894", "위키온 주식회사", 52000, 47273, 4727,
@@ -380,6 +453,19 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
         doc = self.by_invoice("20261209-45000001-00000001")
         self.assertEqual((doc["owner"], doc["amount"], doc["merchant_biz_no"]), ("@seoyeon", 52000, "123-45-67894"))
+
+    def test_unread_sheets_and_rounded_numbers_are_told(self):
+        self.answer = "@jun"
+        head = ["작성일자", "승인번호", "상호", "합계금액"]
+        data = xlsx([head, ["2026-11-30", "20261130-10000000-00000001", "부품상사", 11000]], second=("12월", [head]))
+        self.upload(data, name="세금계산서.xlsx", mimetype="application/octet-stream", user=SEO)
+        self.assertIn("`12월` 시트는 읽지 않았어요", self.slack.posts_to("D1")[-1]["text"])
+        text = ",".join(head) + "\n2026-12-10,2.02612E+23,부품상사,11000\n2026-12-17,2.02612E+23,부품상사,22000\n"
+        self.upload(text.encode(), name="세금계산서.csv", mimetype="text/csv", user=SEO, ts="1796605999.000100")
+        summary = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("읽지 못한 2건", summary)
+        self.assertIn("다시 내려받아", summary)
+        self.assertNotIn("겹친", summary)
 
     def test_a_card_statement_still_goes_to_the_card_flow(self):
         statement = "이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.05,****-****-****-4821,새가게,\"12,000\",3001\n"
@@ -421,9 +507,10 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(invoices.parse_numbered(None, 2, ok), {})
 
     def test_mail_pdfs(self):
-        pdfs, headers = invoices.mail_pdfs(forwarded_mail(nested=False, extra=(
+        pdfs, headers, others = invoices.mail_pdfs(forwarded_mail(nested=False, extra=(
             ("fake.pdf", b"not a pdf", "application", "pdf"), ("x.bin", PDF, "application", "octet-stream"))))
         self.assertEqual([n for n, _ in pdfs], ["invoice-2026-12.pdf"])   # a .pdf name must hold a PDF
+        self.assertEqual(others, ["fake.pdf", "x.bin"])
         self.assertEqual(headers["subject"], "위키온 12월 청구서")
         self.assertNotIn("forwarded_by", headers)
         self.assertEqual(invoices.mail_note({}), "")

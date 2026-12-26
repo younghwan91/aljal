@@ -21,9 +21,9 @@ from bot import cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config
-from bot.hub import Routed
+from bot.hub import Inbox, Routed
 from bot.main import Secretary
-from bot.messenger import Card, Click, FileRef, Persona, Sent
+from bot.messenger import Capabilities, Card, Click, FileRef, Persona, Sent
 from bot.people import People
 from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
@@ -96,6 +96,40 @@ class MessageFlowTests(DiscordBase):
         first, second = self.client.edits[-2:]
         self.assertEqual((str(first.channel), str(first.id), first.content), ("123", "456", "진행 중: 기록 찾는 중"))
         self.assertLessEqual(len(second.content), 2000)
+
+    def test_a_long_dm_that_discord_made_a_file_of_is_read_as_a_transcript_and_says_so(self):
+        """In a DM a paste that long is most often a transcript, and its words must not start a purchase."""
+        for name, told in (("message.txt", True), ("weekly.txt", False)):
+            with self.subTest(name):
+                self.client.sent.clear()
+                self.messenger.fetch = lambda url, name=name: f"민지: 노트북 품의 올릴게요 {name}".encode()
+                self.assertEqual(self.send(fd.message(D_JUN, attachments=[fd.attachment(name, "text/plain")])),
+                                 "transcript")
+                self.assertEqual(any("여러 메시지로 나눠" in (m.content or "") for m in self.client.sent), told)
+
+    def forwarded(self, content="", files=(), user=D_JUN):
+        msg = fd.message(user)
+        msg.message_snapshots = [SimpleNamespace(content=content, attachments=list(files))]
+        msg.reference = SimpleNamespace(message_id=1)   # Discord names the original so, in whatever channel it is
+        return msg
+
+    def test_a_forwarded_text_is_not_read_and_the_person_hears_what_to_do(self):
+        self.assertEqual(self.send(self.forwarded("고객: 견적서 금요일까지 보내 주세요")), "forward")
+        (said,) = self.client.sent
+        self.assertIn("전달한 메시지의 글은 읽지 못해요", said.content)
+        self.assertEqual(self.agent.runs, [])
+
+    def test_a_forwarded_text_answers_no_question(self):
+        waiting = self.questions.ask("300000000000000001", None, D_JUN)
+        self.assertFalse(self.sec.take_answer(self.messenger.incoming(self.forwarded("네"))))
+        self.assertEqual(self.send(self.forwarded("네")), "forward")
+        self.assertFalse(waiting.done())
+
+    def test_a_forwarded_receipt_photo_is_a_receipt(self):
+        self.assertEqual(self.send(self.forwarded("어제 점심", [fd.attachment("r.png", "image/png")])), "receipt")
+        self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
+        self.assertFalse(any("전달한 메시지" in (m.content or "") for m in self.client.sent))
+        self.assertIsNone(self.messenger.incoming(self.forwarded("x")).conversation)
 
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
         photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])
@@ -678,7 +712,7 @@ class LimitTests(DiscordBase):
 
 @unittest.skipUnless(importlib.util.find_spec("discord"), "discord.py is not installed")
 class EndpointTests(unittest.TestCase):
-    def serve(self, run):
+    def serve(self, run, inbox=None):
         """endpoint().serve with a client whose `run` is `run(events)` instead of the Gateway."""
         import discord
 
@@ -703,7 +737,7 @@ class EndpointTests(unittest.TestCase):
         with mock.patch.object(discord, "Client", Client):
             settings = Settings("", "", fakes.REPO, messenger="discord", discord_bot_token="t")
             endpoint = discord_adapter.endpoint(settings)
-            endpoint.serve(SimpleNamespace(bot=bot, message=lambda msg: None))
+            endpoint.serve(inbox or SimpleNamespace(bot=bot, message=lambda msg: None))
         return endpoint.messenger, clients[0]
 
     def test_the_client_never_pings_everyone_or_roles(self):
@@ -712,6 +746,24 @@ class EndpointTests(unittest.TestCase):
         _, client = self.serve(nothing)
         allowed = client.allowed_mentions.to_dict()   # edits and interaction answers use the client's default
         self.assertEqual(allowed["parse"], ["users"])
+
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        free, answered = threading.Event(), threading.Event()
+        taken = lambda msg: msg.text == "54000원" and (answered.set() or True)
+        bot = SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None), dispatcher=None,
+                              actions=SimpleNamespace(confirm_for=None),
+                              secretary=SimpleNamespace(take_answer=taken, on_message=lambda msg: free.wait(20)))
+        inbox = Inbox(bot, Routed(SimpleNamespace(name="discord", label="", id_column="", card_field="",
+                                                  capabilities=Capabilities())))
+
+        async def busy(events):
+            await events["setup_hook"]()
+            for text in ["지출 알려줘"] * 12 + ["54000원"]:
+                await events["on_message"](fd.message(D_JUN, text))
+            got = await asyncio.to_thread(answered.wait, 5)
+            free.set()
+            self.assertTrue(got)
+        self.serve(busy, inbox)
 
     def test_the_messenger_is_bound_before_the_first_event(self):
         """Messages and clicks can arrive before on_ready (discord.py waits for the guilds first)."""

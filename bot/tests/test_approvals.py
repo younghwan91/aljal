@@ -172,10 +172,68 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertEqual((apr["status"], apr["decided_by"], apr["approved_amount"]), ("purchased", "@minji", 450000))
         self.assertIn("승인 45만 / 집행 45만 / 잔액 0", self.slack.posts_to("DU0SEO")[-1]["text"])
 
-    def test_late_button_after_the_expense_was_confirmed_is_stale(self):
-        self.store.update("EXP-20261207-02", {"status": "recorded", "reviewed_by": "@seoyeon"})
-        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-02", SEO)), "stale")
-        self.assertIsNone(self.store.read("APR-0002"))
+    def test_a_confirmed_expense_can_still_ask_for_its_approval(self):
+        exp = "EXP-20261207-02"
+        self.assertEqual(self.actions.send_card(exp), "sent")
+        channel, ts = self.state.card(exp)
+
+        def mine():
+            return [c for c in self.slack.named("chat_update") if c["ts"] == ts][-1]
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, exp, SEO, channel, ts)), "ok")
+        self.assertEqual(self.card_buttons(mine()), [cards.EXPENSE_LATE_APPROVAL])   # the way out stays
+        self.assertIn("확인됨 — @seoyeon", str(mine()["blocks"]))
+        self.assertIsNotNone(self.actions.confirm_for(cards.EXPENSE_LATE_APPROVAL, exp, SEO))
+        self.assertIsNone(self.actions.confirm_for(cards.EXPENSE_LATE_APPROVAL, exp, MINJI))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, exp, MINJI, channel, ts)), "denied")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, exp, SEO, channel, ts)), "ok")
+        doc = self.doc(exp)
+        self.assertEqual((doc["status"], doc["reviewed_by"], doc["approval"]), ("recorded", "@seoyeon", "APR-0002"))
+        self.assertEqual((self.doc("APR-0002")["status"], self.doc("APR-0002")["expenses"]), ("requested", [exp]))
+        self.assertEqual(self.card_buttons(mine()), [])
+        self.assertIn("사후 품의 `APR-0002` 올림", str(mine()["blocks"]))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, exp, SEO, channel, ts)), "stale")
+        self.assertIsNone(self.store.read("APR-0003"))
+        # turned down: the confirmed card offers it again
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0002", MINJI, "필요 없음")), "ok")
+        self.assertEqual(self.card_buttons(mine()), [cards.EXPENSE_LATE_APPROVAL])
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, exp, SEO, channel, ts)), "ok")
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0003", MINJI)), "ok")
+        self.assertEqual((self.doc("APR-0003")["status"], self.doc(exp)["status"]), ("purchased", "recorded"))
+
+    def test_an_unspent_approval_is_named_before_a_second_one_is_made(self):
+        exp = "EXP-20261207-02"
+        for status, shown, how in (("needs_info", "승인 대기", f"`{exp}는 APR-0005로 산 거야`"),
+                                   ("recorded", "승인됨", f"`records/expenses/{exp}.md`의 `approval`")):
+            with self.subTest(status):
+                self.setUp()
+                self.assertEqual(self.actions.send_card(exp), "sent")
+                channel, ts = self.state.card(exp)
+                fakes.write_record(self.root, "approvals", dict(APPROVAL, id="APR-0005", amount=900000, status=(
+                    "requested" if status == "needs_info" else "approved")), APPROVAL_BODY)   # after the card went out
+                if status == "recorded":
+                    self.assertTrue(self.store.update(exp, {"status": status, "reviewed_by": "@seoyeon"}).ok)
+                late = lambda value: self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, value, SEO, channel, ts))
+                self.assertEqual(late(exp), "stale")
+                self.assertEqual(len(self.store.all_of("approval")), 2)
+                card = self.slack.named("chat_update")[-1]
+                for part in ("`APR-0005`", shown, how, "올리지 마세요"):
+                    self.assertIn(part, str(card["blocks"]))
+                value = next(e["value"] for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]
+                             if e["action_id"] == cards.EXPENSE_LATE_APPROVAL)
+                self.assertIsNotNone(self.actions.confirm_for(cards.EXPENSE_LATE_APPROVAL, value, SEO))
+                self.assertEqual(late(value), "ok")   # another purchase after all
+                self.assertEqual([a["expenses"] for a in self.store.all_of("approval") if "사후 품의" in a["title"]], [[exp]])
+
+    def test_an_approval_that_cannot_be_this_purchase_is_not_named(self):
+        doc = self.doc("EXP-20261207-02")
+        for other in (dict(amount=409000), dict(owner="@jun"), dict(status="draft"), dict(expenses=["EXP-20261207-03"])):
+            with self.subTest(other):
+                fakes.write_record(self.root, "approvals", {**APPROVAL, "id": "APR-0005", "amount": 900000, **other}, APPROVAL_BODY)
+                self.assertEqual(approvals.unspent_for(self.store, doc), [])
+
+    def test_an_approval_the_price_may_go_over_by_a_tenth_is_named(self):
+        fakes.write_record(self.root, "approvals", {**APPROVAL, "id": "APR-0005", "amount": 410000}, APPROVAL_BODY)
+        self.assertEqual([a["id"] for a in approvals.unspent_for(self.store, self.doc("EXP-20261207-02"))], ["APR-0005"])
 
     def test_late_approver_follows_the_company_rules(self):
         rules = self.config().approval
@@ -185,6 +243,27 @@ class SlackFollowupTests(unittest.TestCase):
         # named only from the approval's side still counts as linked
         self.store.update("APR-0001", {"expenses": ["EXP-20261207-02"]})
         self.assertEqual(approvals.late_approver(self.store, rules, self.doc("EXP-20261207-02")), "")
+
+    def test_a_rejected_approval_lets_the_spender_ask_again(self):
+        self.assertEqual(self.actions.send_card("EXP-20261207-02"), "sent")
+        channel, ts = self.state.card("EXP-20261207-02")
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-02", SEO, channel, ts)), "ok")
+        self.assertEqual(self.actions.on_form(submit(cards.VIEW_APPROVAL_REJECT, "APR-0002", MINJI, "필요 없음")), "ok")
+        redrawn = [c for c in self.slack.named("chat_update") if c["ts"] == ts][-1]
+        self.assertEqual(self.card_buttons(redrawn),
+                         [cards.EXPENSE_CONFIRM, cards.EXPENSE_FIX, cards.EXPENSE_LATE_APPROVAL])
+        self.assertIn("연결된 품의가 반려되거나 취소됐어요", str(redrawn["blocks"]))
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, "EXP-20261207-02", SEO, channel, ts)), "ok")
+        self.assertEqual((self.doc("EXP-20261207-02")["approval"], self.doc("APR-0003")["status"]),
+                         ("APR-0003", "requested"))
+        self.store.update("APR-0003", {"status": "cancelled"})
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_CONFIRM, "EXP-20261207-02", SEO)), "ok")   # never a block
+
+    def test_zero_approved_by_hand_is_recorded_as_shown(self):
+        self.store.update("APR-0001", {"approved_amount": 0})
+        self.assertIn("승인 금액: **0원**", "\n".join(cards.approval_card(*self.store.read("APR-0001")).lines))
+        self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0001", MINJI)), "ok")
+        self.assertEqual(self.doc("APR-0001")["approved_amount"], 0)
 
     def test_reject_reason_is_refused_when_empty(self):
         from bot.tests.test_actions import Ack
@@ -199,6 +278,7 @@ class DiscordFollowupTests(DiscordBase):
     def setUp(self):
         super().setUp()
         fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        fakes.write_record(self.root, "expenses", dict(EXPENSE), "# 노트북\n\n## 용도\n\n개발\n")   # spends it
         fakes.write_record(self.root, "expenses", dict(LATE), LATE_BODY)
 
     def scheduler(self, when):

@@ -24,11 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, routines,
+from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_settings, proactive, restart, routines,
                team_memory, team_notes, textguard, thread_tasks, transcripts)
-from .actions import Actions
+from .actions import FAILED, Actions, fix_key
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
-from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
+from .config import RESTART, AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .dispatcher import Dispatcher, TurnQueue
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
@@ -44,12 +44,16 @@ from .router import Route, classify
 from .scheduler import Scheduler
 from .staff_memory import StaffTurns
 from .store import RecordStore, State
-from .team_flow import TeamDesk
+from .team_flow import ChangedTeams, TeamDesk
 from .whisper import IdleModel
 
 log = logging.getLogger("aljal")
 
 MAX_FILES = 5
+PASTED = ("2,000자가 넘는 글은 Discord가 `message.txt` 파일로 바꿔서, 회의 녹취로 읽었어요. 회의 내용이 아니면 여러 메시지로 나눠 "
+          "보내 주세요.")
+FORWARDED = ("전달한 메시지의 글은 읽지 못해요. 내용을 복사해 붙여 넣고 무엇을 할지 함께 적어 주세요. 사진이나 PDF는 전달해도 "
+             "받아요.")
 HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 보이지 않고, 회사에 낼 것만 기록으로 올려요.\n"
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
         "• 세금계산서·인보이스 PDF나 그 메일(.eml로 저장)을 보내면 지출로 적고, INV-SAAS의 서비스 관리자에게 확인을 받아요. "
@@ -138,15 +142,17 @@ class Secretary:
         self._seen_lock = threading.Lock()
         self._reading: set[str] = set()   # sha256 of the files being read right now (claim)
         self._progress: BoundedCache = BoundedCache(512)   # (channel, message) -> Progress, while its flow runs
-        actions.on_fix = self.fix_expense
+        actions.on_fix = self.start_fix
         actions.threads.redo = self.redo_thread_tasks
         actions.mail.write = self.write_followup
         actions.proactive.record = self.record_offer
         self.chase = ExpenseChase(self)
+        actions.match.refused = self.chase.refused
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
         self.recent = dm_context.RecentDMs(actions.state.path)   # the last DM ask exchanges, for follow-ups
         self.team: TeamDesk | None = None   # team mode (team_flow.py): set by build on the Discord core
+        self.changed_teams: ChangedTeams | None = None   # the same core's: aljal.toml's teams changed since the start
 
     # ------------------------------------------------------------------ plumbing
 
@@ -170,6 +176,10 @@ class Secretary:
         if len(data) > cap:
             raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
         return data
+
+    def read_text(self, f: FileRef) -> str | None:
+        """An uploaded text file's text, None when it is no text. Raises what `fetch` raises."""
+        return decode_text(self.fetch(f, "text"))
 
     def fetch_to(self, f: FileRef, dest: Path, kind: str | None = None) -> None:
         """Like fetch, but straight to the file `dest` where the adapter can stream (audio), else via memory."""
@@ -250,6 +260,9 @@ class Secretary:
         person = self.people.by_user(route.user)
         if person is None:
             column, listed = self.messenger.id_column, self.people.mentions(route.user)
+            if route.is_dm and (why := self.people.clash(route.user)):
+                self.say(route, why)
+                return None
             if listed is not None and (not route.is_dm or self.people.who(route.user)):
                 # others read a channel, and there a leaver gets a stranger's answer; in a DM no help that is not true
                 ask = "봇을 관리하는 분에게" if route.is_dm else "등록하는 방법은 저에게 DM으로"
@@ -278,9 +291,11 @@ class Secretary:
         def say(text: str) -> None:   # a question to the person: the next status goes below it
             progress.interrupted()
             self.say(route, text)
+        work = self.actions.work
         return RunContext(flow=flow, requester=person.handle, requester_user=route.user, channel=route.channel,
                           thread=route.thread, today=self.config().today(), platform=self.messenger.name,
-                          say=say, progress=progress, private=route.is_dm, **kw)
+                          say=say, progress=progress, private=route.is_dm,
+                          made=lambda doc_id: work.made(work.message_key(route.channel, route.id), doc_id), **kw)
 
     def _prompt(self, flow: str, **values) -> str:
         if flows.tier(flow) == flows.L1:
@@ -317,10 +332,12 @@ class Secretary:
         if ("owner" in answer.from_message and answer.owner not in (None, owner) and "owner" not in x.from_message
                 and ctx.created):
             lines.append(f"메시지에 다른 사람이 썼다는 말이 없어 {owner} 지출로 적었어요. 다르면 [고칠게요]를 눌러 주세요.")
-        return AgentOutcome(bool(ctx.created), "\n".join(lines), ctx.created, ctx.updated)
+        # the lines quote the receipt (merchant, reason, notes)
+        return AgentOutcome(bool(ctx.created), cards.no_link("\n".join(lines)), ctx.created, ctx.updated)
 
     def finish(self, route: Route, ctx: RunContext, outcome) -> None:
         """Send the cards for every record the agent made or changed, then its reply, then the DM offers."""
+        route.made += ctx.created + ctx.updated
         notes = self._send_cards(ctx)
         said = outcome.text if ctx.dm is None else self._by_dm(ctx, outcome)
         self._reply(route, ctx, "\n".join([said] + notes))
@@ -353,6 +370,8 @@ class Secretary:
 
     def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
+        for doc_id, before in ctx.handed.items():
+            self.actions.take_card(doc_id, before)
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             try:
                 result = self.actions.send_card(doc_id)
@@ -362,6 +381,9 @@ class Secretary:
                 continue
             if result.startswith("no_id:"):
                 who = result.split(":", 1)[1]
+                if why := self.people.unreachable_by(who):
+                    notes.append(f"`{doc_id}` 확인 카드를 {who}에게 보내지 못했어요. {why}")
+                    continue
                 notes.append(f"{who}의 {self.messenger.id_column}가 INV-PEOPLE에 없어서 `{doc_id}` 확인 카드를 "
                              "보내지 못했어요."
                              + (" 승인자는 `aljal.toml`의 `[approval]`에서 정해요. 고친 뒤 이 품의를 다시 올려 달라고 해 주세요."
@@ -485,27 +507,70 @@ class Secretary:
 
     # ------------------------------------------------------------------ entry
 
+    def take_answer(self, msg: Incoming) -> bool:
+        """Give `msg` to the run that waits for it (ask_user); False: nobody does, it is an ordinary message. Adapters
+        call this as messages arrive, before any queue: runs that wait keep the workers. It takes the answer in one
+        step, so what follows an answer is not taken for one, and it sends nothing itself, so it never waits."""
+        if msg.forwarded:   # somebody else's words
+            return False
+        route = classify(msg, waiting=self.questions.waiting)
+        if route is None or route.kind != "answer" or (self.team is not None and self.team.claims(msg)):
+            return False   # also an order or a stop word for the staff while the question waits
+        if not self._first_time(route):   # delivered twice
+            return True
+        if not self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text)):
+            with self._seen_lock:   # somebody else's word came first: an ordinary message after all
+                self._seen.pop((route.channel, route.id), None)
+            return False
+        log.info("event answer from %s in %s", route.user, route.channel)
+        if route.skipped:
+            self.actions.background(lambda: self._say_skipped(route))
+        return True
+
+    def _say_skipped(self, route: Route) -> None:
+        names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
+        self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
+
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
+        if self.team is not None:
+            msg = self.team.unpasted(msg)
         route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
-        if route is None:
-            route = classify(msg, waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
+        team_file = route is None and self.team is not None and self.team.takes_file(msg)
+        if msg.forwarded and not msg.files:
+            if msg.is_dm or (self.team is not None and self.team.hears(msg)):
+                route = Route.of(msg, "forward")
+        elif route is None:
+            # a secret calendar address where an owner's text goes to the staff: the bot's to warn about, as if addressed
+            ours = team_file or (self.team is not None and calendars.address_in(msg.text) and self.team.hears(msg))
+            route = classify(dataclasses.replace(msg, addressed=True) if ours else msg,
+                             waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
+        if route is None and self.changed_teams is not None and self.changed_teams.tell(msg):
+            return None
+        if route is None and self.team is not None and self.team.turns_away(msg):
+            route = Route.of(msg, "team")   # `take` says once that only owners give work
         if route is None or not self._first_time(route):
             return None
         log.info("event %s from %s in %s", route.kind, route.user, route.channel)
+        work = self.actions.work
+        noted = work.during(route.kind, work.message_key(route.channel, route.id), user=route.user,
+                            channel=route.channel, reply_to=route.reply_to) \
+            if route.kind in restart.FLOWS else contextlib.nullcontext()
         try:
             if route.skipped:
-                names = ", ".join(f"`{l1.one_line(n, 60) or '파일'}`" for n in route.skipped[:5])
-                self.say(route, f"함께 올린 {names}은(는) 이번에 처리하지 않았어요. 따로 보내 주세요.")
-            getattr(self, f"flow_{route.kind}")(route)
+                self._say_skipped(route)
+            with noted:
+                getattr(self, f"flow_{route.kind}")(route)
         except Exception:  # the person still gets an answer; the details go to the log
             log.exception("flow %s failed", route.kind)
             self.say(route, "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.")
         finally:
             with self._seen_lock:
                 self._progress.pop((route.channel, route.id), None)
+        if team_file:
+            self.team.tell_file(route)
         return route.kind
 
     # ------------------------------------------------------------------ flows
@@ -513,6 +578,10 @@ class Secretary:
     def flow_team(self, route: Route) -> None:
         """A message team mode claimed: a staff member's turn (team_flow.py)."""
         self.team.take(route)
+
+    def flow_forward(self, route: Route) -> None:
+        if self._who(route):
+            self.say(route, FORWARDED)
 
     def flow_answer(self, route: Route) -> None:
         self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))
@@ -527,7 +596,7 @@ class Secretary:
             return
         prefs = self.actions.prefs.get(person.handle)
         self.messenger.send_dm(route.user, person_settings.settings_card(
-            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.connected(person.handle)))
+            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.state(person.handle)))
         if not route.is_dm:
             self.say(route, "설정은 DM으로 보냈어요.")
 
@@ -569,6 +638,15 @@ class Secretary:
         user = self.people.user_for(r.handle)
         if not user:
             return
+        state, told = self.actions.state, f"routine_gone:{r.id}"
+        reached = not r.channel or self.messenger.reaches(r.channel)
+        if reached is False:   # before the model runs: nobody could read its answer
+            if not state.was_sent(told):
+                self.messenger.send_dm(user, routines.gone_text(r))
+                state.mark_sent(told)
+            return
+        if reached:   # not when the messenger did not answer (None)
+            state.unmark_sent(told)
         now = self.config().now()
         target = r.channel or user
         ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,
@@ -578,9 +656,13 @@ class Secretary:
         outcome = self.agent.run(prompt, ctx)
         text = routines.result_text(r, outcome.text)
         if r.channel:
-            self.messenger.post(r.channel, text)
-        else:
-            self.messenger.send_dm(user, text)
+            try:
+                self.messenger.post(r.channel, text)
+                return
+            except Exception:
+                log.exception("routine %s could not post in %s", r.id, r.channel)
+            text = f"채널에 올리지 못해서 여기로 보내요. 제가 그 채널에 들어가 있는지 확인해 주세요.\n{text}"
+        self.messenger.send_dm(user, text)
 
     def flow_catchup(self, route: Route) -> None:
         """`놓친 거`: the channel since the person last spoke, summarized, and the records changed since (catchup.py)."""
@@ -600,12 +682,15 @@ class Secretary:
         if not person:
             return
         self._react(route)
-        target = self.chase.photo_target(route.user) if route.is_dm else None
-        if target and self.chase.attach_photo(route, person, target, route.files[0]):
-            route.files = route.files[1:]   # [사진 보낼게요]: the first photo was that card payment's receipt
         cfg = self.config()
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
-        self.each_file(route, route.files, lambda f: self._receipt(route, person, f, day))
+
+        def read(f: FileRef) -> None:
+            # [사진 보낼게요]: the first photo that is that card payment's receipt; until then it waits
+            target = self.chase.photo_target(route.user) if route.is_dm else None
+            if not (target and self.chase.attach_photo(route, person, target, f)):
+                self._receipt(route, person, f, day)
+        self.each_file(route, route.files, read)
 
     def _receipt(self, route: Route, person, f: FileRef, day: dt.date) -> None:
         cfg = self.config()
@@ -622,7 +707,8 @@ class Secretary:
                 return
             dup = self.find_expense_by_sha(sha)
             if dup:
-                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요.")
+                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요."
+                                + self.actions.card_again(dup))
                 return
             ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)
@@ -667,7 +753,7 @@ class Secretary:
 
         def read(f: FileRef) -> None:
             try:
-                text = decode_text(self.fetch(f, "text"))
+                text = self.read_text(f)
             except (OSError, ValueError, PermissionError) as e:
                 self.say(route, f"파일을 받지 못했어요: {e}")
                 return
@@ -677,6 +763,8 @@ class Secretary:
                                 "텍스트(.txt .vtt .srt)로 저장해 보내 주세요.")
                 return
             self._minutes(route, person, text, name)
+            if f.pasted and not transcripts.asks_minutes(route.text):
+                self.say(route, PASTED)
         self.each_file(route, route.files, read)
 
     def _minutes(self, route: Route, person, text: str, name: str) -> None:
@@ -879,15 +967,32 @@ class Secretary:
         try:
             outcome = self.agent.run(prompt, ctx)
             self.finish(route, ctx, outcome)
-        except Exception:  # the card is closed; say so in the thread instead of going quiet
+            failed = not outcome.ok and not (outcome.created or outcome.updated)
+        except Exception:  # say so in the thread instead of going quiet
+            failed = not (ctx.created or ctx.updated)
             log.exception("proactive %s on %s failed", flow, offer["message"])
             self.say(route, "기록하다가 문제가 생겼어요. 저를 불러서 다시 말해 주세요.")
+        if failed:
+            self.actions.proactive.reopen(str(offer["id"]), "기록하지 못했어요. 다시 눌러 주세요.")
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")
 
     def flow_ask(self, route: Route) -> None:
         self._text_flow(route, "ask")
+
+    def start_fix(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
+        """`fix_expense` off the thread the form came in on: the run may wait for an answer, and everyone's clicks
+        share those threads."""
+        def run() -> None:
+            try:
+                self.fix_expense(doc_id, owner, user, text, channel)
+            except Exception:
+                log.exception("correcting %s failed", doc_id)
+                self.say(channel, FAILED)
+            finally:
+                self.actions.work.end(fix_key(doc_id))
+        self.actions.background(run)
 
     def fix_expense(self, doc_id: str, owner: str, user: str, text: str, channel: str) -> None:
         """'고칠게요' modal submitted: the agent corrects the draft, then a fresh card goes out."""
@@ -926,23 +1031,32 @@ class Bot:
     dispatcher: Dispatcher | None = None   # team mode's turn queue (Discord with [[team]]); on_ready starts it
 
 
-TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
+TEAM_ERRORS = ("팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요. "
+               f"고친 뒤 {RESTART}\n")
 KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예약 실행 포함)이 처리되지 않고 있어요. "
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
 TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "
                "글자 값은 따옴표로 감싸요.")
-_good_config: dict[Path, tuple[AppConfig, str]] = {}   # records dir -> the settings last read, the error told since
+# records dir -> the settings last read well, the aljal.toml looked at last (time and size), the error told since
+_good_config: dict[Path, tuple[AppConfig, tuple, str]] = {}
+_config_lock = threading.Lock()
 _key_told: dict[Path, dt.date] = {}   # records dir -> the day its admin heard; shared by the messengers' cores
 _key_told_lock = threading.Lock()
+_clash_told: dict[Path, str] = {}   # records dir -> the shared chat ids its admin heard of
+_report_told: dict[Path, str] = {}  # records dir -> the error of the company's report.py its admin heard of
+REPORT_REFUSED = ("회사 레포의 `scripts/report.py`가 `aljal.toml`을 받지 않아 아침 브리핑을 보내지 못했어요. 아래 칸을 고치거나, "
+                  "회사 레포의 `scripts/`를 봇과 같은 버전으로 바꿔 주세요.\n")
+CLASH_EFFECT = ("\n고칠 때까지 이 사람들의 버튼과 DM은 멈춰 있어요. `records/inventory/INV-PEOPLE.md`를 고치면 바로 풀려요.")
 ADMIN_RETRY = 5.0       # seconds between tries of a notice the messenger could not send yet (Discord connects late)
 ADMIN_TRIES = 120
 
 
-def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) -> bool:
+def _tell_admin(people: People, messenger: Messenger, handle: str, text: str, shared: bool = False) -> bool:
     """A DM to the admin (GIT_ADMIN, else aljal.toml's approver): the background git sync failed, the team
-    settings have errors, or the API refused the key. False: the admin has no messenger ID."""
+    settings have errors, or the API refused the key. False: the admin has no messenger ID. `shared`: whoever else
+    has the admin's ID may read it too (people.py)."""
     person = people.by_handle(handle)
-    user = people.address(person) if person else None
+    user = people.address(person, shared) if person else None
     if not user:
         log.error("%s has no messenger ID in INV-PEOPLE to be told: %s", handle, text.splitlines()[0])
         return False
@@ -951,13 +1065,13 @@ def _tell_admin(people: People, messenger: Messenger, handle: str, text: str) ->
 
 
 def _tell_admin_soon(people: People, messenger: Messenger, handle: str, text: str,
-                     undelivered: Callable[[], None] = lambda: None) -> None:
+                     undelivered: Callable[[], None] = lambda: None, shared: bool = False) -> None:
     """`_tell_admin` now, or once the messenger can send: build runs before Discord connects (hub.run), and its
     messenger refuses calls until then (RuntimeError). The tries after the first run in a thread.
     `undelivered` is called when the notice is given up."""
     def send() -> bool:
         try:
-            if not _tell_admin(people, messenger, handle, text):
+            if not _tell_admin(people, messenger, handle, text, shared):
                 undelivered()
         except RuntimeError:   # not connected yet
             return False
@@ -997,6 +1111,41 @@ def _key_notice(settings: Settings, people: People, messenger: Messenger,
     return tell
 
 
+def _change_notice(settings: Settings, people: People, messenger: Messenger, config: Callable[[], AppConfig],
+                   known: dict[Path, str], message: Callable[[str], str], shared: bool = False) -> Callable[[str], None]:
+    """What is called with a problem as it is now ("" for none): one DM to the admin until it changes. `known` holds it
+    for every messenger's core."""
+    def tell(text: str) -> None:
+        with _key_told_lock:
+            told = known.get(settings.records_dir, "")
+            known[settings.records_dir] = text
+        if text and text != told:
+            log.error("%s", message(text))
+            _tell_admin_soon(people, messenger, settings.git_admin or config().approval.approver,
+                             message(text), shared=shared)
+    return tell
+
+
+# what the bot, its cards and the brief need of the newest scripts/ (a records repo has its own copy)
+SCRIPTS_NEED = {"spend": ("standing", "unspent_for"), "match": ("refunded_matched", "cancelled_unmatched", "may_be_one", "maybe_cancelled"),
+                "report": ("sees_cards",), "validate": ("check_shared_ids",), "tax_invoices": ("other_sheets",)}
+OLD_SCRIPTS = ("회사 저장소의 `scripts/`가 봇보다 오래됐어요 (없는 것: {gaps}). 카드나 아침 브리핑이 빠질 수 있어요. 봇과 같은 버전의 aljal에서 "
+               "`scripts/`, `schemas/`, `templates/` 폴더를 회사 저장소에 복사하고 " + RESTART)
+
+
+def _old_scripts(settings: Settings, people: People, messenger: Messenger, state: State, admin: str) -> None:
+    """One DM to the admin, also over restarts, when the company's scripts/ lack what this bot needs."""
+    gaps = []
+    for name, needs in SCRIPTS_NEED.items():
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            text = (settings.records_dir / "scripts" / f"{name}.py").read_text(encoding="utf-8")
+            gaps += [f"`{name}.{n}`" for n in needs if not re.search(rf"^def {n}\(", text, re.M)]
+    key = "old-scripts:" + ",".join(gaps)
+    if gaps and not state.was_sent(key):
+        state.mark_sent(key)
+        _tell_admin_soon(people, messenger, admin, OLD_SCRIPTS.format(gaps=", ".join(gaps)), lambda: state.unmark_sent(key))
+
+
 def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: AgentRunner,
                secretary: Secretary, config: Callable[[], AppConfig]) -> Dispatcher | None:
     """The AI team (team_flow.py) on the Discord core: its turn queue, or None when aljal.toml has no
@@ -1025,6 +1174,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     collab = Collab(settings.state_db, queue=queue, dispatcher=dispatcher, org=lambda: org, desk=desk)
     desk.collab = collab
     dispatcher.settle = collab.settle
+    dispatcher.barred = collab.barred
     dispatcher.capped = collab.reports.capped
     dispatcher.cards_turn_cap = collab.reports.cards_turn_cap
     secretary.actions.reports = Buttons(secretary.actions, collab)
@@ -1039,28 +1189,42 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
           order: tuple[str, ...] = ()) -> Bot:
     """One platform's core. Several messengers in one process (hub.py) share `store`; `order` is MESSENGER's."""
     def config() -> AppConfig:
-        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once."""
+        """aljal.toml as it is now; while it has an error, as it was before, and the admin hears once. Asked for all
+        the time, so the file is read only when it changed."""
+        root = settings.records_dir
         try:
-            cfg = load_app_config(settings.records_dir)
-        except (ValueError, TypeError, AttributeError) as e:
-            cfg, told = _good_config.get(settings.records_dir, (None, ""))
-            if cfg is None:
-                raise
-            if told != str(e):
-                _good_config[settings.records_dir] = (cfg, str(e))
-                log.error("aljal.toml has an error, the settings from before stay: %s", e)
-                _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{e}")
-            return cfg
-        _good_config[settings.records_dir] = (cfg, "")
+            st = (root / "aljal.toml").stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = ()
+        with _config_lock:   # of calls that find the change together, one tells
+            cfg, seen, told = _good_config.get(root, (None, None, ""))
+            if cfg is not None and seen == stamp:
+                return cfg
+            try:
+                cfg = load_app_config(root)
+            except (ValueError, TypeError, AttributeError, OSError) as e:
+                if cfg is None:
+                    raise
+                error = str(e)
+            else:
+                error = ""
+            _good_config[root] = (cfg, stamp, error)
+        if error and error != told:
+            log.error("aljal.toml has an error, the settings from before stay: %s", error)
+            _tell_admin_soon(people, messenger, settings.git_admin or cfg.approval.approver, f"{TOML_BROKEN}\n{error}")
         return cfg
 
     store = store or RecordStore(settings.records_dir, git_push=settings.git_push)
     people = People(settings.records_dir, platform=messenger.name, order=order,
                     today=lambda: config().today())
+    people.on_clash = _change_notice(settings, people, messenger, config, _clash_told, lambda text: text + CLASH_EFFECT,
+                                     shared=True)
     state = State(settings.state_db)
-    questions = PendingQuestions()
+    questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
         config()
+        _old_scripts(settings, people, messenger, state, settings.git_admin or config().approval.approver)
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
     llm.on_key_rejected = _key_notice(settings, people, messenger, config)
     runner = AgentRunner(settings, store, people, config, questions, llm=llm)
@@ -1072,12 +1236,16 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
                           l1_runner=L1Runner(settings, llm=llm))
     scheduler = Scheduler(store, people.own(), messenger, state, config)   # each person's home platform reminds
     scheduler.run_routine = secretary.run_routine
-    scheduler.recover = actions.threads.recover
+    scheduler.recover = lambda: restart.recover(actions)
+    scheduler.on_config_error = _change_notice(settings, people, messenger, config, _report_told,
+                                               lambda text: REPORT_REFUSED + text)
     scheduler.git_admin = settings.git_admin or None
     if store.on_sync_failure is None:   # a shared store (hub.py): the first messenger tells the admin
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,
                                                          settings.git_admin or config().approval.approver, text)
     # team mode is Discord only (phase 1); staff turns run beside the agent gate, under the dispatcher's caps
+    if messenger.name == "discord":
+        secretary.changed_teams = ChangedTeams(secretary)   # before the settings are read: no change falls in between
     dispatcher = _team_mode(settings, people, messenger, runner, secretary, config) \
         if messenger.name == "discord" else None
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler, dispatcher)

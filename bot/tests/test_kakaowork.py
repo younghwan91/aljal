@@ -4,12 +4,15 @@ KakaoWork is a notifications-and-approvals channel: cards and DMs go out; clicks
 requests (Request URL) and modal submits come back through kakaowork_adapter.Receiver -> hub.Inbox ->
 Actions.on_click / on_form, the handlers every platform uses.
 """
+import asyncio
 import dataclasses
+import datetime as dt
 import json
 import unittest
 from unittest import mock
 
 from bot import cards
+from bot.agent import RunContext, Toolbox
 from bot.config import Settings, load_settings
 from bot.hub import ADAPTERS, Inbox, Routed, wire
 from bot.kakaowork import render
@@ -204,6 +207,18 @@ class UnsupportedTests(KakaoWorkBase):
         self.assertEqual(self.kw.read_channel(f"9{K_MINJI}", 0), [])
         with self.assertRaises(ValueError):
             self.kw.download(None)
+
+    def test_the_agent_does_not_wait_for_an_answer_nobody_can_type(self):
+        bot = self.bots["kakaowork"]
+        ctx = RunContext(flow="receipt_fix", requester="@minji", requester_user=K_MINJI, channel=f"9{K_MINJI}",
+                         thread=None, today=dt.date(2026, 12, 7), platform="kakaowork",
+                         say=lambda text: self.routed["kakaowork"].post(f"9{K_MINJI}", text))
+        box = Toolbox(self.store, bot.people, bot.secretary.config(), ctx, bot.questions, 0.2)
+        got = asyncio.run(box.ask_user({"question": "참석자가 누구예요?"}))
+        self.assertTrue(got.get("is_error"))
+        self.assertIn("cannot be asked here", got["content"][0]["text"])
+        self.assertEqual(self.kw_api.sent_to(K_MINJI), [])
+        self.assertTrue(self.bots["slack"].questions.reachable)
 
     def test_plain_messages_as_blocks_with_handles(self):
         self.routed["kakaowork"].send_dm(K_MINJI, "**오늘 챙길 것**\n\n- <@8000003> 견적서 (TASK-0001)")

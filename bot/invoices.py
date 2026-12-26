@@ -34,9 +34,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 from . import cards
 from .expense_chase import HANDLE, MAX_DRAFTS
+from .expense_checks import for_person
 from .messenger import FileRef
 from .router import Route, file_kind
 from .store import Change, ScriptError, table_rows
@@ -183,8 +185,9 @@ def _clean(value, limit: int = 160) -> str:
     return " ".join(str(value or "").replace("«", "").replace("»", "").split())[:limit]
 
 
-def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, bytes]], dict]:
-    """(PDF attachments as (file name, bytes), the headers worth showing) of a mail saved as .eml.
+def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, bytes]], dict, list[str]]:
+    """(PDF attachments as (file name, bytes), the headers worth showing, the names of the other attachments) of a
+    mail saved as .eml.
     A mail forwarded as an attachment is searched too; its own From and Subject come first."""
     msg = email.message_from_bytes(data, policy=email.policy.default)
     heads = [msg] + [p.get_payload()[0] for p in msg.walk()
@@ -195,18 +198,33 @@ def mail_pdfs(data: bytes, limit: int = MAX_DOCUMENTS) -> tuple[list[tuple[str, 
     if original is not msg:
         headers["forwarded_by"] = _clean(msg.get("From"))
     out: list[tuple[str, bytes]] = []
+    others: list[str] = []
+    html = unquote("".join((p.get_payload(decode=True) or b"").decode("latin-1") for p in msg.walk()
+                           if p.get_content_type() == "text/html" and not p.get_filename()))
     for part in msg.walk():
         if part.is_multipart():
             continue
         name = part.get_filename() or ""
-        if part.get_content_type() != "application/pdf" and not name.lower().endswith(".pdf"):
-            continue
-        payload = part.get_payload(decode=True) or b""
-        if b"%PDF" in payload[:1024]:
-            out.append((_clean(name, 80) or f"attachment-{len(out) + 1}.pdf", payload))
-        if len(out) >= limit:
-            break
-    return out, headers
+        if part.get_content_type() == "application/pdf" or name.lower().endswith(".pdf"):
+            payload = part.get_payload(decode=True) or b""
+            if b"%PDF" in payload[:1024]:
+                if len(out) < limit:
+                    out.append((_clean(name, 80) or f"attachment-{len(out) + 1}.pdf", payload))
+                continue
+        if name and not _in_the_text(part, html):
+            others.append(_clean(name, 80))
+    return out, headers, others
+
+
+def _in_the_text(part, html: str) -> bool:
+    """Whether a mail part belongs to the text (a logo in the signature, the mail's own signature), not an
+    attachment. Gmail gives every attachment a Content-ID, so for one the text has to show it."""
+    kind = part.get_content_type()
+    if kind.endswith("signature"):   # application/pkcs7-signature, pgp-signature
+        return True
+    cid = str(part.get("Content-ID") or "").strip().strip("<>")
+    return bool(kind.startswith("image/") and cid
+                and (part.get_content_disposition() != "attachment" or f"cid:{cid}" in html))
 
 
 def mail_note(headers: dict) -> str:
@@ -275,12 +293,13 @@ class Invoices:
         kinds = [file_kind(f) for f in route.files]
         photos = [f for f, k in zip(route.files, kinds) if k == "receipt"]
         docs = [f for f, k in zip(route.files, kinds) if k == "invoice"]
-        if route.is_dm and not photos and docs and not is_mail(docs[0]) and sec.chase.photo_target(route.user):
-            photos, docs = docs[:1], docs[1:]     # [사진 보낼게요] was pressed: a PDF receipt for that card payment
         if photos:
             sec.flow_receipt(dataclasses.replace(route, files=photos))
         else:
             sec._react(route)
+            target = sec.chase.photo_target(route.user) if route.is_dm and docs and not is_mail(docs[0]) else None
+            if target and sec.chase.attach_photo(route, person, target, docs[0]):
+                docs = docs[1:]     # [사진 보낼게요] was pressed: a PDF receipt for that card payment
         cfg = sec.config()
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         done = 0
@@ -306,10 +325,14 @@ class Invoices:
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return done
         if is_mail(f):
-            pdfs, headers = mail_pdfs(data, MAX_DOCUMENTS + 1)   # one more, to tell when some are left out
+            pdfs, headers, others = mail_pdfs(data, MAX_DOCUMENTS + 1)   # one more, to tell when some are left out
             if not pdfs:
                 sec.say(route, f"메일(`{_clean(f.name, 80) or 'eml'}`)에 PDF 첨부가 없어요. 본문만 있는 청구서·영수증이면 "
                                "PDF로 저장(인쇄)해서 보내 주세요.")
+            if others:
+                sec.say(route, f"메일의 이 첨부 {len(others)}개는 읽지 않았어요: " + ", ".join(f"`{x}`" for x in others[:10])
+                        + ". 증빙이면 그 파일만 따로 보내 주세요.")
+            if not pdfs:
                 return done
             note = mail_note(headers)
         else:
@@ -339,7 +362,8 @@ class Invoices:
         sec, store = self.sec, self.store
         dup = sec.find_expense_by_sha(sha)
         if dup:
-            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요.")
+            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요."
+                    + self.actions.card_again(dup))
             return
         from . import l1
         cfg = sec.config()
@@ -383,7 +407,7 @@ class Invoices:
                else "INV-SAAS에 없는 서비스예요" if x.service else "서비스 인보이스가 아니에요")
         answer = self.ask(route, f"`{name}` ({x.merchant or '?'}, {x.amount or '?'}원)은 누구의 지출인가요? {why}. "
                                  "@핸들로 알려 주세요.")
-        handles = [h for h in HANDLE.findall(answer or "") if self.people.by_handle(h)]
+        handles = [h for h in HANDLE.findall(answer or "") if not self.people.gone(h)]
         return handles[0] if len(set(handles)) == 1 else None
 
     # ---------------------------------------------------------------- the Hometax list
@@ -448,13 +472,14 @@ class Invoices:
         new, later = by_state["new"][:MAX_DRAFTS], len(by_state["new"][MAX_DRAFTS:])
         owners, found, left = self._owners(route, new)
         made: dict[str, list[str]] = collections.defaultdict(list)
-        failed = []
+        failed, work = [], self.actions.work
         for r in new:
             owner = owners.get(r["row"])
             if not owner:
                 continue
             doc_id, errors = self._draft(r, owner, person.handle, found.get(r["row"]))
-            if doc_id:
+            if doc_id:   # a restart before its card went out sends it (restart.py)
+                work.made(work.message_key(route.channel, route.id), doc_id)
                 made[owner].append(doc_id)
             else:
                 failed.append((r, errors))
@@ -470,7 +495,7 @@ class Invoices:
         if later:
             summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 목록을 다시 보내면 이어서 "
                         "처리해요.")
-        self.sec.say(route, summary)
+        self.sec.say(route, cards.no_link(summary))   # it names suppliers from the list
 
     def _owners(self, route: Route, rows: list[dict]) -> tuple[dict, dict, list]:
         """({row: @owner}, {row: Service}, rows nobody owns). The INV-SAAS admin of the service, else the one
@@ -509,7 +534,7 @@ class Invoices:
                         + "\n".join(lines) + f"\n{how} 알려 주세요. 모르면 '모름'이라고 해 주세요. "
                         "모르는 곳은 기록하지 않고 남겨 둘게요.")
             picked = parse_numbered(self.ask(route, question), len(unknown),
-                                    lambda h: self.people.by_handle(h) is not None)
+                                    lambda h: not self.people.gone(h))
             for i, e in enumerate(unknown.values(), 1):
                 for r in e["rows"]:
                     if picked.get(i):
@@ -573,7 +598,7 @@ class Invoices:
             lines.append("• 같은 결제로 보이는 기존 지출에 세금계산서 번호를 이었어요: "
                          + ", ".join(f"`{r['expense']}` ({row(r)})" for r in linked))
         if link_errors:
-            lines.append(f"• 기존 지출에 번호를 잇지 못했어요: {link_errors[0]}")
+            lines.append(f"• 기존 지출에 번호를 잇지 못했어요: {for_person(link_errors[0])}")
         if by_state["candidate"]:
             lines.append(f"• 맞는 지출이 여럿이거나 공급자가 다르거나 날짜가 멀어 그대로 둔 {len(by_state['candidate'])}건 (사람이 확인해 주세요): "
                          + "; ".join(f"{row(r)} ↔ " + ", ".join(f"`{c}`" for c in r["candidates"])
@@ -585,12 +610,29 @@ class Invoices:
             lines.append(f"• 누구 지출인지 몰라 남긴 {len(left)}건: " + ", ".join(row(r) for r in left[:5])
                          + ". 정해지면 목록을 다시 보내 주세요 (이미 기록된 건 건너뛰어요)")
         if failed:
-            lines.append(f"• 기록하지 못한 {len(failed)}건: {failed[0][1][0] if failed[0][1] else ''}")
+            lines.append(f"• 기록하지 못한 {len(failed)}건: {for_person(failed[0][1][0]) if failed[0][1] else ''}")
         if unsent:
             lines.append(f"• 카드를 보내지 못했어요 ({self.messenger.id_column}가 INV-PEOPLE에 없거나 DM이 막혀 있어요): "
                          + ", ".join(f"`{i}`" for i in unsent))
         if by_state["skipped"]:
-            lines.append(f"• 0원 이하(수정세금계산서)나 같은 번호가 겹친 {len(by_state['skipped'])}건은 건너뛰었어요")
+            lines.append(f"• 0원이거나 같은 번호가 겹친 {len(by_state['skipped'])}건은 건너뛰었어요")
+        if gone := by_state["cancelled"]:
+            lines.append(f"• 취소된 세금계산서와 그 수정세금계산서 {len(gone)}건은 뺐어요: " + ", ".join(
+                f"{row(r)} ({r['row']}행, {r['rows'][0]}행)" for r in gone if r["amount"] > 0))
+        if by_state["correction"]:
+            lines.append(f"• 수정세금계산서 {len(by_state['correction'])}건은 무엇을 고친 것인지 확실하지 않아 그대로 뒀어요 (직접 확인해 주세요): "
+                         + "; ".join(f"{r['row']}행 {row(r)}" + (" ↔ " if r["rows"] or r["expenses"] else "")
+                                     + ", ".join([f"{n}행" for n in r["rows"]] + [f"`{i}`" for i in r["expenses"]])
+                                     for r in by_state["correction"][:5]))
+        if unread := result.get("unread"):
+            lines.append(f"• 날짜·금액·승인번호를 읽지 못한 {len(unread)}건은 기록하지 않았어요 (직접 확인해 주세요): "
+                         + ", ".join(f"{r['row']}행 {r['date']} {r['supplier']} {r['amount']}" for r in unread[:5]))
+            if any(r["why"] == "invoice_no_rounded" for r in unread):
+                lines.append("  - 승인번호가 엑셀에서 저장하며 깨졌어요 (2.02612E+23 같은 값). 홈택스에서 목록을 다시 내려받아, "
+                             "엑셀로 저장하지 말고 그대로 보내 주세요")
+        if sheets := result.get("other_sheets"):
+            lines.append("• 첫 시트만 읽었어요. " + ", ".join(f"`{_clean(s, 40)}`" for s in sheets[:10])
+                         + " 시트는 읽지 않았어요. 시트마다 파일로 저장해 보내 주세요")
         lines.append("목록 파일은 저장하지 않았어요. 돈은 움직이지 않았고 세무 판단(공제 여부 등)은 하지 않아요. "
                      "확정은 쓴 사람이 버튼으로만 해요.")
         return "\n".join(lines)

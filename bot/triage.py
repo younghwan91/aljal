@@ -160,8 +160,10 @@ def task_change(*, title: str, owner: str, due: str, source: str, date: str, cli
                   create={"type": "task", "title": title, "owner": owner, "date": date, "by": "agent"})
 
 
-def sent_note(task: str, owner: str, sent: str, id_column: str) -> str:
-    """What happened to the owner's task card, from `Actions.try_card`'s result."""
+def sent_note(task: str, owner: str, sent: str, id_column: str, clash: str = "") -> str:
+    """What happened to the owner's task card, from `Actions.try_card`'s result (`clash`: People.unreachable_by)."""
+    if sent.startswith("no_id:") and clash:
+        return f"`{task}`를 만들었어요. {owner}에게 업무 카드는 보내지 못했어요. {clash}"
     if sent.startswith("no_id:"):
         return f"`{task}`를 만들었어요. {owner}의 {id_column}가 INV-PEOPLE에 없어 업무 카드는 보내지 못했어요."
     if sent == "failed":
@@ -208,7 +210,7 @@ def triage_card(meeting: dict, items: list[Item], today: dt.date, owners: list[s
         buttons.append(Button("버림", cards.TRIAGE_DROP, v, "danger"))
     left = sum(1 for it in items if it.state == "open")
     title = f"**회의에서 담당·기한이 빠진 할 일** `{mid}` {meeting.get('title', '')}"
-    return Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer)
+    return cards.no_links(Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer))
 
 
 # --------------------------------------------------------------------------- bookkeeping
@@ -379,5 +381,6 @@ class Triage:
                 log.warning("could not link %s to %s: %s", task, item.meeting, linked.errors)
                 notes.append(f"회의록에 `{task}`를 잇지 못했어요 ({'; '.join(linked.errors)[:200]}).")
         self.book.update(item, state="done", task=task)
-        notes.insert(0, sent_note(task, item.owner, self.send_card(task, new=True), self.messenger.id_column))
+        notes.insert(0, sent_note(task, item.owner, self.send_card(task, new=True), self.messenger.id_column,
+                                  self.people.unreachable_by(item.owner)))
         return [], " ".join(notes)

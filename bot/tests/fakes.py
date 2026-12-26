@@ -12,6 +12,7 @@ import datetime as dt
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -308,6 +309,10 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
         (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types).replace("def create(", "def _create("
                                                  ).replace("= create(", "= _create("), encoding="utf-8")
     (root / "scripts" / "report.py").write_text(REPORT_PY, encoding="utf-8")
+    from bot.main import SCRIPTS_NEED
+    for name in ("report", "validate"):   # as new as the bot (main._old_scripts)
+        with (root / "scripts" / f"{name}.py").open("a", encoding="utf-8") as f:
+            f.writelines(f"def {n}(): ...\n" for n in SCRIPTS_NEED[name])
     (root / "schemas").mkdir()
     (root / "schemas" / "_common.schema.json").write_text(
         '{"required": ["type", "id", "title", "date", "owner", "status", "created_by"]}', encoding="utf-8")
@@ -321,6 +326,20 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
     if with_git:
         _init(root)
     return root
+
+
+def keep_imports(test) -> None:
+    """The scripts of a temporary repo put themselves first on sys.path and import each other by bare name: undo both
+    after `test`, or a later one imports from a folder that is gone."""
+    path, modules = list(sys.path), dict(sys.modules)
+
+    def undo():
+        sys.path[:] = path
+        for name in ("config", "validate"):
+            sys.modules.pop(name, None)
+            if name in modules:
+                sys.modules[name] = modules[name]
+    test.addCleanup(undo)
 
 
 def real_repo() -> Path:

@@ -10,6 +10,7 @@ from bot.config import load_app_config
 from bot.people import People
 from bot.store import RecordStore
 from bot.tests import fakes
+from bot.tests.test_tool_guards import people_record
 
 SHA = "a" * 64
 
@@ -68,6 +69,24 @@ class ToolboxTests(unittest.TestCase):
         self.assertTrue(self.box().create_record({"type": "people", "title": "x", "owner": "@jun",
                                                   "date": "2026-12-07", "body": "x"}).get("is_error"))
 
+    def test_people_who_start_or_leave_the_same_day_each_get_their_own_record(self):
+        """The record is named after that person (scripts/new.py --handle), not after who is responsible for it. Someone
+        who has not started yet is not in INV-PEOPLE."""
+        self.root = fakes.example_repo()   # with every type's schema and template
+        self.store, self.people = RecordStore(self.root), People(self.root)
+        tb = self.box(flow="ask")
+        for kind, prefix in (("onboarding", "ONB"), ("offboarding", "OFF")):
+            for who in ("@jiwoo", "@minho"):
+                r = tb.create_record({**people_record(kind), "fields": {**people_record(kind)["fields"], "person": who}})
+                self.assertNotIn("is_error", r, text_of(r))
+                self.assertEqual(self.store.read(f"{prefix}-20261207-{who[1:]}")[0]["person"], who)
+            nobody = people_record(kind)
+            del nobody["fields"]["person"]
+            r = tb.create_record(nobody)   # new.py would put the responsible person there
+            self.assertTrue(r.get("is_error"))
+            self.assertIn("fields.person", text_of(r))
+        self.assertEqual(len(tb.ctx.created), 4)
+
     def test_one_expense_per_receipt_and_duplicates_refused(self):
         tb, _ = self.receipt_box()
         self.assertNotIn("is_error", tb.create_record(self.expense(approval_no="301234", card_last4="1234")))
@@ -81,6 +100,32 @@ class ToolboxTests(unittest.TestCase):
         lookalike = self.box().create_record(self.expense())
         self.assertNotIn("is_error", lookalike)
         self.assertIn("same date, amount and merchant", text_of(lookalike))
+
+    def test_a_card_approval_written_another_way_is_refused(self):
+        tb, _ = self.receipt_box()
+        tb.create_record(self.expense(approval_no="01234567", card_last4="1234"))
+        for name, fields in {"no leading zero": {"approval_no": "1234567", "card_last4": "1234"},
+                             "no card digits": {"approval_no": "01234567"}}.items():
+            with self.subTest(name):
+                self.assertIn("already recorded as", text_of(self.box().create_record(self.expense(**fields))))
+        for name, fields in {"another card": {"approval_no": "01234567", "card_last4": "9999"},
+                             "another amount, no card": {"approval_no": "01234567", "amount": 5000},
+                             "another number": {"approval_no": "7654321", "card_last4": "1234"},
+                             "no number": {}}.items():
+            with self.subTest(name):
+                self.assertNotIn("is_error", self.box().create_record(self.expense(**fields)))
+
+    def test_same_approval_is_validate_s_rule(self):
+        import sys
+        sys.path.insert(0, str(fakes.REPO / "scripts"))
+        import validate
+        from bot import expense_checks
+        made = [{"approval_no": n, "card_last4": c, "amount": a, "date": "2026-12-03"}
+                for n in ("01234567", "1234567", 1234567, "7654321", "000", "", None) for c in ("4821", "1111", None)
+                for a in (1000, 2000)]
+        for a in made:
+            for b in made:
+                self.assertEqual(expense_checks.same_approval(a, b), validate.same_approval(a, b), (a, b))
 
     def test_unknown_handles_refused(self):
         tb, _ = self.receipt_box()
@@ -208,6 +253,20 @@ class ToolboxTests(unittest.TestCase):
         r = asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))
         self.assertIn("no answer", text_of(r))
         self.assertFalse(tb.questions.waiting("D1", None, "U0JUN"))
+
+    def test_an_answer_that_is_faster_than_the_send_call_counts(self):
+        tb = self.box()
+        tb.ask_timeout = 0.2
+        tb.ctx.say = lambda _: tb.questions.answer("D1", None, "U0JUN", "어제요")
+        self.assertIn("어제요", text_of(asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))))
+
+    def test_a_replaced_question_leaves_the_newer_one_waiting(self):
+        tb = self.box()
+        tb.ask_timeout, newer = 5, []
+        tb.ctx.say = lambda _: newer.append(tb.questions.ask("D1", None, "U0JUN"))   # another run asks in the same DM
+        self.assertIn("no answer", text_of(asyncio.run(tb.ask_user({"question": "언제 샀어요?"}))))
+        self.assertTrue(tb.questions.answer("D1", None, "U0JUN", "어제요"))
+        self.assertEqual(newer[0].result(0), "어제요")
 
     def test_a_question_that_was_not_posted_waits_for_nothing(self):
         tb = self.box()

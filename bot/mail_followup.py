@@ -150,7 +150,15 @@ class MailFollowups:
         self._writing.add(rel)
         card = ask_card(meta, rel, self._days())
         self._note(click, card, f"후속 초안을 쓰고 있어요 — {self.a._stamp()}", close=False)
-        self.a.background(lambda: self._follow(rel, meta, click, card))
+        key = f"followup:{rel}"
+        self.a.work.begin("followup", key, user=click.user)
+
+        def run() -> None:
+            try:
+                self._follow(rel, meta, click, card)
+            finally:
+                self.a.work.end(key)
+        self.a.background(run)
         return "ok"
 
     def _follow(self, rel: str, meta: dict, click: Click, card: Card) -> None:

@@ -323,6 +323,25 @@ bot tests, ruff and validate.
   and scripted models that obey planted text. Left as they are: tasks and INV-PEOPLE's status column still show in
   channels who joins or leaves; a NAVER WORKS confirm question can be cancelled by someone else in the room; a lead that
   read outside text can still hand on a web search; KakaoWork's JWT audience is not checked against the real service.
+- 2026-12-27: v0.4.2 released from develop after an audit of the whole kit in rounds: one agent attacks an area, another
+  fixes only what has a test that failed before, a third checks the fix (#182 to #200). Most fixes are about money: the
+  same card payment recorded twice, cancellations and refunds, like payments told apart, payments of people who left.
+  The rest: work and presses kept through restarts and rate limits, bad settings and unreadable records told to
+  somebody, one upgrade guide (`docs/upgrade.md`), and no kit CI in company copies. The bar was two rounds in a row with
+  nothing new; it was **not** reached. The owner ended the audit in round 8, where AI staff and privacy had nothing at
+  the bar and the two months of an ordinary company were cut off. Fake messengers and scripted models only.
+  Left as they are:
+  - Card exports without approval numbers: equal payments, cancellations and partial refunds can go to the wrong equal
+    payment or stay listed as uncertain, with no way to say "it stands". Equal payments with a misread or missing number
+    can be confirmed twice despite the warning. With no currency column 20.00 is read as won.
+  - A cancelled expense is settled by editing or deleting its file; a button for it waits for the owner's decision.
+  - A photo without a readable approval number is attached to a wrong expense with a warning only.
+  - A kill between writing a file and its commit leaves the change uncommitted; one during the morning brief can lose one
+    person's brief.
+  - While a question waits for a rate limit, an unrelated message may be taken as its answer.
+  - A lead's job can end without a report; its project stays active.
+  - A non-owner's text over 2,000 characters in the leads channel gets no answer; `이미 상의해서 정했어요` with two leads
+    named can open a discussion; `records-search` in `policy.yaml` does not name the exception for AI staff.
 
 ## Open
 

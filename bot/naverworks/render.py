@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from dataclasses import replace
 from typing import Any
 
 from ..messenger import MENTION, Button, Card, Confirm, plain
@@ -48,10 +49,11 @@ def mention(user: str) -> str:
 def to_works(text: str) -> str:
     """Neutral markup to what the chat shows: no bold or code marks, `> ` quotes as "| ", mentions native."""
     out = []
-    text = NATIVE_MENTION.sub("＜m", text)   # a merchant named `<m userId="all">` must not call everyone
-    for line in plain(text).splitlines():
+    # a merchant named `<m userId="all">` must not call everyone, also with marks inside that `plain` takes out
+    text = NATIVE_MENTION.sub("＜m", plain(text))
+    for line in text.splitlines():
         out.append("| " + line[2:] if line.startswith("> ") else line)
-    return MENTION.sub(lambda m: mention(m.group(1)), "\n".join(out))
+    return MENTION.sub(lambda m: "@all" if m.group(1).lower() == "all" else mention(m.group(1)), "\n".join(out))
 
 
 def _clip(text: str, limit: int) -> str:
@@ -81,13 +83,22 @@ def _action(button: Button, key: str) -> dict:
             "postback": payload(prefix, key, button.action_id, button.value)}
 
 
+def split_buttons(card: Card) -> list[Card]:
+    """The card as messages of at most MAX_BUTTONS buttons each: itself, then its title with the buttons left over."""
+    groups = [card.buttons[n:n + MAX_BUTTONS] for n in range(0, len(card.buttons), MAX_BUTTONS)] or [()]
+    return [replace(card, buttons=groups[0])] + [
+        Card(card.text, card.title, ("위 카드에 이어지는 버튼이에요.",), g) for g in groups[1:]]
+
+
 def render_card(card: Card, *, editable: bool = False, record_id: str = "", key: str = "") -> dict:
     """The card as message `content`. Pass editable=True when the message will be updated later, and the
     card's `key` so its buttons say which card they belong to."""
     if not card.buttons and not editable:
         return {"type": "text", "text": _body(card, TEXT_MAX)}
     if card.buttons:
-        actions = [_action(b, key) for b in card.buttons[:MAX_BUTTONS]]
+        if len(card.buttons) > MAX_BUTTONS:
+            raise ValueError(f"a button template holds {MAX_BUTTONS} buttons, got {len(card.buttons)}: split_buttons")
+        actions = [_action(b, key) for b in card.buttons]
     else:
         actions = [{"type": "copy", "label": "ID 복사", "copyText": record_id or plain(card.title)[:1000]}]
     return {"type": "button_template", "contentText": _body(card, TEMPLATE_TEXT_MAX), "actions": actions}
