@@ -168,7 +168,7 @@ def _photo(a: "Actions", doc_id: str, user: str) -> list[str]:
     if loaded[0].get("attachment"):
         a.state.forget_card(doc_id)
         return [doc_id]
-    a.state.wait_photo(user, doc_id)
+    a.state.wait_photo_again(user, doc_id)
     return []
 
 

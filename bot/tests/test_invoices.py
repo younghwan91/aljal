@@ -318,11 +318,12 @@ class SlackInvoiceTests(unittest.TestCase):
 
     def test_a_pdf_of_another_payment_is_read_as_an_invoice(self):
         f, body = expense("EXP-20261106-01", "@jun", "카카오T택시", 18700, status="needs_info", method="corp_card",
-                          card_last4="4821", match_state="matched", match_ref="cards/c.csv#3", evidence="none")
+                          card_last4="4821", match_state="matched", match_ref="cards/c.csv#3", evidence="none",
+                          approval_no="30000003")
         f["created_by"] = "agent"
         fakes.write_record(self.root, "expenses", f, body)
         self.state.wait_photo(JUN, "EXP-20261106-01")
-        self.l1.answers["receipt_attach"] = self.l1.answers["invoice"]
+        self.l1.answers["receipt_attach"] = {**self.l1.answers["invoice"], "approval_no": "30000009"}
         self.upload(PDF)
         self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach", "invoice"])
         self.assertFalse(self.doc("EXP-20261106-01").get("attachment"))

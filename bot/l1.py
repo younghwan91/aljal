@@ -547,20 +547,17 @@ def _other_amount(x: Expense, doc: dict, body: str) -> bool:
 
 
 def another_payment(store: RecordStore, x: Expense, doc: dict, body: str) -> bool:
-    """Whether this receipt is clearly not that of the card payment `doc`. One field the model misread, a tip, a part of
-    the payment or a posting date a few days later are not enough: amount and day both differ, and so does the
-    approval number, or (none to compare) the shop, with more days between than a posting date explains."""
-    if not _other_amount(x, doc, body) or not x.date or not doc.get("date") or x.date == str(doc["date"]):
-        return False
+    """Whether this receipt is clearly not that of the card payment `doc`: both have an approval number and it differs,
+    so does the amount, and the day or the shop too (one field alone may be misread). Without two numbers to compare it
+    never is: an order paid with points, through a payment agency or posted later looks like another payment, and one
+    payment recorded twice is worse than a line saying that the photo disagrees."""
     a, b = expense_chase._approval(x.approval_no), expense_chase._approval(doc.get("approval_no"))
-    if a and b:
-        return a != b
-    match = store.script("match", "merchant_similarity", "SIMILAR")
-    try:
-        days = abs((dt.date.fromisoformat(x.date) - dt.date.fromisoformat(str(doc["date"]))).days)
-    except ValueError:
+    if not a or not b or a == b or not _other_amount(x, doc, body):
         return False
-    return bool(match and x.merchant and doc.get("merchant") and days > expense_checks.TWIN_DAYS
+    if x.date and doc.get("date") and x.date != str(doc["date"]):
+        return True
+    match = store.script("match", "merchant_similarity", "SIMILAR")
+    return bool(match and x.merchant and doc.get("merchant")
                 and match.merchant_similarity(x.merchant, str(doc["merchant"])) < match.SIMILAR)
 
 
