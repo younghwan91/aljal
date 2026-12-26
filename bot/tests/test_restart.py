@@ -189,6 +189,44 @@ class RestartTests(unittest.TestCase):
         self.assertIn(f"`{doc_id}`까지는 기록했고", said[1][1])
         self.assertEqual(self.restart(), [])
 
+    def test_drafts_from_a_statement_or_a_tax_list_get_their_cards(self):
+        statement = ("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.03,****4821,가게,9000,1\n"
+                     "2026.12.04,****4821,서점,7000,2\n")
+        taxes = ("작성일자,승인번호,공급자사업자등록번호,상호,합계금액,공급가액,세액,품목명\n"
+                 "2026-12-03,20261203-41000001-12345671,101-81-00001,가게,9900,9000,900,비품\n"
+                 "2026-12-04,20261204-41000002-12345672,102-81-00001,서점,7700,7000,700,책\n")
+        for name, text in (("statement", statement), ("taxes", taxes)):
+            with self.subTest(name):
+                self.root = fakes.real_repo()
+                self.start()
+                self.sec.chase.ask = self.sec.invoices.ask = lambda route, q: "@jun"
+                self.sec.messenger.fetch = lambda url: text.encode()
+                self.cut(self.actions, "notify", lambda: self.sec.on_message(self.sec.messenger.incoming(
+                    {"type": "message", "subtype": "file_share", "channel": "D1", "channel_type": "im", "user": MINJI,
+                     "text": "", "ts": "1796605200.000100", "files": [{"id": "F1", "name": "a.csv", "mimetype": "text/csv",
+                                                                     "filetype": "csv", "url_private": "https://x/1"}]})))
+                said = self.restart()
+                self.assertEqual([c for c, _ in said], ["DU0JUN", "DU0JUN", "D1"])
+                self.assertIn("지출 초안 2건은 만들었고", said[-1][1])
+                self.assertIn("같은 파일을 다시 보내", said[-1][1])
+
+    def test_a_draft_made_after_a_no_gets_its_card(self):
+        self.root = fakes.real_repo()
+        (self.root / "cards").mkdir(exist_ok=True)
+        (self.root / "cards/a.csv").write_text("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.03,****4821,가게,9000,1\n",
+                                               encoding="utf-8")
+        for i, no in (("EXP-20261203-01", "2"), ("EXP-20261101-01", "3")):
+            fakes.write_record(self.root, "expenses", {
+                "type": "expense", "id": i, "title": "점심", "date": f"2026-{i[8:10]}-{i[10:12]}", "owner": "@jun",
+                "status": "recorded", "created_by": "human", "reviewed_by": "@jun", "amount": 9000, "merchant": "가게",
+                "payment_method": "corp_card", "card_last4": "4821", "approval_no": no, "evidence": "card_slip",
+                "category": "복리후생비", "match_state": "unmatched",
+                "match_ref": "cards/a.csv#2" if no == "2" else ""}, "# 점심\n\n## 용도\n\n점심\n")
+        self.start()
+        self.cut(self.actions, "try_card", lambda: self.sec.chase.refused("cards/a.csv#2", "@jun"))
+        self.assertEqual([c for c, _ in self.restart()], ["DU0JUN"])
+        self.assertEqual(self.restart(), [])
+
     def test_a_receipt_cut_while_it_was_read_is_asked_for_again(self):
         self.cut(self.sec.l1, "run", self.photo)
         said = self.restart()

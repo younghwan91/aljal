@@ -205,6 +205,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     # approved, spent and remaining per approval: the same numbers the bot's cards show
     money = spend.table([d["data"] for d in docs])
     asked = [d["data"] for d in docs if d["data"].get("type") == "approval"]
+    spending = asked + [d["data"] for d in docs if d["data"].get("type") == "expense"]
     replaced = {str(d["data"].get("supersedes")) for d in docs   # str: a list written by hand stops no brief
                 if d["data"].get("type") == "decision" and d["data"].get("status") != "rejected"}
 
@@ -285,7 +286,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                                and (a.get("id") == data.get("approval") or doc_id in (a.get("expenses") or []))]
                 out["expenses_unapproved"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
                                                    "amount": data["amount"], "date": _str(data.get("date")),
-                                                   "approver": approver, "why": ", ".join(turned_down) or "품의 없음"})
+                                                   "approver": approver, "why": ", ".join(turned_down) or "품의 없음",
+                                                   "unspent": [a["id"] for a in spend.unspent_for(data, spending)]})
 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
@@ -308,15 +310,17 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
 
     expenses = {d["data"].get("id"): d["data"] for d in docs if d["data"].get("type") == "expense"} if cancelled else {}
     for c in cancelled or []:
+        partly = "net" in c
         for i in c["expenses"]:
             data = expenses.get(i, {})
             nobody = left(data.get("owner"))
             if data and (mine(data.get("owner")) or (stands_in and nobody)):
-                out["expenses_cancelled"].append(
+                out["expenses_refunded" if partly else "expenses_cancelled"].append(
                     {"doc": i, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
                      "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"],
                      "others": [x for x in c["expenses"] if x != i],
-                     "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])], **({"left": True} if nobody else {})})
+                     "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])],
+                     **({"net": c["net"], "refunded": c["refunded"]} if partly else {}), **({"left": True} if nobody else {})})
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
     out["records_unreadable"] = [{"file": name} for name in unread or []]
@@ -327,7 +331,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         out[k].sort(key=order("owner", "due", "doc"))
     out["approvals_pending"].sort(key=order("approver", "doc"))
     out["approvals_open"].sort(key=order("owner", "doc"))
-    for k in ("expenses_unapproved", "expenses_cancelled", "expenses_to_confirm", "explain_overdue", "expenses_to_explain"):
+    for k in ("expenses_unapproved", "expenses_cancelled", "expenses_refunded", "expenses_to_confirm", "explain_overdue", "expenses_to_explain"):
         out[k].sort(key=order("owner", "date", "doc"))
     out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
     out["renewals"].sort(key=lambda x: x["renews"])
@@ -384,6 +388,7 @@ TITLES = {
     "expenses_unapproved": "사후 품의가 필요한 지출 (기준 금액 이상, 승인된 품의 없음. 쓴 사람이 확인 카드의 [사후 품의 올리기]로 올려요)",
     "approvals_open": "집행 중 품의",
     "expenses_cancelled": "카드 결제가 취소된 지출",
+    "expenses_refunded": "카드 결제가 일부 취소된 지출",
     "expenses_to_confirm": "확인 대기 지출",
     "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
     "cards_without_receipt": "영수증 없는 카드 내역",
@@ -398,6 +403,8 @@ CANCELLED_HOW = ("취소가 맞으면 `records/expenses/`에서 그 ID의 파일
 
 UNREADABLE_HOW = ("파일을 열어 `python3 scripts/validate.py`가 알려 주는 줄을 고치면 다시 보여요. `@`로 시작하는 값은 "
                   "`\"@핸들\"`처럼 따옴표로 감싸야 해요.")
+
+REFUNDED_HOW = "`records/expenses/`에서 그 ID의 파일을 열어 `amount`를 실제로 낸 금액으로 고치면 빠져요."
 
 
 def _cancelled_line(x: dict) -> str:
@@ -418,8 +425,12 @@ LINES = {
     "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: {x['line']}",
     "approvals_open": lambda x: f"- {x['owner']} {x['doc']} {x['title']}: {x['line']}",
     "expenses_unapproved": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
-                                     f"{x['why']}, 승인자 {x['approver']}",
+                                     f"{x['why']}, 승인자 {x['approver']}"
+                                     + (f". {', '.join(x['unspent'])}로 산 것이면 사후 품의 대신 이 지출 파일의 `approval`에 "
+                                        "그 ID를 적어 주세요" if x["unspent"] else ""),
     "expenses_cancelled": _cancelled_line,
+    "expenses_refunded": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): 카드 내역 "
+                                   f"{x['ref']} 결제에서 {_won(x['refunded'])}이 취소돼 낸 금액은 {_won(x['net'])}이에요{_marks(x)}",
     "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
                                      f"{x['check']}{_marks(x)}",
     "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, "
@@ -464,6 +475,8 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
                 head += ": " + ", ".join(f"{who} {n}건" for who, n in sorted(counts.items()))
             if key == "expenses_cancelled":
                 head += "\n" + CANCELLED_HOW
+            if key == "expenses_refunded":
+                head += "\n" + REFUNDED_HOW
             if key == "records_unreadable":
                 head += "\n" + UNREADABLE_HOW
             if key == "review":
@@ -516,8 +529,8 @@ def sees_cards(owner: str | None, cfg: dict) -> bool:
 
 
 def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], list[str], list[dict]]:
-    """(card rows no record explains, not even as a guess, statements that cannot be read, cancelled payments that expenses still stand
-    for), matching in memory only (nothing is written). A broken statement stops neither the brief nor the others."""
+    """(card rows no record explains, not even as a guess, statements that cannot be read, payments cancelled, whole or in
+    part (with `net`), that expenses still stand for), matching in memory only (nothing is written). A broken statement stops neither the brief nor the others."""
     if not files:
         return [], [], []
     import match  # only needed when there are statements
@@ -534,7 +547,9 @@ def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], lis
         return [], bad, []
     found = match.run(good, root, cfg, write=False)
     return found["unasked"], bad, [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
-                                      for c in found["cancelled_matched"]] + found["cancelled_unmatched"]
+                                      for c in found["cancelled_matched"]] + found["cancelled_unmatched"] + [
+        {"ref": c["ref"], "expenses": [c["id"]], "sure": True, "net": c["net"], "refunded": c["refunded"]}
+        for c in found["refunded_matched"]]
 
 
 def main(argv: list[str] | None = None) -> int:

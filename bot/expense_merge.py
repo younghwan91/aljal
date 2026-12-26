@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import cards, expense_chase, expense_checks
+import re
+
+from . import approvals, cards, expense_chase, expense_checks
 from .calendars import with_purpose
-from .store import RecordStore
+from .store import Change, RecordStore
 
 UNSURE = "(확인 필요)"
 WORDS = {"category": "계정", "attendees": "함께한 사람", "counterparty": "거래처"}
@@ -33,21 +35,41 @@ def twin_of(store: RecordStore, read: dict, draft: dict) -> tuple[dict | None, l
     return (same[0], left) if len(same) == 1 else (None, same + left)
 
 
-def kept_because(store: RecordStore, doc: dict) -> str:
-    """Why the bot may not remove this expense as a double (a Korean clause), "" when it may: only an unconfirmed one
-    it made itself, that nothing else needs and git can bring back."""
+def approvals_naming(store: RecordStore, doc_id: str) -> list[tuple[dict, str]]:
+    """The approvals that name this expense, in `expenses` or in their text (an after-the-fact one does both)."""
+    found = (store.read(i) for i in store.referring(doc_id) if i.startswith("APR-"))
+    return [x for x in found if x and x[0].get("type") == "approval"]
+
+
+def relinked(store: RecordStore, gone: str, kept: str) -> list[Change]:
+    """The changes that make every approval naming the removed expense name the one that stays."""
+    out = []
+    for apr, body in approvals_naming(store, gone):
+        listed = apr.get("expenses") or []
+        fields = {"expenses": list(dict.fromkeys(kept if x == gone else x for x in listed))} if gone in listed else {}
+        named = re.sub(rf"(?<![\w-]){re.escape(gone)}(?![\w-])", kept, body)
+        out.append(Change(doc_id=apr["id"], fields=fields, body=named if named != body else None))
+    return out
+
+
+def kept_because(store: RecordStore, doc: dict, kept: dict) -> str:
+    """Why the bot may not remove `doc` as a double of `kept` (a Korean clause), "" when it may: only an unconfirmed
+    one it made itself, that nothing but an approval needs and git can bring back. One approval moves to `kept`
+    (`carry`, `relinked`); with two, a person has to say which one was spent."""
     doc_id = str(doc.get("id"))
     if doc.get("status") != "needs_info" or doc.get("reviewed_by"):
         return "이미 확정된 지출이라"
     if doc.get("created_by") != "agent":
         return "사람이 만든 기록이라"
-    if doc.get("approval"):
-        return f"품의 `{doc['approval']}`이(가) 이어져 있어"
+    its, other = (approvals.linked_approval(store, x) for x in (doc, kept))
+    if its and other and its != other:
+        return f"`{doc_id}`에는 품의 `{its}`, `{kept.get('id')}`에는 `{other}`이(가) 이어져 있어"
     if doc.get("payment_method") not in ("corp_card", "personal_card"):
         return "카드로 낸 지출이 아니라고 적혀 있어"
     if doc.get("match_state") == "matched":
         return "다른 카드 내역과 맞춰진 지출이라"
-    if used := store.referring(doc_id):
+    approving = {a["id"] for a, _ in approvals_naming(store, doc_id)}
+    if used := [i for i in store.referring(doc_id) if i not in approving]:
         return ", ".join(f"`{i}`" for i in used[:3]) + "에 적혀 있는 기록이라"
     path = store.path_of(doc_id)
     if path is None or not store.in_git(path):
@@ -113,6 +135,10 @@ def carry(store: RecordStore, draft: tuple[dict, str], twin: tuple[dict, str], s
         elif not (key == "category" and other == "기타" and mine and not edited(key)):
             out.fields[key] = other
             out.told.append(f"{label} {_shown(other)}")
+    apr = approvals.linked_approval(store, b)   # two different ones never come here (`kept_because`)
+    if apr and a.get("approval") != apr and not approvals.linked_approval(store, a):
+        out.fields["approval"] = apr
+        out.told.append(f"품의 `{apr}`")
     mine, other = _purpose(a_body), _purpose(b_body)
     if "purpose" not in stated and other.replace(UNSURE, "").strip() and mine != other:
         guess = UNSURE in other and b_first is not None and _purpose(b_first[1]) == other

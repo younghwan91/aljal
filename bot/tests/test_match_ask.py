@@ -45,6 +45,24 @@ class MatchAskTests(tc.SlackChaseTests):
         s = Scheduler(self.store, self.people, self.messenger, self.state, self.sec.config, clock=fakes.fixed_clock(**clock))
         return s
 
+    def test_a_no_for_a_misread_receipt_names_the_draft_it_may_be(self):
+        "Two equal lunches of one day; the receipt's number was read as neither's."
+        twins = HEAD + ROW + ROW.replace("41000001", "41000002")
+        for status in ("recorded", "needs_info"):
+            with self.subTest(status):
+                self.setUp()
+                self.assertTrue(self.store.update(LUNCH, {"merchant": "(주)에이치푸드", "approval_no": "41000007", "status": status}).ok)
+                post = self.ask(twins)
+                asked = self.state_of()[1]
+                self.assertEqual(self.click(post, NO), "ok")
+                other = next(e for e in self.store.all_of("expense") if e["merchant"] == "(주)에이치푸드" and e["id"] != LUNCH
+                             and not e["match_ref"].endswith(f"#{asked}"))
+                said = [p["text"] for p in self.slack.posts_to("DU0JUN") if "같은 결제일 수 있어요" in p["text"]]
+                self.assertEqual(len(said), 1)
+                self.assertIn(f"`{other['id']}`", said[0])
+                self.assertEqual(said[0].count("EXP-"), 2 if status == "recorded" else 1)   # not the payment they refused
+                self.assertEqual("관리자에게" in said[0], status == "recorded")
+
     def test_the_spender_is_asked_and_yes_settles_it(self):
         post = self.ask()
         self.assertEqual(self.buttons(post), [YES, NO])
@@ -83,6 +101,18 @@ class MatchAskTests(tc.SlackChaseTests):
         self.assertEqual(len(self.questions_to("DU0JUN")), 1)
         brief = self.store.run_script("report.py", "--owner", "@jun", "--today", "2026-12-08").stdout
         self.assertNotIn("이 맞는지", brief)
+
+    def test_another_approval_number_is_asked_about_and_either_answer_leaves_one_expense_per_payment(self):
+        """The same lunch two days running, or one number misread from the photo: only the spender knows."""
+        for action, payments in ((YES, 1), (NO, 2)):
+            with self.subTest(action):
+                self.setUp()
+                self.assertTrue(self.store.update(LUNCH, {"approval_no": "41000002", "merchant": "에이치푸드"}).ok)
+                post = self.ask()
+                self.assertIn("승인번호가 달라서 여쭤봐요 (지출 41000002, 카드 내역 41000001)", str(post["blocks"]))
+                self.assertEqual(self.click(post, action), "ok")
+                lunches = [d for d in self.store.all_of("expense") if "에이치푸드" in d["merchant"]]
+                self.assertEqual(len(lunches), payments)
 
     def test_a_refused_payment_nobody_owns_stays_in_the_brief(self):
         fakes.write_record(self.root, "expenses", *tc.expense("EXP-20261129-01", "@minji", "서점", "4821", amount=7000))

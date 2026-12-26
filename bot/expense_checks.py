@@ -76,7 +76,7 @@ def may_be_same(doc: dict, draft: dict) -> bool:
     if draft.get("owner") != doc.get("owner") or draft.get("amount") != doc.get("amount"):
         return False
     a, b = (expense_chase._approval(x.get("approval_no")) for x in (doc, draft))
-    if a and b and a != b:   # two approvals are two payments
+    if a and b and a != b and not _misread(doc, draft):   # two approvals are two payments
         return False
     if doc.get("card_last4") and draft.get("card_last4") and str(doc["card_last4"]) != str(draft["card_last4"]):
         return False
@@ -85,6 +85,14 @@ def may_be_same(doc: dict, draft: dict) -> bool:
     except ValueError:
         return False
     return abs(days.days) <= TWIN_DAYS
+
+
+def _misread(doc: dict, draft: dict) -> bool:
+    """Whether the receipt's number may be a wrong reading of the draft's: its owner refused another payment for it
+    (match_ask.py), so no payment has that number, and the two are of one day and shop."""
+    a, b = (re.sub(r"\s", "", str(x.get("merchant") or "")).lower() for x in (doc, draft))
+    return bool(doc.get("match_state") == "unmatched" and doc.get("match_ref") and doc["match_ref"] != draft.get("match_ref")
+                and str(doc.get("date")) == str(draft.get("date")) and a and b and (a in b or b in a))
 
 
 def twins(store: RecordStore, doc: dict) -> list[dict]:
@@ -104,6 +112,9 @@ def twin_line(store: RecordStore, doc: dict) -> str:
     if not found:
         return ""
     names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, {e.get('date')})" for e in found)
+    if doc.get("status") == "recorded":
+        return (f"확정한 `{doc['id']}`이(가) 카드 내역으로 만든 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 그 초안은 "
+                "확정하지 말고, 관리자에게 그 기록 파일을 지워 달라고 해 주세요.")
     return (f"카드 내역으로 만든 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 이 지출은 확정하지 말고, 그 카드의 "
             "[사진 보낼게요]를 누른 뒤 이 사진 파일을 그대로 다시 보내 주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.")
 

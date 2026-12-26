@@ -470,6 +470,10 @@ class Actions:
             self.messenger.reply_private(click, f"`{doc_id}` {cards.won(doc.get('amount'))}은 품의 기준"
                                                 f"({cards.won(rules.threshold)}) 미만이라 품의가 필요 없어요.")
             return "stale"
+        unspent = approvals.unspent_for(self.store, doc)
+        if unspent and click.value != cards.late_value(doc, unspent):   # their card did not name these
+            return self._outdated(click, self.confirmed_view(doc, body) if doc.get("status") == "recorded"
+                                  else self.expense_view(doc, body)[0])
         draft = approvals.late_approval_draft(doc, body, approver)
         res = self.store.create("approval", title=draft.title, owner=owner, date=self._today(), fields=draft.fields,
                                 body=draft.body, by="human",
@@ -529,10 +533,11 @@ class Actions:
         # the owner's calendar event near the payment time, with [일정대로 채우기] (calendars.py)
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
         late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
+        unspent = approvals.unspent_for(self.store, doc) if late else ()
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late)), left
-        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late,
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent)), left
+        return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late, unspent=unspent,
                                         twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
                 list(checks.missing))
 
@@ -540,7 +545,8 @@ class Actions:
         """The card of an expense its owner confirmed."""
         build = cards.chase_card if expense_chase.is_card_draft({**doc, "status": "needs_info"}) else cards.expense_card
         late = approvals.late_approver(self.store, self.config().approval, doc)
-        return cards.confirmed_card(build(doc, body, buttons=False), doc, late)
+        return cards.confirmed_card(build(doc, body, buttons=False), doc, late,
+                                    approvals.unspent_for(self.store, doc) if late else ())
 
     # ------------------------------------------------------------------ expense: card payment without a receipt
 

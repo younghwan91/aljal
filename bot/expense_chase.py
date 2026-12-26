@@ -215,6 +215,7 @@ class ExpenseChase:
         found = len(rows) + already + later
         made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
         left, failed = [], []
+        work, key = self.actions.work, self.actions.work.message_key(route.channel, route.id)
         for r in rows:
             owner = owners.get(r.get("card_last4"))
             if not owner:
@@ -226,7 +227,8 @@ class ExpenseChase:
                     already += 1
                     continue
                 doc_id, prefilled, errors = self._draft(r, owner, person.handle)
-            if doc_id:
+            if doc_id:   # a restart before its card went out sends it (restart.py)
+                work.made(key, doc_id)
                 made[owner].append((doc_id, prefilled))
             else:
                 failed.append((r, errors))
@@ -263,6 +265,11 @@ class ExpenseChase:
         """`handle` said the payment `ref` is not their expense's. It goes on as if every statement were read
         now (a later one may cancel it): to another expense it fits, or to a draft without a receipt for whoever holds
         the card. What `handle` should know, or ""."""
+        work, key = self.actions.work, f"refused:{ref}"   # a restart before the draft's card went out sends it
+        with work.during("cards", key, user=self.people.user_for(handle) or ""):
+            return self._refused(ref, handle, lambda doc_id: work.made(key, doc_id))
+
+    def _refused(self, ref: str, handle: str, made) -> str:
         from . import expense_checks   # it imports this module
         rel = match_ask.file_of(ref)
         cards_dir = [f"cards/{p.name}" for p in sorted((self.store.root / "cards").glob("*.csv"))]
@@ -284,6 +291,8 @@ class ExpenseChase:
                 return "그 결제는 취소됐거나 다른 지출에 이미 있어서 따로 적지 않았어요."
             owner, _ = self._holder(row.get("card_last4"))
             doc_id = self._draft(row, owner, handle)[0] if owner else None
+            if doc_id:
+                made(doc_id)
         if not doc_id:   # an older match.py hides it from the brief: promise nothing then
             listed = any(r["ref"] == ref for r in result.get("unasked") or ())
             return (f"{cards.no_link(row['merchant'])} {cards.won(row['amount'])} ({row['date']})은 "
@@ -425,6 +434,9 @@ class ExpenseChase:
         if maybe := [c for c in maybe if not c["sure"]]:
             lines.append(f"• 취소된 결제일 수 있는 지출 {len(maybe)}건 (사람이 확인해 주세요): " + ", ".join(
                 " 또는 ".join(f"`{i}`" for i in c["expenses"]) + f" ({_row(c['ref'])})" for c in maybe[:10]))
+        if part := result.get("refunded_matched"):
+            lines.append(f"• 결제가 일부 취소돼 금액을 고쳐야 하는 지출 {len(part)}건 (사람이 확인해 주세요): " + ", ".join(
+                f"`{c['id']}` {cards.won(c['amount'])} → {cards.won(c['net'])}" for c in part[:10]))
         if unread := result.get("unread"):
             lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
                          + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
@@ -480,7 +492,7 @@ class ExpenseChase:
         i, other = doc["id"], twin["id"]
         if twin.get("status") != "needs_info" or not expense_checks.may_be_same(twin, doc):
             return f"이미 등록된 영수증이에요 (`{other}`). `{i}`에는 다른 사진을 보내 주세요."
-        if why := expense_merge.kept_because(self.store, twin):
+        if why := expense_merge.kept_because(self.store, twin, doc):
             return (f"이미 `{other}`의 영수증이에요. {why} `{other}`을(를) 지우지 않았고, `{i}`에는 붙이지 않았어요. "
                     "같은 결제면 하나만 남도록 직접 정리해 주세요.")
         return ""
@@ -549,7 +561,8 @@ class ExpenseChase:
             read = {"approval_no": x.approval_no, "card_last4": x.card_last4, "amount": x.amount, "date": x.date}
             twin, others = expense_merge.twin_of(store, read, doc)
             left = [f"`{o['id']}`은(는) 그대로 뒀어요. 같은 결제면 확정하지 말아 주세요." for o in others]
-        with store.doc_lock(doc_id, twin["id"] if twin else ""):   # the card was open while the model read: confirmed meanwhile?
+        naming = [a["id"] for a, _ in expense_merge.approvals_naming(store, twin["id"])] if twin else []
+        with store.doc_lock(doc_id, twin["id"] if twin else "", *naming):   # the card was open while the model read: confirmed meanwhile?
             now = store.read(doc_id)
             if not now or not self._waits_for_photo(now[0], person):
                 store.discard_attachment(rel)
@@ -562,7 +575,7 @@ class ExpenseChase:
                     self.actions.state.wait_photo_again(route.user, doc_id)
                     sec.say(route, why)
                     return True
-            elif gone and (why := expense_merge.kept_because(store, gone[0])):
+            elif gone and (why := expense_merge.kept_because(store, gone[0], doc)):
                 left.insert(0, f"`{twin['id']}`은(는) 같은 결제로 보이지만 {why} 지우지 않았어요. 직접 확인해 주세요.")
                 gone = None
             moved = expense_merge.carry(store, now, gone, x.from_message) if gone else expense_merge.Carried()
@@ -579,7 +592,8 @@ class ExpenseChase:
                 gone, moved = None, expense_merge.Carried()
             res = store.write([Change(doc_id=doc_id, fields={**moved.fields, "attachment": rel, "sha256": sha},
                                       body=moved.body)]
-                              + ([Change(doc_id=gone[0]["id"], remove=True)] if gone else []),
+                              + (expense_merge.relinked(store, gone[0]["id"], doc_id)
+                                 + [Change(doc_id=gone[0]["id"], remove=True)] if gone else []),
                               f"records: receipt for {doc_id} from {person.handle}"
                               + (f", remove {gone[0]['id']} (the same payment)" if gone else ""), extra_paths=[rel])
         if not res.ok:
@@ -598,6 +612,8 @@ class ExpenseChase:
         if old[1]:
             self.actions.redraw(*old[1], cards.expense_card(*gone, buttons=False)
                                 .closed(f"`{doc_id}`와(과) 같은 결제라 지웠어요 — {stamp}"))
+        for apr in naming if gone else ():   # a card that waits for its approver names the removed one
+            self.actions.try_card(apr)
         if x is None:
             lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"]
         else:

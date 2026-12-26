@@ -53,7 +53,7 @@ JOB_STOP = "job_stop"
 PROJECT_IDS = (PROJECT_APPROVE, PROJECT_CHANGES, JOB_CONTINUE, JOB_STOP)
 ACTION_IDS += PROJECT_IDS
 STAMPED = (EXPENSE_CONFIRM, APPROVAL_APPROVE, APPROVAL_REJECT, TASK_POSTPONE, TASK_EXTEND, PROJECT_APPROVE,
-           PROJECT_CHANGES)
+           PROJECT_CHANGES, EXPENSE_LATE_APPROVAL)
 STAMP = "~"
 
 # form kinds (Slack modal callback ids)
@@ -190,32 +190,52 @@ def rule_line(warnings) -> str:
     return f"회사 규칙 확인: {', '.join(warnings)}. 사유를 함께 적어 주세요. 확인은 그대로 할 수 있어요."
 
 
-def _late_line(doc: dict) -> str:
+def _late_line(doc: dict, unspent: list[dict] | tuple = ()) -> str:
+    """`unspent`: approvals the spender has already that may be this purchase's (approvals.unspent_for)."""
+    i = doc.get("id", "")
+    if unspent:
+        found = ", ".join(f"`{a['id']}` {' '.join(str(a.get('title') or '').split())[:40]} {won(a.get('approved_amount') or a.get('amount'))} "
+                          f"({'승인 대기' if a.get('status') == 'requested' else '승인됨'})" for a in unspent)
+        how = (f"`records/expenses/{i}.md`의 `approval`에 그 품의 ID를 적어 주세요 (확정한 지출이라 봇은 고치지 않아요)"
+               if doc.get("status") == "recorded" else f"저에게 `{i}는 {unspent[0]['id']}로 산 거야`라고 보내 주세요")
+        return (f"품의 기준 이상인데 연결된 품의가 없어요. 이미 있는 품의로 샀으면 사후 품의를 올리지 말고 {how}: {found}. "
+                "다른 구매면 사후 품의를 올릴 수 있어요.")
     if doc.get("approval"):   # offered with one linked only when that one was turned down (approvals.late_approver)
         return "품의 기준 이상인데 연결된 품의가 반려되거나 취소됐어요. 사후 품의를 다시 올릴 수 있어요."
     return "품의 기준 이상인데 연결된 품의가 없어요. 사후 품의를 올릴 수 있어요."
 
 
-def _late_button(doc: dict, approver: str) -> Button:
-    return Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, doc.get("id", ""), None,
-                  Confirm("사후 품의를 올릴까요?",
-                          f"`{doc.get('id', '')}` {won(doc.get('amount'))}을 품의로 올려 {approver}에게 승인 카드를 보냅니다.",
-                          "올리기"))
+def late_value(doc: dict, unspent: list[dict] | tuple = ()) -> str:
+    """[사후 품의 올리기]'s value: stamped with the approvals its card names, so that a card from before one of them does
+    not make a second one unseen."""
+    i = doc.get("id", "")
+    return stamped(i, _fingerprint([a["id"] for a in unspent])) if unspent else i
 
 
-def confirmed_card(card: Card, doc: dict, late_approval: str = "") -> Card:
+def _late_button(doc: dict, approver: str, unspent: list[dict] | tuple = ()) -> Button:
+    text = f"`{doc.get('id', '')}` {won(doc.get('amount'))}을 품의로 올려 {approver}에게 승인 카드를 보냅니다."
+    if unspent:
+        text += f" 이미 있는 {', '.join('`' + a['id'] + '`' for a in unspent)}로 산 것이면 올리지 마세요."
+    return Button("사후 품의 올리기", EXPENSE_LATE_APPROVAL, late_value(doc, unspent), None,
+                  Confirm("사후 품의를 올릴까요?", text, "올리기"))
+
+
+def confirmed_card(card: Card, doc: dict, late_approval: str = "", unspent: list[dict] | tuple = ()) -> Card:
     """The card of a confirmed expense: no buttons, except [사후 품의 올리기] while it still needs one."""
     done = card.closed(f"확인됨 — {doc.get('reviewed_by') or doc.get('owner')}")
     if not late_approval:
         return done
-    return replace(done, lines=(*card.lines, _late_line(doc)), buttons=(_late_button(doc, late_approval),))
+    return no_links(replace(done, lines=(*card.lines, _late_line(doc, unspent)),
+                            buttons=(_late_button(doc, late_approval, unspent),)))
 
 
 def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tuple | list = (),
-                 missing: tuple | list = (), late_approval: str = "", twin: str = "") -> Card:
+                 missing: tuple | list = (), late_approval: str = "", twin: str = "",
+                 unspent: list[dict] | tuple = ()) -> Card:
     """[맞아요] only when nothing the schema needs at confirm is missing; [고칠게요] always. `twin`: the line about
     a card statement's payment this one may be (expense_checks.twin_line).
-    `late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed)."""
+    `late_approval`: the approver of an after-the-fact 품의 this expense needs ("" = none needed); `unspent`: see
+    `_late_line`."""
     i = doc.get("id", "")
     pay = PAYMENT.get(doc.get("payment_method"), doc.get("payment_method") or "-")
     if doc.get("card_last4"):
@@ -248,11 +268,11 @@ def expense_card(doc: dict, body: str = "", buttons: bool = True, warnings: tupl
     late = buttons and bool(late_approval)
     confirm = stamped(i, expense_fingerprint(doc, body))
     if late:
-        lines.append(_late_line(doc))
+        lines.append(_late_line(doc, unspent))
     row = (((() if missing else (Button("맞아요", EXPENSE_CONFIRM, confirm, "primary"),)) + (Button("고칠게요", EXPENSE_FIX, i),))
            if buttons else ())
     if late:
-        row += (_late_button(doc, late_approval),)
+        row += (_late_button(doc, late_approval, unspent),)
     return no_links(Card(f"영수증 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title, tuple(lines),
                          row))
 
@@ -268,7 +288,7 @@ FORM_ACTIONS += (EXPENSE_NO_RECEIPT,)
 
 
 def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), buttons: bool = True,
-               warnings: list[str] | tuple = (), late_approval: str = "") -> Card:
+               warnings: list[str] | tuple = (), late_approval: str = "", unspent: list[dict] | tuple = ()) -> Card:
     """[이대로 확정] only when nothing is missing; [사진 보낼게요]; [영수증 없음 + 사유]; [사후 품의 올리기] as on
     `expense_card`."""
     i = doc.get("id", "")
@@ -296,12 +316,12 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
         lines.append("맞으면 [이대로 확정], 영수증이 있으면 [사진 보낼게요]를 눌러 주세요.")
     row: tuple = ()
     if buttons and late_approval:
-        lines.append(_late_line(doc))
+        lines.append(_late_line(doc, unspent))
     if buttons:
         confirm = stamped(i, expense_fingerprint(doc, body))
         row = ((() if missing else (Button("이대로 확정", EXPENSE_CONFIRM, confirm, "primary"),))
                + (Button("사진 보낼게요", EXPENSE_PHOTO, i), Button("영수증 없음 + 사유", EXPENSE_NO_RECEIPT, i))
-               + ((_late_button(doc, late_approval),) if late_approval else ()))
+               + ((_late_button(doc, late_approval, unspent),) if late_approval else ()))
     return no_links(Card(f"영수증 없는 카드 결제: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}", title,
                          tuple(lines), row))
 
@@ -318,13 +338,19 @@ def match_card(doc: dict, line: dict) -> Card:
     i, ref = doc.get("id", ""), str(doc.get("match_ref"))
     file, _, row = ref.rpartition("#")
     paid = f"{line['merchant']} {won(line['amount'])} ({line['date']}), " if line else ""
+    mine, its = (re.sub(r"[^0-9A-Za-z]", "", re.sub(r"\.0+$|.*\*.*", "", str(x.get("approval_no") or ""))).lstrip("0")
+                 for x in (doc, line))   # as scripts/match.py reads them
+    why = "금액은 같은데 가맹점 이름이나 날짜가 달라서 여쭤봐요."
+    if mine and its and mine != its:
+        why = (f"금액은 같은데 승인번호가 달라서 여쭤봐요 (지출 {mine}, 카드 내역 {its}). 번호를 잘못 읽은 같은 결제면 [맞아요], "
+               "따로 결제한 것이면 [아니에요]예요.")
     value = stamped(i, _fingerprint(ref, doc.get("merchant"), doc.get("amount"), doc.get("date"), paid))
     return no_links(Card(
         f"카드 내역 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}",
         f"**카드 내역의 이 결제가 맞나요?** `{i}`",
         (f"적은 지출: **{doc.get('merchant', '-')}** {won(doc.get('amount'))} ({doc.get('date', '-')})",
          f"카드 내역: {paid}`{file}` {row}행",
-         "금액은 같은데 가맹점 이름이나 날짜가 달라서 여쭤봐요. [아니에요]를 누르면 그 결제는 영수증 없는 결제로 따로 볼게요."),
+         f"{why} [아니에요]를 누르면 그 결제는 영수증 없는 결제로 따로 볼게요."),
         (Button("맞아요", EXPENSE_MATCH_YES, value, "primary"), Button("아니에요", EXPENSE_MATCH_NO, value))))
 
 
