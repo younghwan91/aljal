@@ -220,6 +220,22 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(bot.secretary.config().brief.time, "09:00")
 
 
+    def test_scripts_older_than_the_bot_are_told_once_over_restarts(self):
+        root = fakes.real_repo()
+        slack = fakes.FakeSlack()
+
+        def start():
+            with mock.patch.object(bot_main, "LLM"):
+                bot_main.build(Settings("", "", root, git_admin="@seoyeon"), SlackMessenger(slack, "UBOT"))
+            return [p["text"] for p in slack.posts_to("DU0SEO")]
+        self.assertEqual(start(), [])   # this repository's own
+        spend = root / "scripts" / "spend.py"
+        spend.write_text(spend.read_text(encoding="utf-8").replace("def standing(", "def before("), encoding="utf-8")
+        self.assertEqual(len(start()), 1)
+        self.assertEqual(len(start()), 1)
+        self.assertIn("`spend.standing`", start()[0])
+        self.assertIn("`scripts/`", start()[0])
+
     def test_a_brief_the_companys_own_scripts_refuse_is_told_once(self):
         """An older scripts/report.py may refuse what the bot takes: the briefs stopped and only the log knew."""
         root = fakes.make_repo()
