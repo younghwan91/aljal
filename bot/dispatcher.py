@@ -38,6 +38,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Callable
 
+from .config import RESTART
 from .statedb import StateDB
 
 if TYPE_CHECKING:
@@ -60,20 +61,19 @@ REQUEST_REF = "R"               # the `ref` of a turn working on another team's 
 
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
-                   "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
+                   "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올리고 " + RESTART),
     "budget_company": ("오늘 AI 팀 전체 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
-                       "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 "
-                       "주세요."),
+                       "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 " + RESTART),
     # one turn alone costs more than the day's budget: tomorrow it would be refused the same way
     "budget_day_small": ("{team} 하루 예산 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 않았어요. "
-                         "aljal.toml의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
+                         "aljal.toml의 `budget_usd_per_day`를 올리고 " + RESTART),
     "budget_company_small": ("AI 팀 전체 하루 예산 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 "
-                             "않았어요. aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
+                             "않았어요. aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 " + RESTART),
     "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                             "계속하려면 이 스레드 밖, 채널에 새 글로 맡겨 주세요."),
     # one turn alone costs more than the job may: a new message would be refused the same way
     "budget_conversation_small": ("일 하나에 정한 비용 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 "
-                                  "않았어요. aljal.toml의 `budget_usd_per_project`를 올리고 봇을 다시 시작해 주세요."),
+                                  "않았어요. aljal.toml의 `budget_usd_per_project`를 올리고 " + RESTART),
     # the same for a job with a project: a cap card with [계속] follows (bot/reports.py)
     "budget_conversation_card": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                                  "계속하려면 상한 도달 카드의 [계속]을 눌러 주세요."),
