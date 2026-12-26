@@ -338,7 +338,8 @@ def match_card(doc: dict, line: dict) -> Card:
     i, ref = doc.get("id", ""), str(doc.get("match_ref"))
     file, _, row = ref.rpartition("#")
     paid = f"{line['merchant']} {won(line['amount'])} ({line['date']}), " if line else ""
-    mine, its = (str(x.get("approval_no") or "").lstrip("0") for x in (doc, line))
+    mine, its = (re.sub(r"[^0-9A-Za-z]", "", re.sub(r"\.0+$|.*\*.*", "", str(x.get("approval_no") or ""))).lstrip("0")
+                 for x in (doc, line))   # as scripts/match.py reads them
     why = "금액은 같은데 가맹점 이름이나 날짜가 달라서 여쭤봐요."
     if mine and its and mine != its:
         why = (f"금액은 같은데 승인번호가 달라서 여쭤봐요 (지출 {mine}, 카드 내역 {its}). 번호를 잘못 읽은 같은 결제면 [맞아요], "
