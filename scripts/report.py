@@ -304,7 +304,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 out["expenses_cancelled"].append(
                     {"doc": i, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
                      "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"],
-                     "others": [x for x in c["expenses"] if x != i], **({"left": True} if nobody else {})})
+                     "others": [x for x in c["expenses"] if x != i],
+                     "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])], **({"left": True} if nobody else {})})
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
 
@@ -383,6 +384,8 @@ CANCELLED_HOW = ("취소가 맞으면 `records/expenses/`에서 그 ID의 파일
 def _cancelled_line(x: dict) -> str:
     how = (f"카드 내역 {x['ref']} 결제가 취소됐어요" if x["sure"] else
            f"카드 내역 {x['ref']} 결제의 취소일 수 있어요" + (f" ({', '.join(x['others'])}일 수도 있어요)" if x["others"] else ""))
+    if x["approvals"]:   # it would block every later receipt of that approval
+        how += f". 지울 때 {', '.join(x['approvals'])}의 `expenses`에서도 이 ID를 빼 주세요"
     return f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {how}{_marks(x)}"
 
 
@@ -491,7 +494,7 @@ def sees_cards(owner: str | None, cfg: dict) -> bool:
 
 
 def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], list[str], list[dict]]:
-    """(card rows no expense explains, statements that cannot be read, cancelled payments that expenses still stand
+    """(card rows no record explains, not even as a guess, statements that cannot be read, cancelled payments that expenses still stand
     for), matching in memory only (nothing is written). A broken statement stops neither the brief nor the others."""
     if not files:
         return [], [], []
@@ -508,7 +511,7 @@ def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], lis
     if not good:
         return [], bad, []
     found = match.run(good, root, cfg, write=False)
-    return found["no_receipt"], bad, [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
+    return found["unasked"], bad, [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
                                       for c in found["cancelled_matched"]] + found["cancelled_unmatched"]
 
 

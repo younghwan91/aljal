@@ -652,8 +652,8 @@ def _other_statements(expenses: list[Expense], root: Path, names: dict, given: s
 
 
 def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool = False) -> dict:
-    """Match the files together. Returns {"changes": [...], "no_receipt": [...], "cancelled": n rows left out as
-    cancelled, "cancelled_matched": expenses whose payment was cancelled, "cancelled_unmatched": the same for expenses
+    """Match the files together. Returns {"changes": [...], "no_receipt": [...], "unasked": the same and the rows
+    only a guess explains that is not in the records yet (nobody was asked), "cancelled": n rows left out as cancelled, "cancelled_matched": expenses whose payment was cancelled, "cancelled_unmatched": the same for expenses
     no row matches (`cancelled_unmatched`), "cancel_unpaired": cancellations a person has
     to look at, "unread": payments whose date, amount (also blank or 0) or currency (`why`) cannot be read as won}."""
     cfg = cfg or config.load(start=root)
@@ -677,6 +677,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
                          and e.data.get("payment_method") == "corp_card"]   # else paid another way since
     settled = {c["id"] for c in cancelled_matched}
     before = {e.id: e.state for e in expenses}
+    waiting = {e.id: e.ref for e in expenses if e.state == "candidate"}
     match_rows([e for e in expenses if e.id not in settled], rows, given)
     changes = [{"id": e.id, "path": str(e.path), "from": before[e.id], "state": e.state, "ref": e.ref,
                 "rule": e.rule} for e in expenses if e.changed]
@@ -684,8 +685,13 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
         for e in expenses:
             if e.changed:
                 write_result(e)
+    guessed = {e.id for e in expenses if e.changed and e.state == "candidate"}
+    asked = {waiting[e.id] for e in expenses if e.id in waiting and e.state != "matched"}
+    unasked = [r.as_dict() for r in rows if here(r) and (not r.used_by or r.used_by in guessed)
+               and asked.isdisjoint((r.ref, *r.also))]
     unpaired = unpaired_cancellations([r for r in left_out if here(r)], rows, expenses)
     return {"changes": changes, "no_receipt": [r.as_dict() for r in rows if not r.used_by and here(r)],
+            "unasked": unasked,
             "cancelled": sum(1 for r in left_out if r.settled and here(r)), "cancelled_matched": cancelled_matched,
             "cancelled_unmatched": cancelled_unmatched([r for r in left_out if r.cancelled and here(r)], expenses, settled),
             "cancel_unpaired": unpaired, "unread": unread}

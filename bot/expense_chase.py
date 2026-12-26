@@ -124,14 +124,14 @@ class ExpenseChase:
         self.messenger = sec.messenger
         self.actions = sec.actions
         self.ask = self._ask          # tests replace it
-        self._refusing = threading.Lock()
+        self._drafting = threading.Lock()   # a payment someone said no to and the statement read again: one draft
 
     # ---------------------------------------------------------------- scripts
 
-    def _match(self, rel: str) -> dict | str:
-        """match.py's result for the statement, or the reason it could not read it."""
+    def _match(self, *rels: str) -> dict | str:
+        """match.py's result for the statements, or the reason it could not read it."""
         try:
-            proc = self.store.run_script("match.py", rel, "--json", "--dry-run", timeout=120)
+            proc = self.store.run_script("match.py", *rels, "--json", "--dry-run", timeout=120)
         except (ScriptError, subprocess.TimeoutExpired) as e:
             return str(e)
         if proc.returncode != 0:
@@ -188,8 +188,9 @@ class ExpenseChase:
             self.store.discard_attachment(rel)
             sec.say(route, f"카드 내역을 읽지 못했어요: {result}")
             return
+        result["changes"] = self._not_refused(result["changes"])
         changes = [Change(doc_id=c["id"], fields={"match_state": c["state"], "match_ref": c["ref"]})
-                   for c in self._not_refused(result["changes"])]
+                   for c in result["changes"]]
         res = self.store.write(changes, f"records: match card statement {rel} for {person.handle}", extra_paths=[rel])
         if not res.ok:
             self.store.discard_attachment(rel)
@@ -211,6 +212,7 @@ class ExpenseChase:
         rows = rows[:MAX_DRAFTS]
         owners = self._owners(route, rows, person.handle) if rows else {}
 
+        found = len(rows) + already + later
         made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
         left, failed = [], []
         for r in rows:
@@ -218,7 +220,12 @@ class ExpenseChase:
             if not owner:
                 left.append(r)
                 continue
-            doc_id, prefilled, errors = self._draft(r, owner, person.handle)
+            with self._drafting:
+                if any(e.get("match_state") == "matched" and e.get("match_ref") == r["ref"]
+                       for e in self.store.all_of("expense")):   # since it was matched (`refused`)
+                    already += 1
+                    continue
+                doc_id, prefilled, errors = self._draft(r, owner, person.handle)
             if doc_id:
                 made[owner].append((doc_id, prefilled))
             else:
@@ -230,7 +237,7 @@ class ExpenseChase:
             for doc_id, _ in items:
                 if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
-        summary = self._summary(rel, result, len(rows) + already + later, made, already, left, failed, unsent, asked)
+        summary = self._summary(rel, result, found, made, already, left, failed, unsent, asked)
         if later:
             summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 파일을 다시 보내면 "
                         "이어서 물어볼게요.")
@@ -239,22 +246,28 @@ class ExpenseChase:
     # ---------------------------------------------------------------- a guess the spender decides (match_ask.py)
 
     def _ask_match(self, doc_id: str) -> bool:
-        return match_ask.ask(self.store, self.people, self.messenger, self.actions.state, doc_id)
+        return match_ask.ask(self.store, self.people, self.messenger, self.actions.state, doc_id,
+                             self.actions.clock().date())
 
     def _not_refused(self, changes: list[dict]) -> list[dict]:
-        """Without the lines the spender said no to: a records repo's older match.py offers them again."""
+        """Without the lines the spender said no to: match_ref holds only their last no, and a records repo's older
+        match.py does not know that one."""
         def no(c: dict) -> bool:
             doc = (self.store.read(c["id"]) or ({},))[0]
-            return c["state"] == "candidate" and doc.get("match_state") == "unmatched" and doc.get("match_ref") == c["ref"]
+            return c["state"] == "candidate" and (
+                self.actions.state.was_sent(match_ask.refused_key(c["id"], c["ref"]))
+                or (doc.get("match_state") == "unmatched" and doc.get("match_ref") == c["ref"]))
         return [c for c in changes if not no(c)]
 
     def refused(self, ref: str, handle: str) -> str:
-        """`handle` said the payment `ref` is not their expense's. It goes on as if the statement were read now: to
-        another expense it fits, or to a draft without a receipt for whoever holds the card. What `handle` should
-        know, or "". Whatever fails here, the brief lists a payment no expense explains."""
+        """`handle` said the payment `ref` is not their expense's. It goes on as if every statement were read
+        now (a later one may cancel it): to another expense it fits, or to a draft without a receipt for whoever holds
+        the card. What `handle` should know, or ""."""
         from . import expense_checks   # it imports this module
-        with self._refusing:   # two presses on one statement: the second sees what the first made
-            result = self._match(ref.rsplit("#", 1)[0])
+        rel = match_ask.file_of(ref)
+        cards_dir = [f"cards/{p.name}" for p in sorted((self.store.root / "cards").glob("*.csv"))]
+        with self._drafting:   # two presses on one statement: the second sees what the first made
+            result = self._match(rel, *(f for f in match_ask.read_files(self.store, cards_dir) if f != rel))
             if isinstance(result, str):
                 log.warning("%s was not matched again: %s", ref, result)
                 return ""
@@ -268,12 +281,14 @@ class ExpenseChase:
             row = next((r for r in result["no_receipt"] if r["ref"] == ref), None) or (
                 match_ask.line_of(self.store, ref) if taken else None)   # `taken`: only by the refusal, see _not_refused
             if not row or any(expense_checks.same_approval(row, e) for e in self.store.all_of("expense")):
-                return ""
+                return "그 결제는 취소됐거나 다른 지출에 이미 있어서 따로 적지 않았어요."
             owner, _ = self._holder(row.get("card_last4"))
             doc_id = self._draft(row, owner, handle)[0] if owner else None
-        if not doc_id:
-            return (f"{cards.no_link(row['merchant'])} {cards.won(row['amount'])} ({row['date']})은 누가 썼는지 몰라서 "
-                    f"{self._brief()}의 '영수증 없는 카드 내역'에 남겨 뒀어요.")
+        if not doc_id:   # an older match.py hides it from the brief: promise nothing then
+            listed = any(r["ref"] == ref for r in result.get("unasked") or ())
+            return (f"{cards.no_link(row['merchant'])} {cards.won(row['amount'])} ({row['date']})은 "
+                    + ("기록을 저장하지 못해서 " if owner else "누가 썼는지 몰라서 ")
+                    + (f"{self._brief()}의 '영수증 없는 카드 내역'에 남겨 뒀어요." if listed else "따로 적지 못했어요."))
         unsent = self.actions.not_sent(self.actions.try_card(doc_id), owner)
         if owner == handle and not unsent:
             return ""   # the card says it
@@ -382,7 +397,9 @@ class ExpenseChase:
         candidate = sum(1 for c in changes if c["state"] == "candidate")
         lines = [f"카드 내역을 맞춰 봤어요 (`{rel}`).",
                  f"• 이번에 영수증과 맞춘 결제 {matched}건" + (f", 맞는지 확인할 후보 {candidate}건" if candidate else "")
-                 + (f" (쓴 사람에게 {asked}건을 물어봤어요)" if asked else ""),
+                 + (f" (쓴 사람에게 {asked}건을 물어봤어요"
+                    + (f". 나머지는 하루 {match_ask.ASK_A_DAY}건씩 아침 브리핑 때 물어볼게요" if asked < candidate else "") + ")"
+                    if asked else ""),
                  f"• 영수증 없는 결제 {found}건"]
         if made:
             lines.append("  - 쓴 사람에게 소명 카드를 보냈어요: "

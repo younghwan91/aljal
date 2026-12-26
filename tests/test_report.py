@@ -197,6 +197,39 @@ class CancelledPaymentTests(unittest.TestCase):
         self.assertNotIn("EXP-", self.cli("@minji"))
         self.assertIn(line, self.cli("@jun", status="needs_info"))
 
+    def test_an_approval_that_lists_it_is_named_and_no_other(self):
+        """A record taken away while an approval still lists it blocks every later receipt of that approval."""
+        def shown(listed):
+            approval = {"type": "approval", "id": "APR-0001", "title": "의자", "owner": "@jun", "approver": "@hana",
+                        "status": "purchased", "amount": 120000, "expenses": listed, "date": "2026-12-01"}
+            spent = {"type": "expense", "id": "EXP-20261204-01", "title": "의자", "owner": "@jun", "status": "recorded",
+                     "date": "2026-12-04", "amount": 120000}
+            rep = report.build([doc(approval), doc(spent)], MONDAY, 7, "@jun",
+                               cancelled=[{"ref": "cards/a.csv#2", "expenses": ["EXP-20261204-01"], "sure": True}])
+            return next(line for line in report.to_markdown(rep, MONDAY, "@jun").splitlines() if "취소됐어요" in line)
+        self.assertIn("지울 때 APR-0001의 `expenses`에서도 이 ID를 빼 주세요", shown(["EXP-20261204-01"]))
+        self.assertNotIn("APR-0001", shown(["EXP-20261201-01"]))
+
+    def test_a_payment_only_a_guess_explains_stays_listed(self):
+        """The brief matches in memory: a guess that is not in the records has been asked of nobody."""
+        for state, listed in (("unmatched", 1), ("candidate", 0)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                root, folder = Path(tmp, "records"), Path(tmp, "cards")
+                root.mkdir()
+                folder.mkdir()
+                head = "이용일자,이용카드,가맹점명,이용금액,승인번호\n"
+                (folder / "a.csv").write_text(head + "2026-12-03,4821,에이치푸드,120000,1\n", encoding="utf-8")
+                for name in ("b", "c"):   # the same payment in two exports
+                    (folder / f"{name}.csv").write_text(head + "2026-12-05,4821,다른집,120000,2\n", encoding="utf-8")
+                (root / "EXP-20261204-01.md").write_text(self.EXPENSE.format(
+                    state=state, ref="cards/a.csv#2" if state == "unmatched" else "cards/c.csv#2", status="recorded",
+                    more=""), encoding="utf-8")
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    report.main([str(root), "--today", "2026-12-14", "--format", "json"])
+                rows = json.loads(buf.getvalue())["cards_without_receipt"]
+                self.assertEqual([r["merchant"] for r in rows].count("다른집"), listed)
+
     def test_without_a_number_it_is_a_possibility(self):
         self.assertIn("cards/a.csv#2 결제의 취소일 수 있어요", self.cli("@jun", more=""))
         self.assertNotIn("EXP-", self.cli("@jun", more="", ref="cards/a.csv#2"))   # a person said it is not that row
@@ -403,7 +436,8 @@ class FormatTests(unittest.TestCase):
                 report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", "json", *extra])
             return json.loads(buf.getvalue())
         rows = cli()["cards_without_receipt"]
-        self.assertEqual([r["ref"] for r in rows], ["cards/card-2026-12.csv#3", "cards/card-2026-12.csv#7",
+        self.assertEqual([r["ref"] for r in rows], ["cards/card-2026-12.csv#3", "cards/card-2026-12.csv#6",   # 6: only a guess
+                                                    "cards/card-2026-12.csv#7",
                                                     "cards/card-2026-12.csv#8"])
         self.assertEqual(cli("--no-cards")["cards_without_receipt"], [])
         self.assertEqual(cli("--owner", "@jun")["cards_without_receipt"], [])
@@ -414,7 +448,7 @@ class FormatTests(unittest.TestCase):
             with redirect_stdout(buf):
                 report.main([str(EXAMPLES), "--today", "2026-12-14", "--format", fmt])
             with self.subTest(fmt=fmt):
-                self.assertIn("영수증 없는 카드 내역 (3)", buf.getvalue())
+                self.assertIn("영수증 없는 카드 내역 (4)", buf.getvalue())
                 self.assertIn("승인 대기 품의 (1)", buf.getvalue())
 
     def test_fields_of_the_wrong_kind_do_not_stop_the_brief(self):
