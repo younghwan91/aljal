@@ -379,6 +379,22 @@ class DispatcherTests(Base):
         self.assertIn("`budget_usd_per_project`를 올리고 봇을 다시 시작", text)
         self.assertNotIn("새 글로", text)
 
+    def test_a_day_budget_below_one_turn_says_to_raise_it(self):
+        """Tomorrow it would be refused just the same."""
+        self.spend("@daon", 0.60)
+        with contextlib.closing(sqlite3.connect(self.path)) as db, db:   # yesterday: nothing is spent today
+            db.execute("UPDATE turns SET finished_at = '2026-01-01T00:00:00+00:00'")
+        for the_org in (org(team(day=0.50)), replace(org(team()), budget_usd_per_day=0.50)):
+            self.refused.clear()
+            d = self.dispatcher(the_org=the_org)
+            d.submit(make("@daon", "c2"))
+            d.start()
+            self.assertTrue(d.wait_idle(WAIT))
+            ((_, text),) = self.refused
+            self.assertIn("`budget_usd_per_day`를 올리고 봇을 다시 시작", text)
+            self.assertNotIn("내일", text)
+            self.assertNotIn("$0.00", text)
+
     def test_budget_conversation_reserves_only_for_turns_of_that_conversation(self):
         self.spend("@old", 0.15, conversation="c2")   # 0.15 of 0.30 left: one 0.12 turn fits, two do not
         self.spend("@old", 0.15, conversation="c3")   # (each turn below is a new staff member's: 0.12 estimate)

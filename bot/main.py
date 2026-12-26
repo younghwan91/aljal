@@ -541,7 +541,9 @@ class Secretary:
             if msg.is_dm or (self.team is not None and self.team.hears(msg)):
                 route = Route.of(msg, "forward")
         elif route is None:
-            route = classify(dataclasses.replace(msg, addressed=True) if team_file else msg,
+            # a secret calendar address where an owner's text goes to the staff: the bot's to warn about, as if addressed
+            ours = team_file or (self.team is not None and calendars.address_in(msg.text) and self.team.hears(msg))
+            route = classify(dataclasses.replace(msg, addressed=True) if ours else msg,
                              waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
         if route is None and self.team is not None and self.team.turns_away(msg):
@@ -591,7 +593,7 @@ class Secretary:
             return
         prefs = self.actions.prefs.get(person.handle)
         self.messenger.send_dm(route.user, person_settings.settings_card(
-            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.connected(person.handle)))
+            person.handle, prefs, self.config().brief.time, calendar=self.actions.calendars.state(person.handle)))
         if not route.is_dm:
             self.say(route, "설정은 DM으로 보냈어요.")
 
@@ -962,9 +964,13 @@ class Secretary:
         try:
             outcome = self.agent.run(prompt, ctx)
             self.finish(route, ctx, outcome)
-        except Exception:  # the card is closed; say so in the thread instead of going quiet
+            failed = not outcome.ok and not (outcome.created or outcome.updated)
+        except Exception:  # say so in the thread instead of going quiet
+            failed = not (ctx.created or ctx.updated)
             log.exception("proactive %s on %s failed", flow, offer["message"])
             self.say(route, "기록하다가 문제가 생겼어요. 저를 불러서 다시 말해 주세요.")
+        if failed:
+            self.actions.proactive.reopen(str(offer["id"]), "기록하지 못했어요. 다시 눌러 주세요.")
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")

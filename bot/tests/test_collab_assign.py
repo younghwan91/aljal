@@ -291,6 +291,14 @@ class HandOffTests(CollabBase):
         self.assertEqual(len([c for who, _, c in self.posts() if who == CASEY_AS and "Mika 님, 부탁해요" in c]), 1)
         self.assertEqual(self.rows("requester")[1], ("@minji",))
 
+    def test_a_named_member_gets_the_words_when_the_leads_answer_is_empty(self):
+        self.llm.add(CASEY, (reply(stop="end_turn"), usage()), says("Mika 님 답이 왔어요."))
+        self.llm.add(MIKA, says("초안이에요"))
+        self.ask("@Mika 소개 글 초안 써 줘")
+        self.settle()
+        self.assertEqual([r[:2] for r in self.rows()], [(CASEY, "ask"), (MIKA, "assign"), (CASEY, "result")])
+        self.assertIn("이번 답에서 일을 넘긴 팀원: Mika", self.posts()[0][2])
+
     def test_a_named_member_of_a_team_that_is_off_is_answered_with_a_notice(self):
         self.assertEqual(self.send(self.leads("@Alex 배포 스크립트 봐 줘")), "team")
         (notice,) = self.notices()

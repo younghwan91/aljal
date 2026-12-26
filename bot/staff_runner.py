@@ -66,7 +66,8 @@ PIN_HEAD = "[원래 요청] "
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 # the loop's stop reasons of a failed turn, as dispatcher.STOP_CODES; one not here (the API's next one): other_stop
-CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal")},
+CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal",
+                             "empty")},
                 "model_context_window_exceeded": "context_full", "failures": "tool_failures"}
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 UNPOSTED = "스레드에 답을 올리지 못해서 DM으로 보내요."
@@ -400,7 +401,7 @@ class StaffRunner:
 
     def _handed(self, member: Staff, org: Org, turn: Turn, reply: str, stop: str) -> str:
         """The lines under a lead's reply: who this turn really handed work to (code hands over what a person said
-        for a member once the turn ends `done`) and which teams it asked; which named member of another team it did
+        for a member once the turn ends, also with an empty answer) and which teams it asked; which named member of another team it did
         not reach; when the reply names a colleague and nothing was handed over, that nothing was. A discussion's
         speech gets none: it names colleagues and hands nothing over. Nor does a turn a person stopped."""
         if turn.kind == DISCUSS or self.queue.stopped(turn.id):
@@ -409,7 +410,7 @@ class StaffRunner:
         handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]
         under = self.collab.request_of(turn)
         declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
-        if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:
+        if stop in ("end_turn", "empty") and turn.kind in ("ask", "request") and not declined:
             handed += self.collab.named_in(turn, member)
         lines = []
         if names := [org.staff[h].name for h in dict.fromkeys(handed) if h in org.staff]:

@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
+from bot import calendars, l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
 from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
@@ -492,8 +492,20 @@ class TeamModeTests(TeamBase):
         self.assertEqual(self.send(fd.message(D_JUN, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
         self.assertEqual(asked.result(1), "법인카드요")
         ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
-        self.assertIsNone(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)))   # never to a model
+        self.assertEqual(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)), "calendar")   # never to a model
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
+
+    def test_a_calendar_address_an_owner_posts_unaddressed_is_warned_about(self):
+        ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
+        for n, line in enumerate((ical, f"@Taylor {ical} 이 일정 봐 줘"), 1):
+            self.assertEqual(self.send(fd.message(D_MINJI, line, channel=OPS_CHANNEL, guild=True)), "calendar")
+            self.assertEqual(len(self.client.sent), n)
+        alone, order = (m.content for m in self.client.sent)
+        self.assertEqual(alone, calendars.NOT_IN_DM)
+        self.assertEqual(order, f"{calendars.NOT_IN_DM}\n{calendars.REST_NOT_DONE}")   # its other words are not lost silently
+        self.assertFalse(self.bot.actions.calendars.connected("@minji"))
+        self.assertIsNone(self.send(fd.message(D_MINJI, ical, channel="300000000000000099", guild=True)))
+        self.assertEqual((self.turns(), self.llm.calls), ([], []))
 
     def test_an_order_or_a_stop_word_is_no_answer_to_a_waiting_question(self):
         for line, kind in (("@Taylor 배포 일정 정리해 줘", "team"), ("멈춰", "team"), ("@jun", "answer"),
@@ -908,7 +920,7 @@ class RefusalTests(TeamBase):
         (thread,) = self.client.threads
         (notice,) = self.client.posts_to(thread.id)              # the bot itself, mentioning the requester
         self.assertEqual(notice.content,
-                         f"<@{D_MINJI}> " + NOTICES["budget_day"].format(team=MKT, budget=0.0, spent=0.0))
+                         f"<@{D_MINJI}> " + NOTICES["budget_day_small"].format(team=MKT, budget=0.0))
         self.assertEqual((self.client.webhook_sends, self.llm.calls), ([], []))
         self.assertEqual([t[1] for t in self.turns()], ["refused_budget"])
 
@@ -932,7 +944,7 @@ class RefusalTests(TeamBase):
                          ("aljal (Secretary · Lead)", int(OPS_CHANNEL), None, "볼게요"))
         (notice,) = self.client.posts_to(MKT_CHANNEL)            # a reply to the message
         self.assertEqual(notice.reference.message_id, mkt.id)
-        self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> 오늘 {MKT} 예산"), notice.content)
+        self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> {MKT} 하루 예산"), notice.content)
 
 
 class OrgErrorTests(TeamBase):

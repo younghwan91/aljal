@@ -847,7 +847,7 @@ class Actions:
             if click.channel and click.message:
                 note = f"{person_settings.KEYS[key]}을(를) 지웠어요" if cleared else "이미 지워져 있어요"
                 card = person_settings.settings_card(handle, self.prefs.get(handle), default,
-                                                     calendar=self.calendars.connected(handle))
+                                                     calendar=self.calendars.state(handle))
                 self.redraw(click.channel, click.message, card.noted(f"{note} — {self._stamp()}"))
             log.info("setting %s cleared for %s", key, handle)
             return "ok" if cleared else "stale"
