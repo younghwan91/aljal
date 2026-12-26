@@ -1,6 +1,8 @@
 """Work whose people or lead are gone before it ends: the asking team turned off or its requester taken out of `owners`
 at a restart, and a requester marked 퇴사 while the job runs. What was finished is told once where it was asked, a
 person who can still act hears it, and nothing new starts in a leaver's name."""
+import contextlib
+import sqlite3
 import threading
 import time
 import unittest
@@ -67,6 +69,22 @@ class RestartTests(GoneBase):
         self.restart(NO_MARKETING)
         self.assert_told_once(thread, "팀이 꺼져서", D_MINJI)
         self.assertIn("(Casey)", self.in_thread(thread)[0])      # the name, not the handle
+
+    def test_a_result_already_queued_for_a_lead_that_was_turned_off_is_told_too(self):
+        self.build()
+        self.llm.add(CASEY, asks("Product"), says("물었어요."))
+        self.llm.add(TAYLOR, says(ANSWER))
+        claim = self.bot.dispatcher.queue.claim
+
+        def no_results(*args):   # the bot dies with the lead's result turn still in the queue
+            with contextlib.closing(sqlite3.connect(self.bot.settings.state_db)) as db:
+                waits = db.execute("SELECT 1 FROM turns WHERE kind = 'result' AND status = 'queued'").fetchone()
+            return None if waits else claim(*args)
+        self.bot.dispatcher.queue.claim = no_results
+        msg = self.ask("@Casey 출시 일정 확인해서 알려줘")
+        self.wait_for(lambda: self.rows()[-1] == (CASEY, "result", "queued"))
+        self.restart(NO_MARKETING)
+        self.assert_told_once(self.thread_of(msg), "팀이 꺼져서", D_MINJI)
 
     def test_the_answer_is_told_when_the_requester_is_no_longer_an_owner(self):
         thread = self.finished_request()

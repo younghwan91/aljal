@@ -839,12 +839,13 @@ class Collab(StateDB):
 
     def _take_back_refused(self) -> None:
         """A result turn refused by a cap or a budget, or cut off by a restart: its hand-offs are `done` again and
-        the job waits for a person, so they are not given again before."""
+        the job waits for a person, so they are not given again before. Not when the lead is gone: `_deliver` tells the
+        person."""
         for h in self._where("state = 'delivered' AND result IN (SELECT id FROM turns WHERE status IN "
                              "('merged', 'refused_budget', 'refused_cap', 'interrupted'))"):
             read = {"state": "delivered", "result": h.result}
             if (outcome := self.queue.outcome_of(h.result)) in NOT_GIVEN and self._still(h, **read):
-                if not self.queue.paused(h.job):
+                if h.from_staff in self.org().staff and not self.queue.paused(h.job):
                     self.queue.pause(h.job, "result_refused" if outcome in REFUSED else "interrupted")
                 self._update(h.id, was=read, state="done", result="")
 

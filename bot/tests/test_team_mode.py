@@ -908,7 +908,7 @@ class RefusalTests(TeamBase):
         (thread,) = self.client.threads
         (notice,) = self.client.posts_to(thread.id)              # the bot itself, mentioning the requester
         self.assertEqual(notice.content,
-                         f"<@{D_MINJI}> " + NOTICES["budget_day"].format(team=MKT, budget=0.0, spent=0.0))
+                         f"<@{D_MINJI}> " + NOTICES["budget_day_small"].format(team=MKT, budget=0.0))
         self.assertEqual((self.client.webhook_sends, self.llm.calls), ([], []))
         self.assertEqual([t[1] for t in self.turns()], ["refused_budget"])
 
@@ -932,7 +932,7 @@ class RefusalTests(TeamBase):
                          ("aljal (Secretary · Lead)", int(OPS_CHANNEL), None, "볼게요"))
         (notice,) = self.client.posts_to(MKT_CHANNEL)            # a reply to the message
         self.assertEqual(notice.reference.message_id, mkt.id)
-        self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> 오늘 {MKT} 예산"), notice.content)
+        self.assertTrue(notice.content.startswith(f"<@{D_MINJI}> {MKT} 하루 예산"), notice.content)
 
 
 class OrgErrorTests(TeamBase):
