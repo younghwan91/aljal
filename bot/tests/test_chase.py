@@ -413,6 +413,17 @@ class SlackChaseTests(unittest.TestCase):
                 a = self.doc(self.A)
                 self.assertEqual((a["amount"], a.get("vat"), a["evidence"], bool(a["attachment"])), (12000, None, "card_slip", True))
 
+    def test_the_expense_a_question_about_another_line_is_on_is_not_merged_away(self):
+        """One order, two payments with one approval number: 12,000 is a draft, the question is about 18,000."""
+        for data in (b"a late receipt", b"taken again"):
+            with self.subTest(data=data):
+                self.setUp()
+                self.warned("01234567", card_last4=None, amount=30000)
+                self.assertTrue(self.store.update(self.B, {"match_state": "candidate", "match_ref": "cards/other.csv#2"}).ok)
+                reply = self.send_photo(data)
+                self.assertIsNotNone(self.store.read(self.B))
+                self.assertIn("카드 내역이 맞는지 먼저 답해 주셔야 해서", reply)
+
     def test_the_payment_confirmed_before_its_receipt_came_is_named(self):
         self.answer = "@jun"
         self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.03,****4821,스타벅스코리아,12000,01234567\n".encode())

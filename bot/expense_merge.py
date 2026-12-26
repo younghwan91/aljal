@@ -69,6 +69,8 @@ def kept_because(store: RecordStore, doc: dict, kept: dict) -> str:
         return "카드로 낸 지출이 아니라고 적혀 있어"
     if doc.get("match_state") == "matched":
         return "다른 카드 내역과 맞춰진 지출이라"
+    if doc.get("match_state") == "candidate" and doc.get("match_ref") != kept.get("match_ref"):
+        return "다른 카드 내역이 맞는지 먼저 답해 주셔야 해서"
     approving = {a["id"] for a, _ in approvals_naming(store, doc_id)}
     if used := [i for i in store.referring(doc_id) if i not in approving]:
         return ", ".join(f"`{i}`" for i in used[:3]) + "에 적혀 있는 기록이라"

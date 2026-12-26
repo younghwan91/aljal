@@ -470,6 +470,12 @@ def _same_approval(e: Expense, r: CardRow) -> bool:
     return _same_amount(e, r) and (bool(last4) or _near(e, r))
 
 
+def _number_only(e: Expense, r: CardRow) -> bool:
+    """The same number, near, no other card, another amount maybe (points, a refund): probably this payment."""
+    mine, its = _numbers(e, r)
+    return bool(mine) and mine == its and _near(e, r) and _card_ok(e, r)
+
+
 def _other_approval(e: Expense, r: CardRow) -> bool:
     """Both have an approval number and they differ: another payment, unless one was misread."""
     mine, its = _numbers(e, r)
@@ -580,7 +586,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
     pairs_no = []   # the number says one payment, the amount says another: the person decides
     for e in open_:
         for r in near.numbered(e.data.get("approval_no")) if e not in done else ():
-            if not r.used_by and _near(e, r) and _card_ok(e, r) and not _refused(e, r):
+            if not r.used_by and _number_only(e, r) and not _refused(e, r):
                 sim = merchant_similarity(e.data.get("merchant", ""), r.merchant)
                 pairs_no.append((_days(e, r), -sim, e.id, order[id(r)], e, r))
     # once the surer matches have their rows: a payment another statement's candidate waits for is no guess for a
@@ -629,10 +635,11 @@ def cancelled_unmatched(gone: list[CardRow], expenses: list[Expense], settled: s
         """How well the two fit (less is better), None when they do not."""
         named = e.state == "candidate" and e.ref in (r.ref, *r.also)
         days, sim = _days(e, r), merchant_similarity(e.data.get("merchant") or "", r.merchant)
-        if (e.data["amount"] != abs(r.amount) or not _card_ok(e, r) or _other_approval(e, r) or days is None
+        by_number = _number_only(e, r) and (named or e.state == "unmatched")
+        if ((e.data["amount"] != abs(r.amount) and not by_number) or not _card_ok(e, r) or _other_approval(e, r) or days is None
                 or _refused(e, r)):
             return None
-        return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named else None
+        return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named or by_number else None
 
     waiting = [e for e in paid if e.state != "matched"]
     for r in gone:
@@ -761,7 +768,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
     rows = [r for r in rows if here(r, named)]
     gone = {ref: r for r in left_out if r.amount > 0 for ref in (r.ref, *r.also)}
     cancelled_matched = [{"id": e.id, "ref": e.ref} for e in expenses
-                         if e.state == "matched" and e.ref in gone and _still_its_row(e, gone[e.ref])
+                         if e.state == "matched" and e.ref in gone and (_still_its_row(e, gone[e.ref]) or _number_only(e, gone[e.ref]))
                          and e.data.get("payment_method") == "corp_card"]   # else paid another way since
     settled = {c["id"] for c in cancelled_matched}
     before = {e.id: e.state for e in expenses}

@@ -701,6 +701,17 @@ class SameNumberOtherAmountTests(Base):
                 self.assertEqual(len(self.run_match(self.card([self.ROW]))["no_receipt"]), 1)
                 self.assertEqual(self.state("EXP-20261203-01")[0], "unmatched")
 
+    def test_its_cancelled_payment_is_named_as_a_possibility_until_a_yes(self):
+        gone = "2026-12-05,4821,이마트,-27000,41001000"
+        self.receipt()
+        found = self.run_match(self.card([self.ROW, gone]))
+        self.assertEqual([(c["expenses"], c["sure"]) for c in found["cancelled_unmatched"]], [(["EXP-20261203-01"], False)])
+        self.receipt(state="matched", ref="cards/card.csv#2")
+        found = self.run_match(self.card([self.ROW, gone]))
+        self.assertEqual([c["id"] for c in found["cancelled_matched"]], ["EXP-20261203-01"])
+        self.receipt(ref="cards/card.csv#2")   # refused
+        self.assertEqual(self.run_match(self.card([self.ROW, gone]))["cancelled_unmatched"], [])
+
     def test_a_payment_that_fits_whole_comes_first(self):
         self.receipt()
         self.run_match(self.card([self.ROW, "2026-12-03,4821,이마트,30000,"]))

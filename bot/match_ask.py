@@ -82,23 +82,27 @@ def refused_key(doc_id: str, ref: str) -> str:
     return f"match-no:{doc_id}:{ref}"
 
 
-def charged(store: RecordStore, doc: dict, line: dict) -> int | None:
-    """What the card paid for `line` in the end (refunds in any statement taken off), when the line has the expense's
-    approval number and the expense another amount; else None."""
-    if not line or cards.approval_number(doc.get("approval_no")) != cards.approval_number(line.get("approval_no")) \
-            or not cards.approval_number(line.get("approval_no")) or doc.get("amount") == line["amount"]:
-        return None
-    ref, match = str(doc["match_ref"]), store.script("match", "merge_overlaps", "drop_cancellations")
-    names = [f"cards/{p.name}" for p in sorted((store.root / "cards").glob("*.csv"))]
-    files = read_files(store, [file_of(ref), *names])
-    rows = match.drop_cancellations(match.merge_overlaps([r for rows in files.values() for r in rows]))[0] if match else []
-    net = next((r.net for r in rows if ref in (r.ref, *r.also)), line["amount"])
-    return net if net != doc.get("amount") else None
+def look(store: RecordStore, doc: dict) -> dict:
+    """The line of the question as it is now ({} when it cannot be read). When its amount is not the expense's, also
+    `charged` (the expense's approval number: what the card paid in the end, refunds in any statement taken off),
+    or `now`: "cancelled", or "other" (the file was replaced and another payment is there)."""
+    ref = str(doc["match_ref"])
+    line, match = line_of(store, ref), store.script("match", "merge_overlaps", "drop_cancellations")
+    if not line or not match or doc.get("amount") == line["amount"]:
+        return line
+    files = read_files(store, [file_of(ref), *(f"cards/{p.name}" for p in sorted((store.root / "cards").glob("*.csv")))])
+    stand, out = match.drop_cancellations(match.merge_overlaps([r for rows in files.values() for r in rows]))
+    if any(ref in (r.ref, *r.also) for r in out):
+        return {**line, "now": "cancelled"}
+    net = next((r.net for r in stand if ref in (r.ref, *r.also)), line["amount"])
+    if net == doc.get("amount"):
+        return line
+    mine, its = (cards.approval_number(x.get("approval_no")) for x in (doc, line))
+    return {**line, "charged": net} if mine and mine == its else {**line, "now": "other"}
 
 
 def card(store: RecordStore, doc: dict) -> Card:
-    line = line_of(store, str(doc["match_ref"]))
-    return cards.match_card(doc, line, charged(store, doc, line))
+    return cards.match_card(doc, look(store, doc))
 
 
 def ask(store: RecordStore, people: People, messenger: Messenger, state: State, doc_id: str,
@@ -144,19 +148,20 @@ class Buttons:
     def clicks(self) -> dict[str, Callable[[str, Click], str]]:
         return {cards.EXPENSE_MATCH_YES: self.yes, cards.EXPENSE_MATCH_NO: self.no}
 
-    def _open(self, doc_id: str, click: Click) -> tuple[str | None, dict, Card | None]:
-        """(outcome, …) when the press decides nothing, else (None, the expense, its card)."""
+    def _open(self, doc_id: str, click: Click) -> tuple[str | None, dict, Card | None, dict]:
+        """(outcome, …) when the press decides nothing, else (None, the expense, its card, the line it shows)."""
         outcome, loaded = self.a._check(doc_id, "expense", click, "owner", "쓴 사람", ("needs_info", "recorded"))
         if outcome:
-            return outcome, {}, None
+            return outcome, {}, None, {}
         doc = loaded[0]
         if not waits(doc):
             self.a.messenger.reply_private(click, f"`{doc_id}`의 카드 내역은 이미 정리됐어요.")
-            return "stale", doc, None
-        shown = card(self.a.store, doc)
+            return "stale", doc, None, {}
+        line = look(self.a.store, doc)
+        shown = cards.match_card(doc, line)
         if click.value not in (b.value for b in shown.buttons):
-            return self.a._outdated(click, shown), doc, None
-        return None, doc, shown
+            return self.a._outdated(click, shown), doc, None, {}
+        return None, doc, shown, line
 
     def _settle(self, doc: dict, click: Click, shown: Card, state: str, note: str, fields: dict | None = None) -> str:
         owner = doc["owner"]
@@ -169,24 +174,25 @@ class Buttons:
         return "ok"
 
     def yes(self, doc_id: str, click: Click) -> str:
-        outcome, doc, shown = self._open(doc_id, click)
+        outcome, doc, shown, line = self._open(doc_id, click)
         if outcome:
             return outcome
         if other := holder_of(self.a.store, doc):   # one payment is one expense
             self.a.messenger.reply_private(click, f"그 결제는 이미 `{other}`와(과) 맞춰져 있어요. `{doc_id}`의 결제가 아니면 "
                                                   "[아니에요]를 눌러 주세요. 같은 결제가 두 번 기록됐으면 관리자에게 알려 주세요.")
             return "stale"
-        paid = charged(self.a.store, doc, line_of(self.a.store, str(doc["match_ref"])))   # as `shown` says
+        paid = line.get("charged")
         if paid is None:
             return self._settle(doc, click, shown, "matched", "맞아요")
         outcome = self._settle(doc, click, shown, "matched", f"맞아요, 금액을 {cards.won(paid)}으로 고쳤어요",
                                {"amount": paid, "vat": None})
-        if outcome == "ok" and doc.get("status") == "needs_info":   # its own card shows the old amount
-            self.a.background(lambda: self.a.try_card(doc_id))
+        if outcome == "ok":   # its own card shows the old amount
+            again = self.a.try_card if doc.get("status") == "needs_info" else self.a.confirmed_again
+            self.a.background(lambda: again(doc_id))
         return outcome
 
     def no(self, doc_id: str, click: Click) -> str:
-        outcome, doc, shown = self._open(doc_id, click)
+        outcome, doc, shown, _ = self._open(doc_id, click)
         if outcome:
             return outcome
         outcome = self._settle(doc, click, shown, "unmatched", "아니에요")
