@@ -1,4 +1,5 @@
 """The admin hears when the bot works in a Discord channel that everyone in the server can read."""
+import asyncio
 import unittest
 from types import SimpleNamespace
 
@@ -130,6 +131,25 @@ class UnseenChannelTests(unittest.TestCase):
     def test_no_alarm_when_discord_does_not_answer(self):
         self.gone = {self.OPS: fd.HTTPException(None, "server error"), self.BRIEF: TimeoutError()}
         self.assertEqual(self.told(), [])
+
+    def test_a_lookup_that_never_ends_is_no_answer(self):
+        async def hang(cid):
+            await asyncio.sleep(5)
+        self.client.fetch_channel = hang
+        self.bot.actions.messenger.timeout = 0.05
+        self.assertIsNone(self.bot.actions.messenger.reaches(self.OPS))
+        self.locked = {self.LEADS}                            # the check goes on to the others
+        with self.assertLogs("bot.discord_adapter", "ERROR"):
+            self.bot.actions.messenger.send_dm = lambda user, text: self.client.sent.append(SimpleNamespace(content=text))
+            (text,) = self.told()
+        self.assertIn(self.LEADS, text)
+
+    def test_a_channel_lost_again_is_told_again(self):
+        gone = {self.OPS: fd.NotFound(None, "Unknown Channel", 10003)}
+        counts = []
+        for self.gone in (gone, {self.OPS: TimeoutError()}, gone, {}, gone):   # no answer is not "fixed"
+            counts.append(len(self.told()))
+        self.assertEqual(counts, [1, 0, 0, 0, 1])
 
     def test_the_channels_of_another_messenger_are_not_discords(self):
         self.bot.settings.platforms = ("slack", "discord")    # [brief] channel is Slack's then

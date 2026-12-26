@@ -171,9 +171,15 @@ class FlowTests(unittest.TestCase):
         (told,) = self.slack.posts_to("DU0JUN")
         for want in ("승인 대기 알려줘", f"`반복 취소 {rid}`", "초대"):
             self.assertIn(want, told["text"])
+        seen["C1"] = None                                  # the messenger did not answer: it runs as ever
+        self.sec.run_routine(self.db.get(rid))
+        self.assertEqual(len(self.agent.runs), 1)
+        seen["C1"] = False
+        self.sec.run_routine(self.db.get(rid))
+        self.assertEqual(len(self.slack.posts_to("DU0JUN")), 1)   # and that was no sign of the channel
         seen["C1"] = True                                  # invited again
         self.sec.run_routine(self.db.get(rid))
-        self.assertEqual((len(self.agent.runs), len(self.slack.posts_to("C1"))), (1, 1))
+        self.assertEqual((len(self.agent.runs), len(self.slack.posts_to("C1"))), (2, 2))
 
     def test_an_answer_its_channel_does_not_take_goes_to_the_person(self):
         rid = self.db.propose("@jun", "C1", Schedule("daily", 0, "11:00"), "승인 대기 알려줘")

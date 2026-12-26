@@ -634,12 +634,14 @@ class Secretary:
         if not user:
             return
         state, told = self.actions.state, f"routine_gone:{r.id}"
-        if r.channel and not self.messenger.reaches(r.channel):   # before the model runs: nobody could read its answer
+        reached = not r.channel or self.messenger.reaches(r.channel)
+        if reached is False:   # before the model runs: nobody could read its answer
             if not state.was_sent(told):
                 self.messenger.send_dm(user, routines.gone_text(r))
                 state.mark_sent(told)
             return
-        state.unmark_sent(told)
+        if reached:   # not when the messenger did not answer (None)
+            state.unmark_sent(told)
         now = self.config().now()
         target = r.channel or user
         ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,

@@ -423,14 +423,14 @@ class DiscordMessenger(Messenger):
         msg = where.get_partial_message(int(message))
         return str((await msg.create_thread(name=" ".join(name.split())[:100] or "요청")).id)
 
-    async def _reaches(self, channel: str) -> bool:
+    async def _reaches(self, channel: str) -> bool | None:
         try:
             found = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
         except (self.lib.NotFound, self.lib.Forbidden):   # no such channel, or one the bot is not in
             return False
         except Exception:   # Discord did not answer: nothing is known
             log.warning("could not look up channel %s", channel, exc_info=True)
-            return True
+            return None
         me = getattr(getattr(found, "guild", None), "me", None)
         if me is None:
             return True
@@ -518,8 +518,14 @@ class DiscordMessenger(Messenger):
             raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
         return self._patiently(self._post_as, str(channel), persona, text, thread)
 
-    def reaches(self, channel: str) -> bool:
-        return str(channel).isdigit() and self._call(self._reaches, channel)
+    def reaches(self, channel: str) -> bool | None:
+        if not str(channel).isdigit():
+            return False
+        try:
+            return self._call(self._reaches, channel)
+        except concurrent.futures.TimeoutError:
+            log.warning("looking up channel %s took too long", channel)
+            return None
 
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """A public thread on `message` (Create Public Threads); its id."""
@@ -692,8 +698,13 @@ def channel_settings(bot) -> list[tuple[str, str]]:
 def warn_unseen_channels(bot) -> None:
     """DM the admin once for each configured channel the bot cannot find or write in: there it would only be silent."""
     try:
-        wrong = [(name, i) for name, i in channel_settings(bot)
-                 if not bot.state.was_sent(f"unseen_channel:{name}:{i}") and not bot.actions.messenger.reaches(i)]
+        wrong = []
+        for name, i in channel_settings(bot):
+            key, reached = f"unseen_channel:{name}:{i}", bot.actions.messenger.reaches(i)
+            if reached:
+                bot.state.unmark_sent(key)   # lost again later, it is told again
+            elif reached is False and not bot.state.was_sent(key):
+                wrong.append((name, i))
         if not wrong:
             return
         text = UNSEEN_CHANNELS.format(settings="\n".join(f"- {name}: {i}" for name, i in wrong))
