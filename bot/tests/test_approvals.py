@@ -226,10 +226,14 @@ class SlackFollowupTests(unittest.TestCase):
 
     def test_an_approval_that_cannot_be_this_purchase_is_not_named(self):
         doc = self.doc("EXP-20261207-02")
-        for other in (dict(amount=300000), dict(owner="@jun"), dict(status="draft"), dict(expenses=["EXP-20261207-03"])):
+        for other in (dict(amount=409000), dict(owner="@jun"), dict(status="draft"), dict(expenses=["EXP-20261207-03"])):
             with self.subTest(other):
                 fakes.write_record(self.root, "approvals", {**APPROVAL, "id": "APR-0005", "amount": 900000, **other}, APPROVAL_BODY)
                 self.assertEqual(approvals.unspent_for(self.store, doc), [])
+
+    def test_an_approval_the_price_may_go_over_by_a_tenth_is_named(self):
+        fakes.write_record(self.root, "approvals", {**APPROVAL, "id": "APR-0005", "amount": 410000}, APPROVAL_BODY)
+        self.assertEqual([a["id"] for a in approvals.unspent_for(self.store, self.doc("EXP-20261207-02"))], ["APR-0005"])
 
     def test_late_approver_follows_the_company_rules(self):
         rules = self.config().approval

@@ -69,12 +69,12 @@ def standing(expense: dict, approvals: list[dict]) -> str | None:
 
 def unspent_for(expense: dict, docs: list[dict]) -> list[dict]:
     """The approvals the spender has that may be this purchase's though nothing links the two, newest first: waiting or
-    approved, for as much or more, with nothing spent on them."""
+    approved, with nothing spent on them, for an amount this expense does not go over (OVER_BUDGET)."""
     owner, amount, used = expense.get("owner"), expense.get("amount"), links(docs)
 
     def covers(a: dict) -> bool:
         limit = a.get("approved_amount") if _whole(a.get("approved_amount")) else a.get("amount")
-        return _whole(limit) and _whole(amount) and limit >= amount
+        return _whole(limit) and _whole(amount) and amount <= limit * OVER_BUDGET
     return sorted((a for a in docs if a.get("type") == "approval" and _ids([a.get("id")]) and owner and a.get("owner") == owner
                    and a.get("status") in ("requested", "approved") and covers(a) and not used.get(a["id"])),
                   key=lambda a: a["id"], reverse=True)[:3]
