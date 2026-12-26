@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -478,7 +479,7 @@ class StatementTests(Base):
         self.assertEqual((len(result["no_receipt"]), result["cancelled"]), (1, 0))
         self.assertEqual(result["cancel_unpaired"], [
             {"ref": "cards/card.csv#3", "date": "2026-12-12", "amount": 54000, "merchant": "정담한식",
-             "partial": False, "payments": ["cards/card.csv#2"], "expenses": []}])
+             "partial": False, "payments": ["cards/card.csv#2"], "expenses": [], "may": []}])
         self.add_matched("cards/card.csv#2")
         result = self.run_match(p)
         self.assertEqual(result["cancel_unpaired"][0]["expenses"], ["EXP-20261209-01"])
@@ -964,6 +965,31 @@ class OwnRowMarkedTests(Base):
                 self.assertEqual([r["ref"] for r in result["no_receipt"]], ["cards/m.csv#2"])
                 self.assertEqual([(c["ref"], c["payments"]) for c in result["cancel_unpaired"]],
                                  [("cards/m.csv#3", ["cards/m.csv#2"])])
+
+    def test_two_marked_rows_do_not_settle_each_other_while_a_payment_stands(self):
+        pay, back = "20261203,4821,코레일,59800,승인", "20261205,4821,코레일,59800,취소"
+        result = self.run_match(self.marked(pay, pay, back, back))
+        self.assertEqual((len(result["no_receipt"]), result["cancelled"]), (2, 0))
+        self.assertEqual([c["ref"] for c in result["cancel_unpaired"]], ["cards/m.csv#4", "cards/m.csv#5"])
+
+    def test_the_expense_a_marked_row_may_cancel_until_a_person_settles_it(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True,
+                           capture_output=True)
+        git("init", "-q")
+        p = self.marked("20261203,4821,코레일,59800,승인", "20261205,4821,코레일,59800,취소")
+        self.assertEqual(self.run_match(p)["cancel_unpaired"][0]["may"], [])   # not drafted yet
+        self.assertEqual(len(self.run_match(p)["no_receipt"]), 1)
+        paid = expense("EXP-20261203-01", "2026-12-03", 59800, "코레일", state="matched", ref="cards/m.csv#2")
+        f = self.add(paid)
+        git("add", "-A")
+        git("commit", "-qm", "x", "--no-verify")
+        self.assertEqual(self.run_match(p)["cancel_unpaired"][0]["may"], ["EXP-20261203-01"])
+        self.add(paid.replace("corp_card", "personal_card"))   # paid another way since
+        self.assertEqual([self.run_match(p)[k] for k in ("cancel_unpaired", "no_receipt", "unasked")], [[], [], []])
+        f.unlink()
+        git("commit", "-qam", "y", "--no-verify")
+        self.assertEqual([self.run_match(p)[k] for k in ("cancel_unpaired", "no_receipt", "unasked")], [[], [], []])
 
     def test_a_later_export_marks_the_payment_of_an_earlier_one(self):
         first = self.marked("20261204,4821,커피볶는집,9000,정상", name="a.csv")

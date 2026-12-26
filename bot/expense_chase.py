@@ -197,6 +197,12 @@ class ExpenseChase:
         asked = sum(self._ask_match(c.doc_id) for c in changes)
         for c in result.get("same_number") or []:   # the draft's card says so from now on
             self.actions.try_card(c["other"])
+        for i in {i for c in result.get("cancel_unpaired") or [] for i in c.get("may") or []}:   # so does that one's
+            doc = (self.store.read(i) or ({},))[0]
+            if doc.get("status") == "recorded":
+                self.actions.confirmed_again(i)
+            elif self.actions.state.card(i):
+                self.actions.try_card(i)
         known = collections.defaultdict(list)
         for e in self.store.all_of("expense"):
             known[cards.approval_number(e.get("approval_no"))].append(e)

@@ -550,7 +550,7 @@ class Actions:
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
         late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
         unspent = approvals.unspent_for(self.store, doc) if late else ()
-        twin = expense_checks.twin_line(self.store, doc) if buttons else ""
+        twin = "\n".join(filter(None, (expense_checks.twin_line(self.store, doc), match_ask.cancel_line(self.store, doc)))) if buttons else ""
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
             return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent, twin)), left
@@ -562,7 +562,7 @@ class Actions:
         """The card of an expense its owner confirmed."""
         build = cards.chase_card if expense_chase.is_card_draft({**doc, "status": "needs_info"}) else cards.expense_card
         late = approvals.late_approver(self.store, self.config().approval, doc)
-        return cards.confirmed_card(build(doc, body, buttons=False), doc, late,
+        return cards.confirmed_card(build(doc, body, buttons=False, twin=match_ask.cancel_line(self.store, doc)), doc, late,
                                     approvals.unspent_for(self.store, doc) if late else ())
 
     # ------------------------------------------------------------------ expense: card payment without a receipt

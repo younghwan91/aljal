@@ -48,6 +48,7 @@ import datetime as dt
 import io
 import json
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -424,10 +425,43 @@ def _same_card_and_shop(a: CardRow, b: CardRow) -> bool:
     return a.merchant == b.merchant and a.card_last4 == b.card_last4
 
 
+def _may_cancel(r: CardRow, rows: list[CardRow]) -> list[CardRow]:
+    """The last payments (three at most) that a cancellation nobody could pair may be about: no number says otherwise."""
+    if r.partial:
+        return []
+    found = [p for p in rows if p.amount == -r.amount and 0 <= (r.date - p.date).days <= CANCEL_DAYS
+             and _same_card_and_shop(p, r) and not _numbers_clash(p.approval_no, r.approval_no)]
+    return sorted(found, key=lambda p: p.date, reverse=True)[:3]
+
+
+def maybe_cancelled(rows: list[CardRow]) -> dict[str, CardRow]:
+    """{ref of a payment that stands: the cancellation that may be its own}, from the rows of every statement."""
+    stand, left_out = drop_cancellations(merge_overlaps(rows))
+    return {ref: r for r in left_out if r.amount < 0 and not r.settled for p in _may_cancel(r, stand) for ref in (p.ref, *p.also)}
+
+
+def _taken_back(p: CardRow, expenses: list[Expense], root: Path) -> bool:
+    """Whether a person settled that payment `p` was cancelled: they deleted the expense matched to it (git has that),
+    or changed how it was paid."""
+    refs = (p.ref, *p.also)
+    if any(e.state == "matched" and e.ref in refs and e.data.get("payment_method") != "corp_card" for e in expenses):
+        return True
+    for ref in refs:
+        try:
+            log = subprocess.run(["git", "-C", str(root), "log", "--no-renames", "--diff-filter=D", "--format=", "--name-only", "-1",
+                                  f'-S{json.dumps(ref, ensure_ascii=False)}', "--", "."], capture_output=True, text=True, encoding="utf-8")
+        except OSError:
+            return False
+        if log.returncode == 0 and log.stdout.strip():
+            return True
+    return False
+
+
 def unpaired_cancellations(left_out: list[CardRow], rows: list[CardRow], expenses: list[Expense]) -> list[dict]:
     """The cancellations no payment was surely found for, each with the payments and expenses it may be about: the
     same amount, card and shop, on or before its day, else the last larger ones (a part was given back). A row its column marks 취소 is the cancelled payment itself, so
-    it is listed only when something still stands for it, or when only a part was cancelled."""
+    it is listed only when something still stands for it, or when only a part was cancelled. `may`: the expenses of the
+    payments it may well have cancelled, for the brief and their cards."""
     out = []
     for r in left_out:
         if r.amount >= 0 or r.settled:
@@ -450,7 +484,8 @@ def unpaired_cancellations(left_out: list[CardRow], rows: list[CardRow], expense
             r.settled = True
             continue
         out.append({"ref": r.ref, "date": r.date.isoformat(), "amount": -r.amount, "merchant": r.merchant,
-                    "partial": r.partial, "payments": [p.ref for p in payments], "expenses": about})
+                    "partial": r.partial, "payments": [p.ref for p in payments], "expenses": about,
+                    "may": [p.used_by for p in _may_cancel(r, payments) if p.used_by]})
     return out
 
 
@@ -518,7 +553,11 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
     for r in alone:
         if r.marked and not r.partial:
             for twin in alone:
-                if twin is not r and not twin.partial and twin.amount == r.amount and _same_card_and_shop(twin, r) and (
+                if twin is not r and not twin.partial and twin.amount == r.amount and _same_card_and_shop(twin, r) and not (
+                        # two cancellations of payments that stand, rather than a payment's row and its cancellation
+                        twin.marked and not _norm_approval(r.approval_no) and any(
+                            id(p) in left and p.date <= r.date and p.card_last4 == r.card_last4
+                            for p in alike[-r.amount, r.merchant, r.card_last4])) and (
                         not _norm_approval(r.approval_no) or not _norm_approval(twin.approval_no)
                         or _norm_approval(r.approval_no) == _norm_approval(twin.approval_no)):
                     twin.settled = r.settled = True
@@ -917,6 +956,14 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
     waiting = {e.id: e.ref for e in expenses if e.state == "candidate"}
     match_rows([e for e in expenses if e.id not in settled], rows, given)
     stands, maybe, told = {id(r) for r in rows}, [], set()
+    by_card = {e.id for e in expenses if e.data.get("payment_method") == "corp_card"}
+    for r in left_out:
+        if r.amount < 0 and not r.settled:
+            if gone_too := next((p for p in _may_cancel(r, rows) if p.used_by not in by_card and id(p) in stands
+                                 and _taken_back(p, expenses, root)), None):
+                r.settled = True
+                stands.discard(id(gone_too))
+                told.add(id(r))
     for c in cancelled_matched:
         r = gone[c["ref"]]
         if rivals := [p for p in r.rivals if id(p) in stands]:   # not cancelled themselves

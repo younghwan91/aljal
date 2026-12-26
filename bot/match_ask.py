@@ -107,6 +107,35 @@ def repeated(store: RecordStore, doc: dict) -> list[dict]:
             and (rows[r] is rows[ref] or match.may_be_one(rows[r], rows[ref]))]
 
 
+_doubts: dict = {}   # {records repo: (its statements as they were, {payment's ref: the cancellation that may be its own}, files read)}
+
+
+def cancel_line(store: RecordStore, doc: dict) -> str:
+    """A line for the spender when a statement has a cancellation that may be this payment's, else ""."""
+    match = store.script("match", "maybe_cancelled")
+    if match is None or doc.get("match_state") != "matched" or not doc.get("match_ref") or doc.get("payment_method") != "corp_card":
+        return ""
+    files = sorted((store.root / "cards").glob("*.csv"))
+    stamp = [(p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in [*files, store.root / "aljal.toml"] if p.exists()]
+    known = _doubts.get(store.root)
+    if not known or known[0] != stamp:
+        read = read_files(store, [f"cards/{p.name}" for p in files])
+        known = _doubts[store.root] = (stamp, match.maybe_cancelled([r for rows in read.values() for r in rows]), list(read))
+    row = known[1].get(doc["match_ref"])
+    if row is None:
+        return ""
+    try:   # a person may have settled it with another expense meanwhile: the records say
+        with store.reading():
+            found = match.run([store.root / name for name in known[2]], store.root / "records")
+    except (ValueError, OSError):
+        return ""
+    if not any(doc["id"] in c["may"] for c in found["cancel_unpaired"]):
+        return ""
+    return (f"카드 내역에 이 결제의 취소일 수 있는 행이 있어요 ({row.date}, {cards.won(-row.amount)}). 취소됐으면 "
+            + ("" if doc.get("status") == "recorded" else "확정하지 말고 ")
+            + f"관리자에게 `{doc['id']}` 기록 파일을 지워 달라고 해 주세요. 취소가 아니면 그대로 두면 돼요.")
+
+
 def asked_key(doc: dict) -> str:
     return f"match:{doc['id']}:{doc['match_ref']}:{doc.get('owner')}"   # a new owner has not been asked yet
 

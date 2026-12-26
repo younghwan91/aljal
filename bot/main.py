@@ -1124,7 +1124,7 @@ def _change_notice(settings: Settings, people: People, messenger: Messenger, con
 
 
 # what the bot, its cards and the brief need of the newest scripts/ (a records repo has its own copy)
-SCRIPTS_NEED = {"spend": ("standing", "unspent_for"), "match": ("refunded_matched", "cancelled_unmatched", "may_be_one"),
+SCRIPTS_NEED = {"spend": ("standing", "unspent_for"), "match": ("refunded_matched", "cancelled_unmatched", "may_be_one", "maybe_cancelled"),
                 "report": ("sees_cards",), "validate": ("check_shared_ids",), "tax_invoices": ("other_sheets",)}
 OLD_SCRIPTS = ("회사 저장소의 `scripts/`가 봇보다 오래됐어요 (없는 것: {gaps}). 카드나 아침 브리핑이 빠질 수 있어요. 봇과 같은 버전의 aljal에서 "
                "`scripts/`, `schemas/`, `templates/` 폴더를 회사 저장소에 복사하고 봇을 다시 시작해 주세요.")
