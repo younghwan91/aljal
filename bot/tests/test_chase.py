@@ -650,6 +650,17 @@ class SlackChaseTests(unittest.TestCase):
         self.assertIn("5행 2026-12-06 하늘전자 90,000원 ↔ 4행", text)
         self.assertNotIn("취소된 승인", text)
 
+    def test_an_expense_paid_and_cancelled_in_the_same_statement_is_told(self):
+        rows = ("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.02,****1111,택시,8000,{no}\n"
+                "2026.12.03,****1111,택시,-8000,{no}\n")
+        self.upload(rows.format(no="30000005").encode())
+        self.assertIn("결제가 취소됐는데 지출로 남아 있는 1건 (사람이 확인해 주세요): `EXP-20261202-01`", self.slack.posts_to("D1")[-1]["text"])
+        self.assertTrue(self.store.update("EXP-20261202-01", {"approval_no": None}).ok)
+        self.upload(rows.format(no="77").encode(), ts="1796605300.000100")
+        text = self.slack.posts_to("D1")[-1]["text"]
+        self.assertIn("취소된 결제일 수 있는 지출 1건 (사람이 확인해 주세요): `EXP-20261202-01` (2행)", text)
+        self.assertNotIn("지출로 남아 있는", text)
+
     def test_a_partly_cancelled_payment_is_told(self):
         self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호,승인상태,취소금액\n"
                     '2026.12.05,****4821,하늘전자,"900,000",31000001,부분취소,"100,000"\n'.encode())

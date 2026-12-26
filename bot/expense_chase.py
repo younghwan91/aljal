@@ -348,9 +348,14 @@ class ExpenseChase:
                          + ", ".join(f"`{i}`" for i in unsent))
         if result.get("cancelled"):
             lines.append(f"• 취소된 승인 {result['cancelled']}행은 뺐어요.")
-        if gone := result.get("cancelled_matched"):
+        maybe = result.get("cancelled_unmatched") or []   # an older match.py does not have it
+        if gone := [c["id"] for c in result.get("cancelled_matched") or []] + [i for c in maybe if c["sure"]
+                                                                             for i in c["expenses"]]:
             lines.append(f"• 결제가 취소됐는데 지출로 남아 있는 {len(gone)}건 (사람이 확인해 주세요): "
-                         + ", ".join(f"`{c['id']}`" for c in gone[:10]))
+                         + ", ".join(f"`{i}`" for i in gone[:10]))
+        if maybe := [c for c in maybe if not c["sure"]]:
+            lines.append(f"• 취소된 결제일 수 있는 지출 {len(maybe)}건 (사람이 확인해 주세요): " + ", ".join(
+                " 또는 ".join(f"`{i}`" for i in c["expenses"]) + f" ({_row(c['ref'])})" for c in maybe[:10]))
         if unread := result.get("unread"):
             lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
                          + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))

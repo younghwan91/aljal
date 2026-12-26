@@ -162,6 +162,46 @@ class MoneyTests(unittest.TestCase):
                         self.assertEqual(cli(root, "--owner", other), nothing)
 
 
+class CancelledPaymentTests(unittest.TestCase):
+    """An expense whose card payment was cancelled is in its spender's brief every day until a person settles it."""
+    EXPENSE = ('---\ntype: expense\nid: EXP-20261204-01\ntitle: 의자\ndate: 2026-12-04\nowner: "@jun"\nstatus: {status}\n'
+               'amount: 120000\nmerchant: 가구나라\npayment_method: corp_card\ncard_last4: "4821"\nmatch_state: {state}\n'
+               'match_ref: "{ref}"\n{more}---\n')
+
+    def cli(self, owner, state="unmatched", ref="", status="recorded", more='approval_no: "111"\n', channel="#ops"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = Path(tmp, "records"), Path(tmp, "cards")
+            root.mkdir()
+            folder.mkdir()
+            Path(tmp, "aljal.toml").write_text(f'[approval]\napprover = "@hana"\n[brief]\nchannel = "{channel}"\n',
+                                               encoding="utf-8")
+            (folder / "a.csv").write_text("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026-12-04,4821,가구나라,120000,111\n"
+                                          "2026-12-06,4821,가구나라,-120000,111\n2026-12-07,4821,카페,5000,3\n", encoding="utf-8")
+            (root / "EXP-20261204-01.md").write_text(self.EXPENSE.format(state=state, ref=ref, status=status, more=more),
+                                                     encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                report.main([str(root), "--today", "2026-12-14", *(["--owner", owner] if owner else [])])
+            return buf.getvalue()
+
+    def test_the_spender_and_the_team_see_it_with_how_to_settle_it(self):
+        line = "- @jun EXP-20261204-01 의자 120,000원 (2026-12-04): 카드 내역 cards/a.csv#2 결제가 취소됐어요"
+        for state, ref in (("unmatched", ""), ("matched", "cards/a.csv#2")):
+            for owner in ("@jun", None):
+                with self.subTest(state=state, owner=owner):
+                    text = self.cli(owner, state, ref)
+                    self.assertIn("## 카드 결제가 취소된 지출 (1)\n", text)
+                    self.assertIn(line, text)
+                    self.assertIn("지우", text)
+                    self.assertEqual("카페" in text, owner is None)   # the team's rows are still not for one person
+        self.assertNotIn("EXP-", self.cli("@minji"))
+        self.assertIn(line, self.cli("@jun", status="needs_info"))
+
+    def test_without_a_number_it_is_a_possibility(self):
+        self.assertIn("cards/a.csv#2 결제의 취소일 수 있어요", self.cli("@jun", more=""))
+        self.assertNotIn("EXP-", self.cli("@jun", more="", ref="cards/a.csv#2"))   # a person said it is not that row
+
+
 class LeaverTests(unittest.TestCase):
     """What waits on someone who left is in the first approver's own brief while no channel gets the team's."""
 
