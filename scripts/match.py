@@ -4,6 +4,7 @@
 For every corp_card expense that is not matched yet, in this order:
   1. same approval number and card last 4 digits        -> matched
      (one side has no card digits: the number, the amount and, from a receipt, a day within 3)
+     With another amount than what was paid, before or after refunds: candidate. The company paid what was charged.
   2. same amount, within 3 days, similar merchant name   -> matched
   3. same amount, within 7 days                          -> candidate (a person checks)
 Before 3: the same approval number with another amount (points used, a refund, a tip), within 3 days and with no card digits
@@ -563,8 +564,12 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
     for e in open_ + elsewhere:
         for r in near.numbered(e.data.get("approval_no")):
             if not r.used_by and _same_approval(e, r):
-                pairs1.append((0, e.id, order[id(r)], e, r))
-    assign(pairs1, "matched", "approval_no")
+                pairs1.append((not _same_amount(e, r), e.id, order[id(r)], e, r))
+    assign([p for p in pairs1 if not p[0]], "matched", "approval_no")
+    # surely this payment, but over another amount: the person decides. One asked about it in another statement is left
+    asked = {id(e): by_ref.get(e.ref) for e in elsewhere}
+    assign([p for p in pairs1 if p[0] and not _refused(*p[-2:]) and not (
+        (now := asked.get(id(p[-2]))) and _same_approval(p[-2], now))], "candidate", "approval_no+date")
 
     pairs2, pairs3 = [], []
     for e in open_:

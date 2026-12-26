@@ -108,6 +108,28 @@ class MatchAskTests(tc.SlackChaseTests):
                 self.assertEqual("27,000원" in str(last["blocks"]) and cards.EXPENSE_CONFIRM in self.buttons(last),
                                  status == "needs_info")
 
+    def test_the_same_card_digits_with_another_amount_are_asked_about_too(self):
+        for action, amount in ((YES, 27000), (NO, 30000)):
+            with self.subTest(action):
+                self.setUp()
+                post = self.points(card_last4="4821")
+                self.assertIn("지출 금액을 27,000원으로 고쳐요", str(post["blocks"]))
+                self.assertEqual(self.click(post, action), "ok")
+                self.assertEqual(self.doc(LUNCH)["amount"], amount)
+                self.ask(HEAD + self.POINTS, ts="1796605300.000100")
+                self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+                self.assertEqual([e["id"] for e in self.store.all_of("expense") if e.get("approval_no") == "41001000"], [LUNCH])
+        self.assertIn(f"승인번호와 카드가 `{LUNCH}`과(와) 같아서", "".join(p["text"] for p in self.slack.posts_to("DU0JUN")))
+
+    def test_a_payment_skipped_as_recorded_names_the_expense_with_another_amount(self):
+        for amount, named in ((30000, True), (27000, False)):
+            with self.subTest(amount=amount):
+                self.setUp()
+                self.points(card_last4="4821", payment_method="personal_card", amount=amount)
+                said = self.slack.posts_to("D1")[-1]["text"]
+                self.assertIn("이미 기록된 결제 1건", said)
+                self.assertEqual(f"`{LUNCH}` 30,000원 (카드에서 나간 금액 27,000원)" in said, named)
+
     def test_what_was_charged_is_less_a_refund_in_another_statement(self):
         post = self.points()
         self.upload((HEAD + "2026.12.05,****4821,이마트,-7000,41001000\n").encode(), ts="1796605300.000100")
