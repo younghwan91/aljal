@@ -76,6 +76,7 @@ ATTACH = fakes.expense_answer(title="카카오T택시 · 택시", date="2026-12-
 
 class SlackChaseTests(unittest.TestCase):
     def setUp(self):
+        fakes.keep_imports(self)
         self.root = fakes.real_repo()
         seed(self.root)
         self.store = RecordStore(self.root)

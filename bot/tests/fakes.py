@@ -12,6 +12,7 @@ import datetime as dt
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -321,6 +322,20 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
     if with_git:
         _init(root)
     return root
+
+
+def keep_imports(test) -> None:
+    """The scripts of a temporary repo put themselves first on sys.path and import each other by bare name: undo both
+    after `test`, or a later one imports from a folder that is gone."""
+    path, modules = list(sys.path), dict(sys.modules)
+
+    def undo():
+        sys.path[:] = path
+        for name in ("config", "validate"):
+            sys.modules.pop(name, None)
+            if name in modules:
+                sys.modules[name] = modules[name]
+    test.addCleanup(undo)
 
 
 def real_repo() -> Path:
