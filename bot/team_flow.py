@@ -17,7 +17,8 @@ Everything else (files, DMs, other channels) goes to today's flows, so receipts 
 pipeline and cards. An owner's file where their text would be claimed needs no mention of the bot either
 (`takes_file`); its text does not reach the lead, which the bot says unless it was a recorded receipt's caption
 (`tell_file`). A `message.txt`, which Discord's client makes of a paste over 2,000 characters, is an owner's text here
-and not a file (`unpasted`).
+and not a file, unless it reads like a transcript (`unpasted`). Typed words beside it are the order, and the paste then
+counts as outside text.
 
 A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
@@ -47,7 +48,7 @@ import threading
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from . import team_notes, textguard
+from . import team_notes, textguard, transcripts
 from .calendars import address_in
 from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
 from .dispatcher import Said, Turn
@@ -112,8 +113,11 @@ class TeamDesk:
         return Route.of(msg, "team") if self.claims(msg) else None
 
     def hears(self, msg: Incoming) -> bool:
-        """Whether an owner wrote it where their text is a staff turn, whatever else is in it."""
-        return not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+        """Whether an owner wrote it where their text is a staff turn, whatever else is in it. A forward has no text
+        that could name a lead: anywhere in the leads channel counts."""
+        return not msg.is_dm and self._is_owner(msg.user) and (self._for_staff(msg) or (
+            msg.forwarded and not msg.files
+            and self.org.leads_channel in (msg.channel, parent_of(msg.conversation))))
 
     def takes_file(self, msg: Incoming) -> bool:
         """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
@@ -121,22 +125,27 @@ class TeamDesk:
         return bool(msg.files) and self.hears(msg)
 
     def unpasted(self, msg: Incoming) -> Incoming:
-        """An owner's message that Discord's client made a file of (`FileRef.pasted`), with that text as its own, where it
-        is then for the staff. Anywhere else, and past MAX_PASTE, the file stays a file (a transcript). Downloads it."""
+        """An owner's message that Discord's client made a file of (`FileRef.pasted`), where it is then for the staff:
+        the file's text is the message, or its `paste` when something was typed beside it (the typed words alone say
+        what to do and who does it). The file stays one (a transcript) anywhere else, past MAX_PASTE, and when it
+        reads like a transcript or minutes are asked for. Downloads it."""
         if msg.is_dm or len(msg.files) != 1 or not msg.files[0].pasted or not self._is_owner(msg.user):
             return msg
         here = (msg.channel, parent_of(msg.conversation))
         if (self.org.leads_channel not in here and self.org.team_of(*here) is None) or self.claims(msg):
             return msg
-        if (msg.files[0].size or 0) > MAX_PASTE * 4:   # bytes of the longest character
+        if (msg.files[0].size or 0) > MAX_PASTE * 4 or transcripts.asks_minutes(msg.text):   # 4: the longest character
             return msg
         try:
             text = (self.sec.read_text(msg.files[0]) or "").strip()
         except (OSError, ValueError, PermissionError):   # the file's own flow tries again and tells the person
             log.warning("could not download message %s", msg.id, exc_info=True)
             return msg
-        whole = replace(msg, text="\n\n".join(filter(None, (msg.text, text))), files=[])
-        return whole if text and len(text) <= MAX_PASTE and self.claims(whole) else msg
+        if not text or len(text) > MAX_PASTE or transcripts.is_talk(text) or address_in(text):
+            return msg
+        typed = msg.text.strip()
+        whole = replace(msg, text=typed or text, paste=text if typed else "", files=[])
+        return whole if self.claims(whole) else msg
 
     def turns_away(self, msg: Incoming) -> bool:
         """Whether someone who is no owner wrote in a team's channel what no other flow takes."""
@@ -234,7 +243,7 @@ class TeamDesk:
             conversation = thread or f"{REPLY}{route.id}"
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
-        line = self.sec._handles(route.text)
+        line = self.sec._handles("\n\n".join(filter(None, (route.text, route.paste))))
         if self.collab:   # before this message's work starts: what a dropped project held is not revived by it
             self.collab.sweep(job)
         if self._asks_discussion(route, member, leads, job):   # code opens it: none of what follows applies
@@ -243,7 +252,7 @@ class TeamDesk:
         for named_member in named:   # before the turn is queued: its end hands the words over if the lead did not
             if self.collab:
                 self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
-        inputs = [Said(person.handle, "person", "사람", line, route.id, route.time)]
+        inputs = [Said(person.handle, "person", "사람", line, route.id, route.time, web=bool(route.paste))]
         other_leads = [s for s in leads if s != member]
         if others := [*other_leads, *(m for m in named if m.team != member.team)]:
             who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
@@ -300,7 +309,7 @@ class TeamDesk:
         self.collab.person_answered(job, person)
         try:
             self.collab.discussions.open_discussion(job, chair, others, guests, line, "", back, None, "", person,
-                                                    route.user)
+                                                    route.user, web=bool(route.paste))
         except Exception:
             log.exception("message %s: could not open a discussion", route.id)
             self.sec.say(route, NOT_OPENED)

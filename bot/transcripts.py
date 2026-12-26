@@ -129,6 +129,23 @@ def speaker_labels(text: str) -> tuple[str, list[str]]:
     return "named", []
 
 
+ASKS_MINUTES = re.compile(r"회의록|녹취|회의\s*(?:내용\s*)?(?:을|를)?\s*정리")
+
+
+def asks_minutes(text: str) -> bool:
+    """Whether the words beside a file ask for minutes of it."""
+    return ASKS_MINUTES.search(text or "") is not None
+
+
+def is_talk(text: str) -> bool:
+    """Whether a long text is a transcript: most lines start with a speaker, and one speaks twice. The labels of a
+    filled form (`목적: …`) are seen once each."""
+    if speaker_labels(text)[0] == "none":
+        return False
+    found = [m.group().strip() for line in text.splitlines() if (m := LABEL.match(TIMESTAMP.sub("", line.strip())))]
+    return len(set(found)) < len(found)
+
+
 def speaker_note(text: str, who: str) -> str:
     """A line for the transcript prompt when the speakers have no names, else ''."""
     kind, labels = speaker_labels(text)

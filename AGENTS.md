@@ -182,8 +182,8 @@ Staff whose role lists `web_search` and `web_fetch` read the public web only in 
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
 tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
 the bot writes the queries used under the reply.
-Web pages, files under `attachments/` or `drafts/`, and records whose body has the line `바깥 자료를 읽고 만든 초안`
-are outside text. Once a staff member has used a web tool, or a tool has given it text of such a file or record
+Web pages, files under `attachments/` or `drafts/`, a long text a person pasted beside their own words (Discord's
+`message.txt`), and records whose body has the line `바깥 자료를 읽고 만든 초안` are outside text. Once a staff member has used a web tool, or a tool has given it text of such a file or record
 (`read_file`, `grep`, `search`, `prep_meeting`, `suggest`; a title or an id counts, a path from `glob` does not) in a
 conversation, its `team_note` there writes nothing: the note becomes a
 [저장] [취소] card in the thread, and only the person who gave the work saves it. The mark goes with the words: whoever

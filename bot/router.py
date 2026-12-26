@@ -75,6 +75,7 @@ class Route:
     mentions: list[str] = field(default_factory=list)  # other people mentioned (user ids)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain the message is in (Messenger.read_conversation)
+    paste: str = ""               # Incoming.paste
     skipped: list[str] = field(default_factory=list)   # names of files sent along that this flow does not take
 
     made: list[str] = field(default_factory=list)      # ids the flow recorded (shared by copies of the route)
@@ -89,7 +90,8 @@ class Route:
         """The message as a route of `kind`, every field as received."""
         return cls(kind=kind, channel=msg.channel, user=msg.user, id=msg.id, thread=msg.thread,
                    reply_to=msg.reply_to, text=msg.text, files=list(msg.files), is_dm=msg.is_dm,
-                   mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation)
+                   mentions=list(msg.mentions), time=msg.time, conversation=msg.conversation,
+                   paste=msg.paste)
 
 
 def file_kind(f: FileRef) -> str:

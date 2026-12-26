@@ -123,7 +123,8 @@ class Said:
     text: str
     message: str = ""         # the messenger's message id
     at: float | None = None   # when it was said (epoch seconds)
-    web: bool = False         # staff words written after outside text (the web, a file): their reader has read it too
+    web: bool = False         # staff words written after outside text (the web, a file), or a person's with a paste:
+                              # their reader has read it too
 
 
 @dataclass

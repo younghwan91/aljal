@@ -758,7 +758,7 @@ class Secretary:
                                 "텍스트(.txt .vtt .srt)로 저장해 보내 주세요.")
                 return
             self._minutes(route, person, text, name)
-            if f.pasted:
+            if f.pasted and not transcripts.asks_minutes(route.text):
                 self.say(route, PASTED)
         self.each_file(route, route.files, read)
 

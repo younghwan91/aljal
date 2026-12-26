@@ -323,7 +323,7 @@ class StaffRunner:
                 block, web, ctx.decider = self.collab.projects.context(turn.job_id)
                 if web:
                     self._read_outside(turn, ctx)
-        if any(s.web for s in turn.inputs):   # a colleague's outside text comes with its words
+        if any(s.web for s in turn.inputs):   # a colleague's outside text, or what a person pasted, comes with its words
             self._read_outside(turn, ctx)
 
         said = [said_line(s.kind, s.speaker, s.title, s.text) for s in turn.inputs]
@@ -616,7 +616,7 @@ class StaffRunner:
             # for the colleagues this thread may call in later; a hand-off's words were said in the job's thread
             if s.kind == "person" and turn.kind not in ("assign", "request", DISCUSS):
                 self.memory.said(turn.conversation, s.speaker, said_line(s.kind, s.speaker, s.title, s.text),
-                                 heard=state.member.handle)
+                                 heard=state.member.handle, web=s.web)
         if state.heard is not None:
             self.memory.heard_up_to(state.member.handle, turn.conversation, state.heard)
 
