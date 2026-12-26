@@ -159,7 +159,10 @@ class TeamDesk:
         or the like, whose words were its caption, unless they name staff."""
         text = route.text
         named = self.org.leads_in(text) or self.org.members_in(text) or self.org.off_in(text)
-        if route.files and text.strip() and (named or not route.made or route.kind in ("transcript", "audio")):
+        talk = route.kind in ("transcript", "audio")
+        if talk and not named and transcripts.asks_minutes(text):   # what they asked for is what was done
+            return
+        if route.files and text.strip() and (named or not route.made or talk):
             self.sec.say(route, FILES_NOT_PASSED)
 
     def claims(self, msg: Incoming) -> bool:

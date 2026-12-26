@@ -402,7 +402,10 @@ class TeamModeTests(TeamBase):
         for line, data in (("", talk), ("이걸로 글 써줘", talk), ("회의록 만들어줘", "이름 없는 메모예요. " * 200),
                            ("어제 회의 정리 부탁해", "이름 없는 메모예요. " * 200)):
             with self.subTest(line=line):
+                before = len(self.client.sent)
                 self.assertEqual(self.send(self.attach(line, data)), "transcript")
+                self.assertEqual(any(FILES_NOT_PASSED in (m.content or "") for m in self.client.sent[before:]),
+                                 line == "이걸로 글 써줘")   # asked for minutes: that was done
         self.assertEqual(self.turns(), [])
         brief = "\n".join(f"항목{chr(0xAC00 + i)}: 신제품 소개 자료예요" for i in range(100))   # labels, nobody speaks twice
         self.assertEqual(self.send(self.attach("이걸로 글 써줘", brief)), "team")
