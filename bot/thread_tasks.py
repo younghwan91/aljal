@@ -193,8 +193,17 @@ def _words(it: dict, room: int) -> list[str]:
     return out
 
 
-def preview_card(preview: dict, today: dt.date, people: People, footer: str = "") -> Card:
-    """Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
+def _made_before(it: dict, made: Collection[dict]) -> str:
+    """The TASK of an item in `made` for the same person that has this one's title or rests on the same message, or ""."""
+    def same(key: str, x: dict) -> bool:
+        a, b = ("".join(str(i.get(key) or "").split()) for i in (it, x))
+        return bool(a) and a == b
+    return next((x["task"] for x in made if same("owner", x) and (same("title", x) or same("quote", x))), "")
+
+
+def preview_card(preview: dict, today: dt.date, people: People, footer: str = "",
+                 made: Collection[dict] = ()) -> Card:
+    """`made`: items this thread's earlier previews made. Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
     items, state, pid = preview["items"], preview["state"], str(preview["id"])
     gaps = missing(items, people, today) if state in ("open", "fixing") else []
     if state == "created":
@@ -210,6 +219,9 @@ def preview_card(preview: dict, today: dt.date, people: People, footer: str = ""
     lines = [head]
     if state in ("open", "fixing") and any(it.get("outside") for it in items):
         lines.append(f"INV-PEOPLE에 없는 사람의 말도 읽고 찾은 목록이라, 만드는 업무에 '{cards.OUTSIDE_LINE}' 줄이 붙어요.")
+    if state in ("open", "fixing") and (same := [f"{n}번 `{task}`" for n, it in enumerate(items, 1)
+                                                 if (task := _made_before(it, made))]):
+        lines.append(f"이 스레드에서 이미 만든 업무와 같아 보여요: {', '.join(same)}. 두 번 만들지 않으려면 [고치기]로 빼 주세요.")
     heads = [_item_line(n, it) for n, it in enumerate(items, 1)]
     room = max((MAX_CARD - sum(map(len, lines + heads))) // max(len(items), 1), MIN_ROOM)   # for each item's words
     for line, it in zip(heads, items):
@@ -272,6 +284,13 @@ class ThreadBook(StateDB):
             rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created'").fetchall()
         return {it["task"] for (items,) in rows for it in json.loads(items) if it.get("task")}
 
+    def made_in(self, channel: str, conversation: str) -> list[dict]:
+        """The items of this conversation that earlier previews made into TASKs."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created' AND channel = ? AND "
+                              "conversation = ?", (channel, conversation)).fetchall()
+        return [it for (items,) in rows for it in json.loads(items) if it.get("task")]
+
     def fixing(self) -> list[int]:
         with self._db() as db:
             return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
@@ -307,7 +326,9 @@ class ThreadTasks:
         return self.a.clock().date()
 
     def card(self, preview: dict, footer: str = "") -> Card:
-        return preview_card(preview, self._today(), self.a.people, footer)
+        made = [it for it in self.book.made_in(preview["channel"], preview["conversation"])
+                if self.a.store.read(it["task"])]
+        return preview_card(preview, self._today(), self.a.people, footer, made)
 
     def offer(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
               items: list[dict]) -> str:

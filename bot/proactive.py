@@ -251,7 +251,7 @@ class Proactive:
         return "ok"
 
     def reopen(self, value: str, note: str) -> None:
-        """A restart cut the recording off before it made a record: the card gets its buttons back."""
+        """The recording failed, or a restart cut it off, before it made a record: the card gets its buttons back."""
         if (offer := self.book.get(value)) and offer["state"] == "recorded":
             self.book.set(offer["id"], state="open")
             offer["state"] = "open"

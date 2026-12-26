@@ -1252,6 +1252,7 @@ PDF_NOT_ATTACHED = ("The attached PDF could not be attached (too large or unread
 TIMED_OUT = "시간이 너무 오래 걸려서 멈췄어요. 저장된 기록만 확인해 주세요."
 FAILED = "처리하다가 문제가 생겼어요. 잠시 뒤에 다시 해 주세요."
 BUSY = "지금 AI 요청이 많아서 처리하지 못했어요. 잠시 뒤에 다시 해 주세요."
+EMPTY = "빈 답이 와서 아무것도 하지 못했어요. 다시 말해 주세요. 파일이었다면 파일도 다시 보내 주세요."
 REJECTED = "AI 서비스가 요청을 받지 않아서 처리하지 못했어요. 다시 해도 같을 수 있으니 관리자에게 알려 주세요."
 NOT_RUN = "차례를 끝내서 실행하지 않았어요"   # the result of a tool call after `check` ended the turn
 # web searches and page reads (server tools: `check` never sees them) one loop may run; the loop ends after the call
@@ -1373,6 +1374,8 @@ class _TimedOut(Exception):
 
 def reply_text(res: LoopResult) -> str:
     """What the person is told: the model's last text, and why it stopped when it did not finish."""
+    if res.stop == "empty":
+        return EMPTY
     if res.stop == "end_turn":
         return res.text or "끝났어요."
     return (res.text + "\n" if res.text else "") + f"(끝까지 처리하지 못했어요: {STOP_REASONS.get(res.stop, res.stop)})"
@@ -1460,12 +1463,15 @@ class AgentRunner:
         its answer is finished. Tool results reaching TOOL_OUTPUT_LIMIT characters end it too (`output_limit`), and
         so does a call that takes the cost of `usages` past `cost_limit` USD (`cost_limit`; a call with no price
         counts as TURN_COST_DEFAULT).
+        An answer that ends with nothing said and nothing done (no tool that changes something succeeded) stops as
+        `empty`, not `end_turn`.
         `usages` (optional) is filled as calls are made, so a caller sees them if the loop
         raises."""
         usages = [] if usages is None else usages
         stop = "max_turns"
         web = 0                 # web searches and page reads this loop's calls ran
         read = 0                # characters of tool results this loop added
+        acted = False           # a tool that changes something succeeded
         start = len(messages)   # the answer is looked for in what this loop adds, never in older history
         container = None        # the code container the web tools' filtering opened; every later call reuses it
         for _ in range(self.settings.max_turns):
@@ -1526,6 +1532,7 @@ class AgentRunner:
                 args = block.input if isinstance(block.input, dict) else None
                 ctx.progress.step(tool_step(block.name, args if ctx.private else None))   # a file name says something
                 out, is_error = call(block.name, block.input)
+                acted = acted or not (is_error or block.name in SIDE_EFFECT_FREE or block.name == "ask_user")
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(no output)",
                                 "is_error": is_error})
                 if check is not None:
@@ -1545,4 +1552,6 @@ class AgentRunner:
         for m in reversed(messages[start:] if stop != "refusal" else []):
             if m["role"] == "assistant" and (text := answer_text(m["content"])):
                 break
+        if stop == "end_turn" and not text and not acted:
+            stop = "empty"
         return LoopResult(messages, usages, stop, text)

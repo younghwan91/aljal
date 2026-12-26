@@ -64,6 +64,11 @@ NOTICES: dict[str, str] = {
     "budget_company": ("오늘 AI 팀 전체 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
                        "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 "
                        "주세요."),
+    # one turn alone costs more than the day's budget: tomorrow it would be refused the same way
+    "budget_day_small": ("{team} 하루 예산 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 않았어요. "
+                         "aljal.toml의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
+    "budget_company_small": ("AI 팀 전체 하루 예산 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 "
+                             "않았어요. aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
     "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                             "계속하려면 이 스레드 밖, 채널에 새 글로 맡겨 주세요."),
     # one turn alone costs more than the job may: a new message would be refused the same way
@@ -98,6 +103,7 @@ _RAN_SQL = f"status IN ({', '.join(repr(s) for s in RAN)}) AND finished_at IS NO
 STOP_CODES = frozenset({
     "cost_limit", "web_limit", "output_limit", "max_turns",    # a cap of one turn (AgentRunner.loop)
     "max_tokens", "context_full", "refusal", "other_stop",     # how the model's answer ended; other: one we do not know
+    "empty",                                                   # nothing said and nothing done
     "tool_failures",                                           # MAX_CONSECUTIVE_FAILURES
     "time_limit",                                              # the turn's time was up between two calls
     "api_timeout", "api_busy", "api_rejected", "api_failed",   # llm.failure_kind; a call has what is left of the time
@@ -431,11 +437,12 @@ class TurnQueue(StateDB):
         return ""
 
     def done_asks(self, job: str, staff: str) -> list[Turn]:
-        """The staff member's turns of the job that ended `done` on what was asked of it (`ask`, `request`), oldest
-        first."""
+        """The staff member's turns of the job that ended `done`, or with an empty answer, on what was asked of it
+        (`ask`, `request`), oldest first."""
         with self._db() as db:
             rows = db.execute(f"SELECT {COLUMNS} FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
-                              "AND staff = ? AND kind IN ('ask', 'request') AND status = 'done' ORDER BY rowid",
+                              "AND staff = ? AND kind IN ('ask', 'request') AND (status = 'done' OR stop_reason = 'empty') "
+                              "ORDER BY rowid",
                               (job, job, staff)).fetchall()
         return [_turn(r) for r in rows]
 
@@ -838,6 +845,9 @@ class Dispatcher:
             if turn.source == "staff" and self.queue.paused(turn.job_id):
                 self.queue.finish(turn.id, "refused_cap", None)   # paused while it waited; already told
                 return
+            if turn.kind == "result" and turn.staff not in self.org().staff:
+                self.queue.finish(turn.id, "refused_cap", None)   # `settle` tells the person why, with the answers
+                return
             if notice := self.barred(turn):
                 self.queue.finish(turn.id, "refused_cap", None)
                 self._tell(turn, notice)
@@ -881,10 +891,12 @@ class Dispatcher:
         today = dt.datetime.now(tz).date()
         spent = self.queue.spent_today(team.name, today, tz)
         if team.budget_usd_per_day - spent < est * (team_running + 1):
-            return NOTICES["budget_day"].format(team=team.name, budget=team.budget_usd_per_day, spent=spent)
+            kind = "budget_day_small" if team.budget_usd_per_day < est else "budget_day"
+            return NOTICES[kind].format(team=team.name, budget=team.budget_usd_per_day, spent=spent)
         spent = self.queue.spent_today(None, today, tz)
         if org.budget_usd_per_day - spent < est * (running + 1):
-            return NOTICES["budget_company"].format(budget=org.budget_usd_per_day, spent=spent)
+            kind = "budget_company_small" if org.budget_usd_per_day < est else "budget_company"
+            return NOTICES[kind].format(budget=org.budget_usd_per_day, spent=spent)
         spent = self.queue.spent_in(turn.job_id)
         budget = team.budget_usd_per_project + self.queue.limits(turn.job_id)[1]
         if budget - spent < est * (job_running + 1):
