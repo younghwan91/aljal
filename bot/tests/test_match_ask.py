@@ -84,6 +84,18 @@ class MatchAskTests(tc.SlackChaseTests):
         brief = self.store.run_script("report.py", "--owner", "@jun", "--today", "2026-12-08").stdout
         self.assertNotIn("이 맞는지", brief)
 
+    def test_another_approval_number_is_asked_about_and_either_answer_leaves_one_expense_per_payment(self):
+        """The same lunch two days running, or one number misread from the photo: only the spender knows."""
+        for action, payments in ((YES, 1), (NO, 2)):
+            with self.subTest(action):
+                self.setUp()
+                self.assertTrue(self.store.update(LUNCH, {"approval_no": "41000002", "merchant": "에이치푸드"}).ok)
+                post = self.ask()
+                self.assertIn("승인번호가 달라서 여쭤봐요 (지출 41000002, 카드 내역 41000001)", str(post["blocks"]))
+                self.assertEqual(self.click(post, action), "ok")
+                lunches = [d for d in self.store.all_of("expense") if "에이치푸드" in d["merchant"]]
+                self.assertEqual(len(lunches), payments)
+
     def test_a_refused_payment_nobody_owns_stays_in_the_brief(self):
         fakes.write_record(self.root, "expenses", *tc.expense("EXP-20261129-01", "@minji", "서점", "4821", amount=7000))
         self.assertEqual(self.click(self.ask(), NO), "ok")

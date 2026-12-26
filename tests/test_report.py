@@ -197,6 +197,24 @@ class CancelledPaymentTests(unittest.TestCase):
         self.assertNotIn("EXP-", self.cli("@minji"))
         self.assertIn(line, self.cli("@jun", status="needs_info"))
 
+    def test_a_partial_refund_stays_until_the_amount_is_what_was_paid(self):
+        for amount, listed in ((120000, True), (90000, False)):
+            with self.subTest(amount), tempfile.TemporaryDirectory() as tmp:
+                root, folder = Path(tmp, "records"), Path(tmp, "cards")
+                root.mkdir()
+                folder.mkdir()
+                (folder / "a.csv").write_text("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026-12-04,4821,가구나라,120000,111\n"
+                                              "2026-12-06,4821,가구나라,-30000,111\n", encoding="utf-8")
+                (root / "EXP-20261204-01.md").write_text(self.EXPENSE.format(
+                    state="matched", ref="cards/a.csv#2", status="recorded", more="").replace("120000", str(amount)),
+                    encoding="utf-8")
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    report.main([str(root), "--today", "2026-12-14", "--owner", "@jun"])
+                self.assertEqual("## 카드 결제가 일부 취소된 지출 (1)" in buf.getvalue(), listed)
+                self.assertEqual("30,000원이 취소돼 낸 금액은 90,000원이에요" in buf.getvalue(), listed)
+                self.assertNotIn("지우", buf.getvalue())
+
     def test_an_approval_that_lists_it_is_named_and_no_other(self):
         """A record taken away while an approval still lists it blocks every later receipt of that approval."""
         def shown(listed):

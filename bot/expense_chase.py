@@ -425,6 +425,9 @@ class ExpenseChase:
         if maybe := [c for c in maybe if not c["sure"]]:
             lines.append(f"• 취소된 결제일 수 있는 지출 {len(maybe)}건 (사람이 확인해 주세요): " + ", ".join(
                 " 또는 ".join(f"`{i}`" for i in c["expenses"]) + f" ({_row(c['ref'])})" for c in maybe[:10]))
+        if part := result.get("refunded_matched"):
+            lines.append(f"• 결제가 일부 취소돼 금액을 고쳐야 하는 지출 {len(part)}건 (사람이 확인해 주세요): " + ", ".join(
+                f"`{c['id']}` {cards.won(c['amount'])} → {cards.won(c['net'])}" for c in part[:10]))
         if unread := result.get("unread"):
             lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
                          + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))

@@ -618,6 +618,84 @@ class OpenQuestionTests(Base):
         self.assertEqual(result["no_receipt"], [])
 
 
+class OtherNumberTests(Base):
+    """Two approval numbers that differ are two payments, or one was misread from the photo: never a sure match."""
+    FIRST, SECOND = "2026-12-08,4821,할매국밥,9000,41000001", "2026-12-09,4821,할매국밥,9000,41000002"
+
+    def lunch(self, no="41000002", n=1, last4="4821", merchant="할매국밥", **k):
+        text = expense(f"EXP-20261209-0{n}", "2026-12-09", 9000, merchant, **k,
+                       extra=f'approval_no: "{no}"\n' if no else "")
+        self.add(text if last4 else text.replace('card_last4: "4821"\n', ""))
+
+    def test_the_lunch_of_the_day_before_is_a_question_and_its_own_line_takes_over(self):
+        self.lunch()
+        result = self.run_match(self.card([self.FIRST], name="a.csv"))
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/a.csv#2"))
+        self.assertEqual(len(result["unasked"]), 1)
+        result = self.run_match(self.card([self.FIRST, self.SECOND], name="b.csv"))   # nobody answered yet
+        self.assertEqual(self.state("EXP-20261209-01"), ("matched", "cards/b.csv#3"))
+        self.assertEqual([r["approval_no"] for r in result["no_receipt"]], ["41000001"])
+
+    def test_a_number_misread_by_one_digit_is_a_question(self):
+        self.lunch("41000003")
+        self.assertEqual(self.run_match(self.card([self.SECOND]))["no_receipt"], [])
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/card.csv#2"))
+
+    def test_a_line_without_another_number_is_asked_about_first(self):
+        self.lunch(merchant="다른이름")
+        self.run_match(self.card([self.SECOND.replace("41000002", "41000009"), "2026-12-06,4821,할매국밥,9000,"]))
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/card.csv#3"))
+
+    def test_a_match_that_is_there_stays(self):
+        self.lunch(state="matched", ref="cards/card.csv#2")
+        self.assertEqual(self.run_match(self.card([self.FIRST]))["changes"], [])
+
+    def test_the_number_decides_when_the_receipt_hides_the_cards_digits(self):
+        for merchant in ("할매국밥", "제이컴퍼니"):
+            with self.subTest(merchant):
+                self.lunch(last4="", merchant=merchant)
+                self.run_match(self.card([self.SECOND.replace("41000002", "41000001"), self.SECOND]))
+                self.assertEqual(self.state("EXP-20261209-01"), ("matched", "cards/card.csv#3"))
+
+    def test_its_cancelled_payment_is_named_when_the_receipt_hides_the_cards_digits(self):
+        self.lunch(last4="", merchant="제이컴퍼니")
+        found = self.run_match(self.card([self.SECOND, "2026-12-10,4821,할매국밥,-9000,41000002"]))["cancelled_unmatched"]
+        self.assertEqual([(c["expenses"], c["sure"]) for c in found], [(["EXP-20261209-01"], True)])
+
+
+class PartialRefundTests(Base):
+    PAID, BACK = "2026-12-07,4821,쿠팡,90000,1", "2026-12-09,4821,쿠팡,-30000,1"
+
+    def refunded(self, *csvs):
+        return [(c["id"][-2:], c["amount"], c["net"]) for c in self.run_match(*csvs)["refunded_matched"]]
+
+    def test_named_until_the_amount_is_what_is_left(self):
+        first, later = self.card([self.PAID], name="a.csv"), self.card([self.BACK], name="b.csv")
+        for amount, want in ((90000, [("01", 90000, 60000)]), (60000, [])):
+            with self.subTest(amount):
+                self.add(expense("EXP-20261207-01", "2026-12-07", amount, "쿠팡", extra='approval_no: "1"\n'))
+                self.run_match(first)
+                self.assertEqual(self.refunded(later), want)
+                self.assertEqual(self.refunded(first, later), want)
+
+    def test_the_command_prints_it(self):
+        self.add(expense("EXP-20261207-01", "2026-12-07", 90000, "쿠팡", extra='approval_no: "1"\n'))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            match.main([str(self.card([self.PAID, self.BACK])), "--root", str(self.root)])
+        self.assertIn("- EXP-20261207-01 90,000원 -> 60,000원 (cards/card.csv#2, 30,000원 취소됨)", buf.getvalue())
+
+
+class NoNumberCancellationTests(Base):
+    def test_the_last_payment_before_it_is_the_cancelled_one(self):
+        rows = ["2026-12-07,4821,할매국밥,9000,", "2026-12-09,4821,할매국밥,9000,", "2026-12-09,4821,할매국밥,-9000,",
+                "2026-12-10,4821,할매국밥,9000,"]
+        for order in (rows, rows[::-1]):
+            with self.subTest(order[0]):
+                left = self.run_match(self.card(order))["no_receipt"]
+                self.assertEqual(sorted(r["date"] for r in left), ["2026-12-07", "2026-12-10"])
+
+
 class WriteTests(Base):
     def test_only_two_lines_change(self):
         text = expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식").replace("\n", "\r\n").replace(

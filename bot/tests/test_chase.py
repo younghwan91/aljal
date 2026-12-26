@@ -851,6 +851,12 @@ class SlackChaseTests(unittest.TestCase):
         self.assertIn("취소된 결제일 수 있는 지출 1건 (사람이 확인해 주세요): `EXP-20261202-01` (2행)", text)
         self.assertNotIn("지출로 남아 있는", text)
 
+    def test_a_partial_refund_of_a_recorded_expense_is_told_with_both_amounts(self):
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.02,****1111,택시,8000,30000005\n"
+                    "2026.12.03,****1111,택시,-3000,30000005\n".encode())
+        self.assertIn("결제가 일부 취소돼 금액을 고쳐야 하는 지출 1건 (사람이 확인해 주세요): `EXP-20261202-01` 8,000원 → 5,000원",
+                      self.slack.posts_to("D1")[-1]["text"])
+
     def test_a_partly_cancelled_payment_is_told(self):
         self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호,승인상태,취소금액\n"
                     '2026.12.05,****4821,하늘전자,"900,000",31000001,부분취소,"100,000"\n'.encode())
