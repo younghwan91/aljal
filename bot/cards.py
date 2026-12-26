@@ -356,7 +356,7 @@ def decision_card(doc: dict, body: str = "", thread: str | None = None) -> Card:
     if thread:
         lines.append(f"협의 스레드: <#{thread}>")
     lines.append(f"정하면 `records/decisions/{i}.md`의 `결정`을 채우고, status를 accepted나 rejected로 바꾼 뒤 "
-                 "reviewed_by에 본인 핸들을 적어 주세요.")
+                 "본인 핸들을 `reviewed_by: \"@핸들\"`처럼 따옴표까지 적어 주세요.")
     return no_links(Card(f"결정이 필요해요: {i}", f"**결정이 필요해요** `{i}` {doc.get('title', '')}", tuple(lines)))
 
 

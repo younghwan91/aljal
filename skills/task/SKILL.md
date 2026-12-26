@@ -77,7 +77,7 @@ metadata:
 - 막혔으면 `status: blocked`와 `blocked_reason`을 쓴다. 풀리면 전 상태(open 또는 doing)로 돌린다.
 - 기한은 시킨 사람이 동의했을 때만 `due`와 `due_text`를 고친다.
 - 기한·담당을 바꾸면 `## 변경 기록`(없으면 본문 끝에 만든다)에 `- YYYY-MM-DD HH:MM @바꾼사람: 기한 2026-12-11 → 2026-12-12 (이유)` 한 줄을 더한다. 형식은 validate.py가 확인한다.
-- 완료·취소는 사람이 `reviewed_by`에 자기 핸들을 적고 status를 바꾼다.
+- 완료·취소는 사람이 자기 핸들을 `reviewed_by: "@핸들"`처럼 따옴표까지 적고 status를 바꾼다.
 - 바꾼 뒤에도 `python3 scripts/validate.py records/`.
 
 ## 끝나면 보고

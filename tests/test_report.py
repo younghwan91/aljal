@@ -285,6 +285,27 @@ class LeaverTests(unittest.TestCase):
                 self.cli(status, **kw)
                 self.assertEqual(self.expenses, listed)
 
+    def test_their_open_tasks_too(self):
+        def task(n, who, **k):
+            return doc({"type": "task", "id": f"TASK-000{n}", "title": "정리", "owner": who, "requested_by": who,
+                        "due": "2026-12-11", "status": "open", **k})
+        people = doc({"type": "people", "id": "INV-PEOPLE"},
+                     "## 목록\n\n| 핸들 | 상태 |\n|---|---|\n| @minji | 퇴사 2026-12-10 |\n| @jun | 재직 |\n| @hana | 재직 |\n")
+        line = doc({"type": "external-meeting", "id": "EXT-20261201-01", "title": "미팅", "owner": "@jun"},
+                   "## 액션아이템\n\n- [ ] 견적 보내기 (@minji, ~2026-12-14)\n")
+        docs = [people, task(1, "@minji"), task(2, "@jun"), task(3, "@minji", status="done"), line]
+
+        def late(owner, stands_in):
+            rep = report.build(docs, MONDAY, 7, owner, stands_in=stands_in)
+            return ids(rep["tasks_overdue"]), ids(rep["tasks_today"]), report.to_markdown(rep, MONDAY, owner)
+        self.assertEqual(late("@hana", False)[:2], ([], []))
+        overdue, today, text = late("@hana", True)
+        self.assertEqual((overdue, today), (["TASK-0001"], ["EXT-20261201-01"]))
+        self.assertIn("담당 @minji 지금 구성원 아님: `records/`에서 `TASK-0001` 파일의 `owner`를 새 담당의 `\"@핸들\"`로 바꿔 주세요", text)
+        self.assertIn("담당 @minji 지금 구성원 아님: `records/`에서 `EXT-20261201-01` 파일의 이 줄을 새 담당으로 바꿔 주세요", text)
+        self.assertEqual(late("@jun", False)[0], ["TASK-0002"])
+        self.assertNotIn("구성원 아님", late("@jun", False)[2])
+
     def test_nobody_else_gets_them(self):
         self.assertEqual(self.cli("퇴사 2026-12-13", owner="@jun")[:2], (["APR-0002"], ["Notion", "Figma"]))
         self.assertEqual(self.cli("퇴사 2026-12-13", channel="#ops")[:2], ([], []))
@@ -325,7 +346,7 @@ class ReviewTests(unittest.TestCase):
         decision = doc({**base, "type": "decision", "id": "DEC-0001", "status": "proposed"})
         lines = md(decision, doc({**base, "type": "project", "id": "PRJ-0001", "status": "review"}))
         how = lines[lines.index("## 검토 대기 초안 (2)") + 1]
-        for word in ("`records/`", "`reviewed_by`", "`status`", "`accepted`", "[승인]"):
+        for word in ("`records/`", '`reviewed_by: "@핸들"`', "`status`", "`accepted`", "[승인]"):
             self.assertIn(word, how)
         self.assertNotIn("품의", how)
         only_draft = md(doc({**base, "type": "approval", "id": "APR-0001", "status": "draft"}))
@@ -531,6 +552,31 @@ class FormatTests(unittest.TestCase):
         for owner, want in (("@minji", ["@hana"]), ("@hana", ["@hana"]), (None, [])):
             rows = report.build(docs, MONDAY, 7, owner, approval=approval)["expenses_unapproved"]
             self.assertEqual([r["approver"] for r in rows], want, owner)
+
+    def test_a_record_that_cannot_be_read_is_named_to_whoever_gets_the_teams_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "records")
+            for name, by in (("decisions/DEC-0001", "@hana"), ("decisions/DEC-0002", '"@hana"'),
+                             ("offboarding/OFF-20261231-jun", "@hana")):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / f"{name}.md").write_text(f"---\ntype: decision\nid: {name[-8:]}\nreviewed_by: {by}\n---\n",
+                                                 encoding="utf-8")
+            (root / "memory.md").write_text("- 줄 (@hana, 2026-12-01)\n", encoding="utf-8")
+            (root / "teams/dev").mkdir(parents=True)
+            (root / "teams/dev/notes.md").write_text("- 줄 (@hana, 2026-12-01)\n", encoding="utf-8")
+            dec, off = "records/decisions/DEC-0001.md", "records/offboarding/OFF-20261231-jun.md"
+            for channel, owner, named in (("", "@hana", [dec, off]), ("", "@jun", []), ("", None, [dec]),
+                                          ("#ops", None, [dec]), ("#ops", "@hana", [off])):   # who leaves: no channel
+                with self.subTest(channel=channel, owner=owner):
+                    Path(tmp, "aljal.toml").write_text(
+                        f'[approval]\napprover = "@hana"\n[brief]\nchannel = "{channel}"\n', encoding="utf-8")
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        report.main([str(root), "--today", "2026-12-14", *(["--owner", owner] if owner else [])])
+                    self.assertEqual([x for x in (dec, off, "DEC-0002", "memory.md", "notes.md") if x in buf.getvalue()],
+                                     named)
+                    if named:
+                        self.assertIn('`"@핸들"`', buf.getvalue())
 
     def test_a_file_that_is_not_utf8_does_not_stop_the_brief(self):
         with tempfile.TemporaryDirectory() as tmp:
