@@ -526,17 +526,18 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             if not _refused(e, r, whole_file=True):   # one no, not one question for every lunch of that price
                 pairs3.append((days, -sim, e.id, order[id(r)], e, r))
     assign(pairs2, "matched", "amount+date+merchant")
+    # once the surer matches have their rows: a payment another statement's candidate waits for is no guess for a
+    # second expense, and not one without a receipt, also when this statement repeats it
+    for e in expenses:
+        if e.state == "candidate" and e not in done and e.ref.rsplit("#", 1)[0] not in files and e.ref in by_ref \
+                and not by_ref[e.ref].used_by:
+            by_ref[e.ref].used_by = e.id
     assign(pairs3, "candidate", "amount+date")
 
     for e in open_:
         if e not in done and e.state == "candidate":
             # its row is gone from this statement (or taken by a better match): start over
             e.state, e.ref, e.rule, e.changed = "unmatched", "", "", True
-    # last, so that a surer match had the row first: a payment another statement's candidate waits for is not
-    # one without a receipt, also when this statement repeats it
-    for e in expenses:
-        if e.state == "candidate" and e.ref in by_ref and not by_ref[e.ref].used_by:
-            by_ref[e.ref].used_by = e.id
 
 
 def cancelled_unmatched(gone: list[CardRow], expenses: list[Expense], settled: set[str]) -> list[dict]:

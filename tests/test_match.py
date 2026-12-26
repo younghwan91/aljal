@@ -606,6 +606,18 @@ class RefusedTests(Base):
         self.assertEqual(self.run_match(self.card([self.ROW]))["changes"], [])
 
 
+class OpenQuestionTests(Base):
+    def test_a_payment_asked_about_in_another_statement_is_not_offered_to_a_second_expense(self):
+        first, second = "2026-12-09,4821,(주)에이치푸드,9000,111", "2026-12-09,4821,(주)에이치푸드,9000,112"
+        self.add(expense("EXP-20261209-01", "2026-12-09", 9000, "할매국밥"))
+        self.run_match(self.card([first]))
+        self.add(expense("EXP-20261209-02", "2026-12-09", 9000, "할매국밥"))
+        result = self.run_match(self.card([first, second], name="later.csv"))
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/card.csv#2"))
+        self.assertEqual(self.state("EXP-20261209-02"), ("candidate", "cards/later.csv#3"))
+        self.assertEqual(result["no_receipt"], [])
+
+
 class WriteTests(Base):
     def test_only_two_lines_change(self):
         text = expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식").replace("\n", "\r\n").replace(
