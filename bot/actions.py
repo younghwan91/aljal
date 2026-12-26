@@ -178,6 +178,22 @@ class Actions:
             log.exception("card of %s failed", doc_id)
             return "failed"
 
+    def confirmed_again(self, doc_id: str) -> None:
+        """Redraw the card of a confirmed expense that changed. Without one, a new card goes out when it still has a
+        button ([사후 품의 올리기]): the brief points there."""
+        loaded, known = self.store.read(doc_id), self.state.card(doc_id)
+        if not loaded or loaded[0].get("status") != "recorded":
+            return
+        card, user = self.confirmed_view(*loaded), self.people.user_for(loaded[0].get("owner"))
+        if known:
+            self.redraw(*known, card)
+        elif card.buttons and user:
+            try:
+                sent = self.messenger.send_dm(user, card)
+                self.state.set_card(doc_id, sent.channel, sent.message)
+            except Exception:
+                log.exception("card of %s failed", doc_id)
+
     def take_card(self, doc_id: str, before: str | None) -> None:
         """The record waits for another person than `before` now: the card `before` has loses its buttons, and the next
         `send_card` posts a new one to whom it waits for. The card of someone who left stays as it is."""
@@ -534,11 +550,12 @@ class Actions:
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
         late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
         unspent = approvals.unspent_for(self.store, doc) if late else ()
+        twin = expense_checks.twin_line(self.store, doc) if buttons else ""
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent)), left
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent, twin)), left
         return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late, unspent=unspent,
-                                        twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
+                                        twin=twin)),
                 list(checks.missing))
 
     def confirmed_view(self, doc: dict, body: str) -> Card:
@@ -693,7 +710,7 @@ class Actions:
             if known and x.get("status") in DRAFT:
                 self.try_card(x["id"])
             elif known and x.get("status") == "recorded":
-                self.redraw(*known, self.confirmed_view(*self.store.read(x["id"])))
+                self.confirmed_again(x["id"])
         return "ok"
 
     # ------------------------------------------------------------------ task

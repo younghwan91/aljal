@@ -546,6 +546,11 @@ def _other_amount(x: Expense, doc: dict, body: str) -> bool:
             and x.amount != doc.get("amount") and not _before_refund(x, doc, body))
 
 
+def _less_charged(x: Expense, doc: dict, body: str) -> bool:
+    """Another amount under the statement's own approval number: points used, a refund or a tip."""
+    return _other_amount(x, doc, body) and expense_checks.same_number({"approval_no": x.approval_no}, doc)
+
+
 def another_payment(store: RecordStore, x: Expense, doc: dict, body: str) -> bool:
     """Whether this receipt is clearly not that of the card payment `doc`: both have an approval number and it differs,
     so does the amount, and the day or the shop too (one field alone may be misread). Without two numbers to compare it
@@ -561,18 +566,20 @@ def another_payment(store: RecordStore, x: Expense, doc: dict, body: str) -> boo
                 and match.merchant_similarity(x.merchant, str(doc["merchant"])) < match.SIMILAR)
 
 
-def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=(), *, approvals: set[str], threshold: int) -> list[str]:
+def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=(), *, approvals: set[str], threshold: int,
+                 joined: bool = False) -> list[str]:
     """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement.
     `keep`: fields just moved here from the draft of the same receipt (expense_merge.py), which stay, as does an
-    approval the draft has already."""
+    approval the draft has already. `joined`: the person said that this receipt's own draft is this payment, so another
+    amount under the same approval number is no disagreement."""
     loaded = tb.store.read(doc_id)
     if not loaded:
         return [f"`{doc_id}`을(를) 찾지 못했어요."]
     doc, body = loaded
     if not x.is_expense:
         return [x.reason or "영수증이 아니라서 아무것도 바꾸지 않았어요."]
-    differ = []
-    if _other_amount(x, doc, body):
+    differ, less = [], _less_charged(x, doc, body)
+    if _other_amount(x, doc, body) and not (less and joined):
         differ.append(f"금액 {x.amount:,}원 (카드 내역 {int(doc['amount']):,}원)")
     if x.date and doc.get("date") and x.date != str(doc.get("date")):
         differ.append(f"날짜 {x.date} (카드 내역 {doc['date']})")
@@ -580,9 +587,10 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=(), *, approvals: se
         differ.append(f"카드 끝 {x.card_last4} (카드 내역 {doc['card_last4']})")
     if differ:
         return [f"영수증이 카드 내역과 달라서 사진만 붙이고 `{doc_id}`의 내용은 바꾸지 않았어요: {', '.join(differ)}. "
-                "맞는 영수증인지 확인해 주세요."]
+                "맞는 영수증인지 확인해 주세요."
+                + (" 승인번호는 같아요. 포인트나 부분취소 때문이면 카드에서 나간 금액 그대로 두면 돼요." if less else "")]
     stated = set(x.from_message)
-    vat = None if _foreign(x) or _before_refund(x, doc, body) or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
+    vat = None if less or _foreign(x) or _before_refund(x, doc, body) or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
     fields = {"evidence": x.evidence, "vat": vat, "merchant_biz_no": x.merchant_biz_no,
               "approval_no": x.approval_no, "time": x.time}
     unlinked = []
@@ -605,7 +613,9 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=(), *, approvals: se
             return [f"사진은 `{doc_id}`에 붙였지만 내용은 바꾸지 않았어요. 같은 승인번호가 이미 `{other.group(1)}`에 있어요. 같은 "
                     "결제인지 확인해 주세요."]
         return [f"사진은 `{doc_id}`에 붙였지만 읽은 내용은 저장하지 못했어요. 확인 카드의 [고칠게요]로 알려 주세요."]
-    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *unlinked, *x.notes]
+    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.",
+            *([f"영수증은 {x.amount:,}원인데 회사가 낸 돈은 카드에서 나간 {int(doc['amount']):,}원이라 그 금액으로 뒀어요."] if less else []),
+            *unlinked, *x.notes]
 
 
 def propose(tb: Toolbox, x: TaskList, read: thread_tasks.ReadBack, before: list[dict] | None = None) -> str:

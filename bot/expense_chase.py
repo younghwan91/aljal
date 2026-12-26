@@ -202,10 +202,12 @@ class ExpenseChase:
         known = collections.defaultdict(list)
         for e in self.store.all_of("expense"):
             known[_approval(e.get("approval_no"))].append(e)
-        rows, already = [], 0
+        rows, already, other = [], 0, []   # other: recorded already, over another amount than the card paid
         for r in result["no_receipt"]:
-            if any(expense_checks.same_approval(r, e) for e in known.get(_approval(r.get("approval_no")), ())):
+            if e := next((e for e in known.get(_approval(r.get("approval_no")), ()) if expense_checks.same_approval(r, e)), None):
                 already += 1     # recorded already (another statement, another payment method)
+                if e.get("amount") != r["amount"]:
+                    other.append((e, r))
             else:
                 rows.append(r)
         later = len(rows[MAX_DRAFTS:])
@@ -239,7 +241,7 @@ class ExpenseChase:
             for doc_id, _ in items:
                 if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
-        summary = self._summary(rel, result, found, made, already, left, failed, unsent, asked)
+        summary = self._summary(rel, result, found, made, already, left, failed, unsent, asked, other)
         if later:
             summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 파일을 다시 보내면 "
                         "이어서 물어볼게요.")
@@ -287,7 +289,11 @@ class ExpenseChase:
                 return ""
             row = next((r for r in result["no_receipt"] if r["ref"] == ref), None) or (
                 match_ask.line_of(self.store, ref) if taken else None)   # `taken`: only by the refusal, see _not_refused
-            if not row or any(expense_checks.same_approval(row, e) for e in self.store.all_of("expense")):
+            held = next((e for e in self.store.all_of("expense") if row and expense_checks.same_approval(row, e)), None)
+            if held and held.get("match_state") == "unmatched" and held.get("match_ref") == ref:   # the one they said no for
+                return (f"그 결제는 승인번호와 카드가 `{held['id']}`과(와) 같아서 따로 적지 않았어요. `{held['id']}`의 승인번호를 잘못 "
+                        "읽었으면 번호를 고친 뒤 카드 내역을 다시 보내 주세요.")
+            if not row or held:
                 return "그 결제는 취소됐거나 다른 지출에 이미 있어서 따로 적지 않았어요."
             owner, _ = self._holder(row.get("card_last4"))
             doc_id = self._draft(row, owner, handle)[0] if owner else None
@@ -399,7 +405,7 @@ class ExpenseChase:
             text += f" {reused}건은 지난번 같은 가맹점의 확정 기록으로 계정·용도를 채웠어요. 다르면 사진이나 사유로 알려 주세요."
         self.actions.notify(owner, text)
 
-    def _summary(self, rel, result, found, made, already, left, failed, unsent, asked=0) -> str:
+    def _summary(self, rel, result, found, made, already, left, failed, unsent, asked=0, other=()) -> str:
         from .expense_checks import for_person   # it imports this module
         changes = result["changes"]
         matched = sum(1 for c in changes if c["state"] == "matched")
@@ -415,6 +421,9 @@ class ExpenseChase:
                          + ", ".join(f"{o} {len(v)}건" for o, v in sorted(made.items())))
         if already:
             lines.append(f"  - 같은 승인번호로 이미 기록된 결제 {already}건은 건너뛰었어요")
+        if other:
+            lines.append(f"  - 그중 {len(other)}건은 금액이 달라요 (사람이 확인해 주세요. 회사가 낸 돈은 카드에서 나간 금액이에요): " + ", ".join(
+                f"`{e['id']}` {cards.won(e.get('amount'))} (카드에서 나간 금액 {cards.won(r['amount'])})" for e, r in other[:10]))
         if left:
             cards_left = sorted({r.get("card_last4") or "번호 없음" for r in left})
             lines.append(f"  - 쓴 사람을 몰라 남긴 결제 {len(left)}건 (카드 {', '.join(cards_left)}): "
@@ -620,7 +629,7 @@ class ExpenseChase:
             with store.doc_lock(doc_id):   # it puts the purpose into the body it reads
                 lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id, keep=moved.fields,
                                         approvals=l1.candidate_approvals(store, person.handle),
-                                        threshold=sec.config().approval.threshold)
+                                        threshold=sec.config().approval.threshold, joined=bool(gone))
         if gone:
             lines.insert(0, f"`{gone[0]['id']}`은(는) `{doc_id}`와(과) 같은 결제라서 지우고, 사진은 `{doc_id}`에 붙였어요."
                             + (f" 거기 적혀 있던 것도 옮겼어요: {', '.join(moved.told)}." if moved.told else "")

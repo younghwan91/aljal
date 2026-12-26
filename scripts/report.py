@@ -258,7 +258,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
 
         nobody = typ == "expense" and left(data.get("owner"))   # someone has to take it over
         whose = mine(data.get("owner")) or (stands_in and nobody)
-        gone = {"left": True} if nobody else {}
+        gone = {"left": _handover(data)} if nobody else {}
         if typ == "expense" and whose and waits_for_receipt(data):
             paid = _date(data.get("date"))
             days = (today - paid).days if paid else 0
@@ -324,7 +324,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                      "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"],
                      "others": [x for x in c["expenses"] if x != i],
                      "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])],
-                     **({"net": c["net"], "refunded": c["refunded"]} if partly else {}), **({"left": True} if nobody else {})})
+                     **({"net": c["net"], "refunded": c["refunded"]} if partly else {}), **({"left": _handover(data)} if nobody else {})})
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
     out["records_unreadable"] = [{"file": name} for name in unread or []]
@@ -347,10 +347,25 @@ def _rule_texts(data: dict, rules: dict | None) -> list[str]:
     return [w["text"] for w in expense_rules.warnings(data, rules)] if rules else []
 
 
+def _handover(data: dict) -> str:
+    """What works for an open expense of someone who left: the bot changes only a draft it made itself."""
+    if data.get("status") == "needs_info":
+        return "bot" if data.get("created_by") == "agent" else "owner"
+    return "match" if data.get("match_state") == "candidate" else "none"
+
+
+HANDOVER = {
+    "bot": ": 봇에게 `{doc} 쓴 사람을 @핸들로 바꿔 줘`라고 해 주세요",
+    "owner": ": `records/expenses/{doc}.md`의 `owner`를 새 담당의 `\"@핸들\"`로 바꿔 주세요",
+    "match": ": `records/expenses/{doc}.md`의 `match_state`를 그 결제가 맞으면 `matched`로 (금액이 다르면 `amount`도 카드 내역대로), "
+             "아니면 `unmatched`로 바꿔 주세요",
+    "none": "",   # its line or its section says what to do
+}
+
+
 def _marks(x: dict) -> str:
     return ((f" · 회사 규칙: {', '.join(x['rules'])}" if x.get("rules") else "")
-            + (f" · 쓴 사람 {x['owner']} 지금 구성원 아님: 봇에게 `{x['doc']} 쓴 사람을 @핸들로 바꿔 줘`라고 해 주세요"
-               if x.get("left") else ""))
+            + (f" · 쓴 사람 {x['owner']} 지금 구성원 아님" + HANDOVER[x["left"]].format(doc=x["doc"]) if x.get("left") else ""))
 
 
 def _str(v):

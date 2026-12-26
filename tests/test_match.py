@@ -202,10 +202,9 @@ class ExampleTests(Base):
 class RuleTests(Base):
     def test_approval_number_beats_amount(self):
         self.add(expense("EXP-20261205-01", "2026-12-05", 1000, "가게", extra='approval_no: "0012345"\n'))
-        # Excel dropped the leading zeros of the approval number; the amount differs (tip added)
-        p = self.card(["2026-12-06,****4821,전혀 다른 이름,1100,12345"])
-        self.run_match(p)
-        self.assertEqual(self.state("EXP-20261205-01"), ("matched", "cards/card.csv#2"))
+        # Excel dropped the leading zeros of the approval number
+        self.run_match(self.card(["2026-12-05,****4821,가게,1000,", "2026-12-06,****4821,전혀 다른 이름,1000,12345"]))
+        self.assertEqual(self.state("EXP-20261205-01"), ("matched", "cards/card.csv#3"))
 
     def test_days_and_merchant(self):
         cases = [("2026-12-08", "정담한식", "matched"),      # 3 days, same shop
@@ -673,6 +672,84 @@ class OtherNumberTests(Base):
         self.lunch(last4="", merchant="제이컴퍼니")
         found = self.run_match(self.card([self.SECOND, "2026-12-10,4821,할매국밥,-9000,41000002"]))["cancelled_unmatched"]
         self.assertEqual([(c["expenses"], c["sure"]) for c in found], [(["EXP-20261209-01"], True)])
+
+
+class SameNumberOtherAmountTests(Base):
+    """Points or a refund: the receipt says 30,000, the card paid 27,000, and the receipt hides the card's digits."""
+    ROW = "2026-12-03,4821,이마트,27000,41001000"
+
+    def receipt(self, date="2026-12-03", merchant="이마트", no="41001000", last4="", **k):
+        self.add(expense("EXP-20261203-01", date, 30000, merchant, extra=f'approval_no: "{no}"\n', **k)
+                 .replace('card_last4: "4821"\n', f'card_last4: "{last4}"\n' if last4 else ""))
+
+    def test_it_is_a_question_and_no_payment_without_a_receipt(self):
+        for name, fields in {"same shop": {}, "another shop": {"merchant": "신세계"}, "a day 3 days off": {"date": "2026-12-06"}}.items():
+            with self.subTest(name):
+                self.receipt(**fields)
+                found = self.run_match(self.card([self.ROW]))
+                self.assertEqual(self.state("EXP-20261203-01"), ("candidate", "cards/card.csv#2"))
+                self.assertEqual(found["no_receipt"], [])
+                self.assertEqual(self.run_match(self.card([self.ROW]))["changes"], [])
+
+    def test_the_same_card_digits_do_not_make_another_amount_right(self):
+        """Points, a tip: the company paid what was charged, so the spender is asked, also when the day was misread."""
+        for name, fields, rows, want in (
+                ("points", {}, [self.ROW], "candidate"), ("a month off", {"date": "2026-11-03"}, [self.ROW], "candidate"),
+                ("a tip", {}, [self.ROW.replace("27000", "33000")], "candidate"),
+                ("gross", {}, [self.ROW.replace("27000", "30000"), "2026-12-05,4821,이마트,-5000,41001000"], "matched"),
+                ("net", {}, [self.ROW.replace("27000", "35000"), "2026-12-05,4821,이마트,-5000,41001000"], "matched")):
+            with self.subTest(name):
+                self.receipt(last4="4821", **fields)
+                found = self.run_match(self.card(rows))
+                self.assertEqual(self.state("EXP-20261203-01"), (want, "cards/card.csv#2"))
+                self.assertEqual(found["no_receipt"], [])
+                self.assertEqual(self.run_match(self.card(rows))["changes"], [])
+
+    def test_a_match_from_before_is_not_opened_again(self):
+        self.receipt(last4="4821", state="matched", ref="cards/card.csv#2")
+        for name in ("card.csv", "later.csv"):   # the same payment in a longer export
+            found = self.run_match(self.card([self.ROW], name=name))
+            self.assertEqual((found["changes"], found["no_receipt"]), ([], []))
+
+    def test_a_question_is_not_asked_again_for_another_statement(self):
+        for last4 in ("", "4821"):
+            with self.subTest(last4=last4):
+                self.receipt(last4=last4)
+                self.run_match(self.card([self.ROW], name="a.csv"))
+                found = self.run_match(self.card([self.ROW], name="b.csv"))
+                self.assertEqual((found["changes"], found["no_receipt"]), ([], []))
+
+    def test_the_number_and_the_card_take_over_a_guess_of_another_statement(self):
+        self.receipt(last4="4821")
+        self.run_match(self.card(["2026-12-05,4821,다른가게,30000,41009999"], name="a.csv"))
+        self.assertEqual(self.state("EXP-20261203-01"), ("candidate", "cards/a.csv#2"))
+        self.run_match(self.card([self.ROW], name="b.csv"))
+        self.assertEqual(self.state("EXP-20261203-01"), ("candidate", "cards/b.csv#2"))
+
+    def test_what_says_otherwise_is_another_payment(self):
+        for name, fields in {"4 days off": {"date": "2026-12-07"}, "another card": {"last4": "1111"},
+                             "another number": {"no": "41001001"}, "a masked number": {"no": "4100****"},
+                             "refused": {"ref": "cards/card.csv#2"}}.items():
+            with self.subTest(name):
+                self.receipt(**fields)
+                self.assertEqual(len(self.run_match(self.card([self.ROW]))["no_receipt"]), 1)
+                self.assertEqual(self.state("EXP-20261203-01")[0], "unmatched")
+
+    def test_its_cancelled_payment_is_named_as_a_possibility_until_a_yes(self):
+        gone = "2026-12-05,4821,이마트,-27000,41001000"
+        self.receipt()
+        found = self.run_match(self.card([self.ROW, gone]))
+        self.assertEqual([(c["expenses"], c["sure"]) for c in found["cancelled_unmatched"]], [(["EXP-20261203-01"], False)])
+        self.receipt(state="matched", ref="cards/card.csv#2")
+        found = self.run_match(self.card([self.ROW, gone]))
+        self.assertEqual([c["id"] for c in found["cancelled_matched"]], ["EXP-20261203-01"])
+        self.receipt(ref="cards/card.csv#2")   # refused
+        self.assertEqual(self.run_match(self.card([self.ROW, gone]))["cancelled_unmatched"], [])
+
+    def test_a_payment_that_fits_whole_comes_first(self):
+        self.receipt()
+        self.run_match(self.card([self.ROW, "2026-12-03,4821,이마트,30000,"]))
+        self.assertEqual(self.state("EXP-20261203-01"), ("matched", "cards/card.csv#3"))
 
 
 class PartialRefundTests(Base):

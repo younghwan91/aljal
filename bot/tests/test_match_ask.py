@@ -3,8 +3,9 @@
 Runs against this repository's real scripts, through the Slack adapter.
 """
 import unittest
+from unittest import mock
 
-from bot import cards
+from bot import cards, match_ask
 from bot.scheduler import Scheduler
 from bot.tests import fakes
 from bot.tests import test_chase as tc
@@ -81,6 +82,141 @@ class MatchAskTests(tc.SlackChaseTests):
         self.ask(ts="1796605300.000100")
         self.assertEqual(len(self.questions_to("DU0JUN")), 1)
         self.assertEqual([d for d in self.store.all_of("expense") if d["status"] == "needs_info"], [])
+
+    POINTS = "2026.12.03,****4821,이마트,27000,41001000\n"
+
+    def points(self, status="recorded", text=None, **fields):
+        """A receipt over 30,000 without card digits; the statement has its number with 27,000. The question."""
+        self.assertTrue(self.store.update(LUNCH, {"merchant": "이마트", "amount": 30000, "approval_no": "41001000",
+                                                  "card_last4": None, "vat": 2727, "status": status, **fields}).ok)
+        return self.ask(HEAD + (text or self.POINTS))
+
+    def test_the_same_number_with_another_amount_is_asked_and_yes_sets_what_was_charged(self):
+        for status in ("recorded", "needs_info"):
+            with self.subTest(status):
+                self.setUp()
+                post = self.points(status)
+                self.assertIn("[맞아요]를 누르면 지출 금액을 27,000원으로 고쳐요 (적어 둔 부가세는 비워요)", str(post["blocks"]))
+                self.assertEqual(self.doc(LUNCH)["amount"], 30000)
+                self.assertEqual(self.click(post, YES), "ok")
+                doc = self.doc(LUNCH)
+                self.assertEqual((*self.state_of(), doc["amount"], doc.get("vat")), ("matched", "2", status, 27000, None))
+                self.ask(HEAD + self.POINTS, ts="1796605300.000100")
+                self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+                self.assertEqual([e["id"] for e in self.store.all_of("expense") if e.get("approval_no") == "41001000"], [LUNCH])
+                last = self.cards_to("DU0JUN")[-1]
+                self.assertEqual("27,000원" in str(last["blocks"]) and cards.EXPENSE_CONFIRM in self.buttons(last),
+                                 status == "needs_info")
+
+    def test_the_same_card_digits_with_another_amount_are_asked_about_too(self):
+        for action, amount in ((YES, 27000), (NO, 30000)):
+            with self.subTest(action):
+                self.setUp()
+                post = self.points(card_last4="4821")
+                self.assertIn("지출 금액을 27,000원으로 고쳐요", str(post["blocks"]))
+                self.assertEqual(self.click(post, action), "ok")
+                self.assertEqual(self.doc(LUNCH)["amount"], amount)
+                self.ask(HEAD + self.POINTS, ts="1796605300.000100")
+                self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+                self.assertEqual([e["id"] for e in self.store.all_of("expense") if e.get("approval_no") == "41001000"], [LUNCH])
+        self.assertIn(f"승인번호와 카드가 `{LUNCH}`과(와) 같아서", "".join(p["text"] for p in self.slack.posts_to("DU0JUN")))
+
+    def test_a_payment_skipped_as_recorded_names_the_expense_with_another_amount(self):
+        for amount, named in ((30000, True), (27000, False)):
+            with self.subTest(amount=amount):
+                self.setUp()
+                self.points(card_last4="4821", payment_method="personal_card", amount=amount)
+                said = self.slack.posts_to("D1")[-1]["text"]
+                self.assertIn("이미 기록된 결제 1건", said)
+                self.assertEqual(f"`{LUNCH}` 30,000원 (카드에서 나간 금액 27,000원)" in said, named)
+
+    def test_what_was_charged_is_less_a_refund_in_another_statement(self):
+        post = self.points()
+        self.upload((HEAD + "2026.12.05,****4821,이마트,-7000,41001000\n").encode(), ts="1796605300.000100")
+        self.assertEqual(self.click(post, YES), "stale")   # its card said 27,000
+        self.assertEqual(self.doc(LUNCH)["amount"], 30000)
+        self.assertIn("20,000원으로 고쳐요", str(self.slack.named("chat_update")[-1]["blocks"]))
+
+    def test_a_yes_that_passes_the_threshold_puts_the_late_approval_on_the_confirmation_card(self):
+        big = self.POINTS.replace("27000", "330000")
+        for has_card in (True, False):
+            with self.subTest(has_card=has_card):
+                self.setUp()
+                if has_card:
+                    self.state.set_card(LUNCH, "DU0JUN", "9.9")
+                post = self.points(text=big, amount=290000, category="소모품비")
+                self.assertEqual(self.click(post, YES), "ok")
+                calls = self.slack.named("chat_update") if has_card else self.cards_to("DU0JUN")
+                shown = [c for c in calls if cards.EXPENSE_LATE_APPROVAL in self.buttons(c)]
+                self.assertEqual(len(shown), 1)
+                self.assertEqual(shown[0].get("ts") == "9.9", has_card)
+                self.assertIn("330,000원", str(shown[0]["blocks"]))
+                channel, ts = self.state.card(LUNCH)
+                self.assertEqual(self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, self.value(shown[0], cards.EXPENSE_LATE_APPROVAL),
+                                                             tc.JUN, channel, ts)), "ok")
+                self.assertEqual(self.doc(self.doc(LUNCH)["approval"])["amount"], 330000)
+
+    def test_a_payment_cancelled_before_the_press_is_told_and_gives_no_amount(self):
+        def later(_):
+            self.upload((HEAD + "2026.12.05,****4821,이마트,-27000,41001000\n").encode(), ts="1796605300.000100")
+
+        def replaced(path):
+            path.write_text(HEAD + "2026.12.03,****4821,이마트,-27000,41001000\n", encoding="utf-8")
+
+        def marked(path):
+            path.write_text(HEAD.strip() + ",취소여부\n" + self.POINTS.strip() + ",취소\n", encoding="utf-8")
+        for cancel in (later, replaced, marked):
+            with self.subTest(cancel.__name__):
+                self.setUp()
+                post = self.points()
+                cancel(next((self.root / "cards").glob("*.csv")))
+                if cancel is later:   # nobody pressed yet
+                    self.assertIn(f"{LUNCH} ", self.brief("카드 결제가 취소된 지출"))
+                self.assertEqual(self.click(post, YES), "stale")
+                redrawn = self.slack.named("chat_update")[-1]
+                self.assertIn("취소된 결제로 나와요", str(redrawn["blocks"]))
+                self.assertNotIn("고쳐요", str(redrawn["blocks"]))
+                self.assertNotIn("-27,000원", str(redrawn["blocks"]))
+                self.assertEqual(self.click(redrawn, YES), "ok")
+                self.assertEqual((self.state_of()[0], self.doc(LUNCH)["amount"], self.doc(LUNCH)["vat"]), ("matched", 30000, 2727))
+                if cancel is later:
+                    self.assertIn(f"{LUNCH} ", self.brief("카드 결제가 취소된 지출"))
+
+    def brief(self, title):
+        text = self.store.run_script("report.py", "--today", "2026-12-09").stdout
+        return text.partition(f"## {title}")[2].partition("\n## ")[0]
+
+    def test_a_line_that_cannot_be_compared_any_more_is_not_called_the_same_amount(self):
+        for name, text, says in (("gone", None, "카드 내역 파일을 읽을 수 없어"),
+                                 ("another payment", HEAD + "2026.12.04,****4821,택시,8000,41002222\n", "다른 결제가 적혀 있어요")):
+            with self.subTest(name):
+                self.setUp()
+                post = self.points()
+                path = next((self.root / "cards").glob("*.csv"))
+                path.write_text(text, encoding="utf-8") if text else path.unlink()
+                self.assertEqual(self.click(post, YES), "stale")
+                shown = str(self.slack.named("chat_update")[-1]["blocks"])
+                self.assertIn(says, shown)
+                self.assertNotIn("금액은 같은데", shown)
+
+    def test_the_amount_written_is_the_one_the_card_showed(self):
+        post, real, seen = self.points(), match_ask.look, []
+
+        def look(store, doc):   # a refund is read right after the card was checked
+            seen.append(1)
+            line = real(store, doc)
+            return line if len(seen) == 1 else {**line, "charged": 20000}
+        with mock.patch.object(match_ask, "look", look):
+            self.assertEqual(self.click(post, YES), "ok")
+        self.assertEqual(self.doc(LUNCH)["amount"], 27000)
+
+    def test_no_to_the_same_number_leaves_two_payments_and_the_amount(self):
+        self.assertEqual(self.click(self.points(merchant="신세계"), NO), "ok")
+        self.assertEqual((self.state_of(), self.doc(LUNCH)["amount"]), (("unmatched", "2", "recorded"), 30000))
+        self.ask(HEAD + self.POINTS, ts="1796605300.000100")
+        self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+        self.assertEqual([e["amount"] for e in self.store.all_of("expense") if e["status"] == "needs_info"], [27000])
+        self.assertNotIn("같은 결제일 수 있어요", str(self.cards_to("DU0JUN")[-1]["blocks"]))
 
     def test_no_stays_a_no_and_the_payment_is_asked_about_as_one_without_a_receipt(self):
         post = self.ask()

@@ -309,6 +309,10 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
         (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types).replace("def create(", "def _create("
                                                  ).replace("= create(", "= _create("), encoding="utf-8")
     (root / "scripts" / "report.py").write_text(REPORT_PY, encoding="utf-8")
+    from bot.main import SCRIPTS_NEED
+    for name in ("report", "validate"):   # as new as the bot (main._old_scripts)
+        with (root / "scripts" / f"{name}.py").open("a", encoding="utf-8") as f:
+            f.writelines(f"def {n}(): ...\n" for n in SCRIPTS_NEED[name])
     (root / "schemas").mkdir()
     (root / "schemas" / "_common.schema.json").write_text(
         '{"required": ["type", "id", "title", "date", "owner", "status", "created_by"]}', encoding="utf-8")

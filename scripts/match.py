@@ -4,8 +4,11 @@
 For every corp_card expense that is not matched yet, in this order:
   1. same approval number and card last 4 digits        -> matched
      (one side has no card digits: the number, the amount and, from a receipt, a day within 3)
+     With another amount than what was paid, before or after refunds: candidate. The company paid what was charged.
   2. same amount, within 3 days, similar merchant name   -> matched
   3. same amount, within 7 days                          -> candidate (a person checks)
+Before 3: the same approval number with another amount (points used, a refund, a tip), within 3 days and with no card digits
+to compare on one side, is a candidate too, also at a shop of another name: numbers can repeat between card companies.
 Two approval numbers that differ are never 2: they are two payments, or one was misread from the photo. In 3
 such a row comes last. A number masked with * or without a digit (-) is none. A candidate of another statement still gets the row with its own approval number.
 A card row is used by one expense at most. Rows already matched stay as they are.
@@ -468,6 +471,12 @@ def _same_approval(e: Expense, r: CardRow) -> bool:
     return _same_amount(e, r) and (bool(last4) or _near(e, r))
 
 
+def _number_only(e: Expense, r: CardRow) -> bool:
+    """The same number, near, no other card, another amount maybe (points, a refund): probably this payment."""
+    mine, its = _numbers(e, r)
+    return bool(mine) and mine == its and _near(e, r) and _card_ok(e, r)
+
+
 def _other_approval(e: Expense, r: CardRow) -> bool:
     """Both have an approval number and they differ: another payment, unless one was misread."""
     mine, its = _numbers(e, r)
@@ -555,8 +564,12 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
     for e in open_ + elsewhere:
         for r in near.numbered(e.data.get("approval_no")):
             if not r.used_by and _same_approval(e, r):
-                pairs1.append((0, e.id, order[id(r)], e, r))
-    assign(pairs1, "matched", "approval_no")
+                pairs1.append((not _same_amount(e, r), e.id, order[id(r)], e, r))
+    assign([p for p in pairs1 if not p[0]], "matched", "approval_no")
+    # surely this payment, but over another amount: the person decides. One asked about it in another statement is left
+    asked = {id(e): by_ref.get(e.ref) for e in elsewhere}
+    assign([p for p in pairs1 if p[0] and not _refused(*p[-2:]) and not (
+        (now := asked.get(id(p[-2]))) and _same_approval(p[-2], now))], "candidate", "approval_no+date")
 
     pairs2, pairs3 = [], []
     for e in open_:
@@ -575,12 +588,19 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             if not _refused(e, r, whole_file=True):   # one no, not one question for every lunch of that price
                 pairs3.append((other, days, -sim, e.id, order[id(r)], e, r))
     assign(pairs2, "matched", "amount+date+merchant")
+    pairs_no = []   # the number says one payment, the amount says another: the person decides
+    for e in open_:
+        for r in near.numbered(e.data.get("approval_no")) if e not in done else ():
+            if not r.used_by and _number_only(e, r) and not _refused(e, r):
+                sim = merchant_similarity(e.data.get("merchant", ""), r.merchant)
+                pairs_no.append((_days(e, r), -sim, e.id, order[id(r)], e, r))
     # once the surer matches have their rows: a payment another statement's candidate waits for is no guess for a
     # second expense, and not one without a receipt, also when this statement repeats it
     for e in expenses:
         if e.state == "candidate" and e not in done and e.ref.rsplit("#", 1)[0] not in files and e.ref in by_ref \
                 and not by_ref[e.ref].used_by:
             by_ref[e.ref].used_by = e.id
+    assign(pairs_no, "candidate", "approval_no+date")
     assign(pairs3, "candidate", "amount+date")
 
     for e in open_:
@@ -620,10 +640,11 @@ def cancelled_unmatched(gone: list[CardRow], expenses: list[Expense], settled: s
         """How well the two fit (less is better), None when they do not."""
         named = e.state == "candidate" and e.ref in (r.ref, *r.also)
         days, sim = _days(e, r), merchant_similarity(e.data.get("merchant") or "", r.merchant)
-        if (e.data["amount"] != abs(r.amount) or not _card_ok(e, r) or _other_approval(e, r) or days is None
+        by_number = _number_only(e, r) and (named or e.state == "unmatched")
+        if ((e.data["amount"] != abs(r.amount) and not by_number) or not _card_ok(e, r) or _other_approval(e, r) or days is None
                 or _refused(e, r)):
             return None
-        return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named else None
+        return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named or by_number else None
 
     waiting = [e for e in paid if e.state != "matched"]
     for r in gone:
@@ -752,7 +773,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
     rows = [r for r in rows if here(r, named)]
     gone = {ref: r for r in left_out if r.amount > 0 for ref in (r.ref, *r.also)}
     cancelled_matched = [{"id": e.id, "ref": e.ref} for e in expenses
-                         if e.state == "matched" and e.ref in gone and _still_its_row(e, gone[e.ref])
+                         if e.state == "matched" and e.ref in gone and (_still_its_row(e, gone[e.ref]) or _number_only(e, gone[e.ref]))
                          and e.data.get("payment_method") == "corp_card"]   # else paid another way since
     settled = {c["id"] for c in cancelled_matched}
     before = {e.id: e.state for e in expenses}
@@ -795,7 +816,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
 
 UNREAD = {"date": "날짜", "amount": "금액", "currency": "통화"}
 RULES = {"approval_no": "승인번호", "amount+date+merchant": "금액·날짜·가맹점", "amount+date": "금액·날짜 ±7일, 확인 필요",
-         "moved": "파일이 바뀌어 행 번호만 고침"}
+         "approval_no+date": "승인번호, 금액이 다름, 확인 필요", "moved": "파일이 바뀌어 행 번호만 고침"}
 
 
 def main(argv: list[str] | None = None) -> int:

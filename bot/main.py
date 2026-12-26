@@ -1123,6 +1123,26 @@ def _change_notice(settings: Settings, people: People, messenger: Messenger, con
     return tell
 
 
+# what the bot, its cards and the brief need of the newest scripts/ (a records repo has its own copy)
+SCRIPTS_NEED = {"spend": ("standing", "unspent_for"), "match": ("refunded_matched", "cancelled_unmatched"),
+                "report": ("sees_cards",), "validate": ("check_shared_ids",), "tax_invoices": ("other_sheets",)}
+OLD_SCRIPTS = ("회사 저장소의 `scripts/`가 봇보다 오래됐어요 (없는 것: {gaps}). 카드나 아침 브리핑이 빠질 수 있어요. 봇과 같은 버전의 aljal에서 "
+               "`scripts/`, `schemas/`, `templates/` 폴더를 회사 저장소에 복사하고 봇을 다시 시작해 주세요.")
+
+
+def _old_scripts(settings: Settings, people: People, messenger: Messenger, state: State, admin: str) -> None:
+    """One DM to the admin, also over restarts, when the company's scripts/ lack what this bot needs."""
+    gaps = []
+    for name, needs in SCRIPTS_NEED.items():
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            text = (settings.records_dir / "scripts" / f"{name}.py").read_text(encoding="utf-8")
+            gaps += [f"`{name}.{n}`" for n in needs if not re.search(rf"^def {n}\(", text, re.M)]
+    key = "old-scripts:" + ",".join(gaps)
+    if gaps and not state.was_sent(key):
+        state.mark_sent(key)
+        _tell_admin_soon(people, messenger, admin, OLD_SCRIPTS.format(gaps=", ".join(gaps)), lambda: state.unmark_sent(key))
+
+
 def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: AgentRunner,
                secretary: Secretary, config: Callable[[], AppConfig]) -> Dispatcher | None:
     """The AI team (team_flow.py) on the Discord core: its turn queue, or None when aljal.toml has no
@@ -1201,6 +1221,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
     questions = PendingQuestions(reachable=messenger.capabilities.text_in)
     with contextlib.suppress(ValueError, TypeError, AttributeError):   # preflight stops a start with a broken one
         config()
+        _old_scripts(settings, people, messenger, state, settings.git_admin or config().approval.approver)
     llm = LLM(meter=Meter.shared(log_path(settings.records_dir)))   # one usage log for every messenger
     llm.on_key_rejected = _key_notice(settings, people, messenger, config)
     runner = AgentRunner(settings, store, people, config, questions, llm=llm)
