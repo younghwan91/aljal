@@ -520,9 +520,10 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     pay = {"corp_card": "법인카드", "personal_card": "개인카드", "transfer": "계좌이체", "cash": "현금"}[payment]
     pay += f" {x.card_last4}" if x.card_last4 else ""
     missing = expense_checks.check(tb.store, doc_id).missing   # the card then has no [맞아요]
+    card = "" if tb.ctx.private else "DM으로 보낸 카드에서 "   # the card always goes by DM, this answer to where they wrote
     head = (f"`{doc_id}` {x.merchant} {x.amount:,}원 ({x.date}, {category}, {pay})을 확인 대기로 기록했어요. "
-            + (f"확정하려면 필요한 것: {', '.join(missing)}. [고칠게요]로 알려 주세요." if missing
-               else "맞으면 [맞아요]를 눌러 주세요."))
+            + (f"확정하려면 필요한 것: {', '.join(missing)}. {card}[고칠게요]로 알려 주세요." if missing
+               else f"맞으면 {card}[맞아요]를 눌러 주세요."))
     twin = expense_checks.twin_line(tb.store, tb.store.read(doc_id)[0])
     notes += [f"같은 날 같은 금액·가맹점의 `{d}`이 있어요. 중복인지 확인해 주세요." for d in dups if d and f"`{d}`" not in twin]
     notes += [twin] if twin else []

@@ -51,7 +51,7 @@ python3 scripts/index.py examples/records && python3 scripts/prep.py 한빛정�
 
 1. **회사 레포 만들기**: 이 레포에서 [Use this template](https://github.com/younghwan91/aljal/generate)을 눌러 회사용 **비공개** 레포를 만듭니다. 회사 기록은 모두 여기에 쌓입니다.
 2. **메신저 앱 만들기**: Slack은 [api.slack.com/apps](https://api.slack.com/apps)에서 `deploy/slack-manifest.yaml`로 앱을 만들고(`docs/assets/slack-icon.png`), Bot 토큰(`xoxb-`)과 App 토큰(`xapp-`)을 받습니다. Discord는 [Discord 설정](docs/discord.md), Telegram은 [Telegram 설정](docs/telegram.md), Teams는 [Teams 설정](docs/teams.md), 네이버웍스는 [네이버웍스 설정](docs/naverworks.md)을 따릅니다. 카카오워크는 알림과 승인 버튼만 받는 채널로 붙일 수 있습니다([카카오워크 설정](docs/kakaowork.md)).
-3. **봇 띄우기**: Docker가 도는 컴퓨터에 회사 레포를 받고 커밋에 쓸 이름을 레포에 설정한 뒤 `.env`를 채워 실행합니다.
+3. **봇 띄우기**: Docker가 도는 컴퓨터(`scripts/`를 직접 돌리려면 Python 3.11 이상도 필요합니다)에 회사 레포를 받고 커밋에 쓸 이름을 레포에 설정한 뒤 `.env`를 채워 실행합니다.
 
 ```bash
 git clone https://github.com/<회사>/<레포>.git && cd <레포>
@@ -65,6 +65,8 @@ docker compose logs -f bot   # 설정이 틀렸으면 무엇을 고칠지 나옵
 기록은 처음에는 이 컴퓨터의 레포에만 커밋됩니다. GitHub에도 올리고 GitHub에서 고친 내용을 받으려면 `.env`에 `GIT_PUSH=1`을 적습니다. 이때 레포 주소는 ssh(`git@github.com:…`)여야 하고, 배포 키와 `known_hosts`를 `deploy/compose.yaml`의 주석대로 연결합니다.
 
 `id -u`나 `id -g`가 1000이 아니면 `.env`의 `BOT_UID`, `BOT_GID`에 그 값을 적습니다. 그다음 `aljal.toml`에 승인자를, 팀원 명단(`INV-PEOPLE`)에 각자의 Slack ID, Discord ID, Telegram ID, Teams ID나 NAVER WORKS ID를 적습니다. 명단이 아직 없으면 `python3 scripts/new.py people --title "구성원" --owner @<내 핸들> --by human`으로 만들어 표를 채우고 커밋합니다. 봇에게 DM으로 영수증 사진을 한 장 보내 보세요. 팀 전체 브리핑도 채널에 올리려면 `aljal.toml`의 `[brief] channel`에 채널(Discord는 채널 ID)을 적고 봇을 그 채널에 초대합니다.
+
+새 버전이 나오면 [새 버전으로 올리기](docs/upgrade.md)를 따라 옮깁니다.
 
 > [!IMPORTANT]
 > 채널에 올라간 봇의 답은 그 채널을 볼 수 있는 사람이 모두 읽습니다. 봇이 있는 채널은 **비공개로 만들고 직원만** 넣으세요. 게스트, Slack Connect, 외부 사용자가 있는 채널이나 단체방에는 봇을 넣지 않습니다. 민감한 것은 DM으로 묻습니다.
@@ -120,7 +122,7 @@ Discord에서는 채널마다 AI 팀을 둡니다. 사람은 팀장 회의실이
 
 ### 직원과 직무 바꾸기
 
-회사에 맞게 고칠 곳은 `aljal.toml`과 `roles/` 두 군데입니다. 고친 뒤 `python3 scripts/config.py org`로 조직도와 검사 결과를 보고, `ok`가 나오면 봇을 다시 시작합니다.
+회사에 맞게 고칠 곳은 `aljal.toml`과 `roles/` 두 군데입니다. 고친 뒤 `python3 scripts/config.py org`로 조직도와 검사 결과를 보고, `ok`가 나오면 `deploy`에서 `docker compose up -d --force-recreate`로 봇을 다시 시작합니다.
 
 | 하고 싶은 일 | 고칠 곳 |
 |---|---|
@@ -226,6 +228,7 @@ DM으로 나눈 대화는 본인만 봅니다. "그거 금요일로 바꿔 줘"�
 | 문서 | 내용 |
 |---|---|
 | [docs/design.md](docs/design.md) | 구조, 가드레일, 문서 종류와 필드, 설정, 스크립트, 봇 |
+| [docs/upgrade.md](docs/upgrade.md) | 새 버전으로 올리기와 되돌리기 |
 | [docs/discord.md](docs/discord.md) | Slack 대신 Discord로 쓰기: 앱 만들기, 초대 권한, ID 적기, AI 팀 켜기 |
 | [docs/telegram.md](docs/telegram.md) | Telegram으로 쓰기: 봇 만들기, 웹훅·롱 폴링, 여러 메신저 함께 쓰기 |
 | [docs/kakaowork.md](docs/kakaowork.md) | 카카오워크로 쓰기: 알림·승인 채널, 봇 만들기, 사람 이어 주기, JWT |

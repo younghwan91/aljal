@@ -21,6 +21,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .llm import only_model
 
+# what every message that asks for a restart ends with: this command also reads a changed .env, and without Docker the
+# words before it are all there is to do
+RESTART = "봇을 다시 시작해 주세요 (Docker: `deploy`에서 `docker compose up -d --force-recreate`)."
+
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RECEIPT_MODEL = "claude-haiku-5-5"
 SECRET_ENV = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",

@@ -28,7 +28,7 @@ from . import (calendars, cards, catchup, dm_context, drafts, flows, l1, person_
                team_memory, team_notes, textguard, thread_tasks, transcripts)
 from .actions import FAILED, Actions, fix_key
 from .agent import AgentOutcome, AgentRunner, PendingQuestions, RunContext, Toolbox, build_prompt, weekday
-from .config import AppConfig, Settings, load_app_config, load_settings, read_env_file
+from .config import RESTART, AppConfig, Settings, load_app_config, load_settings, read_env_file
 from .dispatcher import Dispatcher, TurnQueue
 from .expense_chase import ExpenseChase
 from .invoices import Invoices
@@ -44,7 +44,7 @@ from .router import Route, classify
 from .scheduler import Scheduler
 from .staff_memory import StaffTurns
 from .store import RecordStore, State
-from .team_flow import TeamDesk
+from .team_flow import ChangedTeams, TeamDesk
 from .whisper import IdleModel
 
 log = logging.getLogger("aljal")
@@ -152,6 +152,7 @@ class Secretary:
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
         self.recent = dm_context.RecentDMs(actions.state.path)   # the last DM ask exchanges, for follow-ups
         self.team: TeamDesk | None = None   # team mode (team_flow.py): set by build on the Discord core
+        self.changed_teams: ChangedTeams | None = None   # the same core's: aljal.toml's teams changed since the start
 
     # ------------------------------------------------------------------ plumbing
 
@@ -546,6 +547,8 @@ class Secretary:
             route = classify(dataclasses.replace(msg, addressed=True) if ours else msg,
                              waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
+        if route is None and self.changed_teams is not None and self.changed_teams.tell(msg):
+            return None
         if route is None and self.team is not None and self.team.turns_away(msg):
             route = Route.of(msg, "team")   # `take` says once that only owners give work
         if route is None or not self._first_time(route):
@@ -1029,7 +1032,7 @@ class Bot:
 
 
 TEAM_ERRORS = ("팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요. "
-               "고친 뒤 봇을 다시 시작해야 팀 모드가 켜져요.\n")
+               f"고친 뒤 {RESTART}\n")
 KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예약 실행 포함)이 처리되지 않고 있어요. "
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
 TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "
@@ -1127,7 +1130,7 @@ def _change_notice(settings: Settings, people: People, messenger: Messenger, con
 SCRIPTS_NEED = {"spend": ("standing", "unspent_for"), "match": ("refunded_matched", "cancelled_unmatched"),
                 "report": ("sees_cards",), "validate": ("check_shared_ids",), "tax_invoices": ("other_sheets",)}
 OLD_SCRIPTS = ("회사 저장소의 `scripts/`가 봇보다 오래됐어요 (없는 것: {gaps}). 카드나 아침 브리핑이 빠질 수 있어요. 봇과 같은 버전의 aljal에서 "
-               "`scripts/`, `schemas/`, `templates/` 폴더를 회사 저장소에 복사하고 봇을 다시 시작해 주세요.")
+               "`scripts/`, `schemas/`, `templates/` 폴더를 회사 저장소에 복사하고 " + RESTART)
 
 
 def _old_scripts(settings: Settings, people: People, messenger: Messenger, state: State, admin: str) -> None:
@@ -1241,6 +1244,8 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
         store.on_sync_failure = lambda text: _tell_admin(people, messenger,
                                                          settings.git_admin or config().approval.approver, text)
     # team mode is Discord only (phase 1); staff turns run beside the agent gate, under the dispatcher's caps
+    if messenger.name == "discord":
+        secretary.changed_teams = ChangedTeams(secretary)   # before the settings are read: no change falls in between
     dispatcher = _team_mode(settings, people, messenger, runner, secretary, config) \
         if messenger.name == "discord" else None
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler, dispatcher)
