@@ -361,7 +361,8 @@ class Invoices:
         sec, store = self.sec, self.store
         dup = sec.find_expense_by_sha(sha)
         if dup:
-            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요.")
+            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요."
+                    + self.actions.card_again(dup))
             return
         from . import l1
         cfg = sec.config()

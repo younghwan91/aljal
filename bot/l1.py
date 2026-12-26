@@ -448,8 +448,12 @@ def _refusal(tb: Toolbox, text: str) -> str:
     what = ("같은 파일" if "receipt image" in text else "같은 인보이스 번호" if "invoice " in text
             else "같은 카드 승인번호")
     loaded = tb.store.read(doc_id)
-    hint = (f" 카드 내역으로 만든 지출이면 그 카드의 [사진 보낼게요]를 누르고 다시 보내 주세요."
-            if loaded and loaded[0].get("match_state") == "matched" and not loaded[0].get("attachment") else "")
+    hint = ""
+    if loaded and expense_chase.is_card_draft(loaded[0]):
+        owner, me = loaded[0].get("owner"), tb.ctx.requester
+        hint = (" 카드 내역으로 만든 지출이니 그 카드의 [사진 보낼게요]를 누르고 다시 보내 주세요." if owner == me else
+                f" 카드 내역으로 만든 {owner}의 지출이라 그 카드는 {owner}에게 있어요. 본인이 쓴 결제면 저에게 `{doc_id} 쓴 사람을 "
+                f"{me}로 바꿔 줘`라고 보내고, 새로 받은 카드의 [사진 보낼게요]를 누른 뒤 이 사진을 다시 보내 주세요.")
     return f"이미 `{doc_id}`(으)로 기록된 지출이에요 ({what}). 다시 기록하지 않았어요.{hint}"
 
 

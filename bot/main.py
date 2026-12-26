@@ -360,8 +360,8 @@ class Secretary:
 
     def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
-        for doc_id in ctx.handed:   # the card from before is with an approver it no longer waits for
-            self.actions.state.forget_card(doc_id)
+        for doc_id, before in ctx.handed.items():
+            self.actions.take_card(doc_id, before)
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             try:
                 result = self.actions.send_card(doc_id)
@@ -666,7 +666,8 @@ class Secretary:
                 return
             dup = self.find_expense_by_sha(sha)
             if dup:
-                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요.")
+                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요."
+                                + self.actions.card_again(dup))
                 return
             ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)

@@ -9,10 +9,11 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 from bot import cards, expense_chase, l1
 from bot.actions import Actions
-from bot.agent import PendingQuestions
+from bot.agent import PendingQuestions, RunContext
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.people import People
@@ -328,15 +329,15 @@ class SlackChaseTests(unittest.TestCase):
                 self.assertIn(cards.EXPENSE_CONFIRM, self.buttons(self.cards_to("DU0JUN")[-1]))   # still recordable
                 self.assertFalse(self.doc("EXP-20261203-01").get("attachment"))
 
-    def send_photo(self, data=b"a late receipt", ts="1796620000.000100"):
-        """@jun's photo in the DM; the bot's replies to it."""
+    def send_photo(self, data=b"a late receipt", ts="1796620000.000100", user=JUN):
+        """The person's photo in the DM; the bot's replies to it."""
         self.files[f"https://files.example/{ts}"] = data
-        before = len(self.slack.posts_to("DU0JUN"))
+        before = len(self.slack.posts_to("D" + user))
         self.sec.on_message(self.messenger.incoming(
-            {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+            {"type": "message", "subtype": "file_share", "channel": "D" + user, "channel_type": "im", "user": user,
              "text": "", "ts": ts, "files": [{"id": "F" + ts, "name": "r.jpg", "mimetype": "image/jpeg",
                                               "filetype": "jpg", "url_private": f"https://files.example/{ts}"}]}))
-        return "\n".join(p["text"] for p in self.slack.posts_to("DU0JUN")[before:])
+        return "\n".join(p["text"] for p in self.slack.posts_to("D" + user)[before:])
 
     A, B = "EXP-20261203-01", "EXP-20261203-02"
 
@@ -601,6 +602,52 @@ class SlackChaseTests(unittest.TestCase):
         self.assertTrue(doc["attachment"])                                # the photo itself is attached
         self.assertIn("카드 내역과 달라서", self.slack.posts_to("DU0MINJI")[-1]["text"])
         self.assertEqual(fakes.git_status(self.root), "")
+
+    # ------------------------------------------------------------------ whose card it is
+
+    def change_owner(self, doc_id, new, user=MINJI):
+        """`<id> 쓴 사람을 <new>로 바꿔 줘` in a DM: the agent's update, then the cards."""
+        ctx = RunContext(flow="ask", requester=self.people.handle_for(user), requester_user=user, channel="D" + user,
+                         thread=None, today=self.sec.config().today(), private=True)
+        r = self.sec.toolbox(ctx).update_record({"id": doc_id, "fields": {"owner": new}})
+        self.assertNotIn("is_error", r)
+        return self.sec._send_cards(ctx)
+
+    def edits_to(self, channel):
+        return [c for c in self.slack.named("chat_update") if c["channel"] == channel]
+
+    def test_a_changed_spender_gets_the_card_and_the_old_one_loses_its_buttons(self):
+        self.upload(STATEMENT.encode())
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 1)
+        self.assertEqual(self.change_owner("EXP-20261203-01", "@minji"), [])
+        self.assertEqual(self.buttons(self.cards_to("DU0MINJI")[-1])[-2:], [cards.EXPENSE_PHOTO, cards.EXPENSE_NO_RECEIPT])
+        (old,) = self.edits_to("DU0JUN")
+        self.assertEqual(self.buttons(old), [])
+        self.assertIn("쓴 사람이 @minji(으)로 바뀌었어요", json.dumps(old["blocks"], ensure_ascii=False))
+        # changed again, to someone and back in one run: nothing moved
+        ctx = SimpleNamespace(created=[], updated=["EXP-20261203-01"], handed={"EXP-20261203-01": "@minji"})
+        self.sec._send_cards(ctx)
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+
+    def test_an_expense_of_someone_who_left_reaches_its_new_spender(self):
+        self.upload(STATEMENT.encode())
+        fakes.set_status(self.root, "@jun", "퇴사 2020-01-01")
+        self.assertEqual(self.change_owner("EXP-20261203-01", "@minji"), [])
+        self.assertEqual(self.edits_to("DU0JUN"), [])          # what changed is not for them
+        self.assertIn("EXP-20261203-01", json.dumps(self.cards_to("DU0MINJI")[-1]["blocks"]))
+        self.assertIn(cards.EXPENSE_PHOTO, self.buttons(self.cards_to("DU0MINJI")[-1]))
+
+    def test_a_receipt_of_a_payment_drafted_for_someone_else_says_whose_and_what_to_do(self):
+        self.upload(STATEMENT.encode())
+        self.l1.answers["receipt"] = {**ATTACH, "date": "2026-12-03", "amount": 54000, "merchant": "정담한식",
+                                      "card_last4": "4821", "approval_no": "30000001"}
+        reply = self.send_photo(user=MINJI)
+        self.assertIn("@jun의 지출", reply)
+        self.assertIn("`EXP-20261203-01 쓴 사람을 @minji로 바꿔 줘`", reply)
+        self.change_owner("EXP-20261203-01", "@minji")
+        reply = self.send_photo(user=MINJI, data=b"again", ts="1796620001.000100")
+        self.assertNotIn("바꿔 줘", reply)
+        self.assertIn("[사진 보낼게요]", reply)
 
     def test_refusals(self):
         full = STATEMENT.replace("****-****-****-4821", "1234-5678-9012-4821")

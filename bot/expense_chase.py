@@ -395,7 +395,7 @@ class ExpenseChase:
                 why = self._kept(twin[0], doc) if twin else ""
             if why or not mine:
                 state.wait_photo(route.user, doc_id)
-                sec.say(route, why or "같은 사진을 지금 읽고 있어요.")
+                sec.say(route, why + self.actions.card_again(dup) if why else "같은 사진을 지금 읽고 있어요.")
                 return True
             self._read_photo(route, person, doc_id, doc, f, data, sha, twin[0] if twin else None)
         return True

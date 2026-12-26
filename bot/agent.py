@@ -309,7 +309,8 @@ class RunContext:
     extra_paths: list[str] = field(default_factory=list)  # committed with the first record
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
-    handed: set[str] = field(default_factory=set)   # approvals that wait for another approver than before this run
+    handed: dict[str, str | None] = field(default_factory=dict)   # records that wait for another person than before
+                                   # this run (approver, or owner of an expense or a task) -> who it was
     made: Callable[[str], None] = lambda doc_id: None   # called with each record made (restart.py)
     open_items: dict[str, list[dict]] = field(default_factory=dict)  # meeting id -> items for the triage card
     drafts: list[str] = field(default_factory=list)  # repo-relative drafts/ files written in this run
@@ -725,8 +726,9 @@ class Toolbox:
             self._knows_body(doc_id)
         if doc_id not in self.ctx.updated:
             self.ctx.updated.append(doc_id)
-        if fields.get("approver", doc.get("approver")) != doc.get("approver"):
-            self.ctx.handed.add(doc_id)
+        role = "approver" if t == "approval" else "owner"
+        if fields.get(role, doc.get(role)) != doc.get(role):
+            self.ctx.handed.setdefault(doc_id, doc.get(role))
         notes = [f"updated {doc_id}, validated" + (" and committed." if res.committed else ".")]
         if ignored:
             notes.append(f"ignored fields the bot sets itself: {', '.join(ignored)}")
