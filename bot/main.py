@@ -988,7 +988,8 @@ class Bot:
     dispatcher: Dispatcher | None = None   # team mode's turn queue (Discord with [[team]]); on_ready starts it
 
 
-TEAM_ERRORS = "팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.\n"
+TEAM_ERRORS = ("팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요. "
+               "고친 뒤 봇을 다시 시작해야 팀 모드가 켜져요.\n")
 KEY_REJECTED = ("AI 서비스가 API 키나 계정을 거절해서 AI 요청(예약 실행 포함)이 처리되지 않고 있어요. "
                 "Claude Console에서 API 키, 결제, 권한, 사용 한도를 확인해 주세요.")
 TOML_BROKEN = ("`aljal.toml`을 읽지 못해서 고치기 전 설정으로 계속하고 있어요. 아래 줄을 고쳐 저장하면 바로 반영돼요. "

@@ -851,6 +851,7 @@ class OrgErrorTests(TeamBase):
         (notice,) = self.client.posts_to(fd.dm_of(admin))
         self.assertIn("팀 설정에 오류가 있어 팀 모드를 끄고 시작했어요. `python3 scripts/config.py org`로 확인해 주세요.",
                       notice.content)
+        self.assertIn("고친 뒤 봇을 다시 시작", notice.content)   # the team settings are read at the start only
         self.assertIn("nosuch", notice.content)
 
         self.assertIsNone(self.send(self.leads("@aljal 노트북 품의 올려줘")))   # no team: today's bot ignores it
