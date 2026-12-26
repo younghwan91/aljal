@@ -140,7 +140,7 @@ class AskingTests(LeaverBase):
         self.assertEqual(len(self.slack.posts_to("C9")), shown)
 
     def test_offers_of_a_run_that_ends_after_the_person_left_are_not_sent(self):
-        ctx = SimpleNamespace(requester="@jun", requester_user=JUN, created=[], updated=[], handed=set(), settings=[],
+        ctx = SimpleNamespace(requester="@jun", requester_user=JUN, created=[], updated=[], handed={}, settings=[],
                               open_items={"MTG-1": [{}]}, notes=["노트"], drafts=[])
         fakes.set_status(self.root, "@jun", LEFT)
         with mock.patch.object(self.actions.triage, "offer") as offer, \
@@ -148,6 +148,22 @@ class AskingTests(LeaverBase):
             self.sec.finish_cards(ctx)
         offer.assert_not_called()
         note.assert_not_called()
+
+
+class OwnerChangedTests(LeaverBase):
+    def test_a_task_given_to_someone_else_brings_them_its_card(self):
+        fakes.write_record(self.root, "tasks", {**TASK, "owner": "@jun", "status": "proposed", "created_by": "agent"},
+                           "# 견적서 보내기\n\n## 할 일\n\n견적서\n")
+        self.assertEqual(self.actions.send_card("TASK-0001"), "sent")
+        ctx = RunContext(flow="ask", requester="@minji", requester_user=MINJI, channel="D2", thread=None, today=TODAY)
+        r = Toolbox(self.store, self.people, self.config(), ctx).update_record(
+            {"id": "TASK-0001", "fields": {"owner": "@seoyeon"}})
+        self.assertNotIn("is_error", r)
+        self.assertEqual(self.sec._send_cards(ctx), [])
+        self.assertEqual(len([p for p in self.slack.posts_to("DU0SEO") if p.get("blocks")]), 1)
+        (old,) = self.slack.named("chat_update")
+        self.assertEqual((old["channel"], [b for b in old["blocks"] if b["type"] == "actions"]), ("DU0JUN", []))
+        self.assertIn("담당이 @seoyeon", str(old["blocks"]))
 
 
 class PressingTests(LeaverBase):

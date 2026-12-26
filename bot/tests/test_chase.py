@@ -9,10 +9,11 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 from bot import cards, expense_chase, l1
 from bot.actions import Actions
-from bot.agent import PendingQuestions
+from bot.agent import PendingQuestions, RunContext
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.people import People
@@ -21,7 +22,7 @@ from bot.store import RecordStore, State
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN
-from bot.tests.test_actions import Ack, press, submit
+from bot.tests.test_actions import APPROVAL, APPROVAL_BODY, Ack, press, submit
 from bot.tests.test_main import IMAGE, FakeAgent
 
 JUN, MINJI, SEO = "U0JUN", "U0MINJI", "U0SEO"
@@ -328,15 +329,15 @@ class SlackChaseTests(unittest.TestCase):
                 self.assertIn(cards.EXPENSE_CONFIRM, self.buttons(self.cards_to("DU0JUN")[-1]))   # still recordable
                 self.assertFalse(self.doc("EXP-20261203-01").get("attachment"))
 
-    def send_photo(self, data=b"a late receipt", ts="1796620000.000100"):
-        """@jun's photo in the DM; the bot's replies to it."""
+    def send_photo(self, data=b"a late receipt", ts="1796620000.000100", user=JUN):
+        """The person's photo in the DM; the bot's replies to it."""
         self.files[f"https://files.example/{ts}"] = data
-        before = len(self.slack.posts_to("DU0JUN"))
+        before = len(self.slack.posts_to("D" + user))
         self.sec.on_message(self.messenger.incoming(
-            {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+            {"type": "message", "subtype": "file_share", "channel": "D" + user, "channel_type": "im", "user": user,
              "text": "", "ts": ts, "files": [{"id": "F" + ts, "name": "r.jpg", "mimetype": "image/jpeg",
                                               "filetype": "jpg", "url_private": f"https://files.example/{ts}"}]}))
-        return "\n".join(p["text"] for p in self.slack.posts_to("DU0JUN")[before:])
+        return "\n".join(p["text"] for p in self.slack.posts_to("D" + user)[before:])
 
     A, B = "EXP-20261203-01", "EXP-20261203-02"
 
@@ -601,6 +602,195 @@ class SlackChaseTests(unittest.TestCase):
         self.assertTrue(doc["attachment"])                                # the photo itself is attached
         self.assertIn("카드 내역과 달라서", self.slack.posts_to("DU0MINJI")[-1]["text"])
         self.assertEqual(fakes.git_status(self.root), "")
+
+    # ------------------------------------------------------------------ whose card it is
+
+    def change_owner(self, doc_id, new, user=MINJI):
+        """`<id> 쓴 사람을 <new>로 바꿔 줘` in a DM: the agent's update, then the cards."""
+        ctx = RunContext(flow="ask", requester=self.people.handle_for(user), requester_user=user, channel="D" + user,
+                         thread=None, today=self.sec.config().today(), private=True)
+        r = self.sec.toolbox(ctx).update_record({"id": doc_id, "fields": {"owner": new}})
+        self.assertNotIn("is_error", r)
+        return self.sec._send_cards(ctx)
+
+    def edits_to(self, channel):
+        return [c for c in self.slack.named("chat_update") if c["channel"] == channel]
+
+    def test_a_changed_spender_gets_the_card_and_the_old_one_loses_its_buttons(self):
+        self.upload(STATEMENT.encode())
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 1)
+        self.assertEqual(self.change_owner("EXP-20261203-01", "@minji"), [])
+        self.assertEqual(self.buttons(self.cards_to("DU0MINJI")[-1])[-2:], [cards.EXPENSE_PHOTO, cards.EXPENSE_NO_RECEIPT])
+        (old,) = self.edits_to("DU0JUN")
+        self.assertEqual(self.buttons(old), [])
+        self.assertIn("쓴 사람이 @minji(으)로 바뀌었어요", json.dumps(old["blocks"], ensure_ascii=False))
+        # changed again, to someone and back in one run: nothing moved
+        ctx = SimpleNamespace(created=[], updated=["EXP-20261203-01"], handed={"EXP-20261203-01": "@minji"})
+        self.sec._send_cards(ctx)
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+
+    def test_an_expense_of_someone_who_left_reaches_its_new_spender(self):
+        self.upload(STATEMENT.encode())
+        fakes.set_status(self.root, "@jun", "퇴사 2020-01-01")
+        self.assertEqual(self.change_owner("EXP-20261203-01", "@minji"), [])
+        self.assertEqual(self.edits_to("DU0JUN"), [])          # what changed is not for them
+        self.assertIn("EXP-20261203-01", json.dumps(self.cards_to("DU0MINJI")[-1]["blocks"]))
+        self.assertIn(cards.EXPENSE_PHOTO, self.buttons(self.cards_to("DU0MINJI")[-1]))
+
+    def test_a_receipt_of_a_payment_drafted_for_someone_else_says_whose_and_what_to_do(self):
+        self.upload(STATEMENT.encode())
+        self.l1.answers["receipt"] = {**ATTACH, "date": "2026-12-03", "amount": 54000, "merchant": "정담한식",
+                                      "card_last4": "4821", "approval_no": "30000001"}
+        reply = self.send_photo(user=MINJI)
+        self.assertIn("@jun의 지출", reply)
+        self.assertIn("`EXP-20261203-01 쓴 사람을 @minji로 바꿔 줘`", reply)
+        self.change_owner("EXP-20261203-01", "@minji")
+        reply = self.send_photo(user=MINJI, data=b"again", ts="1796620001.000100")
+        self.assertNotIn("바꿔 줘", reply)
+        self.assertIn("[사진 보낼게요]", reply)
+
+    # ------------------------------------------------------------------ the approval of a purchase
+
+    def approved(self):
+        fakes.write_record(self.root, "approvals", {**APPROVAL, "owner": "@jun", "status": "approved",
+                                                    "approved_amount": 640000, "decided_by": "@minji",
+                                                    "decided_at": "2026-12-01 10:00", "reviewed_by": "@minji"}, APPROVAL_BODY)
+        self.answer = "@jun"
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.05,****-4821,하늘전자,640000,41000001\n".encode())
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, "EXP-20261205-01", JUN)), "ok")
+
+    def read_as(self, **answer):
+        self.l1.answers["receipt_attach"] = self.l1.answers["receipt"] = fakes.expense_answer(**{
+            "title": "모니터", "date": "2026-12-05", "amount": 640000, "merchant": "하늘전자", "card_last4": "4821",
+            "approval_no": "41000001", "category": "소모품비", "purpose": "모니터", **answer})
+
+    def test_the_photo_of_an_approved_purchase_is_linked_to_its_approval(self):
+        self.approved()
+        self.read_as(approval="APR-0001")
+        self.send_photo()
+        self.assertEqual(self.doc("EXP-20261205-01")["approval"], "APR-0001")
+        self.assertIn("APR-0001", self.l1.runs[-1][1])       # the same candidates as for a receipt sent directly
+
+    def test_an_approval_that_is_not_theirs_is_not_linked_and_one_already_set_stays(self):
+        self.approved()
+        self.read_as(approval="APR-0099")
+        self.assertIn("`APR-0099`은(는) @jun의 승인된 품의가 아니라서", self.send_photo())
+        self.assertFalse(self.doc("EXP-20261205-01").get("approval"))
+        self.setUp()
+        self.approved()
+        self.assertTrue(self.store.update("EXP-20261205-01", {"approval": "APR-0001"}).ok)
+        self.read_as(approval="APR-0099")
+        self.assertNotIn("APR-0099", self.send_photo())
+        self.assertEqual(self.doc("EXP-20261205-01")["approval"], "APR-0001")
+
+    # ------------------------------------------------------------------ the photo of another payment
+
+    def waits(self, more=""):
+        self.answer = "@jun"
+        self.upload(("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.01,****-4821,이마트,63200,11110001\n" + more).encode())
+        self.first = next(e["id"] for e in self.store.all_of("expense") if e["amount"] == 63200)
+        self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, self.first, JUN)), "ok")
+
+    COUPANG = {"title": "쿠팡", "date": "2026-12-05", "amount": 34900, "merchant": "쿠팡", "approval_no": "22220002"}
+
+    def test_the_photo_of_another_payment_becomes_its_own_expense(self):
+        for name, args in {"another day": {"merchant": "이마트"}, "another shop": {"date": "2026-12-01"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.waits()
+                self.read_as(**{**self.COUPANG, **args})
+                reply = self.send_photo()
+                self.assertIn(f"`{self.first}`(이마트 63,200원, 2026-12-01)와(과) 승인번호가 달라 다른 결제", reply)
+                (made,) = [e for e in self.store.all_of("expense") if e["amount"] == 34900]
+                self.assertTrue(made["attachment"])
+                self.assertFalse(self.doc(self.first).get("attachment"))
+                self.assertEqual(self.state.photo_wait(JUN), self.first)
+                self.assertEqual(fakes.git_status(self.root), "")
+                self.read_as(date="2026-12-01", amount=63200, merchant="이마트", approval_no="11110001")
+                self.send_photo(b"the right one", ts="1796620001.000100")
+                self.assertTrue(self.doc(self.first)["attachment"])
+
+    def test_the_photo_of_another_waiting_payment_goes_there(self):
+        for name, (day, amount) in {"another day": ("05", 34900), "same day": ("01", 34900),
+                                    "same day and amount": ("01", 63200)}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.waits(f"2026.12.{day},****-4821,쿠팡,{amount},22220002\n")
+                (right,) = [e["id"] for e in self.store.all_of("expense") if e.get("approval_no") == "22220002"]
+                self.first = next(e["id"] for e in self.store.all_of("expense") if e.get("approval_no") == "11110001")
+                self.read_as(**{**self.COUPANG, "date": f"2026-12-{day}", "amount": amount})
+                reply = self.send_photo()
+                self.assertIn(f"승인번호가 같은 `{right}`에 붙일게요", reply)
+                self.assertEqual((self.doc(right)["evidence"], bool(self.doc(right)["attachment"])), ("card_slip", True))
+                self.assertFalse(self.doc(self.first).get("attachment"))
+                self.assertEqual(self.state.photo_wait(JUN), self.first)
+                self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach"])
+
+    def test_a_newer_press_is_not_undone_by_a_photo_still_being_read(self):
+        self.waits("2026.12.05,****-4821,교보문고,9900,33330003\n")
+        (newer,) = [e["id"] for e in self.store.all_of("expense") if e["amount"] == 9900]
+        for name, answer in {"another payment": fakes.expense_answer(**self.COUPANG),
+                             "no receipt": fakes.not_an_expense("고양이 사진이에요.")}.items():
+            with self.subTest(name):
+                self.actions.on_click(press(cards.EXPENSE_PHOTO, self.first, JUN))
+
+                def read(prompt, ctx, answer=answer):
+                    self.assertEqual(self.actions.on_click(press(cards.EXPENSE_PHOTO, newer, JUN)), "ok")
+                    return answer
+                self.l1.answers["receipt_attach"] = read
+                self.l1.answers["receipt"] = answer
+                reply = self.send_photo(name.encode(), ts=f"17966{len(name):05d}.000100")
+                self.assertNotIn("계속 기다려요", reply)
+                self.assertEqual(self.state.photo_wait(JUN), newer)
+
+    def test_a_wrong_and_the_right_photo_in_one_message(self):
+        for no in ("11110001", None):
+            with self.subTest(no):
+                self.setUp()
+                self.waits()
+                right = fakes.expense_answer(date="2026-12-01", amount=63200, merchant="이마트", approval_no=no)
+                answers = [fakes.expense_answer(**self.COUPANG), right]
+                self.l1.answers["receipt_attach"] = lambda prompt, ctx, answers=answers: answers.pop(0)
+                self.l1.answers["receipt"] = fakes.expense_answer(**self.COUPANG)
+                files = []
+                for n in "12":
+                    url = f"https://files.example/two-{n}"
+                    self.files[url] = b"photo " + n.encode()
+                    files.append({"id": n, "name": f"{n}.jpg", "mimetype": "image/jpeg", "filetype": "jpg", "url_private": url})
+                before = len(self.store.all_of("expense"))
+                self.sec.on_message(self.messenger.incoming(
+                    {"type": "message", "subtype": "file_share", "channel": "DU0JUN", "channel_type": "im", "user": JUN,
+                     "text": "", "ts": "1796620000.000100", "files": files}))
+                self.assertTrue(self.doc(self.first)["attachment"])
+                self.assertEqual(len(self.store.all_of("expense")), before + 1)
+                self.assertIsNone(self.state.photo_wait(JUN))
+
+    def test_a_photo_that_may_be_its_receipt_is_attached_as_before(self):
+        same = {"date": "2026-12-01", "amount": 63200, "merchant": "이마트", "approval_no": "11110001"}
+        for name, args in {
+                "amount misread": {"amount": 63000}, "date misread": {"date": "2025-12-01"},
+                "approval misread": {"approval_no": "77777777"},
+                "part of it, posted later": {"amount": 30000, "date": "2026-11-30", "approval_no": None},
+                "order at a shop paid by another name": {"amount": 70000, "date": "2026-11-29", "approval_no": None,
+                                                         "merchant": "오피스디포"},
+                "points used, a payment agency on the statement": {"amount": 65200, "date": "2026-11-20", "approval_no": None,
+                                                                    "merchant": "오피스디포"},
+                "deposit at the same shop": {"amount": 200000, "date": "2026-12-20", "approval_no": None,
+                                             "merchant": "이마트 성수점"},
+                "approval and amount misread": {"approval_no": "77777777", "amount": 6320},
+                "both misread, same approval": {"amount": 6320, "date": "2026-01-12"},
+                "foreign": {"amount": None, "currency": "USD", "date": "2026-11-20", "merchant": "AWS",
+                            "approval_no": "99"}}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.waits()
+                before = len(self.store.all_of("expense"))
+                self.read_as(**{**same, **args})
+                reply = self.send_photo()
+                self.assertNotIn("다른 결제로 보고", reply)
+                self.assertTrue(self.doc(self.first)["attachment"])
+                self.assertEqual(len(self.store.all_of("expense")), before)
+                self.assertIsNone(self.state.photo_wait(JUN))
 
     def test_refusals(self):
         full = STATEMENT.replace("****-****-****-4821", "1234-5678-9012-4821")

@@ -293,12 +293,13 @@ class Invoices:
         kinds = [file_kind(f) for f in route.files]
         photos = [f for f, k in zip(route.files, kinds) if k == "receipt"]
         docs = [f for f, k in zip(route.files, kinds) if k == "invoice"]
-        if route.is_dm and not photos and docs and not is_mail(docs[0]) and sec.chase.photo_target(route.user):
-            photos, docs = docs[:1], docs[1:]     # [사진 보낼게요] was pressed: a PDF receipt for that card payment
         if photos:
             sec.flow_receipt(dataclasses.replace(route, files=photos))
         else:
             sec._react(route)
+            target = sec.chase.photo_target(route.user) if route.is_dm and docs and not is_mail(docs[0]) else None
+            if target and sec.chase.attach_photo(route, person, target, docs[0]):
+                docs = docs[1:]     # [사진 보낼게요] was pressed: a PDF receipt for that card payment
         cfg = sec.config()
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
         done = 0
@@ -361,7 +362,8 @@ class Invoices:
         sec, store = self.sec, self.store
         dup = sec.find_expense_by_sha(sha)
         if dup:
-            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요.")
+            sec.say(route, f"이미 등록된 증빙이에요 (`{dup}`, {name}). 같은 파일은 한 번만 기록해요."
+                    + self.actions.card_again(dup))
             return
         from . import l1
         cfg = sec.config()

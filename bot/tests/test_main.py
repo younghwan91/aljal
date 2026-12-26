@@ -192,6 +192,31 @@ class SecretaryTests(unittest.TestCase):
         self.assertIn("이미 등록된 영수증", self.slack.posts_to("D1")[-1]["text"])
         self.assertEqual(len(list((self.root / "records/expenses").glob("*.md"))), 1)
 
+    def cards_to(self, channel):
+        return [p for p in self.slack.posts_to(channel) if p.get("blocks")]
+
+    def test_a_receipt_sent_again_brings_the_card_that_never_came(self):
+        """The bot stopped just after the receipt was saved: the owner was told to send it again."""
+        self.l1.answers["receipt"] = {**RECEIPT, "owner": "@minji", "from_message": ["owner"]}
+        photo = dict(dm_photo(), text="@minji가 산 회의 커피")
+        with mock.patch.object(self.actions, "send_card", side_effect=RuntimeError("stopped")):
+            self.on_event(photo)
+        self.assertEqual(self.store.read("EXP-20261207-01")[0]["owner"], "@minji")
+        self.assertEqual(self.cards_to("DU0MINJI"), [])
+        self.on_event(dict(photo, ts="1796605999.000100"))
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 1)
+        said = self.slack.posts_to("D1")[-1]["text"]          # @jun sent it: not a word about whose or what it is
+        self.assertIn("확인 카드를 다시 보냈어요", said)
+        for word in ("@minji", "카페", "12,000"):
+            self.assertNotIn(word, said)
+        self.on_event(dict(photo, ts="1796606999.000100"))   # once more: one card with buttons
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+        self.assertEqual([b for b in self.slack.named("chat_update")[-1]["blocks"] if b["type"] == "actions"], [])
+        self.store.update("EXP-20261207-01", {"status": "recorded", "reviewed_by": "@minji", "attendees": ["@minji"]})
+        self.on_event(dict(photo, ts="1796607999.000100"))
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+        self.assertNotIn("다시 보냈어요", self.slack.posts_to("D1")[-1]["text"])
+
     def test_same_event_delivered_twice_runs_once(self):
         self.on_event(dm_photo())
         self.on_event(dm_photo())

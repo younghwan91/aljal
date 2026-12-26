@@ -178,6 +178,43 @@ class Actions:
             log.exception("card of %s failed", doc_id)
             return "failed"
 
+    def take_card(self, doc_id: str, before: str | None) -> None:
+        """The record waits for another person than `before` now: the card `before` has loses its buttons, and the next
+        `send_card` posts a new one to whom it waits for. The card of someone who left stays as it is."""
+        loaded = self.store.read(doc_id)
+        if not loaded:
+            return
+        doc, body = loaded
+        kind = doc.get("type")
+        now = doc.get("approver" if kind == "approval" else "owner")
+        if now == before:   # changed and changed back
+            return
+        old = self.state.card(doc_id)
+        self.state.forget_card(doc_id)
+        if not old or not self.people.user_for(before):
+            return
+        if kind == "expense":
+            card, role = self.expense_view(doc, body, buttons=False)[0], "쓴 사람이"
+        elif kind == "approval":
+            card, role = cards.approval_card(doc, body, buttons=False), "승인자가"
+        else:
+            card, role = cards.task_card(doc, body), "담당이"
+        self._close_card(*old, card, f"{role} {now}(으)로 바뀌었어요 — {self._stamp()}")
+
+    def card_again(self, doc_id: str) -> str:
+        """The file of an expense was sent again: one that still waits for its owner sends them its card again (the first
+        may never have gone out). Returns what to add to the answer, which never says whose expense it is."""
+        loaded = self.store.read(doc_id)
+        if not loaded or loaded[0].get("status") != "needs_info":
+            return ""
+        old = self.state.card(doc_id)
+        if self.try_card(doc_id, new=True) != "sent":
+            return ""
+        if old and self.messenger.edits_old(old[0]):
+            self._close_card(*old, self.expense_view(*loaded, buttons=False)[0],
+                             f"다시 보냈어요. 아래 새 카드에서 눌러 주세요 — {self._stamp()}")
+        return f" `{doc_id}`은(는) 아직 확인 전이라 쓴 사람에게 확인 카드를 다시 보냈어요."
+
     def not_sent(self, sent: str, who: str | None) -> str:
         """Why a card did not reach `who`, from `try_card`'s result; "" when it did."""
         if sent == "failed":
