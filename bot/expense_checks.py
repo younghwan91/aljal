@@ -13,7 +13,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 
-from . import cards, expense_chase
+from . import cards, expense_chase, match_ask
 from .store import RecordStore, ScriptError
 
 log = logging.getLogger(__name__)
@@ -60,8 +60,8 @@ def check(store: RecordStore, doc_id: str) -> Checks:
 def same_approval(a: dict, b: dict) -> bool:
     """The same rule as scripts/validate.py `same_approval`: the approval number and the card's last 4 digits, or
     (one has no card digits) the number with the same amount and day."""
-    no = expense_chase._approval(a.get("approval_no"))
-    if not no or no != expense_chase._approval(b.get("approval_no")):
+    no = cards.approval_number(a.get("approval_no"))
+    if not no or no != cards.approval_number(b.get("approval_no")):
         return False
     if a.get("card_last4") and b.get("card_last4"):
         return str(a["card_last4"]) == str(b["card_last4"])
@@ -82,7 +82,7 @@ def may_be_same(doc: dict, draft: dict) -> bool:
     the same approval number the amounts may differ: points used, a refund or a tip."""
     if draft.get("owner") != doc.get("owner") or (draft.get("amount") != doc.get("amount") and not same_number(doc, draft)):
         return False
-    a, b = (expense_chase._approval(x.get("approval_no")) for x in (doc, draft))
+    a, b = (cards.approval_number(x.get("approval_no")) for x in (doc, draft))
     if a and b and a != b and not _misread(doc, draft):   # two approvals are two payments
         return False
     if doc.get("card_last4") and draft.get("card_last4") and str(doc["card_last4"]) != str(draft["card_last4"]):
@@ -105,12 +105,13 @@ def _misread(doc: dict, draft: dict) -> bool:
 def twins(store: RecordStore, doc: dict) -> list[dict]:
     """The other expenses that may be this payment. For a receipt's expense: the payments drafted from a card statement
     that wait for their receipt (its photo came without [사진 보낼게요]), and a confirmed one with the same approval
-    number. For such a draft: the receipts' expenses with its approval number."""
+    number. For such a draft: the receipts' expenses with its approval number, and those of the same payment as another
+    statement may tell it (`match_ask.repeated`)."""
     if doc.get("payment_method") not in ("corp_card", "personal_card"):
         return []
     draft = expense_chase.is_card_draft(doc)
-    if doc.get("match_state") == "matched" and not draft:
-        return []
+    if doc.get("match_state") == "matched" and not draft:   # with its receipt now, still maybe the second of two
+        return match_ask.repeated(store, doc)[:3] if doc.get("status") == "needs_info" and doc.get("match_ref") else []
 
     def may(e: dict) -> bool:
         if e.get("id") == doc.get("id") or e.get("match_ref") and e["match_ref"] == doc.get("match_ref"):
@@ -119,7 +120,8 @@ def twins(store: RecordStore, doc: dict) -> list[dict]:
             return (e.get("match_state") != "matched" and e.get("payment_method") in ("corp_card", "personal_card")
                     and same_number(e, doc) and may_be_same(e, doc))
         return (expense_chase.is_card_draft(e) or e.get("match_state") == "matched" and same_number(doc, e)) and may_be_same(doc, e)
-    return [e for e in store.all_of("expense") if may(e)][:3]
+    found = [e for e in store.all_of("expense") if may(e)]
+    return (found + (match_ask.repeated(store, doc) if draft else []))[:3]
 
 
 def twin_line(store: RecordStore, doc: dict) -> str:
@@ -129,7 +131,8 @@ def twin_line(store: RecordStore, doc: dict) -> str:
     if not found:
         return ""
     from_line = expense_chase.is_card_draft(doc)
-    waiting = [e for e in found if e.get("status") == "needs_info"] if from_line else [
+    lined = doc.get("match_state") == "matched"
+    waiting = [e for e in found if e.get("status") == "needs_info" and e.get("match_state") != "matched"] if lined else [
         e for e in found if expense_chase.is_card_draft(e)]
     found = waiting or found
     names = ", ".join(f"`{e['id']}` ({e.get('merchant') or '가맹점 미상'}, "
@@ -141,6 +144,9 @@ def twin_line(store: RecordStore, doc: dict) -> str:
     if from_line and waiting:
         return (f"영수증으로 적은 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 [사진 보낼게요]를 누른 뒤 그 영수증 사진을 다시 보내 "
                 f"주세요. 하나로 합쳐 드려요. 다른 결제면 그대로 확정하면 돼요.{paid}")
+    if lined and not waiting and found[0].get("status") == "needs_info":   # both cards may say so
+        return (f"다른 카드 내역으로 적은 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 둘 중 하나만 확정하고, 나머지 하나는 관리자에게 "
+                f"기록 파일을 지워 달라고 해 주세요. 다른 결제면 그대로 확정하면 돼요.{paid}")
     if not waiting:
         return (f"이미 적은 {names}과(와) 같은 결제일 수 있어요. 같은 결제면 "
                 + ("둘 중 하나만 남도록" if doc.get("status") == "recorded" else "이 지출은 확정하지 말고,")

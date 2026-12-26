@@ -466,7 +466,8 @@ LINES = {
                                  f"{x['days']}일 지남){_marks(x)}",
     "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})"
                                      f"{_marks(x)}",
-    "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
+    "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})"
+                                       + (f": {', '.join(x['maybe'])}과(와) 같은 결제일 수 있어요" if x.get("maybe") else ""),
     "cards_unreadable": lambda x: f"- {x['file']}",
     "records_unreadable": lambda x: f"- `{x['file']}`",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",

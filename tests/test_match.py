@@ -838,6 +838,169 @@ class NoNumberCancellationTests(Base):
                 self.assertEqual(sorted(r["date"] for r in left), ["2026-12-07", "2026-12-10"])
 
 
+class TwoLayoutTests(Base):
+    """One month told twice: the approval list (numbers), and the bill (none)."""
+    LIST = ["2026-12-03,4821,이마트 성수점,33000,41000001", "2026-12-04,4821,할매국밥,9000,41000002"]
+
+    def bill(self, rows, name="bill.csv", head="이용일자,이용카드,가맹점명,이용금액"):
+        p = self.dir / "cards" / name
+        p.write_text(head + "\n" + "".join(r + "\n" for r in rows), encoding="utf-8")
+        return p
+
+    def left(self, *csvs):
+        return [(r["ref"], r.get("maybe", [])) for r in self.run_match(*csvs)["no_receipt"]]
+
+    def matched(self, n, ref, date="2026-12-03", amount=33000, merchant="이마트 성수점", no=None):
+        self.add(expense(f"EXP-20261203-0{n}", date, amount, merchant, state="matched", ref=ref,
+                         extra=f'approval_no: "{no}"\n' if no else ""))
+
+    def test_a_payment_with_and_without_its_number_is_one(self):
+        numbered = self.card(self.LIST, name="list.csv")
+        bill = self.bill(["2026.12.03,****4821,이마트,33000", "2026.12.04,****4821,할매국밥,9000"])
+        for first, second in ((numbered, bill), (bill, numbered)):
+            with self.subTest(first=first.name):
+                self.matched(1, f"cards/{first.name}#2")   # as its draft says, without the number
+                self.matched(2, f"cards/{first.name}#3", "2026-12-04", 9000, "할매국밥")
+                self.assertEqual(self.left(second), [])
+
+    def test_a_number_that_comes_a_week_later(self):
+        for early in ("", "-", "4100****"):
+            with self.subTest(early):
+                self.card([f"2026-12-03,4821,이마트 성수점,33000,{early}"], name="a.csv")
+                self.matched(1, "cards/a.csv#2")
+                self.assertEqual(self.left(self.card(self.LIST[:1], name="b.csv")), [])
+
+    def test_two_rows_of_one_file_stay_two_payments(self):
+        coffee = "2026-12-09,4821,카페,4500,"
+        a, b = self.card([coffee + "1", coffee + "2"], name="a.csv"), self.card([coffee] * 2, name="b.csv")
+        c = self.card([coffee] * 3, name="c.csv")
+        for files, want in (((a, b), 2), ((b, a), 2), ((a, b, c), 3), ((c, a, b), 3)):
+            with self.subTest([f.name for f in files]):
+                self.assertEqual(len(self.left(*files)), want)
+
+    def test_what_says_otherwise_is_another_payment(self):
+        a = self.card(["2026-12-03,4821,카페,4500,4100****"], name="a.csv")
+        for row in ("2026-12-03,1111,카페,4500,", "2026-12-03,4821,카페,4600,", "2026-12-03,4821,카페,4500,42000001"):
+            with self.subTest(row):
+                self.assertEqual(len(self.left(a, self.card([row], name="b.csv"))), 2)
+
+    def test_the_number_an_expense_has_tells_like_rows_apart(self):
+        """Matched to the first coffee of the bill, over the number on its receipt: the list's second one is its own."""
+        coffee = "2026-12-09,4821,카페,4500,"
+        self.bill(["2026.12.09,4821,카페,4500"] * 2)
+        self.add(expense("EXP-20261209-01", "2026-12-09", 4500, "카페", state="matched", ref="cards/bill.csv#2",
+                         extra='approval_no: "2"\n'))
+        self.assertEqual([r["approval_no"] for r in self.run_match(
+            self.card([coffee + "1", coffee + "2"], name="a.csv"))["no_receipt"]], ["1"])
+
+    def test_a_match_moves_to_the_row_with_its_number(self):
+        """Two equal days: the bill could not tell which. The payment without a receipt must not be lost."""
+        self.bill(["2026.12.03,4821,이마트,33000"])
+        self.matched(1, "cards/bill.csv#2", date="2026-12-04", no="2")
+        a = self.card(["2026-12-03,4821,이마트,33000,1", "2026-12-04,4821,이마트,33000,2"], name="a.csv")
+        self.assertEqual([r["approval_no"] for r in self.run_match(a)["no_receipt"]], ["1"])
+        self.assertEqual(self.state("EXP-20261203-01"), ("matched", "cards/a.csv#3"))
+
+    def test_another_name_or_a_later_day_is_told_as_a_possibility(self):
+        self.card(self.LIST[:1], name="list.csv")
+        self.matched(1, "cards/list.csv#2")
+        for row, maybe in (("2026.12.03,4821,에스에스지,33000", True), ("2026.12.07,4821,이마트,33000", True),
+                           ("2026.12.02,4821,이마트,33000", False), ("2026.12.20,4821,이마트,33000", False),
+                           ("2026.12.07,1111,이마트,33000", False)):
+            with self.subTest(row):
+                self.assertEqual(self.left(self.bill([row])), [("cards/bill.csv#2", ["EXP-20261203-01"] if maybe else [])])
+        # the bill has that payment too: the other row is another one
+        self.assertEqual(self.left(self.bill(["2026.12.03,4821,이마트,33000", "2026.12.05,4821,이마트,33000"])),
+                         [("cards/bill.csv#3", [])])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            match.main([str(self.bill(["2026.12.07,4821,이마트,33000"])), "--root", str(self.root)])
+        self.assertIn("(cards/bill.csv#2, EXP-20261203-01의 결제와 같은 것일 수 있음)", buf.getvalue())
+
+    def test_no_numbers_anywhere_and_another_day_is_no_question(self):
+        self.bill(["2026.12.03,4821,할매국밥,9000"], name="a.csv")
+        self.matched(1, "cards/a.csv#2", amount=9000, merchant="할매국밥")
+        self.assertEqual(self.left(self.bill(["2026.12.04,4821,할매국밥,9000"])), [("cards/bill.csv#2", [])])
+
+    def test_a_lower_amount_under_the_same_number_is_told(self):
+        self.card(self.LIST[:1], name="list.csv")
+        self.matched(1, "cards/list.csv#2", no="41000001")
+        less = self.card(["2026-12-05,4821,이마트,23000,41000001"], name="bill.csv")
+        want = {"id": "EXP-20261203-01", "ref": "cards/bill.csv#2", "amount": 33000, "refunded": 10000, "net": 23000}
+        self.assertEqual(self.run_match(less)["refunded_matched"], [want])
+        # with the refund's own row it is one refund, not two
+        back = self.card([*self.LIST[:1], "2026-12-05,4821,이마트 성수점,-10000,41000001"], name="list.csv")
+        for files in ((less, back), (back, less)):
+            self.assertEqual([c["net"] for c in self.run_match(*files)["refunded_matched"]], [23000])
+        self.matched(1, "cards/list.csv#2", no="41000001", amount=23000)
+        self.assertEqual(self.run_match(less, back)["refunded_matched"], [])
+
+    def test_a_corrected_amount_does_not_bring_the_payment_again(self):
+        self.bill(["2026.12.03,4821,이마트,33000"], name="a.csv")
+        self.matched(1, "cards/a.csv#2", amount=30000, merchant="이마트")
+        longer = self.bill(["2026.12.03,4821,이마트,33000", "2026.12.04,4821,택시,8000"])
+        self.assertEqual(self.left(longer), [("cards/bill.csv#3", [])])
+
+    def test_a_partial_refund_without_numbers_names_the_expense(self):
+        self.matched(1, "cards/bill.csv#2")
+        result = self.run_match(self.bill(["2026.12.03,4821,이마트 성수점,33000", "2026.12.09,4821,이마트 성수점,-10000"]))
+        self.assertEqual([(c["payments"], c["expenses"]) for c in result["cancel_unpaired"]],
+                         [(["cards/bill.csv#2"], ["EXP-20261203-01"])])
+
+
+class OwnRowMarkedTests(Base):
+    """Without numbers, a row the column marks 취소 is the cancelled payment's own row, not another one's cancellation."""
+    HEAD = "이용일자,카드번호,가맹점명,이용금액,승인상태\n"
+
+    def marked(self, *rows, name="m.csv"):
+        p = self.dir / "cards" / name
+        p.write_text(self.HEAD + "".join(r + "\n" for r in rows), encoding="utf-8")
+        return p
+
+    def test_a_like_payment_stands(self):
+        for day in ("20261203", "20261204"):
+            with self.subTest(day):
+                result = self.run_match(self.marked(f"{day},4821,커피볶는집,9000,정상", "20261204,4821,커피볶는집,9000,취소"))
+                self.assertEqual([r["ref"] for r in result["no_receipt"]], ["cards/m.csv#2"])
+                self.assertEqual([(c["ref"], c["payments"]) for c in result["cancel_unpaired"]],
+                                 [("cards/m.csv#3", ["cards/m.csv#2"])])
+
+    def test_a_later_export_marks_the_payment_of_an_earlier_one(self):
+        first = self.marked("20261204,4821,커피볶는집,9000,정상", name="a.csv")
+        later = self.marked("20261203,4821,커피볶는집,9000,정상", "20261204,4821,커피볶는집,9000,취소")
+        self.add(expense("EXP-20261204-01", "2026-12-04", 9000, "커피볶는집", state="matched", ref="cards/a.csv#2"))
+        for files in ((later,), (first, later), (later, first)):
+            with self.subTest([f.name for f in files]):
+                result = self.run_match(*files)
+                self.assertEqual([c["id"] for c in result["cancelled_matched"]], ["EXP-20261204-01"])
+                self.assertEqual([r["date"] for r in result["no_receipt"]], ["2026-12-03"])
+
+    def test_the_bills_row_of_that_cancellation_takes_no_other_payment(self):
+        p = self.dir / "cards/n.csv"
+        p.write_text(HEADER.strip() + ",승인상태\n2026.12.04,4821,카페,9000,7,취소\n2026.12.06,4821,카페,9000,8,정상\n", encoding="utf-8")
+        early = self.card(["2026-12-04,4821,카페,9000,7"], name="early.csv")
+        bill = self.card(["2026-12-04,4821,카페,9000,", "2026-12-06,4821,카페,9000,", "2026-12-07,4821,카페,-9000,"], name="bill.csv")
+        for files in ((early, bill, p), (p, bill, early), (bill, p, early)):
+            with self.subTest([f.name for f in files]):
+                result = self.run_match(*files)
+                self.assertEqual(([r["date"] for r in result["no_receipt"]], result["cancel_unpaired"]), (["2026-12-06"], []))
+
+    def test_the_expense_of_the_marked_payment_is_named(self):
+        p = self.dir / "cards/n.csv"
+        p.write_text(HEADER.strip() + ",승인상태\n2026.12.04,4821,제이컴퍼니,9000,7,취소\n", encoding="utf-8")
+        self.add(expense("EXP-20261204-01", "2026-12-04", 9000, "커피볶는집", extra='approval_no: "7"\n'))
+        result = self.run_match(p)
+        self.assertEqual([(c["expenses"], c["sure"]) for c in result["cancelled_unmatched"]], [(["EXP-20261204-01"], True)])
+        self.assertEqual(result["cancel_unpaired"], [])
+        bill = self.card(["2026-12-04,4821,제이컴퍼니,9000,", "2026-12-06,4821,제이컴퍼니,-9000,"], name="bill.csv")
+        self.assertEqual([c["sure"] for c in self.run_match(p, bill)["cancelled_unmatched"]], [True])
+
+    def test_a_cancellation_another_file_tells_with_its_own_row(self):
+        pay = self.card(["2026-12-03,4821,커피볶는집,9000,1", "2026-12-05,4821,커피볶는집,-9000,1"], name="a.csv")
+        result = self.run_match(self.marked("20261203,4821,커피볶는집,9000,취소"), pay)
+        self.assertEqual((result["no_receipt"], result["cancel_unpaired"]), ([], []))
+
+
 class WriteTests(Base):
     def test_only_two_lines_change(self):
         text = expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식").replace("\n", "\r\n").replace(

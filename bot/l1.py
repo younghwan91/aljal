@@ -556,7 +556,7 @@ def another_payment(store: RecordStore, x: Expense, doc: dict, body: str) -> boo
     so does the amount, and the day or the shop too (one field alone may be misread). Without two numbers to compare it
     never is: an order paid with points, through a payment agency or posted later looks like another payment, and one
     payment recorded twice is worse than a line saying that the photo disagrees."""
-    a, b = expense_chase._approval(x.approval_no), expense_chase._approval(doc.get("approval_no"))
+    a, b = cards.approval_number(x.approval_no), cards.approval_number(doc.get("approval_no"))
     if not a or not b or a == b or not _other_amount(x, doc, body):
         return False
     if x.date and doc.get("date") and x.date != str(doc["date"]):

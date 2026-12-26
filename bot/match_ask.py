@@ -73,6 +73,40 @@ def holder_of(store: RecordStore, doc: dict) -> str | None:
     return next((i for i, r in matched.items() if r in same), None)
 
 
+def repeated(store: RecordStore, doc: dict) -> list[dict]:
+    """The owner's expenses matched in another statement whose payment may be the one `doc` was drafted from, under
+    another name or a later day, or is that payment (two drafts from before match.py saw it); and their unmatched ones with
+    the approval number another statement gives that payment, whatever the amount (points)."""
+    match = store.script("match", "merge_overlaps", "may_be_one")
+    if match is None:
+        return []
+    ref, days = doc["match_ref"], match.FAR_DAYS
+
+    def near(e: dict) -> bool:
+        try:
+            return abs((dt.date.fromisoformat(str(e.get("date"))) - dt.date.fromisoformat(str(doc.get("date")))).days) <= days
+        except ValueError:
+            return False
+    # the files are read only for these
+    found = {e["match_ref"]: e for e in store.all_of("expense")
+             if e["id"] != doc["id"] and e.get("match_state") == "matched" and e.get("match_ref")
+             and file_of(e["match_ref"]) != file_of(ref) and e.get("payment_method") == "corp_card"
+             and (e.get("owner"), e.get("amount")) == (doc.get("owner"), doc.get("amount")) and near(e)}
+    numbered = [e for e in store.all_of("expense") if e.get("match_state") == "unmatched" and e.get("owner") == doc.get("owner")
+                and cards.approval_number(e.get("approval_no")) and near(e)] if not cards.approval_number(doc.get("approval_no")) else []
+    if not found and not numbered:
+        return []
+    every = [f"cards/{p.name}" for p in sorted((store.root / "cards").glob("*.csv"))] if numbered else []
+    files = read_files(store, [*(file_of(r) for r in (ref, *found)), *every])
+    rows = {x: r for r in match.merge_overlaps([r for rows in files.values() for r in rows]) for x in (r.ref, *r.also)}
+    if ref not in rows:
+        return []
+    no = cards.approval_number(rows[ref].approval_no)
+    return [e for e in numbered if no and no == cards.approval_number(e.get("approval_no")) and e.get("match_ref") != ref] + [
+        e for r, e in found.items() if r in rows
+            and (rows[r] is rows[ref] or match.may_be_one(rows[r], rows[ref]))]
+
+
 def asked_key(doc: dict) -> str:
     return f"match:{doc['id']}:{doc['match_ref']}:{doc.get('owner')}"   # a new owner has not been asked yet
 

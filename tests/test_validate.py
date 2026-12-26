@@ -608,6 +608,14 @@ class NewTypeTests(Base):
                 errs = self.errors().get("expenses/EXP-20261205-02.md", [])
                 self.assertEqual(any("same card approval" in e and "EXP-20261205-01" in e for e in errs), same, errs)
 
+    def test_a_number_nobody_can_read_is_no_approval(self):
+        for no in ("-", "없음", "4100****"):
+            with self.subTest(no):
+                self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", f'approval_no: "{no}"\nmatch_state:'))
+                self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no=f'"{no}"').replace(
+                    "amount: 3780000", "amount: 1"))
+                self.assertFalse(any("card approval" in e for e in self.errors().get("expenses/EXP-20261205-02.md", [])))
+
     def test_same_invoice_is_rejected(self):
         # a 국세청 approval number is one document, whatever merchant name each record wrote
         nts = '"20261205-41000012-5d8e2a71"'
