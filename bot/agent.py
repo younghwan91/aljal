@@ -586,8 +586,16 @@ class Toolbox:
             if self._unknown_handles(fields["requested_by"]):
                 return _result(f"requested_by {fields['requested_by']} is not in INV-PEOPLE", True)
 
+        person = ""
+        if t in ("onboarding", "offboarding"):   # the record is named after them, as skills/people-checklist says
+            person = str(fields.get("person") or "").strip()
+            if not re.fullmatch(r"@[A-Za-z0-9_.-]+", person):
+                return _result(f"{t} needs fields.person: the @handle of the person who starts or leaves, not of who "
+                               "is responsible. Someone who has not started may not be in INV-PEOPLE yet; if you do "
+                               "not know the handle they will have, ask_user", True)
         line = self._outside_line(t)
         res = self.store.create(t, title=title, owner=owner, date=date, fields=fields, body=self._own_body(args, line),
+                                handle=person,
                                 message=f"records: add {{ids}} ({t}) via {PLATFORM_LABELS[self.ctx.platform]} "
                                         f"for {self.ctx.requester}",
                                 extra_paths=self._commit_paths(), line=line)

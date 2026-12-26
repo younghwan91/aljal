@@ -10,6 +10,7 @@ from bot.config import load_app_config
 from bot.people import People
 from bot.store import RecordStore
 from bot.tests import fakes
+from bot.tests.test_tool_guards import people_record
 
 SHA = "a" * 64
 
@@ -67,6 +68,24 @@ class ToolboxTests(unittest.TestCase):
         self.assertTrue(r.get("is_error"))
         self.assertTrue(self.box().create_record({"type": "people", "title": "x", "owner": "@jun",
                                                   "date": "2026-12-07", "body": "x"}).get("is_error"))
+
+    def test_people_who_start_or_leave_the_same_day_each_get_their_own_record(self):
+        """The record is named after that person (scripts/new.py --handle), not after who is responsible for it. Someone
+        who has not started yet is not in INV-PEOPLE."""
+        self.root = fakes.example_repo()   # with every type's schema and template
+        self.store, self.people = RecordStore(self.root), People(self.root)
+        tb = self.box(flow="ask")
+        for kind, prefix in (("onboarding", "ONB"), ("offboarding", "OFF")):
+            for who in ("@jiwoo", "@minho"):
+                r = tb.create_record({**people_record(kind), "fields": {**people_record(kind)["fields"], "person": who}})
+                self.assertNotIn("is_error", r, text_of(r))
+                self.assertEqual(self.store.read(f"{prefix}-20261207-{who[1:]}")[0]["person"], who)
+            nobody = people_record(kind)
+            del nobody["fields"]["person"]
+            r = tb.create_record(nobody)   # new.py would put the responsible person there
+            self.assertTrue(r.get("is_error"))
+            self.assertIn("fields.person", text_of(r))
+        self.assertEqual(len(tb.ctx.created), 4)
 
     def test_one_expense_per_receipt_and_duplicates_refused(self):
         tb, _ = self.receipt_box()
