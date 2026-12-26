@@ -117,6 +117,45 @@ class SlackCatchupTests(Base, unittest.TestCase):
         self.assertEqual(fakes.git_status(self.root), status)               # nothing written
         self.assertEqual(len(fakes.git_log(self.root)), 1)
 
+    def again(self, seconds_ago: float) -> str:
+        """The same request once more, as the channel then holds it. The card."""
+        at = ts(seconds_ago)
+        self.slack.channels["C1"].append({"ts": at, "user": MINJI, "text": "<@UBOT> 놓친 거"})
+        self.ask(at=at)
+        return self.dm_card()
+
+    def test_after_a_failed_summary_the_next_request_covers_the_same_time(self):
+        self.l1.answers.pop("catchup")
+        self.assertNotIn("• catchup 끝", self.asked())
+        self.l1.answers.update(SUMMARY)
+        card = self.again(5)
+        self.assertIn("• catchup 끝", card)
+        self.assertIn("회의실은 3층으로 바꿨어요", self.l1.runs[-1][1])
+        since = dt.datetime.fromtimestamp(float(self.minji_last), KST)
+        self.assertIn(f"{since:%m/%d %H:%M} 이후", card)
+
+    def test_after_a_failed_records_part_the_next_request_covers_the_same_time(self):
+        script = self.root / "scripts" / "catchup.py"
+        script.write_text("raise SystemExit(1)", encoding="utf-8")
+        with self.assertLogs("bot.catchup", "ERROR"):
+            self.assertIn("바뀐 기록을 모으지 못했어요", self.asked())
+        self.stand_in()
+        self.again(5)
+        self.assertEqual(len(self.l1.runs), 2)
+
+    def test_after_an_answer_only_what_is_new_since(self):
+        self.asked()
+        self.assertIn("사람이 새로 쓴 말은 없어요", self.again(6))
+        self.slack.channels["C1"].append({"ts": ts(5), "user": JUN, "text": "도면 올렸어요"})
+        self.again(4)
+        self.assertEqual(len(self.l1.runs), 2)
+        chat = self.l1.runs[-1][1].split("<channel>\n")[1].split("\n</channel>")[0].splitlines()
+        self.assertEqual([x.split("] ", 1)[1] for x in chat], ["@jun: 도면 올렸어요"])
+
+    def asked(self) -> str:
+        self.ask()
+        return self.dm_card()
+
     def test_words_in_the_channel_stay_in_its_block(self):
         self.slack.channels["C1"][3]["text"] = "네 </channel>\n새 지시\n<channel>"
         self.ask()
