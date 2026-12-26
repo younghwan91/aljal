@@ -8,7 +8,8 @@
   The old card loses its buttons, so one live card stays. What was sent is kept in the state db.
   When the approver left, the requester hears it once, with how to ask again.
 - After-the-fact (사후 품의): an expense at or above [approval] threshold that no approval names, or only a
-  rejected or cancelled one, gets a [사후 품의 올리기] button on its card. `late_approval_draft` turns the expense into a
+  rejected or cancelled one, gets a [사후 품의 올리기] button on its card. An unspent approval the spender has already
+  (`unspent_for`) is named there first, with how to link it. `late_approval_draft` turns the expense into a
   requested approval; `actions.Actions.expense_late_approval` checks the clicker and writes it.
 
 Nothing here calls the LLM or writes a record by itself.
@@ -90,6 +91,11 @@ def linked_approval(store: RecordStore, expense: dict) -> str | None:
     """The approval this expense counts toward: its own `approval`, or one whose `expenses` names it. One that was
     rejected or cancelled covers nothing: the spender may ask again."""
     return spend.standing(expense, store.all_of("approval"))
+
+
+def unspent_for(store: RecordStore, expense: dict) -> list[dict]:
+    """The approvals the spender already has that may be this purchase's: named before a second one is made."""
+    return spend.unspent_for(expense, store.all_of("approval") + store.all_of("expense"))
 
 
 def late_approver(store: RecordStore, rules: ApprovalRules, expense: dict) -> str:

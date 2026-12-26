@@ -200,6 +200,37 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertEqual(self.actions.on_click(press(cards.APPROVAL_APPROVE, "APR-0003", MINJI)), "ok")
         self.assertEqual((self.doc("APR-0003")["status"], self.doc(exp)["status"]), ("purchased", "recorded"))
 
+    def test_an_unspent_approval_is_named_before_a_second_one_is_made(self):
+        exp = "EXP-20261207-02"
+        for status, shown, how in (("needs_info", "승인 대기", f"`{exp}는 APR-0005로 산 거야`"),
+                                   ("recorded", "승인됨", f"`records/expenses/{exp}.md`의 `approval`")):
+            with self.subTest(status):
+                self.setUp()
+                self.assertEqual(self.actions.send_card(exp), "sent")
+                channel, ts = self.state.card(exp)
+                fakes.write_record(self.root, "approvals", dict(APPROVAL, id="APR-0005", amount=900000, status=(
+                    "requested" if status == "needs_info" else "approved")), APPROVAL_BODY)   # after the card went out
+                if status == "recorded":
+                    self.assertTrue(self.store.update(exp, {"status": status, "reviewed_by": "@seoyeon"}).ok)
+                late = lambda value: self.actions.on_click(press(cards.EXPENSE_LATE_APPROVAL, value, SEO, channel, ts))
+                self.assertEqual(late(exp), "stale")
+                self.assertEqual(len(self.store.all_of("approval")), 2)
+                card = self.slack.named("chat_update")[-1]
+                for part in ("`APR-0005`", shown, how, "올리지 마세요"):
+                    self.assertIn(part, str(card["blocks"]))
+                value = next(e["value"] for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]
+                             if e["action_id"] == cards.EXPENSE_LATE_APPROVAL)
+                self.assertIsNotNone(self.actions.confirm_for(cards.EXPENSE_LATE_APPROVAL, value, SEO))
+                self.assertEqual(late(value), "ok")   # another purchase after all
+                self.assertEqual([a["expenses"] for a in self.store.all_of("approval") if "사후 품의" in a["title"]], [[exp]])
+
+    def test_an_approval_that_cannot_be_this_purchase_is_not_named(self):
+        doc = self.doc("EXP-20261207-02")
+        for other in (dict(amount=300000), dict(owner="@jun"), dict(status="draft"), dict(expenses=["EXP-20261207-03"])):
+            with self.subTest(other):
+                fakes.write_record(self.root, "approvals", {**APPROVAL, "id": "APR-0005", "amount": 900000, **other}, APPROVAL_BODY)
+                self.assertEqual(approvals.unspent_for(self.store, doc), [])
+
     def test_late_approver_follows_the_company_rules(self):
         rules = self.config().approval
         self.assertEqual(approvals.late_approver(self.store, rules, self.doc("EXP-20261207-02")), "@minji")
@@ -243,6 +274,7 @@ class DiscordFollowupTests(DiscordBase):
     def setUp(self):
         super().setUp()
         fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        fakes.write_record(self.root, "expenses", dict(EXPENSE), "# 노트북\n\n## 용도\n\n개발\n")   # spends it
         fakes.write_record(self.root, "expenses", dict(LATE), LATE_BODY)
 
     def scheduler(self, when):

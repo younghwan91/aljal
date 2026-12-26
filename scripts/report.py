@@ -196,6 +196,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     # approved, spent and remaining per approval: the same numbers the bot's cards show
     money = spend.table([d["data"] for d in docs])
     asked = [d["data"] for d in docs if d["data"].get("type") == "approval"]
+    spending = asked + [d["data"] for d in docs if d["data"].get("type") == "expense"]
     replaced = {str(d["data"].get("supersedes")) for d in docs   # str: a list written by hand stops no brief
                 if d["data"].get("type") == "decision" and d["data"].get("status") != "rejected"}
 
@@ -274,7 +275,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                                and (a.get("id") == data.get("approval") or doc_id in (a.get("expenses") or []))]
                 out["expenses_unapproved"].append({"doc": doc_id, "title": data.get("title"), "owner": data.get("owner"),
                                                    "amount": data["amount"], "date": _str(data.get("date")),
-                                                   "approver": approver, "why": ", ".join(turned_down) or "품의 없음"})
+                                                   "approver": approver, "why": ", ".join(turned_down) or "품의 없음",
+                                                   "unspent": [a["id"] for a in spend.unspent_for(data, spending)]})
 
         final = finals.get(typ, {"final", "accepted", "rejected", "done", "active"})
         if (data.get("created_by") == "agent" and not data.get("reviewed_by") and status not in final
@@ -405,7 +407,9 @@ LINES = {
     "approvals_over": lambda x: f"- {x['approver']} {x['doc']} {x['title']}: {x['line']}",
     "approvals_open": lambda x: f"- {x['owner']} {x['doc']} {x['title']}: {x['line']}",
     "expenses_unapproved": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
-                                     f"{x['why']}, 승인자 {x['approver']}",
+                                     f"{x['why']}, 승인자 {x['approver']}"
+                                     + (f". {', '.join(x['unspent'])}로 산 것이면 사후 품의 대신 이 지출 파일의 `approval`에 "
+                                        "그 ID를 적어 주세요" if x["unspent"] else ""),
     "expenses_cancelled": _cancelled_line,
     "expenses_refunded": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): 카드 내역 "
                                    f"{x['ref']} 결제에서 {_won(x['refunded'])}이 취소돼 낸 금액은 {_won(x['net'])}이에요{_marks(x)}",
