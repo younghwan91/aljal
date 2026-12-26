@@ -303,6 +303,23 @@ class LeaverTests(unittest.TestCase):
                 self.cli(status, **kw)
                 self.assertEqual(self.expenses, listed)
 
+    def test_what_works_for_an_expense_of_theirs(self):
+        """The bot changes who spent only on a draft it made; a confirmed one is a person's to settle in its file."""
+        people = doc({"type": "people", "id": "INV-PEOPLE"}, "## 목록\n\n| 핸들 | 상태 |\n|---|---|\n| @minji | 퇴사 2026-12-10 |\n")
+        for fields, says in (({"status": "needs_info", "created_by": "agent"}, "봇에게 `EXP-20261203-01 쓴 사람을"),
+                             ({"status": "needs_info", "created_by": "human"}, "`records/expenses/EXP-20261203-01.md`의 `owner`를"),
+                             ({"status": "recorded", "created_by": "agent"}, "`records/expenses/EXP-20261203-01.md`의 `match_state`를")):
+            with self.subTest(**fields):
+                spent = doc({"type": "expense", "id": "EXP-20261203-01", "title": "점심", "date": "2026-12-03", "owner": "@minji",
+                             "amount": 33000, "match_state": "candidate", "match_ref": "cards/a.csv#2", **fields})
+                text = report.to_markdown(report.build([people, spent], MONDAY), MONDAY, None)
+                self.assertIn(f"쓴 사람 @minji 지금 구성원 아님: {says}", text)
+                self.assertEqual("봇에게" in text, says.startswith("봇에게"))
+        spent["data"]["match_state"] = "matched"
+        text = report.to_markdown(report.build([people, spent], MONDAY, cancelled=[
+            {"ref": "cards/a.csv#2", "expenses": ["EXP-20261203-01"], "sure": True}]), MONDAY, None)
+        self.assertRegex(text, "지금 구성원 아님\n")
+
     def test_their_open_tasks_too(self):
         def task(n, who, **k):
             return doc({"type": "task", "id": f"TASK-000{n}", "title": "정리", "owner": who, "requested_by": who,
