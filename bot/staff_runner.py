@@ -66,7 +66,8 @@ PIN_HEAD = "[원래 요청] "
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 # the loop's stop reasons of a failed turn, as dispatcher.STOP_CODES; one not here (the API's next one): other_stop
-CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal")},
+CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "max_turns", "max_tokens", "refusal",
+                             "empty")},
                 "model_context_window_exceeded": "context_full", "failures": "tool_failures"}
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 UNPOSTED = "스레드에 답을 올리지 못해서 DM으로 보내요."

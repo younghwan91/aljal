@@ -674,7 +674,7 @@ class StaffRunnerTests(unittest.TestCase):
         t = self.turn("안녕")
         self.runner(llm).run(t)
         self.assertEqual([m["role"] for m in self.rows()], ["user"])
-        self.assertEqual(self.posts, [(LEAD, t.id, "끝났어요.")])
+        self.assertEqual(self.posts, [(LEAD, t.id, agent.EMPTY)])
 
     def test_a_paused_web_answer_is_stored_as_one_message_without_the_web_blocks(self):
         paused = reply(text("찾아볼게요."), server("server_tool_use"), stop="pause_turn")
@@ -825,6 +825,7 @@ class StaffRunnerTests(unittest.TestCase):
             "max_tokens": (LLM((reply(text("쓰다가"), stop="max_tokens"), usage())), {}),
             "context_full": (LLM((reply(text("쓰다가"), stop="model_context_window_exceeded"), usage())), {}),
             "refusal": (LLM((reply(text("절반"), stop="refusal"), usage())), {}),
+            "empty": (LLM((reply(), usage())), {}),
             "other_stop": (LLM((reply(text("말"), stop="a stop reason of next year"), usage())), {}),
         }
         for code, (llm, settings) in cases.items():

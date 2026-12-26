@@ -213,7 +213,7 @@ class LoopTests(unittest.TestCase):
             system=[{"type": "text", "text": "s"}], tools=[], messages=history, ctx=self.ctx(), model=SONNET,
             call=lambda name, raw: ("", False), deadline=time.monotonic() + 60)
         self.assertEqual(res.text, "")
-        self.assertEqual(agent.reply_text(res), "끝났어요.")
+        self.assertEqual(agent.reply_text(res), agent.EMPTY)
 
     def test_skill_preloaded_in_system(self):
         llm = FakeLLM((reply(text("ok")), usage()))
@@ -397,9 +397,23 @@ class LoopTests(unittest.TestCase):
         llm = FakeLLM((first, usage()), (reply(text("ok")), usage(model="gpt-x")))
         self.assertIsNone(self.runner(llm).run("p", self.ctx()).cost_usd)
 
-    def test_empty_final_text(self):
-        llm = FakeLLM((reply(stop="end_turn"), usage()))
-        self.assertEqual(self.runner(llm).run("p", self.ctx()).text, "끝났어요.")
+    def test_an_empty_answer_with_nothing_made_is_a_failure(self):
+        looked = reply(tool_use("t", "glob", {"pattern": "*.toml"}), stop="tool_use")
+        for name, answers in {"at once": [], "blank": [reply(text(" \n"))], "after looking": [looked]}.items():
+            with self.subTest(name):
+                llm = FakeLLM(*[(m, usage()) for m in answers], (reply(stop="end_turn"), usage()))
+                out = self.runner(llm).run("p", self.ctx())
+                self.assertEqual((out.ok, out.text), (False, agent.EMPTY))
+                self.assertIn("다시", out.text)
+
+    def test_an_empty_answer_after_something_was_made_is_a_success(self):
+        made = reply(tool_use("t", "write_draft", {"kind": "doc", "source": "slack", "text": "초안"}), stop="tool_use")
+        with mock.patch.object(agent, "call_tool", return_value=("saved", False)):
+            out = self.runner(FakeLLM((made, usage()), (reply(stop="end_turn"), usage()))).run("p", self.ctx())
+        self.assertEqual((out.ok, out.text), (True, "끝났어요."))
+        with mock.patch.object(agent, "call_tool", return_value=("no", True)):
+            out = self.runner(FakeLLM((made, usage()), (reply(stop="end_turn"), usage()))).run("p", self.ctx())
+        self.assertEqual((out.ok, out.text), (False, agent.EMPTY))
 
     def test_agents_md_in_system_after_rules_before_skills(self):
         (self.root / "AGENTS.md").write_text("# AGENTS.md\n\nAction items use exactly `- [ ] 할 일`.",
