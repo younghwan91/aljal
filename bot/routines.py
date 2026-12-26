@@ -235,6 +235,12 @@ def result_text(r: Routine, answer: str) -> str:
     return f"반복 요청 {r.id}번 ({r.schedule.describe()}) «{r.text}»\n{answer}"
 
 
+def gone_text(r: Routine) -> str:
+    return (f"반복 요청 {r.id}번 ({r.schedule.describe()}) «{r.text}»의 답을 올릴 채널을 찾을 수 없거나 제가 글을 쓸 수 없어서 "
+            f"실행하지 않았어요. 채널이 남아 있으면 저를 다시 초대해 주세요. 그다음 시각부터 이어져요. 멈추려면 `반복 취소 {r.id}`"
+            "를 보내고, DM으로 받고 싶으면 여기서 다시 등록해 주세요.")
+
+
 HOW = ("반복 요청은 `매주 월요일 9시에 지난주 지출 합계 알려줘`처럼 언제(매일, 평일, 매주 월요일, 매월 1일)와 "
        "시각, 할 말을 함께 적어 주세요.")
 

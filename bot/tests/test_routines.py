@@ -161,6 +161,32 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(len(self.slack.posts_to("DU0JUN")), before)            # no card
         self.assertIn("5개", self.slack.posts_to("D1")[-1]["text"])
 
+    def test_a_routine_whose_channel_is_gone_runs_no_model_and_tells_its_person_once(self):
+        rid = self.db.propose("@jun", "C1", Schedule("daily", 0, "11:00"), "승인 대기 알려줘")
+        seen = {"C1": False}
+        self.messenger.reaches = lambda channel: seen[channel]
+        for _ in range(3):
+            self.sec.run_routine(self.db.get(rid))
+        self.assertEqual((self.agent.runs, self.slack.posts_to("C1")), ([], []))
+        (told,) = self.slack.posts_to("DU0JUN")
+        for want in ("승인 대기 알려줘", f"`반복 취소 {rid}`", "초대"):
+            self.assertIn(want, told["text"])
+        seen["C1"] = True                                  # invited again
+        self.sec.run_routine(self.db.get(rid))
+        self.assertEqual((len(self.agent.runs), len(self.slack.posts_to("C1"))), (1, 1))
+
+    def test_an_answer_its_channel_does_not_take_goes_to_the_person(self):
+        rid = self.db.propose("@jun", "C1", Schedule("daily", 0, "11:00"), "승인 대기 알려줘")
+
+        def refuse(*a, **kw):
+            raise RuntimeError("channel_not_found")
+        self.messenger.post = refuse
+        with self.assertLogs("aljal", "ERROR"):
+            self.sec.run_routine(self.db.get(rid))
+        (told,) = self.slack.posts_to("DU0JUN")
+        self.assertIn("routine 끝", told["text"])
+        self.assertIn("채널에 올리지 못해서", told["text"])
+
     def test_in_a_channel_the_card_goes_by_dm_and_results_to_the_channel(self):
         e = {"type": "app_mention", "channel": "C1", "user": JUN, "ts": "7.7",
              "text": "<@UBOT> 평일 9시에 승인 대기 품의 알려줘"}

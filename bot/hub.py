@@ -174,6 +174,10 @@ class Routed(Messenger):
         target, native = self._target(channel)
         return (target or self.own).open_thread(native, message, name)
 
+    def reaches(self, channel: str) -> bool:
+        target, native = self._target(channel)
+        return (target or self.own).reaches(native)
+
     def edits_old(self, channel: str) -> bool:
         target, native = self._target(channel)
         return (target or self.own).edits_old(native)

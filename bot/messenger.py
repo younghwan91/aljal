@@ -298,6 +298,11 @@ class Messenger:
         """Post `text` as a staff member. Platforms that cannot show another name write it as a bold first line."""
         return self.post(thread or channel, f"**{persona.name}**\n{text}")
 
+    def reaches(self, channel: str) -> bool:
+        """False only when the platform says that the bot cannot see `channel` or write in it. True where it cannot be
+        asked."""
+        return True
+
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """Start a thread on `message` and return its id; None where the platform has no such thread."""
         return None

@@ -74,7 +74,7 @@ docker compose logs -f bot
 1. 채널을 두 개 만들고 채널 ID를 복사합니다. 팀장 회의실(`#leads`)과 팀 채널(`#secretary`)입니다. 둘 다 비공개 채널로 만들고 채널 권한에 직원과 봇을 넣습니다([누가 볼 수 있나](#누가-볼-수-있나)).
 2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다(줄마다 `# `을 한 번 지웁니다. `##`으로 시작하는 설명 줄은 그대로 둡니다). 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다. 팀마다 있는 `sponsor`(`@minji`, `@jun`)도 `owners`에 적은 핸들로 바꿉니다. 꺼 둔 팀도 바꿔야 4번 검사를 통과합니다.
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
-4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다.
+4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다. 고친 뒤에는 봇을 다시 시작해야 합니다. `aljal.toml`과 `.env`에 적은 채널 중 봇이 찾을 수 없거나 글을 쓸 수 없는 채널도 시작할 때 한 번 DM으로 알려 줍니다.
 
 ### v0.3.x에서 올리기
 

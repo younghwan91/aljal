@@ -418,6 +418,21 @@ class DiscordMessenger(Messenger):
         msg = where.get_partial_message(int(message))
         return str((await msg.create_thread(name=" ".join(name.split())[:100] or "요청")).id)
 
+    async def _reaches(self, channel: str) -> bool:
+        try:
+            found = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
+        except (self.lib.NotFound, self.lib.Forbidden):   # no such channel, or one the bot is not in
+            return False
+        except Exception:   # Discord did not answer: nothing is known
+            log.warning("could not look up channel %s", channel, exc_info=True)
+            return True
+        me = getattr(getattr(found, "guild", None), "me", None)
+        if me is None:
+            return True
+        may = found.permissions_for(me)
+        thread = getattr(getattr(found, "type", None), "name", "") in THREAD_TYPES
+        return may.view_channel and (may.send_messages_in_threads if thread else may.send_messages)
+
     async def _dm_channel(self, user: str):
         u = self.client.get_user(int(user)) or await self.client.fetch_user(int(user))
         return u.dm_channel or await u.create_dm()
@@ -497,6 +512,9 @@ class DiscordMessenger(Messenger):
         if not str(channel).isdigit():
             raise ValueError(f"Discord channels are given by id (digits), not {channel!r}")
         return self._patiently(self._post_as, str(channel), persona, text, thread)
+
+    def reaches(self, channel: str) -> bool:
+        return str(channel).isdigit() and self._call(self._reaches, channel)
 
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """A public thread on `message` (Create Public Threads); its id."""
@@ -645,6 +663,45 @@ def configured_channels(bot) -> set[str]:
     return ids - {""}
 
 
+UNSEEN_CHANNELS = ("설정에 적은 채널을 찾을 수 없거나 제가 글을 쓸 수 없어요. 그 채널에서는 일하지 못해요.\n{settings}\n"
+                   "채널 ID를 다시 복사해 적고 봇을 다시 시작해 주세요. ID가 맞으면 그 채널에 저를 초대하고 채널 보기와 "
+                   "메시지 보내기 권한을 주세요.")
+
+
+def channel_settings(bot) -> list[tuple[str, str]]:
+    """(the setting as its file names it, the channel id) for every Discord channel aljal.toml and .env name."""
+    platforms = bot.settings.platforms
+    brief = bot.scheduler.config().brief.channel if platforms[0] == "discord" else ""   # the first messenger's channel
+    found = [("aljal.toml `[brief]`의 `channel`", brief)]
+    if bot.secretary.team is not None:
+        org = bot.secretary.team.org
+        found += [("aljal.toml `[company]`의 `leads_channel`", org.leads_channel),
+                  *((f"aljal.toml {team.name} 팀의 `channel`", team.channel) for team in org.teams.values())]
+    for name, ids in (("RECEIPT_CHANNELS", bot.settings.receipt_channels),
+                      ("PROACTIVE_CHANNELS", bot.settings.proactive_channels)):
+        found += [(f".env의 `{name}`", i) for i in sorted(ids)   # every messenger's in one list
+                  if len(platforms) == 1 or re.fullmatch(r"\d{17,20}", i)]
+    return [(name, i) for name, i in found if i]
+
+
+def warn_unseen_channels(bot) -> None:
+    """DM the admin once for each configured channel the bot cannot find or write in: there it would only be silent."""
+    try:
+        wrong = [(name, i) for name, i in channel_settings(bot)
+                 if not bot.state.was_sent(f"unseen_channel:{name}:{i}") and not bot.actions.messenger.reaches(i)]
+        if not wrong:
+            return
+        text = UNSEEN_CHANNELS.format(settings="\n".join(f"- {name}: {i}" for name, i in wrong))
+        log.error("%s", text)
+        user = bot.people.user_for(bot.settings.git_admin or bot.scheduler.config().approval.approver)
+        if user:
+            bot.actions.messenger.send_dm(user, text)
+            for name, i in wrong:
+                bot.state.mark_sent(f"unseen_channel:{name}:{i}")
+    except Exception:   # a warning only: the bot works without it
+        log.exception("could not check the configured channels")
+
+
 def warn_open_channels(bot, client) -> None:
     """DM the admin once for each set of configured channels that everyone in the server can read."""
     try:
@@ -700,9 +757,11 @@ def endpoint(settings, web=None):
                 bot.scheduler.start()
                 log.info("aljal Discord bot up as %s: records %s, model %s, push %s", client.user,
                          settings.records_dir, settings.model_in_use, settings.git_push)
-                # off the loop: it may send a DM, and Discord calls block
-                threading.Thread(target=warn_open_channels, args=(bot, client), daemon=True,
-                                 name="aljal-open-channels").start()
+
+                def check_channels() -> None:   # off the loop: it may send a DM, and Discord calls block
+                    warn_unseen_channels(bot)
+                    warn_open_channels(bot, client)
+                threading.Thread(target=check_channels, daemon=True, name="aljal-channels").start()
             if bot.dispatcher is not None:   # team mode: recover turns a restart cut off, then run the queue
                 # on every on_ready: start does nothing once workers run, and tries again after a failed recovery;
                 # off the loop: it may post the "interrupted" notices, and Discord calls block

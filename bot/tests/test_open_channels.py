@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from bot import discord_adapter as da
 from bot.people import People
 from bot.store import State
+from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_MINJI
 
@@ -66,6 +67,75 @@ class OpenChannelTests(unittest.TestCase):
         self.bot.actions.messenger.send_dm = good
         self.warn()
         self.assertEqual(len(self.sent), 1)
+
+
+class UnseenChannelTests(unittest.TestCase):
+    """The admin hears which setting names a channel the bot cannot find or write in: there it would stay silent."""
+
+    LEADS, OPS, BRIEF, RECEIPTS = ("30000000000000010" + n for n in "0123")
+
+    def setUp(self):
+        OpenChannelTests.setUp(self)
+        self.loop = fd.LoopThread()
+        self.addCleanup(self.loop.stop)
+        self.client = fd.FakeClient()
+        messenger = da.DiscordMessenger(self.client, lib=fd.LIB, timeout=10)
+        messenger.bind(self.loop.loop, "700000000000000001")
+        team = SimpleNamespace(org=SimpleNamespace(leads_channel=self.LEADS, teams={
+            "Ops": SimpleNamespace(name="Ops", channel=self.OPS), "B": SimpleNamespace(name="B", channel="")}))
+        config = SimpleNamespace(brief=SimpleNamespace(channel=self.BRIEF), approval=SimpleNamespace(approver="@minji"))
+        self.bot.settings = SimpleNamespace(receipt_channels=frozenset({self.RECEIPTS}), proactive_channels=frozenset(),
+                                            git_admin="", platforms=("discord",))
+        self.bot.scheduler.config = lambda: config
+        self.bot.secretary.team = team
+        self.bot.actions.messenger = messenger
+        self.gone: dict[str, Exception] = {}    # channel id -> what Discord answers
+        self.locked: set[str] = set()           # channels the bot sees in its server but may not enter
+        self.client.get_channel = self.get_channel
+        self.client.fetch_channel = self.fetch_channel
+
+    def get_channel(self, cid):
+        if str(cid) not in self.locked:
+            return None                         # nothing cached: Discord is asked
+        allowed = SimpleNamespace(view_channel=False, send_messages=True, send_messages_in_threads=True)
+        return SimpleNamespace(id=cid, guild=SimpleNamespace(me=object()), permissions_for=lambda who: allowed)
+
+    async def fetch_channel(self, cid):
+        if str(cid) in self.gone:
+            raise self.gone[str(cid)]
+        return fd.Channel(self.client, cid)
+
+    def told(self) -> list[str]:
+        before = len(self.client.sent)
+        da.warn_unseen_channels(self.bot)
+        return [m.content for m in self.client.sent[before:]]
+
+    def test_the_admin_hears_once_which_setting_is_wrong(self):
+        self.gone = {self.OPS: fd.NotFound(None, "Unknown Channel", 10003),
+                     self.RECEIPTS: fd.Forbidden(None, "Missing Access", 50001)}
+        self.locked = {self.LEADS}
+        with self.assertLogs("bot.discord_adapter", "ERROR"):
+            (text,) = self.told()
+        for want in ("`leads_channel`", self.LEADS, "Ops", self.OPS, "RECEIPT_CHANNELS", self.RECEIPTS,
+                     "ID를 다시 복사", "초대"):
+            self.assertIn(want, text)
+        self.assertNotIn(self.BRIEF, text)
+        self.assertEqual(self.client.sent[0].channel, int(fd.dm_of(D_MINJI)))
+        self.assertEqual(self.told(), [])                     # the next start
+        self.gone[self.BRIEF] = fd.NotFound(None, "Unknown Channel", 10003)
+        (text,) = self.told()                                 # another problem
+        self.assertIn("[brief]", text)
+        self.assertNotIn(self.OPS, text)
+
+    def test_no_alarm_when_discord_does_not_answer(self):
+        self.gone = {self.OPS: fd.HTTPException(None, "server error"), self.BRIEF: TimeoutError()}
+        self.assertEqual(self.told(), [])
+
+    def test_the_channels_of_another_messenger_are_not_discords(self):
+        self.bot.settings.platforms = ("slack", "discord")    # [brief] channel is Slack's then
+        self.bot.settings.receipt_channels = frozenset({"C0123", self.RECEIPTS})
+        self.gone = {self.BRIEF: fd.NotFound(None, "Unknown Channel", 10003)}
+        self.assertEqual(self.told(), [])
 
 
 if __name__ == "__main__":

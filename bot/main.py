@@ -614,6 +614,13 @@ class Secretary:
         user = self.people.user_for(r.handle)
         if not user:
             return
+        state, told = self.actions.state, f"routine_gone:{r.id}"
+        if r.channel and not self.messenger.reaches(r.channel):   # before the model runs: nobody could read its answer
+            if not state.was_sent(told):
+                self.messenger.send_dm(user, routines.gone_text(r))
+                state.mark_sent(told)
+            return
+        state.unmark_sent(told)
         now = self.config().now()
         target = r.channel or user
         ctx = RunContext(flow="routine", requester=r.handle, requester_user=user, channel=target, thread=None,
@@ -623,9 +630,13 @@ class Secretary:
         outcome = self.agent.run(prompt, ctx)
         text = routines.result_text(r, outcome.text)
         if r.channel:
-            self.messenger.post(r.channel, text)
-        else:
-            self.messenger.send_dm(user, text)
+            try:
+                self.messenger.post(r.channel, text)
+                return
+            except Exception:
+                log.exception("routine %s could not post in %s", r.id, r.channel)
+            text = f"채널에 올리지 못해서 여기로 보내요. 제가 그 채널에 들어가 있는지 확인해 주세요.\n{text}"
+        self.messenger.send_dm(user, text)
 
     def flow_catchup(self, route: Route) -> None:
         """`놓친 거`: the channel since the person last spoke, summarized, and the records changed since (catchup.py)."""
