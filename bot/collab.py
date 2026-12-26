@@ -48,7 +48,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from . import team_notes, textguard
+from . import agent, team_notes, textguard
 from .dispatcher import REQUEST_REF, TERMINAL, WEB, Said, Turn
 from .statedb import StateDB
 
@@ -796,14 +796,18 @@ class Collab(StateDB):
 
     def _close_request(self, h: Handoff, made: list[Handoff]) -> None:
         """The request's answer, for the request's thread and the asking lead: the asked lead's last reply. One that
-        only points at what a member answered gets that answer added, so nothing is lost."""
+        only points at what a member answered gets that answer added, so nothing is lost; an empty one is replaced by it."""
         member = self.org().staff.get(h.to_staff)
         turns = self._turns(h)
         status = self.queue.outcome_of(turns[-1][0])
         outcome = h.outcome if h.outcome in (DECLINE, NEED_INPUT) else ANSWERED if status == "done" else NOT_DONE
         answer = h.answer or NO_ANSWER.get(status, "")
         if outcome not in (DECLINE, NEED_INPUT):
-            answer = "\n\n".join(filter(None, [answer, *self._not_in(h.answer, made)]))
+            empty = h.answer == agent.EMPTY   # code's notice, no words of the lead's: what members answered is the answer
+            added = self._not_in("" if empty else h.answer, made)
+            if empty and added:
+                answer, outcome = "", ANSWERED
+            answer = "\n\n".join(filter(None, [answer, *added]))
         answer = answer or "답이 없어요."
         # the team's name is enough, also when it has been turned off since
         answer = self.scrub(self.queue.get(turns[0][0]).team, answer)

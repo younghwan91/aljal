@@ -401,7 +401,7 @@ class StaffRunner:
 
     def _handed(self, member: Staff, org: Org, turn: Turn, reply: str, stop: str) -> str:
         """The lines under a lead's reply: who this turn really handed work to (code hands over what a person said
-        for a member once the turn ends `done`) and which teams it asked; which named member of another team it did
+        for a member once the turn ends, also with an empty answer) and which teams it asked; which named member of another team it did
         not reach; when the reply names a colleague and nothing was handed over, that nothing was. A discussion's
         speech gets none: it names colleagues and hands nothing over. Nor does a turn a person stopped."""
         if turn.kind == DISCUSS or self.queue.stopped(turn.id):
@@ -410,7 +410,7 @@ class StaffRunner:
         handed = [h.to_staff for h in made if h.kind == "assign" and h.outcome != "dropped"]
         under = self.collab.request_of(turn)
         declined = under is not None and under.outcome in (DECLINE, NEED_INPUT)   # then code hands nothing over
-        if stop == "end_turn" and turn.kind in ("ask", "request") and not declined:
+        if stop in ("end_turn", "empty") and turn.kind in ("ask", "request") and not declined:
             handed += self.collab.named_in(turn, member)
         lines = []
         if names := [org.staff[h].name for h in dict.fromkeys(handed) if h in org.staff]:

@@ -437,11 +437,12 @@ class TurnQueue(StateDB):
         return ""
 
     def done_asks(self, job: str, staff: str) -> list[Turn]:
-        """The staff member's turns of the job that ended `done` on what was asked of it (`ask`, `request`), oldest
-        first."""
+        """The staff member's turns of the job that ended `done`, or with an empty answer, on what was asked of it
+        (`ask`, `request`), oldest first."""
         with self._db() as db:
             rows = db.execute(f"SELECT {COLUMNS} FROM turns WHERE (job = ? OR (job = '' AND conversation = ?)) "
-                              "AND staff = ? AND kind IN ('ask', 'request') AND status = 'done' ORDER BY rowid",
+                              "AND staff = ? AND kind IN ('ask', 'request') AND (status = 'done' OR stop_reason = 'empty') "
+                              "ORDER BY rowid",
                               (job, job, staff)).fetchall()
         return [_turn(r) for r in rows]
 

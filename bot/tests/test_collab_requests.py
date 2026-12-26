@@ -527,6 +527,18 @@ class AskTeamTests(RequestBase):
                                    says("다시 맡겼어요."), says("위에 있어요."), answers=(says(old), says(new)))
         self.assertEqual(answer, f"위에 있어요.\n\nNora 답:\n{new}")
 
+    def test_a_members_short_answer_reaches_the_asking_lead_when_its_own_lead_says_nothing(self):
+        silent = (reply(stop="end_turn"), usage())
+        answer = self.answer_after(assigns(NORA), says("맡겼어요."), silent, answers=(says("1월 11일이에요."),))
+        self.assertEqual(answer, "Nora 답:\n1월 11일이에요.")
+        given = "\n".join(said_in(self.llm.of(CASEY)[-1]))
+        self.assertIn("1월 11일이에요.", given)
+        self.assertIn("상태: 완료", given)
+
+    def test_a_request_nobody_answered_reads_as_failed(self):
+        self.answer_after((reply(stop="end_turn"), usage()))
+        self.assertIn("상태: 실패", "\n".join(said_in(self.llm.of(CASEY)[-1])))
+
     def web_answer_after(self, said: str) -> str:
         found = (reply(server("server_tool_use"), server("web_search_tool_result"),
                        text("협업툴 출시는 1월에 몰려 있어요.")), usage())
