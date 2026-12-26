@@ -95,6 +95,7 @@ class FileRef:
     filetype: str = ""    # the platform's own type name when it gives one ("png", "text")
     url: str = ""
     size: int | None = None
+    pasted: bool = False  # the platform's client made this file of a message too long to send
 
 
 @dataclass
@@ -113,6 +114,7 @@ class Incoming:
     files: list[FileRef] = field(default_factory=list)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain it is part of, for read_conversation (opaque)
+    forwarded: bool = False       # it passes on somebody else's text, which is not in `text`: no order of this person
 
 
 @dataclass(frozen=True)

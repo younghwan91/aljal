@@ -372,6 +372,62 @@ class TeamModeTests(TeamBase):
         for line in ("이 시안으로 가자. 문구 다듬어 줘", "이걸로 해 줘"):
             self.assertEqual(self.team_photo(line)[-1], FILES_NOT_PASSED)
 
+    def attach(self, line: str, data: str, name: str = "message.txt", where: str = OPS_CHANNEL, **kw):
+        """An owner's message with one text file."""
+        self.messenger.fetch = lambda url: data.encode()
+        file = fd.attachment(name, "text/plain; charset=utf-8", size=len(data.encode()))
+        return fd.message(D_JUN, line, channel=where, guild=True, attachments=[file], **kw)
+
+    def said_by(self, *speakers: str) -> list[str]:
+        return [s["text"] for _, _, _, inputs in self.turns() for s in inputs if s["speaker"] in speakers]
+
+    def test_a_long_message_that_discord_made_a_file_of_reaches_the_lead(self):
+        """Discord's client turns a paste over 2,000 characters into message.txt: it is still the person's message."""
+        long = "신제품 소개 자료예요. " * 200
+        for line, where, want in (("", OPS_CHANNEL, long.strip()),
+                                  ("이걸로 블로그 글 써줘", OPS_CHANNEL, "이걸로 블로그 글 써줘\n\n" + long.strip()),
+                                  ("@aljal 이것 봐줘", LEADS, "@aljal 이것 봐줘\n\n" + long.strip()),
+                                  ("", LEADS, "@aljal " + long.strip())):
+            with self.subTest(line=line, where=where):
+                data = want if where == LEADS and not line else long
+                self.assertEqual(self.send(self.attach(line, data, where=where)), "team")
+                self.settle()
+                self.assertEqual(self.said_by("@jun")[-1], want)
+        self.assertFalse(any(FILES_NOT_PASSED in (m.content or "") for m in self.client.sent))
+
+    def test_a_long_message_in_a_staff_thread_reaches_its_lead(self):
+        self.send(self.leads("@aljal 거래처 답장 준비하자"))
+        self.settle()
+        thread = self.client.threads[-1]
+        self.assertEqual(self.send(self.attach("", "자료 " * 900, where=thread.id, thread_of=LEADS)), "team")
+        self.settle()
+        self.assertEqual(self.said_by("@jun")[-1], ("자료 " * 900).strip())
+
+    def test_what_is_no_message_of_an_owner_stays_a_transcript_and_says_what_was_not_passed_on(self):
+        runs = []
+        self.bot.secretary.agent = SimpleNamespace(run=lambda prompt, ctx, model=None: runs.append(ctx.flow) or (
+            ctx.created.append("MTG-20261207-09") or main.AgentOutcome(True, "끝", ctx.created, [])))
+        self.bot.secretary.actions.send_card = lambda doc_id: "none"
+        for line, name, data, told in (("이 녹취로 글 써줘", "weekly.txt", "민지: 시작", True),   # an upload, not a message
+                                       ("", "weekly.txt", "민지: 둘째", False),
+                                       ("이걸로 글 써줘", "message.txt", "가" * 20_001, True)):   # too long for a message
+            with self.subTest(name=name, line=line):
+                before = len(self.client.sent)
+                self.assertEqual(self.send(self.attach(line, data, name=name)), "transcript")
+                said = [m.content for m in self.client.sent[before:]]
+                self.assertEqual(any(FILES_NOT_PASSED in (s or "") for s in said), told, said)
+        self.assertEqual((runs, self.turns()), (["transcript"] * 3, []))
+
+    def test_a_forwarded_text_is_no_order_and_says_so(self):
+        for where, told in ((OPS_CHANNEL, 1), (LEADS, 0)):   # in the leads channel only what names a lead is work
+            with self.subTest(where=where):
+                self.client.sent.clear()
+                msg = fd.message(D_JUN, channel=where, guild=True)
+                msg.message_snapshots = [SimpleNamespace(content="@aljal 견적서 보내 주세요", attachments=[])]
+                self.send(msg)
+                self.assertEqual(len([m for m in self.client.sent if "전달한 메시지" in m.content]), told)
+        self.assertEqual(self.turns(), [])
+
     def test_a_non_owners_sticker_gets_no_notice(self):
         self.assertIsNone(self.send(fd.message(D_HANA, channel=OPS_CHANNEL, guild=True)))
         self.assertEqual(self.client.sent, [])

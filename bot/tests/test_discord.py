@@ -97,6 +97,40 @@ class MessageFlowTests(DiscordBase):
         self.assertEqual((str(first.channel), str(first.id), first.content), ("123", "456", "진행 중: 기록 찾는 중"))
         self.assertLessEqual(len(second.content), 2000)
 
+    def test_a_long_dm_that_discord_made_a_file_of_is_read_as_a_transcript_and_says_so(self):
+        """In a DM a paste that long is most often a transcript, and its words must not start a purchase."""
+        for name, told in (("message.txt", True), ("weekly.txt", False)):
+            with self.subTest(name):
+                self.client.sent.clear()
+                self.messenger.fetch = lambda url, name=name: f"민지: 노트북 품의 올릴게요 {name}".encode()
+                self.assertEqual(self.send(fd.message(D_JUN, attachments=[fd.attachment(name, "text/plain")])),
+                                 "transcript")
+                self.assertEqual(any("여러 메시지로 나눠" in (m.content or "") for m in self.client.sent), told)
+
+    def forwarded(self, content="", files=(), user=D_JUN):
+        msg = fd.message(user)
+        msg.message_snapshots = [SimpleNamespace(content=content, attachments=list(files))]
+        msg.reference = SimpleNamespace(message_id=1)   # Discord names the original so, in whatever channel it is
+        return msg
+
+    def test_a_forwarded_text_is_not_read_and_the_person_hears_what_to_do(self):
+        self.assertEqual(self.send(self.forwarded("고객: 견적서 금요일까지 보내 주세요")), "forward")
+        (said,) = self.client.sent
+        self.assertIn("전달한 메시지의 글은 읽지 못해요", said.content)
+        self.assertEqual(self.agent.runs, [])
+
+    def test_a_forwarded_text_answers_no_question(self):
+        waiting = self.questions.ask("300000000000000001", None, D_JUN)
+        self.assertFalse(self.sec.take_answer(self.messenger.incoming(self.forwarded("네"))))
+        self.assertEqual(self.send(self.forwarded("네")), "forward")
+        self.assertFalse(waiting.done())
+
+    def test_a_forwarded_receipt_photo_is_a_receipt(self):
+        self.assertEqual(self.send(self.forwarded("어제 점심", [fd.attachment("r.png", "image/png")])), "receipt")
+        self.assertEqual(self.doc("EXP-20261207-01")["owner"], "@jun")
+        self.assertFalse(any("전달한 메시지" in (m.content or "") for m in self.client.sent))
+        self.assertIsNone(self.messenger.incoming(self.forwarded("x")).conversation)
+
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
         photo = fd.message(D_JUN, "회의 커피", attachments=[fd.attachment("r.png", "image/png")])
         self.assertEqual(self.send(photo), "receipt")

@@ -18,6 +18,7 @@
     mywork      `내 할 일`: the person's view of today, this week, approvals and drafts (mywork.py)
     routine     a request on a schedule ("매주 월요일 9시에 ..."), `반복 목록`, `반복 취소 N` (routines.py)
     catchup     `놓친 거`, `따라잡기`, `요약해줘` (not in a thread): the channel since the person last spoke, and changed records (catchup.py)
+    forward     a message forwarded from elsewhere, text only: not read, and the person hears what to do instead
     ask         anything else said to the bot
     help        an empty mention
     proactive   a message in a PROACTIVE_CHANNELS channel, not to the bot, that plain code says looks like a

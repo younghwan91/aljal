@@ -62,6 +62,7 @@ SEND_TIMEOUT = 300     # seconds a send or a history read may take: Discord lets
 EMBED_LIMIT = 6000     # title, description and footer together
 CUT = "\n… (이하 생략)"
 FENCE_ROOM = 28        # characters a split code block needs for the fence reopened before a piece and closed after it
+PASTE_NAME = "message.txt"   # what Discord's client names the file it makes of a paste over its message limit
 USER_AGENT = "DiscordBot (bot, 1.0)"   # the CDN's front (Cloudflare) refuses urllib's default
 
 
@@ -167,13 +168,17 @@ def incoming(message, bot_user_id: str) -> Incoming | None:
         pinged, text = True, text.replace(f"<@&{role.id}>", "")
     ids = list(dict.fromkeys(DISCORD_MENTION.findall(text)))
     clean = DISCORD_MENTION.sub(lambda m: "" if m.group(1) == bot_user_id else f"<@{m.group(1)}>", text).strip()
+    forwards = getattr(message, "message_snapshots", None) or []   # a forward has no text of its own
+    attached = [*(getattr(message, "attachments", None) or []),
+                *(a for f in forwards for a in f.attachments if a.filename != PASTE_NAME)]   # that one is their text
     files = [FileRef(id=str(a.id), name=a.filename or "", mimetype=(a.content_type or "").split(";")[0],
-                     url=a.url, size=getattr(a, "size", None)) for a in getattr(message, "attachments", None) or []]
+                     url=a.url, size=getattr(a, "size", None), pasted=a.filename == PASTE_NAME) for a in attached]
     created = getattr(message, "created_at", None)
     return Incoming(user=str(author.id), channel=str(message.channel.id), id=str(message.id), text=clean,
                     is_dm=is_dm, addressed=bot_user_id in ids or pinged, in_thread=None, thread=None,
                     reply_to=None if is_dm else str(message.id), mentions=[u for u in ids if u != bot_user_id],
-                    files=files, time=created.timestamp() if created else None, conversation=conversation(message))
+                    files=files, time=created.timestamp() if created else None, conversation=conversation(message),
+                    forwarded=bool(forwards))
 
 
 def conversation(message) -> str | None:
@@ -181,8 +186,8 @@ def conversation(message) -> str | None:
     channel = message.channel
     if getattr(getattr(channel, "type", None), "name", "") in THREAD_TYPES:
         return f"thread:{getattr(channel, 'parent_id', None) or ''}"
-    ref = getattr(message, "reference", None)
-    if ref is not None and getattr(ref, "message_id", None):
+    ref = getattr(message, "reference", None)   # a forward names its original so, too: that is no reply
+    if ref is not None and getattr(ref, "message_id", None) and not getattr(message, "message_snapshots", None):
         return f"reply:{ref.message_id}"
     return None
 

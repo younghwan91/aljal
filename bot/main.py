@@ -50,6 +50,10 @@ from .whisper import IdleModel
 log = logging.getLogger("aljal")
 
 MAX_FILES = 5
+PASTED = ("2,000자가 넘는 글은 Discord가 `message.txt` 파일로 바꿔서, 회의 녹취로 읽었어요. 회의 내용이 아니면 여러 메시지로 나눠 "
+          "보내 주세요.")
+FORWARDED = ("전달한 메시지의 글은 읽지 못해요. 내용을 복사해 붙여 넣고 무엇을 할지 함께 적어 주세요. 사진이나 PDF는 전달해도 "
+             "받아요.")
 HELP = ("저한테 DM으로 시키면 돼요. DM 대화는 다른 팀원에게 보이지 않고, 회사에 낼 것만 기록으로 올려요.\n"
         "• 영수증 사진을 보내면 지출로 적고 확인을 받아요.\n"
         "• 세금계산서·인보이스 PDF나 그 메일(.eml로 저장)을 보내면 지출로 적고, INV-SAAS의 서비스 관리자에게 확인을 받아요. "
@@ -171,6 +175,10 @@ class Secretary:
         if len(data) > cap:
             raise ValueError(f"file is larger than {cap // (1024 * 1024)} MB")
         return data
+
+    def read_text(self, f: FileRef) -> str | None:
+        """An uploaded text file's text, None when it is no text. Raises what `fetch` raises."""
+        return decode_text(self.fetch(f, "text"))
 
     def fetch_to(self, f: FileRef, dest: Path, kind: str | None = None) -> None:
         """Like fetch, but straight to the file `dest` where the adapter can stream (audio), else via memory."""
@@ -502,6 +510,8 @@ class Secretary:
         """Give `msg` to the run that waits for it (ask_user); False: nobody does, it is an ordinary message. Adapters
         call this as messages arrive, before any queue: runs that wait keep the workers. It takes the answer in one
         step, so what follows an answer is not taken for one, and it sends nothing itself, so it never waits."""
+        if msg.forwarded:   # somebody else's words
+            return False
         route = classify(msg, waiting=self.questions.waiting)
         if route is None or route.kind != "answer" or (self.team is not None and self.team.claims(msg)):
             return False   # also an order or a stop word for the staff while the question waits
@@ -523,9 +533,14 @@ class Secretary:
     def on_message(self, msg: Incoming | None) -> str | None:
         if msg is None:
             return None
+        if self.team is not None:
+            msg = self.team.unpasted(msg)
         route = self.team.route(msg) if self.team is not None else None   # a staff turn (team_flow.py)
         team_file = route is None and self.team is not None and self.team.takes_file(msg)
-        if route is None:
+        if msg.forwarded and not msg.files:
+            if msg.is_dm or (self.team is not None and self.team.hears(msg)):
+                route = Route.of(msg, "forward")
+        elif route is None:
             route = classify(dataclasses.replace(msg, addressed=True) if team_file else msg,
                              waiting=self.questions.waiting, receipt_channels=self.settings.receipt_channels,
                              proactive_channels=self.settings.proactive_channels)
@@ -558,6 +573,10 @@ class Secretary:
     def flow_team(self, route: Route) -> None:
         """A message team mode claimed: a staff member's turn (team_flow.py)."""
         self.team.take(route)
+
+    def flow_forward(self, route: Route) -> None:
+        if self._who(route):
+            self.say(route, FORWARDED)
 
     def flow_answer(self, route: Route) -> None:
         self.questions.answer(route.channel, route.thread, route.user, self._handles(route.text))
@@ -727,7 +746,7 @@ class Secretary:
 
         def read(f: FileRef) -> None:
             try:
-                text = decode_text(self.fetch(f, "text"))
+                text = self.read_text(f)
             except (OSError, ValueError, PermissionError) as e:
                 self.say(route, f"파일을 받지 못했어요: {e}")
                 return
@@ -737,6 +756,8 @@ class Secretary:
                                 "텍스트(.txt .vtt .srt)로 저장해 보내 주세요.")
                 return
             self._minutes(route, person, text, name)
+            if f.pasted:
+                self.say(route, PASTED)
         self.each_file(route, route.files, read)
 
     def _minutes(self, route: Route, person, text: str, name: str) -> None:

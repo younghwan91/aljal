@@ -15,7 +15,9 @@ where a lead says its notes are full.
 
 Everything else (files, DMs, other channels) goes to today's flows, so receipts and invoices keep their L1
 pipeline and cards. An owner's file where their text would be claimed needs no mention of the bot either
-(`takes_file`); its text does not reach the lead, which the bot says unless the file was recorded (`tell_file`).
+(`takes_file`); its text does not reach the lead, which the bot says unless it was a recorded receipt's caption
+(`tell_file`). A `message.txt`, which Discord's client makes of a paste over 2,000 characters, is an owner's text here
+and not a file (`unpasted`).
 
 A message that is nothing but a stop word (`멈춰`, `멈춰 줘`, `멈춰 주세요`, `멈춤`, staff mentions before it and punctuation after
 it allowed) starts no turn: from an owner, code ends what waits and runs in the job of the thread it is written in
@@ -42,6 +44,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from . import team_notes, textguard
@@ -76,6 +79,7 @@ NOTHING_TO_STOP = "이 일에는 멈출 작업이 없어요."
 STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '멈춰'라고 적어 주세요."
 # the whole message: mentions (checked to be staff), the word, punctuation
 _STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
+MAX_PASTE = 20_000   # characters of a message Discord's client made a file of that still count as a message
 THREAD_NAME = 40   # characters of the message that name its thread
 REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
@@ -107,10 +111,32 @@ class TeamDesk:
         """A `team` route when team mode claims the message, else None."""
         return Route.of(msg, "team") if self.claims(msg) else None
 
+    def hears(self, msg: Incoming) -> bool:
+        """Whether an owner wrote it where their text is a staff turn, whatever else is in it."""
+        return not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+
     def takes_file(self, msg: Incoming) -> bool:
         """Whether an owner's file is for the bot although nobody mentioned it: it lies where their text would be a
         staff turn (a stop word is not one: `claims` took it)."""
-        return bool(msg.files) and not msg.is_dm and self._is_owner(msg.user) and self._for_staff(msg)
+        return bool(msg.files) and self.hears(msg)
+
+    def unpasted(self, msg: Incoming) -> Incoming:
+        """An owner's message that Discord's client made a file of (`FileRef.pasted`), with that text as its own, where it
+        is then for the staff. Anywhere else, and past MAX_PASTE, the file stays a file (a transcript). Downloads it."""
+        if msg.is_dm or len(msg.files) != 1 or not msg.files[0].pasted or not self._is_owner(msg.user):
+            return msg
+        here = (msg.channel, parent_of(msg.conversation))
+        if (self.org.leads_channel not in here and self.org.team_of(*here) is None) or self.claims(msg):
+            return msg
+        if (msg.files[0].size or 0) > MAX_PASTE * 4:   # bytes of the longest character
+            return msg
+        try:
+            text = (self.sec.read_text(msg.files[0]) or "").strip()
+        except (OSError, ValueError, PermissionError):   # the file's own flow tries again and tells the person
+            log.warning("could not download message %s", msg.id, exc_info=True)
+            return msg
+        whole = replace(msg, text="\n\n".join(filter(None, (msg.text, text))), files=[])
+        return whole if text and len(text) <= MAX_PASTE and self.claims(whole) else msg
 
     def turns_away(self, msg: Incoming) -> bool:
         """Whether someone who is no owner wrote in a team's channel what no other flow takes."""
@@ -120,11 +146,11 @@ class TeamDesk:
                 and self.org.team_of(msg.channel, parent) is not None and not self._is_owner(msg.user))
 
     def tell_file(self, route: Route) -> None:
-        """After its flow: what was written with such a file did not reach the lead. Not said beside a recorded one,
-        whose words were its caption, unless they name staff."""
+        """After its flow: what was written with such a file did not reach the lead. Not said beside a recorded receipt
+        or the like, whose words were its caption, unless they name staff."""
         text = route.text
         named = self.org.leads_in(text) or self.org.members_in(text) or self.org.off_in(text)
-        if route.files and text.strip() and (named or not route.made):
+        if route.files and text.strip() and (named or not route.made or route.kind in ("transcript", "audio")):
             self.sec.say(route, FILES_NOT_PASSED)
 
     def claims(self, msg: Incoming) -> bool:
