@@ -743,6 +743,14 @@ class NoNumberCancellationTests(Base):
                 self.assertEqual([(c["expenses"], c["sure"]) for c in result["cancelled_unmatched"]], want)
                 self.assertEqual([c["id"] for c in result["cancelled_matched"]],
                                  ["EXP-20261207-01", "EXP-20261208-01"] if more else [])   # both gone: no doubt
+        for gone in ("EXP-20261207-01", "EXP-20261208-01"):   # whichever a person deletes, that settles it
+            with self.subTest(deleted=gone):
+                f = self.root / "expenses" / f"{gone}.md"
+                text = f.read_text(encoding="utf-8")
+                f.unlink()
+                result = self.run_match(self.card([*rows, back]))
+                self.assertEqual([result[k] for k in ("cancelled_matched", "cancelled_unmatched", "no_receipt")], [[], [], []])
+                f.write_text(text, encoding="utf-8")
 
     def test_the_last_payment_before_it_is_the_cancelled_one(self):
         rows = ["2026-12-07,4821,할매국밥,9000,", "2026-12-09,4821,할매국밥,9000,", "2026-12-09,4821,할매국밥,-9000,",

@@ -12,7 +12,8 @@ A card row is used by one expense at most. Rows already matched stay as they are
 A match moves only when its file was replaced and the row is another payment now.
 A cancellation (a negative amount, or 취소 in the [card_csv] cancel column) cancels its original row, in this
 or another statement (every one in cards/ is read for that); both are left out. Without a number it may be another
-payment's of the same amount, card and shop: then it is told as a possibility, with the expenses of all of them. After a partial one the payment stays, less what was given back.
+payment's of the same amount, card and shop: then it is told as a possibility, with the expenses of all of them, until one of
+those payments has no expense. After a partial one the payment stays, less what was given back.
 One that is not surely a payment's (its own approval number, no payment here) takes nothing out: it is
 printed with the payments and expenses it may be about. A payment that two overlapping statements hold
 counts once. An `unmatched` expense whose match_ref names a row is one a person said is not that row: it does not
@@ -761,10 +762,15 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
     for c in cancelled_matched:
         r = gone[c["ref"]]
         if rivals := [p for p in r.rivals if id(p) in stands]:   # not cancelled themselves
+            told.add(id(r))
+            if free := next((p for p in rivals if not p.used_by), None):
+                # no expense stands for that one (a person deleted it, say): it is the cancelled one, and nothing is left to do
+                stands.discard(id(free))
+                continue
             about = [c["id"], *(p.used_by for p in rivals if p.used_by)]
             maybe.append({"ref": c["ref"], "date": r.date.isoformat(), "amount": r.amount, "merchant": r.merchant,
                           "expenses": sorted(set(about)), "sure": False})
-            told.add(id(r))
+    rows = [r for r in rows if id(r) in stands]
     cancelled_matched = [c for c in cancelled_matched if id(gone[c["ref"]]) not in told]
     changes = [{"id": e.id, "path": str(e.path), "from": before[e.id], "state": e.state, "ref": e.ref,
                 "rule": e.rule} for e in expenses if e.changed]
