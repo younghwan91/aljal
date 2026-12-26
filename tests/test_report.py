@@ -578,6 +578,16 @@ class FormatTests(unittest.TestCase):
                     if named:
                         self.assertIn('`"@핸들"`', buf.getvalue())
 
+    def test_a_misplaced_onboarding_record_is_personal_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("tasks/ONB-20270104-jun.md", "OFF-20261231-jun.md", "tasks/TASK-0001.md"):
+                Path(tmp, name).parent.mkdir(exist_ok=True)
+                Path(tmp, name).write_text("---\nowner: @jun\n---\n", encoding="utf-8")
+            unread = []
+            report.load(Path(tmp), unread)
+            self.assertEqual({Path(x["file"]).name[:3]: x["personal"] for x in unread},
+                             {"ONB": True, "OFF": True, "TAS": False})
+
     def test_a_file_that_is_not_utf8_does_not_stop_the_brief(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "DEC-0001.md").write_bytes("---\ntype: decision\ntitle: 결정\n---\n".encode("cp949"))

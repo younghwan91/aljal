@@ -130,7 +130,8 @@ def load(root: Path, unread: list[dict] | None = None) -> list[dict]:
         except (validate.FrontmatterError, UnicodeDecodeError, OSError):   # validate.py says what is wrong with it
             if unread is not None:
                 rel = f.relative_to(root)
-                unread.append({"file": (Path(root.resolve().name) / rel).as_posix(), "personal": rel.parts[0] in PERSONAL})
+                unread.append({"file": (Path(root.resolve().name) / rel).as_posix(), "personal":
+                               rel.parts[0] in PERSONAL or f.name.startswith(("ONB-", "OFF-"))})   # also misplaced
             continue
         if data.get("type") and isinstance(data["type"], str):
             docs.append({"path": f, "data": _as_declared(data, schemas), "body": body})
