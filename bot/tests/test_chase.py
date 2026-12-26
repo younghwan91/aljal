@@ -398,6 +398,42 @@ class SlackChaseTests(unittest.TestCase):
                 self.assertIn(f"`{self.B}`은(는) 그대로", reply)
                 self.assertTrue(self.doc(self.A)["attachment"])
 
+    def test_a_receipt_over_another_amount_with_the_same_number_joins_its_payment(self):
+        """Points or a refund: the receipt says 15,000, the card paid 12,000, and the receipt hides the card's digits."""
+        for data in (b"a late receipt", b"taken again"):
+            with self.subTest(data=data):
+                self.setUp()
+                self.warned("01234567", card_last4=None, amount=15000, vat=1363)
+                card = json.dumps(self.cards_to("DU0JUN")[-1]["blocks"], ensure_ascii=False)
+                self.assertIn("회사가 낸 돈은 카드에서 나간 12,000원이에요", card)
+                reply = self.send_photo(data)
+                self.assertIn(f"`{self.B}`은(는) `{self.A}`와(과) 같은 결제라서 지우고", reply)
+                self.assertIn("영수증은 15,000원인데 회사가 낸 돈은 카드에서 나간 12,000원이라", reply)
+                self.assertIsNone(self.store.read(self.B))
+                a = self.doc(self.A)
+                self.assertEqual((a["amount"], a.get("vat"), a["evidence"], bool(a["attachment"])), (12000, None, "card_slip", True))
+
+    def test_the_payment_confirmed_before_its_receipt_came_is_named(self):
+        self.answer = "@jun"
+        self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.03,****4821,스타벅스코리아,12000,01234567\n".encode())
+        self.assertTrue(self.store.update(self.A, {"status": "recorded", "reviewed_by": "@jun"}).ok)
+        reply, made = self.receipt_after_the_statement(card_last4=None, amount=15000)
+        self.assertIn(f"이미 적은 `{self.A}`", reply)
+        self.assertIn(f"관리자에게 `{made['id']}` 기록 파일을", reply)
+
+    def test_the_draft_names_the_receipt_with_its_number_on_a_card_called_personal(self):
+        for status, how in (("needs_info", "[사진 보낼게요]를 누른 뒤"), ("recorded", "의 금액도 고쳐 달라고")):
+            with self.subTest(status):
+                self.setUp()
+                f, body = expense("EXP-20261203-01", "@jun", "스타벅스", None, amount=15000, method="personal_card",
+                                  approval_no="01234567")
+                fakes.write_record(self.root, "expenses", {**f, "status": status}, body)
+                self.answer = "@jun"
+                self.upload("이용일자,이용카드,가맹점명,이용금액,승인번호\n2026.12.03,****4821,스타벅스코리아,12000,01234567\n".encode())
+                card = json.dumps(self.cards_to("DU0JUN")[-1]["blocks"], ensure_ascii=False)
+                self.assertIn("`EXP-20261203-01` (스타벅스, 15,000원", card)
+                self.assertIn(how, card)
+
     def edit(self, doc_id, purpose=None, **fields):
         """What [고칠게요] leaves: the person's words, committed."""
         _, body = self.store.read(doc_id)

@@ -26,7 +26,8 @@ def twin_of(store: RecordStore, read: dict, draft: dict) -> tuple[dict | None, l
     same, left = [], []
     for e in store.all_of("expense"):
         if (e.get("id") == draft.get("id") or e.get("status") != "needs_info" or not e.get("attachment")
-                or e.get("owner") != draft.get("owner") or e.get("amount") != draft.get("amount")):
+                or e.get("owner") != draft.get("owner")
+                or e.get("amount") != draft.get("amount") and not expense_checks.same_number(e, draft)):
             continue
         if expense_checks.same_approval(read, e):
             same.append(e)

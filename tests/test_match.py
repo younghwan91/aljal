@@ -675,6 +675,38 @@ class OtherNumberTests(Base):
         self.assertEqual([(c["expenses"], c["sure"]) for c in found], [(["EXP-20261209-01"], True)])
 
 
+class SameNumberOtherAmountTests(Base):
+    """Points or a refund: the receipt says 30,000, the card paid 27,000, and the receipt hides the card's digits."""
+    ROW = "2026-12-03,4821,이마트,27000,41001000"
+
+    def receipt(self, date="2026-12-03", merchant="이마트", no="41001000", last4="", **k):
+        self.add(expense("EXP-20261203-01", date, 30000, merchant, extra=f'approval_no: "{no}"\n', **k)
+                 .replace('card_last4: "4821"\n', f'card_last4: "{last4}"\n' if last4 else ""))
+
+    def test_it_is_a_question_and_no_payment_without_a_receipt(self):
+        for name, fields in {"same shop": {}, "another shop": {"merchant": "신세계"}, "a day 3 days off": {"date": "2026-12-06"}}.items():
+            with self.subTest(name):
+                self.receipt(**fields)
+                found = self.run_match(self.card([self.ROW]))
+                self.assertEqual(self.state("EXP-20261203-01"), ("candidate", "cards/card.csv#2"))
+                self.assertEqual(found["no_receipt"], [])
+                self.assertEqual(self.run_match(self.card([self.ROW]))["changes"], [])
+
+    def test_what_says_otherwise_is_another_payment(self):
+        for name, fields in {"4 days off": {"date": "2026-12-07"}, "another card": {"last4": "1111"},
+                             "another number": {"no": "41001001"}, "a masked number": {"no": "4100****"},
+                             "refused": {"ref": "cards/card.csv#2"}}.items():
+            with self.subTest(name):
+                self.receipt(**fields)
+                self.assertEqual(len(self.run_match(self.card([self.ROW]))["no_receipt"]), 1)
+                self.assertEqual(self.state("EXP-20261203-01")[0], "unmatched")
+
+    def test_a_payment_that_fits_whole_comes_first(self):
+        self.receipt()
+        self.run_match(self.card([self.ROW, "2026-12-03,4821,이마트,30000,"]))
+        self.assertEqual(self.state("EXP-20261203-01"), ("matched", "cards/card.csv#3"))
+
+
 class PartialRefundTests(Base):
     PAID, BACK = "2026-12-07,4821,쿠팡,90000,1", "2026-12-09,4821,쿠팡,-30000,1"
 

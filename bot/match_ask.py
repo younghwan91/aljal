@@ -4,11 +4,12 @@
 confirmed too. The card goes out when the statement is read (expense_chase.py), at most ASK_A_DAY a day for each person;
 the others, and those that waited from before, go with the morning briefs of the next days (scheduler.py).
 
-- [맞아요]: `matched`. The line is this expense's payment.
+- [맞아요]: `matched`. The line is this expense's payment. When the approval number is the same but the amount is not
+  (points, a refund), the card says so and the press also sets the amount to what was charged.
 - [아니에요]: `unmatched`, and `match_ref` keeps the line that was refused, so match.py does not offer it again. The
   payment then goes on as one without a receipt (`ExpenseChase.refused`).
 
-Nothing else of the expense changes, and only the spender's press decides.
+Nothing else of the expense changes (but `vat`, emptied with another amount), and only the spender's press decides.
 """
 from __future__ import annotations
 
@@ -81,8 +82,23 @@ def refused_key(doc_id: str, ref: str) -> str:
     return f"match-no:{doc_id}:{ref}"
 
 
+def charged(store: RecordStore, doc: dict, line: dict) -> int | None:
+    """What the card paid for `line` in the end (refunds in any statement taken off), when the line has the expense's
+    approval number and the expense another amount; else None."""
+    if not line or cards.approval_number(doc.get("approval_no")) != cards.approval_number(line.get("approval_no")) \
+            or not cards.approval_number(line.get("approval_no")) or doc.get("amount") == line["amount"]:
+        return None
+    ref, match = str(doc["match_ref"]), store.script("match", "merge_overlaps", "drop_cancellations")
+    names = [f"cards/{p.name}" for p in sorted((store.root / "cards").glob("*.csv"))]
+    files = read_files(store, [file_of(ref), *names])
+    rows = match.drop_cancellations(match.merge_overlaps([r for rows in files.values() for r in rows]))[0] if match else []
+    net = next((r.net for r in rows if ref in (r.ref, *r.also)), line["amount"])
+    return net if net != doc.get("amount") else None
+
+
 def card(store: RecordStore, doc: dict) -> Card:
-    return cards.match_card(doc, line_of(store, str(doc["match_ref"])))
+    line = line_of(store, str(doc["match_ref"]))
+    return cards.match_card(doc, line, charged(store, doc, line))
 
 
 def ask(store: RecordStore, people: People, messenger: Messenger, state: State, doc_id: str,
@@ -142,9 +158,9 @@ class Buttons:
             return self.a._outdated(click, shown), doc, None
         return None, doc, shown
 
-    def _settle(self, doc: dict, click: Click, shown: Card, state: str, note: str) -> str:
+    def _settle(self, doc: dict, click: Click, shown: Card, state: str, note: str, fields: dict | None = None) -> str:
         owner = doc["owner"]
-        res = self.a.store.update(doc["id"], {"match_state": state}, message=f"records: {doc['id']} is "
+        res = self.a.store.update(doc["id"], {"match_state": state, **(fields or {})}, message=f"records: {doc['id']} is "
                                   f"{'' if state == 'matched' else 'not '}card line {doc['match_ref']}, says {owner}")
         if not res.ok:
             return self.a._invalid(click, res.errors)
@@ -160,7 +176,14 @@ class Buttons:
             self.a.messenger.reply_private(click, f"그 결제는 이미 `{other}`와(과) 맞춰져 있어요. `{doc_id}`의 결제가 아니면 "
                                                   "[아니에요]를 눌러 주세요. 같은 결제가 두 번 기록됐으면 관리자에게 알려 주세요.")
             return "stale"
-        return self._settle(doc, click, shown, "matched", "맞아요")
+        paid = charged(self.a.store, doc, line_of(self.a.store, str(doc["match_ref"])))   # as `shown` says
+        if paid is None:
+            return self._settle(doc, click, shown, "matched", "맞아요")
+        outcome = self._settle(doc, click, shown, "matched", f"맞아요, 금액을 {cards.won(paid)}으로 고쳤어요",
+                               {"amount": paid, "vat": None})
+        if outcome == "ok" and doc.get("status") == "needs_info":   # its own card shows the old amount
+            self.a.background(lambda: self.a.try_card(doc_id))
+        return outcome
 
     def no(self, doc_id: str, click: Click) -> str:
         outcome, doc, shown = self._open(doc_id, click)

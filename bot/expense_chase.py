@@ -620,7 +620,7 @@ class ExpenseChase:
             with store.doc_lock(doc_id):   # it puts the purpose into the body it reads
                 lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id, keep=moved.fields,
                                         approvals=l1.candidate_approvals(store, person.handle),
-                                        threshold=sec.config().approval.threshold)
+                                        threshold=sec.config().approval.threshold, joined=bool(gone))
         if gone:
             lines.insert(0, f"`{gone[0]['id']}`은(는) `{doc_id}`와(과) 같은 결제라서 지우고, 사진은 `{doc_id}`에 붙였어요."
                             + (f" 거기 적혀 있던 것도 옮겼어요: {', '.join(moved.told)}." if moved.told else "")

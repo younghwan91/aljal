@@ -534,11 +534,12 @@ class Actions:
         hint = (lambda card: self.calendar_buttons.on_card(card, doc, body)) if buttons else (lambda card: card)
         late = approvals.late_approver(self.store, self.config().approval, doc) if buttons else ""
         unspent = approvals.unspent_for(self.store, doc) if late else ()
+        twin = expense_checks.twin_line(self.store, doc) if buttons else ""
         if expense_chase.is_card_draft(doc):   # a card payment with no receipt yet
             left = expense_chase.missing(doc, body) + list(checks.missing)
-            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent)), left
+            return hint(cards.chase_card(doc, body, left, buttons, checks.warnings, late, unspent, twin)), left
         return (hint(cards.expense_card(doc, body, buttons, checks.warnings, checks.missing, late_approval=late, unspent=unspent,
-                                        twin=expense_checks.twin_line(self.store, doc) if buttons else "")),
+                                        twin=twin)),
                 list(checks.missing))
 
     def confirmed_view(self, doc: dict, body: str) -> Card:

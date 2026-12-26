@@ -6,6 +6,8 @@ For every corp_card expense that is not matched yet, in this order:
      (one side has no card digits: the number, the amount and, from a receipt, a day within 3)
   2. same amount, within 3 days, similar merchant name   -> matched
   3. same amount, within 7 days                          -> candidate (a person checks)
+Before 3: the same approval number with another amount (points used, a refund, a tip), within 3 days and with no card digits
+to compare on one side, is a candidate too, also at a shop of another name: numbers can repeat between card companies.
 Two approval numbers that differ are never 2: they are two payments, or one was misread from the photo. In 3
 such a row comes last. A number masked with * or without a digit (-) is none. A candidate of another statement still gets the row with its own approval number.
 A card row is used by one expense at most. Rows already matched stay as they are.
@@ -575,12 +577,19 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             if not _refused(e, r, whole_file=True):   # one no, not one question for every lunch of that price
                 pairs3.append((other, days, -sim, e.id, order[id(r)], e, r))
     assign(pairs2, "matched", "amount+date+merchant")
+    pairs_no = []   # the number says one payment, the amount says another: the person decides
+    for e in open_:
+        for r in near.numbered(e.data.get("approval_no")) if e not in done else ():
+            if not r.used_by and _near(e, r) and _card_ok(e, r) and not _refused(e, r):
+                sim = merchant_similarity(e.data.get("merchant", ""), r.merchant)
+                pairs_no.append((_days(e, r), -sim, e.id, order[id(r)], e, r))
     # once the surer matches have their rows: a payment another statement's candidate waits for is no guess for a
     # second expense, and not one without a receipt, also when this statement repeats it
     for e in expenses:
         if e.state == "candidate" and e not in done and e.ref.rsplit("#", 1)[0] not in files and e.ref in by_ref \
                 and not by_ref[e.ref].used_by:
             by_ref[e.ref].used_by = e.id
+    assign(pairs_no, "candidate", "approval_no+date")
     assign(pairs3, "candidate", "amount+date")
 
     for e in open_:
@@ -795,7 +804,7 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
 
 UNREAD = {"date": "날짜", "amount": "금액", "currency": "통화"}
 RULES = {"approval_no": "승인번호", "amount+date+merchant": "금액·날짜·가맹점", "amount+date": "금액·날짜 ±7일, 확인 필요",
-         "moved": "파일이 바뀌어 행 번호만 고침"}
+         "approval_no+date": "승인번호, 금액이 다름, 확인 필요", "moved": "파일이 바뀌어 행 번호만 고침"}
 
 
 def main(argv: list[str] | None = None) -> int:
