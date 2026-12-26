@@ -160,7 +160,7 @@ class TeamDesk:
         text = route.text
         named = self.org.leads_in(text) or self.org.members_in(text) or self.org.off_in(text)
         talk = route.kind in ("transcript", "audio")
-        if talk and not named and transcripts.asks_minutes(text):   # what they asked for is what was done
+        if talk and not named and transcripts.only_minutes(text):   # what they asked for is what was done
             return
         if route.files and text.strip() and (named or not route.made or talk):
             self.sec.say(route, FILES_NOT_PASSED)
