@@ -71,7 +71,8 @@ class ActionTests(unittest.TestCase):
                     cards.EXPENSE_CONFIRM: ("EXP-20261207-01", MINJI), cards.EXPENSE_FIX: ("EXP-20261207-01", JUN),
                     cards.TASK_ACCEPT: ("TASK-0001", MINJI), cards.TASK_DONE: ("TASK-0001", MINJI),
                     cards.TASK_BLOCKED: ("TASK-0001", JUN), cards.EXPENSE_LATE_APPROVAL: ("EXP-20261207-01", MINJI),
-                    cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN)}
+                    cards.EXPENSE_PHOTO: ("EXP-20261207-01", MINJI), cards.EXPENSE_NO_RECEIPT: ("EXP-20261207-01", JUN),
+                    cards.EXPENSE_MATCH_YES: ("EXP-20261207-01", MINJI), cards.EXPENSE_MATCH_NO: ("EXP-20261207-01", JUN)}
         # the follow-through buttons are refused in test_task_followups.py (owner's and requester's),
         # the triage buttons in test_triage.py, the thread preview's in test_thread_tasks.py, the mail draft's
         # in test_mail_followup.py, the settings buttons in test_person_settings.py, the calendar's in test_calendars.py,

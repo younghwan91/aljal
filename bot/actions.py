@@ -6,8 +6,8 @@ expense, the approver for an approval, the owner for a task (its requester for t
 late/stuck card, task_followups.py), the uploader or the meeting owner for a meeting's open
 items (triage.py), the person themselves for their own settings (person_settings.py), the person who asked for a
 thread's task preview (thread_tasks.py), the person a mail draft was written for (mail_followup.py), the spender for
-[일정대로 채우기], the person themselves for [캘린더 끊기] (calendars.py) and for [등록] on a routine
-(routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the person who
+[일정대로 채우기] and for whether a card line is their expense's (match_ask.py), the person themselves for
+[캘린더 끊기] (calendars.py) and for [등록] on a routine (routines.py), the person who asked for a team memory note to be saved or removed (team_memory.py), the person who
 gave a staff turn the work for a team note that turn wrote after outside text (team_notes.py), the author of
 a channel message or a person it mentions for its "기록할까요?" card (proactive.py), an owner in aljal.toml for an AI
 team's report and cap cards (reports.py). Anyone else gets a
@@ -31,8 +31,8 @@ import logging
 import threading
 from typing import Callable
 
-from . import (approvals, calendars, cards, expense_chase, expense_checks, person_settings, restart, routines,
-               team_memory, triage)
+from . import (approvals, calendars, cards, expense_chase, expense_checks, match_ask, person_settings, restart,
+               routines, team_memory, triage)
 from .mail_followup import MailFollowups
 from .config import AppConfig
 from .messenger import Card, Click, Confirm, Messenger, Submission
@@ -77,6 +77,7 @@ class Actions:
         # scheduled read-only requests (state db only) and their [등록] / [취소] card (routines.py)
         self.routines = routines.RoutineDB(state.path)
         self.routine_buttons = routines.RoutineButtons(self)
+        self.match = match_ask.Buttons(self)      # is this card line the expense's payment? (match_ask.py)
         self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
         self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
         self.reports = None                    # [승인] [수정 요청] [계속] [멈춤] (reports.Buttons): team mode only
@@ -322,7 +323,7 @@ class Actions:
             **dict.fromkeys(cards.SETTING_IDS, self.setting_click),
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
             or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
-            or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid) \
+            or self.match.clicks().get(aid) or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid) \
             or (self.reports.clicks().get(aid) if self.reports else None)
         if handler is None:
             if aid in cards.PROJECT_IDS:

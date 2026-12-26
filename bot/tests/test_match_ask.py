@@ -1,0 +1,166 @@
+"""카드 내역의 이 결제가 맞나요? [맞아요] [아니에요] on an expense whose card line is a guess (match_ask.py).
+
+Runs against this repository's real scripts, through the Slack adapter.
+"""
+import unittest
+
+from bot import cards
+from bot.scheduler import Scheduler
+from bot.tests import fakes
+from bot.tests import test_chase as tc
+from bot.tests.test_actions import press
+
+LUNCH = "EXP-20261203-01"
+HEAD = "이용일자,이용카드,가맹점명,이용금액,승인번호\n"
+ROW = "2026.12.03,****4821,(주)에이치푸드,9000,41000001\n"
+YES, NO = cards.EXPENSE_MATCH_YES, cards.EXPENSE_MATCH_NO
+
+
+class MatchAskTests(tc.SlackChaseTests):
+    def setUp(self):
+        super().setUp()
+        fakes.write_record(self.root, "expenses", *tc.expense(LUNCH, "@jun", "할매국밥", "4821", amount=9000, purpose="점심"))
+
+    def ask(self, text=HEAD + ROW, ts="1796605200.000100"):
+        """The statement is read; the question the spender got."""
+        self.upload(text.encode(), ts=ts)
+        asked = self.questions_to("DU0JUN")
+        return asked[-1] if asked else None
+
+    def questions_to(self, channel):
+        return [p for p in self.cards_to(channel) if YES in self.buttons(p)]
+
+    def value(self, post, action=YES):
+        return next(e["value"] for b in post["blocks"] if b["type"] == "actions" for e in b["elements"]
+                    if e["action_id"] == action)
+
+    def state_of(self, doc_id=LUNCH):
+        doc = self.doc(doc_id)
+        return doc["match_state"], doc["match_ref"].rsplit("#", 1)[-1], doc["status"]
+
+    def click(self, post, action, user=tc.JUN):
+        return self.actions.on_click(press(action, self.value(post, action), user, "DU0JUN", "1.1"))
+
+    def scheduler(self, **clock):
+        s = Scheduler(self.store, self.people, self.messenger, self.state, self.sec.config, clock=fakes.fixed_clock(**clock))
+        return s
+
+    def test_the_spender_is_asked_and_yes_settles_it(self):
+        post = self.ask()
+        self.assertEqual(self.buttons(post), [YES, NO])
+        shown = str(post["blocks"])
+        for part in (LUNCH, "할매국밥", "에이치푸드", "9,000원", "2026-12-03", "2행"):
+            self.assertIn(part, shown)
+        self.assertIn("후보 1건", self.slack.posts_to("D1")[-1]["text"])
+        self.assertEqual(self.click(post, YES, tc.MINJI), "denied")
+        self.assertEqual(self.state_of(), ("candidate", "2", "recorded"))
+        self.assertEqual(self.click(post, YES), "ok")
+        self.assertEqual(self.state_of(), ("matched", "2", "recorded"))
+        self.assertEqual(self.buttons(self.slack.named("chat_update")[-1]), [])
+        for action in (YES, NO):   # a second press changes nothing
+            self.assertEqual(self.click(post, action), "stale")
+        self.assertEqual(self.state_of(), ("matched", "2", "recorded"))
+        self.ask(ts="1796605300.000100")
+        self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+        self.assertEqual([d for d in self.store.all_of("expense") if d["status"] == "needs_info"], [])
+
+    def test_no_stays_a_no_and_the_payment_is_asked_about_as_one_without_a_receipt(self):
+        post = self.ask()
+        self.assertEqual(self.click(post, NO, tc.MINJI), "denied")
+        self.assertEqual(self.click(post, NO), "ok")
+        self.assertEqual(self.state_of(), ("unmatched", "2", "recorded"))
+
+        def drafts():
+            return [(d["merchant"], d["amount"], d["owner"], d["match_state"], d["match_ref"][-2:])
+                    for d in self.store.all_of("expense") if d["status"] == "needs_info"]
+        self.assertEqual(drafts(), [("(주)에이치푸드", 9000, "@jun", "matched", "#2")])
+        self.assertIn(cards.EXPENSE_NO_RECEIPT, self.buttons(self.cards_to("DU0JUN")[-1]))
+        self.assertEqual(self.click(post, YES), "stale")
+        self.ask(ts="1796605300.000100")                                        # the same file again
+        self.ask(HEAD + "2026.12.01,****4821,서점,3000,41000009\n" + ROW, ts="1796605400.000100")   # a longer export
+        self.assertEqual(self.state_of(), ("unmatched", "2", "recorded"))
+        self.assertEqual([d for d in drafts() if d[0] != "서점"], [("(주)에이치푸드", 9000, "@jun", "matched", "#2")])
+        self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+        brief = self.store.run_script("report.py", "--owner", "@jun", "--today", "2026-12-08").stdout
+        self.assertNotIn("이 맞는지", brief)
+
+    def test_a_refused_payment_nobody_owns_stays_in_the_brief(self):
+        fakes.write_record(self.root, "expenses", *tc.expense("EXP-20261129-01", "@minji", "서점", "4821", amount=7000))
+        self.assertEqual(self.click(self.ask(), NO), "ok")
+        self.assertEqual([d for d in self.store.all_of("expense") if d["status"] == "needs_info"], [])
+        self.assertIn("'영수증 없는 카드 내역'", self.slack.posts_to("DU0JUN")[-1]["text"])
+        self.assertIn("에이치푸드", self.store.run_script("report.py", "--today", "2026-12-08").stdout)
+
+    def test_a_refused_payment_another_expense_explains_is_asked_about_there(self):
+        fakes.write_record(self.root, "expenses", *tc.expense("EXP-20261204-02", "@jun", "분식집", "4821", amount=9000))
+        self.assertEqual(self.click(self.ask(), NO), "ok")
+        self.assertEqual(self.state_of("EXP-20261204-02"), ("candidate", "2", "recorded"))
+        self.assertIn("EXP-20261204-02", str(self.questions_to("DU0JUN")[-1]["blocks"]))
+        self.assertEqual([d for d in self.store.all_of("expense") if d["status"] == "needs_info"], [])
+
+    def test_yes_to_a_payment_another_expense_has_changes_nothing(self):
+        post = self.ask()
+        ref = self.doc(LUNCH)["match_ref"]
+        self.assertTrue(self.store.update("EXP-20261130-01", {"match_state": "matched", "match_ref": ref}).ok)
+        self.assertEqual(self.click(post, YES), "stale")
+        self.assertIn("EXP-20261130-01", self.slack.named("chat_postEphemeral")[-1]["text"])
+        self.assertEqual(self.state_of()[0], "candidate")
+
+    def test_a_card_from_before_the_expense_changed_decides_nothing(self):
+        post = self.ask()
+        self.assertTrue(self.store.update(LUNCH, {"amount": 9500}).ok)
+        self.assertEqual(self.click(post, YES), "stale")
+        self.assertEqual(self.state_of()[0], "candidate")
+        self.assertEqual(self.buttons(self.slack.named("chat_update")[-1]), [YES, NO])
+
+    def test_one_that_waited_from_before_is_asked_once_with_the_brief(self):
+        self.ask()
+        self.slack.calls.clear()
+        with self.state._db() as db:
+            db.execute("DELETE FROM sent")
+        self.scheduler(day=8, hour=8, minute=30).morning_brief()
+        self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+        self.scheduler(day=9, hour=8, minute=30).morning_brief()
+        self.assertEqual(len(self.questions_to("DU0JUN")), 1)
+
+    def test_a_no_holds_with_a_match_py_from_before_it_knew_refusals(self):
+        script = self.root / "scripts/match.py"
+        new = script.read_text(encoding="utf-8")
+        old = new.replace('if e.state != "unmatched" or not e.ref:', "if True:")
+        self.assertNotEqual(old, new)
+        for holder, drafts in (("@minji", 0), (None, 1)):   # the card is shared: nobody to ask, the row stays free
+            with self.subTest(drafts=drafts):
+                self.setUp()
+                script = self.root / "scripts/match.py"
+                script.unlink()
+                script.write_text(old, encoding="utf-8")
+                if holder:
+                    fakes.write_record(self.root, "expenses",
+                                       *tc.expense("EXP-20261129-01", holder, "서점", "4821", amount=7000))
+                self.assertEqual(self.click(self.ask(), NO), "ok")
+                self.assertEqual(self.state_of(), ("unmatched", "2", "recorded"))
+                self.ask(ts="1796605300.000100")
+                self.assertEqual(self.state_of(), ("unmatched", "2", "recorded"))
+                self.assertEqual(len([d for d in self.store.all_of("expense") if d["status"] == "needs_info"]), drafts)
+
+    def test_the_card_of_a_refused_payment_is_not_offered_as_the_same_one(self):
+        self.assertTrue(self.store.update(LUNCH, {"status": "needs_info", "reviewed_by": ""}).ok)
+        fakes.write_record(self.root, "expenses", *tc.expense("EXP-20261129-01", "@jun", "서점", "4821", amount=7000))
+        self.assertEqual(self.click(self.ask(), NO), "ok")
+        self.assertEqual(len([d for d in self.store.all_of("expense") if d["merchant"] == "(주)에이치푸드"]), 1)
+        self.assertNotIn("같은 결제일 수 있어요", str(self.actions.expense_view(*self.store.read(LUNCH))[0]))
+
+    def test_an_expense_still_to_confirm_is_asked_about_too(self):
+        self.assertTrue(self.store.update(LUNCH, {"status": "needs_info", "reviewed_by": ""}).ok)
+        self.assertEqual(self.click(self.ask(), YES), "ok")
+        self.assertEqual(self.state_of(), ("matched", "2", "needs_info"))
+
+
+# the inherited tests run in test_chase.py
+for name in [n for n in dir(tc.SlackChaseTests) if n.startswith("test_")]:
+    setattr(MatchAskTests, name, None)
+del name
+
+
+if __name__ == "__main__":
+    unittest.main()

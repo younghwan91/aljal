@@ -93,6 +93,7 @@ def twins(store: RecordStore, doc: dict) -> list[dict]:
     if doc.get("match_state") == "matched" or doc.get("payment_method") not in ("corp_card", "personal_card"):
         return []
     return [e for e in store.all_of("expense") if e.get("id") != doc.get("id") and expense_chase.is_card_draft(e)
+            and e.get("match_ref") != doc.get("match_ref")   # the owner said it is not that payment (match_ask.py)
             and may_be_same(doc, e)][:3]
 
 

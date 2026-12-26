@@ -11,7 +11,8 @@ A cancellation (a negative amount, or 취소 in the [card_csv] cancel column) ca
 or another statement; both are left out. After a partial one the payment stays, less what was given back.
 One that is not surely a payment's (its own approval number, no payment here) takes nothing out: it is
 printed with the payments and expenses it may be about. A payment that two overlapping statements hold
-counts once. An expense nothing matches whose payment was cancelled is printed: by its approval number, or as a
+counts once. An `unmatched` expense whose match_ref names a row is one a person said is not that row: it does not
+get that row again (but by the approval number), nor another row of that statement as a candidate. An expense nothing matches whose payment was cancelled is printed: by its approval number, or as a
 possibility by amount, date and merchant (all the expenses it may be). A row whose currency is not won, or whose amount or date
 cannot be read, is printed too, and so is one with a blank or 0 won amount that was not cancelled.
 
@@ -435,6 +436,16 @@ def _same_amount(e: Expense, r: CardRow) -> bool:
     return e.data["amount"] in (r.amount, r.net)
 
 
+def _refused(e: Expense, r: CardRow, whole_file: bool = False) -> bool:
+    """Whether a person said the expense is not this row (`unmatched` with a match_ref), or not one of its file."""
+    if e.state != "unmatched" or not e.ref:
+        return False
+    refs, ref = (r.ref, *r.also), e.ref
+    if whole_file:
+        refs, ref = [x.rsplit("#", 1)[0] for x in refs], ref.rsplit("#", 1)[0]
+    return ref in refs
+
+
 def _still_its_row(e: Expense, r: CardRow) -> bool:
     """False when the row at a matched expense's ref is another payment now: the file was replaced under
     its name by an export with other rows."""
@@ -504,7 +515,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
         if e in done:
             continue
         for r in near.rows(None, e.data["amount"]):
-            if r.used_by or not _same_amount(e, r) or not _card_ok(e, r):
+            if r.used_by or not _same_amount(e, r) or not _card_ok(e, r) or _refused(e, r):
                 continue
             days = _days(e, r)
             if days is None or days > FAR_DAYS:
@@ -512,7 +523,8 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             sim = merchant_similarity(e.data.get("merchant", ""), r.merchant)
             if days <= NEAR_DAYS and sim >= SIMILAR:
                 pairs2.append((days, -sim, e.id, order[id(r)], e, r))
-            pairs3.append((days, -sim, e.id, order[id(r)], e, r))
+            if not _refused(e, r, whole_file=True):   # one no, not one question for every lunch of that price
+                pairs3.append((days, -sim, e.id, order[id(r)], e, r))
     assign(pairs2, "matched", "amount+date+merchant")
     assign(pairs3, "candidate", "amount+date")
 
@@ -545,10 +557,10 @@ def cancelled_unmatched(gone: list[CardRow], expenses: list[Expense], settled: s
     def fit(e: Expense, r: CardRow) -> tuple | None:
         """How well the two fit (less is better), None when they do not."""
         mine, its = (_norm_approval(x or "") for x in (e.data.get("approval_no"), r.approval_no))
-        named = e.ref in (r.ref, *r.also)
+        named = e.state == "candidate" and e.ref in (r.ref, *r.also)
         days, sim = _days(e, r), merchant_similarity(e.data.get("merchant") or "", r.merchant)
         if (e.data["amount"] != abs(r.amount) or not _card_ok(e, r) or (mine and its and mine != its) or days is None
-                or (named and e.state == "unmatched")):   # the last: a person said it is not this row
+                or _refused(e, r)):
             return None
         return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named else None
 
@@ -626,11 +638,10 @@ def ref_name(csv_path: Path, root: Path) -> str:
 
 
 def _other_statements(expenses: list[Expense], root: Path, names: dict, given: set[str]) -> list[CardRow]:
-    """Rows of the statements earlier matches point at: an overlapping or later statement repeats or
+    """Rows of the statements earlier matches (and refusals) point at: an overlapping or later statement repeats or
     cancels payments of theirs. One that is gone or broken now is left out."""
     base, rows = root.resolve().parent, []
-    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if e.state in ("matched", "candidate")
-                        and "#" in e.ref} - given):
+    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if "#" in e.ref} - given):
         path = (base / name).resolve()
         if path.is_relative_to(base) and path.is_file():
             try:

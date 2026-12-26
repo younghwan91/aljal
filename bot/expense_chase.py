@@ -27,9 +27,10 @@ import json
 import logging
 import re
 import subprocess
+import threading
 from typing import TYPE_CHECKING
 
-from . import cards
+from . import cards, match_ask
 from .messenger import FileRef
 from .router import Route
 from .store import Change, ScriptError
@@ -123,6 +124,7 @@ class ExpenseChase:
         self.messenger = sec.messenger
         self.actions = sec.actions
         self.ask = self._ask          # tests replace it
+        self._refusing = threading.Lock()
 
     # ---------------------------------------------------------------- scripts
 
@@ -187,7 +189,7 @@ class ExpenseChase:
             sec.say(route, f"카드 내역을 읽지 못했어요: {result}")
             return
         changes = [Change(doc_id=c["id"], fields={"match_state": c["state"], "match_ref": c["ref"]})
-                   for c in result["changes"]]
+                   for c in self._not_refused(result["changes"])]
         res = self.store.write(changes, f"records: match card statement {rel} for {person.handle}", extra_paths=[rel])
         if not res.ok:
             self.store.discard_attachment(rel)
@@ -195,6 +197,7 @@ class ExpenseChase:
                     + "\n".join(f"• {expense_checks.for_person(e)}" for e in res.errors[:5]))
             return
 
+        asked = sum(self._ask_match(c.doc_id) for c in changes)
         known = collections.defaultdict(list)
         for e in self.store.all_of("expense"):
             known[_approval(e.get("approval_no"))].append(e)
@@ -227,13 +230,62 @@ class ExpenseChase:
             for doc_id, _ in items:
                 if self.actions.not_sent(self.actions.try_card(doc_id), owner):
                     unsent.append(doc_id)
-        summary = self._summary(rel, result, len(rows) + already + later, made, already, left, failed, unsent)
+        summary = self._summary(rel, result, len(rows) + already + later, made, already, left, failed, unsent, asked)
         if later:
             summary += (f"\n한 번에 {MAX_DRAFTS}건까지만 만들어요. 남은 {later}건은 같은 파일을 다시 보내면 "
                         "이어서 물어볼게요.")
         sec.say(route, summary)
 
+    # ---------------------------------------------------------------- a guess the spender decides (match_ask.py)
+
+    def _ask_match(self, doc_id: str) -> bool:
+        return match_ask.ask(self.store, self.people, self.messenger, self.actions.state, doc_id)
+
+    def _not_refused(self, changes: list[dict]) -> list[dict]:
+        """Without the lines the spender said no to: a records repo's older match.py offers them again."""
+        def no(c: dict) -> bool:
+            doc = (self.store.read(c["id"]) or ({},))[0]
+            return c["state"] == "candidate" and doc.get("match_state") == "unmatched" and doc.get("match_ref") == c["ref"]
+        return [c for c in changes if not no(c)]
+
+    def refused(self, ref: str, handle: str) -> str:
+        """`handle` said the payment `ref` is not their expense's. It goes on as if the statement were read now: to
+        another expense it fits, or to a draft without a receipt for whoever holds the card. What `handle` should
+        know, or "". Whatever fails here, the brief lists a payment no expense explains."""
+        from . import expense_checks   # it imports this module
+        with self._refusing:   # two presses on one statement: the second sees what the first made
+            result = self._match(ref.rsplit("#", 1)[0])
+            if isinstance(result, str):
+                log.warning("%s was not matched again: %s", ref, result)
+                return ""
+            taken = [c for c in result["changes"] if c["ref"] == ref]
+            if fits := next(iter(self._not_refused(taken)), None):
+                res = self.store.update(fits["id"], {"match_state": fits["state"], "match_ref": ref},
+                                        message=f"records: match {fits['id']} with card line {ref}, refused by {handle}")
+                if res.ok:
+                    self._ask_match(fits["id"])
+                return ""
+            row = next((r for r in result["no_receipt"] if r["ref"] == ref), None) or (
+                match_ask.line_of(self.store, ref) if taken else None)   # `taken`: only by the refusal, see _not_refused
+            if not row or any(expense_checks.same_approval(row, e) for e in self.store.all_of("expense")):
+                return ""
+            owner, _ = self._holder(row.get("card_last4"))
+            doc_id = self._draft(row, owner, handle)[0] if owner else None
+        if not doc_id:
+            return (f"{cards.no_link(row['merchant'])} {cards.won(row['amount'])} ({row['date']})은 누가 썼는지 몰라서 "
+                    f"{self._brief()}의 '영수증 없는 카드 내역'에 남겨 뒀어요.")
+        unsent = self.actions.not_sent(self.actions.try_card(doc_id), owner)
+        if owner == handle and not unsent:
+            return ""   # the card says it
+        return f"그 결제는 영수증 없는 결제 `{doc_id}`로 적었어요. " + (f"{unsent}." if unsent else f"{owner}에게 물어볼게요.")
+
     # ---------------------------------------------------------------- owners
+
+    def _holder(self, card: str | None) -> tuple[str | None, dict]:
+        """(the one current person whose confirmed expenses used the card, what was found)."""
+        found = (self.store.suggest(card=card).get("card_owner") if card else None) or {}
+        value = found.get("value")
+        return (value if value and not self.people.gone(value) else None), found   # a leaver could not confirm it
 
     def _brief(self) -> str:
         """Whose morning brief lists the payments left over (scripts/report.py `sees_cards`)."""
@@ -245,12 +297,11 @@ class ExpenseChase:
         counts = collections.Counter(r.get("card_last4") for r in rows)
         owners, unknown = {}, {}
         for card in counts:
-            found = self.store.suggest(card=card).get("card_owner") if card else None
-            value = (found or {}).get("value")
-            if value and not self.people.gone(value):   # a leaver could not confirm it
+            value, found = self._holder(card)
+            if value:
                 owners[card] = value
             else:
-                unknown[card] = list((found or {}).get("owners") or {})
+                unknown[card] = list(found.get("owners") or {})
         if unknown:
             parts = []
             for card, seen in unknown.items():
@@ -324,13 +375,14 @@ class ExpenseChase:
             text += f" {reused}건은 지난번 같은 가맹점의 확정 기록으로 계정·용도를 채웠어요. 다르면 사진이나 사유로 알려 주세요."
         self.actions.notify(owner, text)
 
-    def _summary(self, rel, result, found, made, already, left, failed, unsent) -> str:
+    def _summary(self, rel, result, found, made, already, left, failed, unsent, asked=0) -> str:
         from .expense_checks import for_person   # it imports this module
         changes = result["changes"]
         matched = sum(1 for c in changes if c["state"] == "matched")
         candidate = sum(1 for c in changes if c["state"] == "candidate")
         lines = [f"카드 내역을 맞춰 봤어요 (`{rel}`).",
-                 f"• 이번에 영수증과 맞춘 결제 {matched}건" + (f", 맞는지 확인할 후보 {candidate}건" if candidate else ""),
+                 f"• 이번에 영수증과 맞춘 결제 {matched}건" + (f", 맞는지 확인할 후보 {candidate}건" if candidate else "")
+                 + (f" (쓴 사람에게 {asked}건을 물어봤어요)" if asked else ""),
                  f"• 영수증 없는 결제 {found}건"]
         if made:
             lines.append("  - 쓴 사람에게 소명 카드를 보냈어요: "
