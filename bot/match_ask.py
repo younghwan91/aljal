@@ -171,7 +171,11 @@ class Buttons:
             self.a.state.mark_sent(refused_key(doc_id, doc["match_ref"]))
         if outcome == "ok" and self.refused:
             def go_on() -> None:
-                if said := self.refused(doc["match_ref"], doc["owner"]):
-                    self.a.notify(doc["owner"], said)
+                from . import expense_checks   # it imports expense_chase, which imports this module
+                said = self.refused(doc["match_ref"], doc["owner"])
+                now = self.a.store.read(doc_id)
+                same = expense_checks.twin_line(self.a.store, now[0]) if now else ""   # its number was misread
+                if text := "\n".join(filter(None, (said, same))):
+                    self.a.notify(doc["owner"], text)
             self.a.background(go_on)   # it matches the statement again: off the record's lock
         return outcome
