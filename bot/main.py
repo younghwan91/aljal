@@ -360,8 +360,8 @@ class Secretary:
 
     def _send_cards(self, ctx: RunContext) -> list[str]:
         notes = []
-        for doc_id in ctx.handed:   # the card from before is with an approver it no longer waits for
-            self.actions.state.forget_card(doc_id)
+        for doc_id, before in ctx.handed.items():
+            self.actions.take_card(doc_id, before)
         for doc_id in dict.fromkeys(ctx.created + ctx.updated):
             try:
                 result = self.actions.send_card(doc_id)
@@ -644,12 +644,15 @@ class Secretary:
         if not person:
             return
         self._react(route)
-        target = self.chase.photo_target(route.user) if route.is_dm else None
-        if target and self.chase.attach_photo(route, person, target, route.files[0]):
-            route.files = route.files[1:]   # [사진 보낼게요]: the first photo was that card payment's receipt
         cfg = self.config()
         day = dt.datetime.fromtimestamp(route.time, cfg.tz).date() if route.time else cfg.today()
-        self.each_file(route, route.files, lambda f: self._receipt(route, person, f, day))
+
+        def read(f: FileRef) -> None:
+            # [사진 보낼게요]: the first photo that is that card payment's receipt; until then it waits
+            target = self.chase.photo_target(route.user) if route.is_dm else None
+            if not (target and self.chase.attach_photo(route, person, target, f)):
+                self._receipt(route, person, f, day)
+        self.each_file(route, route.files, read)
 
     def _receipt(self, route: Route, person, f: FileRef, day: dt.date) -> None:
         cfg = self.config()
@@ -666,7 +669,8 @@ class Secretary:
                 return
             dup = self.find_expense_by_sha(sha)
             if dup:
-                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요.")
+                self.say(route, f"이미 등록된 영수증이에요 (`{dup}`). 같은 사진은 한 번만 기록해요."
+                                + self.actions.card_again(dup))
                 return
             ext = (f.filetype or f.name.rsplit(".", 1)[-1] or "jpg").lower()
             rel, _ = self.store.save_attachment(data, ext, "receipts", day)

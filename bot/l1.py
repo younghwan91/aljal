@@ -109,7 +109,9 @@ The draft now (data):
 </record>
 Read the image as skills/receipt/SKILL.md step 1 says: evidence, and vat, merchant_biz_no, approval_no, time
 when printed; amount and date as printed (the bot compares them with the card statement). Category, attendees
-and purpose only when their message states them (list those in from_message). Not a receipt: is_expense false.""",
+and purpose only when their message states them (list those in from_message). Not a receipt: is_expense false.
+- approval: for {threshold} or more, the id of exactly one approval below that fits (vendor, items, amount); else null.
+{approvals}""",
     "catchup": """{who} asked on {today} ({weekday}, KST) what they missed in a {platform} channel since {since}.
 The messages others wrote since then, oldest first ([MM/DD HH:MM] KST, the speaker as an INV-PEOPLE handle when
 known):
@@ -448,9 +450,24 @@ def _refusal(tb: Toolbox, text: str) -> str:
     what = ("같은 파일" if "receipt image" in text else "같은 인보이스 번호" if "invoice " in text
             else "같은 카드 승인번호")
     loaded = tb.store.read(doc_id)
-    hint = (f" 카드 내역으로 만든 지출이면 그 카드의 [사진 보낼게요]를 누르고 다시 보내 주세요."
-            if loaded and loaded[0].get("match_state") == "matched" and not loaded[0].get("attachment") else "")
+    hint = ""
+    if loaded and expense_chase.is_card_draft(loaded[0]):
+        owner, me = loaded[0].get("owner"), tb.ctx.requester
+        hint = (" 카드 내역으로 만든 지출이니 그 카드의 [사진 보낼게요]를 누르고 다시 보내 주세요." if owner == me else
+                f" 카드 내역으로 만든 {owner}의 지출이라 그 카드는 {owner}에게 있어요. 본인이 쓴 결제면 저에게 `{doc_id} 쓴 사람을 "
+                f"{me}로 바꿔 줘`라고 보내고, 새로 받은 카드의 [사진 보낼게요]를 누른 뒤 이 사진을 다시 보내 주세요.")
     return f"이미 `{doc_id}`(으)로 기록된 지출이에요 ({what}). 다시 기록하지 않았어요.{hint}"
+
+
+def _approval_of(x: Expense, owner: str, amount: int, approvals: set[str], threshold: int) -> tuple[str | None, list[str]]:
+    """(the approval to link: the one read, when it is among `approvals`, the owner's; lines for the person)."""
+    approval, notes = x.approval, []
+    if approval and approval not in approvals:
+        notes.append(f"`{approval}`은(는) {owner}의 승인된 품의가 아니라서 잇지 않았어요.")
+        approval = None
+    if amount >= threshold and not approval:
+        notes.append(f"{cards.won(threshold)} 이상인데 이을 품의가 없어요 (품의 없이 기준 이상 지출).")
+    return approval, notes
 
 
 def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], threshold: int,
@@ -483,12 +500,8 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     if payment is None:
         payment = "corp_card"
         notes.append("결제 방법을 몰라 법인카드로 적었어요 (확인 필요).")
-    approval = x.approval
-    if approval and approval not in approvals:
-        notes.append(f"`{approval}`은(는) {owner}의 승인된 품의가 아니라서 잇지 않았어요.")
-        approval = None
-    if x.amount >= threshold and not approval:
-        notes.append(f"{cards.won(threshold)} 이상인데 이을 품의가 없어요 (품의 없이 기준 이상 지출).")
+    approval, unlinked = _approval_of(x, owner, x.amount, approvals, threshold)
+    notes += unlinked
     fields = {"amount": x.amount, "vat": vat, "merchant": x.merchant, "merchant_biz_no": x.merchant_biz_no,
               "card_last4": x.card_last4, "approval_no": x.approval_no, "invoice_no": x.invoice_no, "time": x.time,
               "evidence": x.evidence, "payment_method": payment, "category": category,
@@ -516,23 +529,50 @@ def expense(tb: Toolbox, x: Expense, owner: str, *, approvals: set[str], thresho
     return doc_id, [head, *notes, *x.notes]
 
 
-def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=()) -> list[str]:
+def _foreign(x: Expense) -> bool:
+    return x.currency.strip().upper() not in ("KRW", "WON", "원", "₩", "")
+
+
+def _before_refund(x: Expense, doc: dict, body: str) -> bool:
+    """A partly refunded payment: the record holds what is left, the receipt says what was paid."""
+    refund = re.search(rf"^{expense_chase.REFUNDED} ([\d,]+)원", body, flags=re.M)
+    return bool(refund and x.amount and isinstance(doc.get("amount"), int)
+                and x.amount == doc["amount"] + int(refund.group(1).replace(",", "")))
+
+
+def _other_amount(x: Expense, doc: dict, body: str) -> bool:
+    """Whether the receipt's won amount is not the statement's (a foreign one says nothing: the statement's stands)."""
+    return (not _foreign(x) and x.amount is not None and doc.get("amount") not in (None, "")
+            and x.amount != doc.get("amount") and not _before_refund(x, doc, body))
+
+
+def another_payment(store: RecordStore, x: Expense, doc: dict, body: str) -> bool:
+    """Whether this receipt is clearly not that of the card payment `doc`: both have an approval number and it differs,
+    so does the amount, and the day or the shop too (one field alone may be misread). Without two numbers to compare it
+    never is: an order paid with points, through a payment agency or posted later looks like another payment, and one
+    payment recorded twice is worse than a line saying that the photo disagrees."""
+    a, b = expense_chase._approval(x.approval_no), expense_chase._approval(doc.get("approval_no"))
+    if not a or not b or a == b or not _other_amount(x, doc, body):
+        return False
+    if x.date and doc.get("date") and x.date != str(doc["date"]):
+        return True
+    match = store.script("match", "merchant_similarity", "SIMILAR")
+    return bool(match and x.merchant and doc.get("merchant")
+                and match.merchant_similarity(x.merchant, str(doc["merchant"])) < match.SIMILAR)
+
+
+def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=(), *, approvals: set[str], threshold: int) -> list[str]:
     """A receipt image read for a card-statement draft: what it adds, unless it disagrees with the statement.
-    `keep`: fields just moved here from the draft of the same receipt (expense_merge.py), which stay."""
+    `keep`: fields just moved here from the draft of the same receipt (expense_merge.py), which stay, as does an
+    approval the draft has already."""
     loaded = tb.store.read(doc_id)
     if not loaded:
         return [f"`{doc_id}`을(를) 찾지 못했어요."]
     doc, body = loaded
     if not x.is_expense:
         return [x.reason or "영수증이 아니라서 아무것도 바꾸지 않았어요."]
-    foreign = x.currency.strip().upper() not in ("KRW", "WON", "원", "₩", "")   # the statement's won stands
     differ = []
-    # a partly refunded payment: the record holds what is left, the receipt says what was paid
-    refund = re.search(rf"^{expense_chase.REFUNDED} ([\d,]+)원", body, flags=re.M)
-    before_refund = bool(refund and x.amount and isinstance(doc.get("amount"), int)
-                         and x.amount == doc["amount"] + int(refund.group(1).replace(",", "")))
-    if not foreign and x.amount is not None and doc.get("amount") not in (None, "") and x.amount != doc.get("amount") \
-            and not before_refund:
+    if _other_amount(x, doc, body):
         differ.append(f"금액 {x.amount:,}원 (카드 내역 {int(doc['amount']):,}원)")
     if x.date and doc.get("date") and x.date != str(doc.get("date")):
         differ.append(f"날짜 {x.date} (카드 내역 {doc['date']})")
@@ -542,9 +582,13 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=()) -> list[str]:
         return [f"영수증이 카드 내역과 달라서 사진만 붙이고 `{doc_id}`의 내용은 바꾸지 않았어요: {', '.join(differ)}. "
                 "맞는 영수증인지 확인해 주세요."]
     stated = set(x.from_message)
-    vat = None if foreign or before_refund or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
+    vat = None if _foreign(x) or _before_refund(x, doc, body) or x.vat is None or not 0 <= x.vat < int(doc.get("amount") or 0) else x.vat
     fields = {"evidence": x.evidence, "vat": vat, "merchant_biz_no": x.merchant_biz_no,
               "approval_no": x.approval_no, "time": x.time}
+    unlinked = []
+    if not doc.get("approval"):
+        fields["approval"], unlinked = _approval_of(x, str(doc.get("owner")), int(doc.get("amount") or 0), approvals,
+                                                    threshold)
     if "category" in stated:
         fields["category"] = x.category
     if "attendees" in stated and x.attendees:
@@ -561,7 +605,7 @@ def receipt_onto(tb: Toolbox, x: Expense, doc_id: str, keep=()) -> list[str]:
             return [f"사진은 `{doc_id}`에 붙였지만 내용은 바꾸지 않았어요. 같은 승인번호가 이미 `{other.group(1)}`에 있어요. 같은 "
                     "결제인지 확인해 주세요."]
         return [f"사진은 `{doc_id}`에 붙였지만 읽은 내용은 저장하지 못했어요. 확인 카드의 [고칠게요]로 알려 주세요."]
-    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *x.notes]
+    return [f"`{doc_id}`에 영수증 내용을 반영했어요. 확인 카드를 다시 보냈어요.", *unlinked, *x.notes]
 
 
 def propose(tb: Toolbox, x: TaskList, read: thread_tasks.ReadBack, before: list[dict] | None = None) -> str:

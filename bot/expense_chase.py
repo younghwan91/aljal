@@ -368,7 +368,8 @@ class ExpenseChase:
         return self.actions.state.photo_wait(user)
 
     def attach_photo(self, route: Route, person, doc_id: str, f: FileRef) -> bool:
-        """The owner pressed [사진 보낼게요]: this photo is that draft's receipt. False: not for it after all.
+        """The owner pressed [사진 보낼게요]: this photo is that draft's receipt. False: not for it after all, and to be
+        read as any other receipt.
         The wait is taken first (two photos at once must not both attach) and put back whenever this photo did
         not become the receipt: the next one must not turn into a second expense for the same payment."""
         sec, store = self.sec, self.store
@@ -384,7 +385,7 @@ class ExpenseChase:
         try:
             data = self.sec.fetch(f)
         except (OSError, ValueError, PermissionError) as e:
-            state.wait_photo(route.user, doc_id)
+            state.wait_photo_again(route.user, doc_id)
             sec.say(route, f"파일을 받지 못했어요: {e}")
             return True
         sha = hashlib.sha256(data).hexdigest()
@@ -394,11 +395,10 @@ class ExpenseChase:
             with store.reading():
                 why = self._kept(twin[0], doc) if twin else ""
             if why or not mine:
-                state.wait_photo(route.user, doc_id)
-                sec.say(route, why or "같은 사진을 지금 읽고 있어요.")
+                state.wait_photo_again(route.user, doc_id)
+                sec.say(route, why + self.actions.card_again(dup) if why else "같은 사진을 지금 읽고 있어요.")
                 return True
-            self._read_photo(route, person, doc_id, doc, f, data, sha, twin[0] if twin else None)
-        return True
+            return self._read_photo(route, person, doc_id, doc, f, data, sha, twin[0] if twin else None)
 
     def _kept(self, twin: dict, doc: dict) -> str:
         """Why the photo `twin` was made from cannot become the receipt of `doc` instead (for the person), or ""."""
@@ -416,9 +416,10 @@ class ExpenseChase:
                 and doc.get("owner") == person.handle and not doc.get("attachment"))
 
     def _read_photo(self, route: Route, person, doc_id: str, doc: dict, f: FileRef, data: bytes, sha: str,
-                    twin: dict | None = None) -> None:
+                    twin: dict | None = None) -> bool:
         """`twin`: the unconfirmed expense made from this very photo before the button was pressed. The photo moves to
-        `doc_id` and the twin goes in the same commit, as does one made from another photo of the same receipt."""
+        `doc_id` and the twin goes in the same commit, as does one made from another photo of the same receipt. A receipt that is
+        clearly another payment's goes to the owner's draft with its approval number, or (none) is not kept: False."""
         from . import expense_merge   # it imports this module
         sec, store = self.sec, self.store
         again = twin is not None
@@ -436,22 +437,39 @@ class ExpenseChase:
         ctx = sec._ctx(route, person, "receipt_attach", attachment=rel)   # the image is sent with the request
         said = sec._handles(route.text)
         prompt = sec._prompt("receipt_attach", who=person.handle, doc_id=doc_id,
-                             record=l1.file_text(store.path_of(doc_id)), text=said or "(없음)")
+                             record=l1.file_text(store.path_of(doc_id)), text=said or "(없음)",
+                             threshold=cards.won(sec.config().approval.threshold),
+                             approvals=l1.approvals_prompt(store, person.handle))
         x, failed = None, None
         try:
             x = l1.as_said(sec.l1.run("receipt_attach", prompt, ctx, l1.Expense), said, self.people)
         except L1Error as e:   # the photo is kept all the same; only reading it failed
             failed = e
         if x is None and again:   # what was read from it the first time is in the twin: keep that
-            self.actions.state.wait_photo(route.user, doc_id)
+            self.actions.state.wait_photo_again(route.user, doc_id)
             sec.say(route, f"{failed} `{doc_id}`와(과) `{twin['id']}`은(는) 그대로예요. 같은 사진을 다시 보내 주세요.")
-            return
+            return True
         if x is not None and not x.is_expense:
             store.discard_attachment(rel)
-            self.actions.state.wait_photo(route.user, doc_id)
+            self.actions.state.wait_photo_again(route.user, doc_id)
             sec.say(route, f"{cards.no_link(x.reason or '영수증이 아니에요.')} `{doc_id}`에는 붙이지 않았어요. 영수증 사진을 다시 "
                            "보내 주세요.")
-            return
+            return True
+        now = store.read(doc_id) or (doc, "")
+        right = self._draft_of(x, person, now[0]) if x is not None and not again else None
+        if right or x is not None and not again and l1.another_payment(store, x, *now):
+            if self._waits_for_photo(now[0], person):
+                self.actions.state.wait_photo_again(route.user, doc_id)   # it still waits for its own
+            what = f"{doc.get('merchant') or '가맹점 미상'} {cards.won(doc.get('amount'))}, {doc.get('date')}"
+            sec.say(route, cards.no_link(
+                f"이 영수증은 `{doc_id}`({what})와(과) 승인번호가 달라 다른 결제로 보고 "
+                + (f"승인번호가 같은 `{right['id']}`에 붙일게요." if right else "따로 읽을게요.")
+                + (f" `{doc_id}`은(는) 사진을 계속 기다려요." if self.photo_target(route.user) == doc_id else "")))
+            if right is None:
+                store.discard_attachment(rel)
+                return False
+            doc_id, doc = right["id"], right
+            self.actions.work.refer(self.actions.work.message_key(route.channel, route.id), doc_id)
         left = []
         if x is not None and not again:
             read = {"approval_no": x.approval_no, "card_last4": x.card_last4, "amount": x.amount, "date": x.date}
@@ -462,14 +480,14 @@ class ExpenseChase:
             if not now or not self._waits_for_photo(now[0], person):
                 store.discard_attachment(rel)
                 sec.say(route, f"`{doc_id}`은(는) 그사이 처리돼서 사진을 붙이지 않았어요.")
-                return
+                return True
             doc, body = now
             gone = store.read(twin["id"]) if twin else None   # confirmed or changed while the model read?
             if again:
                 if why := self._kept(gone[0], doc) if gone else f"`{twin['id']}`이(가) 그사이 없어졌어요.":
-                    self.actions.state.wait_photo(route.user, doc_id)
+                    self.actions.state.wait_photo_again(route.user, doc_id)
                     sec.say(route, why)
-                    return
+                    return True
             elif gone and (why := expense_merge.kept_because(store, gone[0])):
                 left.insert(0, f"`{twin['id']}`은(는) 같은 결제로 보이지만 {why} 지우지 않았어요. 직접 확인해 주세요.")
                 gone = None
@@ -478,10 +496,10 @@ class ExpenseChase:
                 other, differ = gone[0]["id"], "; ".join(moved.differ)
                 fix = f"`{other}` 카드의 [고칠게요]로 같게 맞춘 뒤"
                 if again:
-                    self.actions.state.wait_photo(route.user, doc_id)
+                    self.actions.state.wait_photo_again(route.user, doc_id)
                     sec.say(route, cards.no_link(f"이미 `{other}`의 영수증이에요. 두 지출에 적은 내용이 달라 둘 다 그대로 "
                                                  f"뒀어요 ({differ}). 같은 결제면 {fix} 이 사진을 다시 보내 주세요."))
-                    return
+                    return True
                 left.insert(0, f"`{other}`은(는) 같은 결제로 보이지만 적은 내용이 달라 지우지 않았어요 ({differ}). 하나는 확정하지 "
                                "말아 주세요.")
                 gone, moved = None, expense_merge.Carried()
@@ -492,11 +510,11 @@ class ExpenseChase:
                               + (f", remove {gone[0]['id']} (the same payment)" if gone else ""), extra_paths=[rel])
         if not res.ok:
             store.discard_attachment(rel)
-            self.actions.state.wait_photo(route.user, doc_id)
+            self.actions.state.wait_photo_again(route.user, doc_id)
             log.warning("receipt for %s not attached: %s", doc_id, res.errors)
             sec.say(route, f"기록을 저장하지 못해 사진을 `{doc_id}`에 붙이지 않았어요. 잠시 뒤에 다시 보내 주세요. 계속 안 되면 "
                            "관리자에게 알려 주세요.")
-            return
+            return True
         # forgotten first: after a restart the draft gets a new card, and a later record may get the twin's id
         old = [self._take_card(doc_id), self._take_card(gone[0]["id"]) if gone else None]
         ctx.made(doc_id)
@@ -510,7 +528,9 @@ class ExpenseChase:
             lines = [f"사진은 `{doc_id}`에 붙였어요. {failed}"]
         else:
             with store.doc_lock(doc_id):   # it puts the purpose into the body it reads
-                lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id, keep=moved.fields)
+                lines = l1.receipt_onto(sec.toolbox(ctx), x, doc_id, keep=moved.fields,
+                                        approvals=l1.candidate_approvals(store, person.handle),
+                                        threshold=sec.config().approval.threshold)
         if gone:
             lines.insert(0, f"`{gone[0]['id']}`은(는) `{doc_id}`와(과) 같은 결제라서 지우고, 사진은 `{doc_id}`에 붙였어요."
                             + (f" 거기 적혀 있던 것도 옮겼어요: {', '.join(moved.told)}." if moved.told else "")
@@ -519,6 +539,18 @@ class ExpenseChase:
         sent = self.actions.send_card(doc_id, new=True)
         note = "" if sent in ("sent", "updated", "none") else f"\n확인 카드를 보내지 못했어요 ({sent})."
         sec.say(route, cards.no_link("\n".join(lines)) + note)
+        return True
+
+    def _draft_of(self, x, person, doc: dict) -> dict | None:
+        """The one other card payment of `person` that waits for its receipt and has this receipt's approval number,
+        when `doc` has not."""
+        from . import expense_checks   # it imports this module
+        read = {"approval_no": x.approval_no, "card_last4": x.card_last4, "amount": x.amount, "date": x.date}
+        if _approval(x.approval_no) == _approval(doc.get("approval_no")):
+            return None
+        found = [e for e in self.store.all_of("expense") if e.get("id") != doc.get("id") and is_card_draft(e)
+                 and e.get("owner") == person.handle and expense_checks.same_approval(read, e)]
+        return found[0] if len(found) == 1 else None
 
     def _take_card(self, doc_id: str) -> tuple[str, str] | None:
         known = self.actions.state.card(doc_id)

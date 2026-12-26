@@ -1751,6 +1751,12 @@ class State(StateDB):
             db.execute("INSERT OR REPLACE INTO photo_waits (user, doc_id, at) VALUES (?, ?, ?)",
                        (user, doc_id, self._now()))
 
+    def wait_photo_again(self, user: str, doc_id: str) -> None:
+        """The photo that ended this wait was not its receipt. The button pressed for another expense meanwhile counts."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO photo_waits (user, doc_id, at) VALUES (?, ?, ?)",
+                       (user, doc_id, self._now()))
+
     def photo_wait(self, user: str, hours: int = 24) -> str | None:
         """The expense `user`'s next photo belongs to, if they pressed [사진 보낼게요] within `hours`."""
         with self._db() as db:
