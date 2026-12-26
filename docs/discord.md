@@ -65,7 +65,9 @@ docker compose logs -f bot
 - `RECORDS_HOST_DIR`은 회사 레포의 경로입니다. 위처럼 그 레포의 `deploy`에서 실행하면 `..`입니다.
 - `id -u`나 `id -g`가 1000이 아니면 `.env`의 `BOT_UID`, `BOT_GID`에 그 값을 적습니다.
 
-로그에 `aljal Discord bot up`이 보이면 알잘에게 DM으로 영수증 사진을 한 장 보내 봅니다. 설정이 틀렸으면 같은 로그에 무엇을 고칠지 나옵니다. `.env`를 고친 뒤에는 `docker compose up -d`를 다시 실행합니다.
+로그에 `aljal Discord bot up`이 보이면 알잘에게 DM으로 영수증 사진을 한 장 보내 봅니다. 설정이 틀렸으면 같은 로그에 무엇을 고칠지 나옵니다.
+
+설정을 고친 뒤에는 `deploy`에서 `docker compose up -d --force-recreate`로 봇을 다시 시작합니다. `aljal.toml`만 고쳤을 때 `docker compose up -d`는 돌던 봇을 그대로 둡니다. `bot/`을 바꿨거나 `BOT_UID`, `BOT_GID`를 고쳤으면 `--build`도 붙입니다. 새 버전은 [새 버전으로 올리기](upgrade.md)를 따라 옮깁니다.
 
 ## 5. AI 팀으로 쓰기
 
@@ -74,21 +76,7 @@ docker compose logs -f bot
 1. 채널을 두 개 만들고 채널 ID를 복사합니다. 팀장 회의실(`#leads`)과 팀 채널(`#secretary`)입니다. 둘 다 비공개 채널로 만들고 채널 권한에 직원과 봇을 넣습니다([누가 볼 수 있나](#누가-볼-수-있나)).
 2. `aljal.toml`의 AI 팀 블록 주석을 모두 풉니다(줄마다 `# `을 한 번 지웁니다. `##`으로 시작하는 설명 줄은 그대로 둡니다). 팀 7개(Secretary, Product, Dev, Infra, Marketing, Sales, Support)와 직원 18명이 들어가고, Secretary만 켜집니다(`active = true`). `owners`에는 일을 줄 사람의 핸들을, `leads_channel`과 Secretary의 `channel`에는 채널 ID를 적습니다. `owners`에 적은 사람은 INV-PEOPLE에 재직으로 있고 Discord ID가 적혀 있어야 합니다. 팀마다 있는 `sponsor`(`@minji`, `@jun`)도 `owners`에 적은 핸들로 바꿉니다. 꺼 둔 팀도 바꿔야 4번 검사를 통과합니다.
 3. 봇 권한에 Manage Webhooks와 Create Public Threads가 있는지 확인합니다. 2절의 초대 링크에는 둘 다 들어 있습니다.
-4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다. 고친 뒤에는 봇을 다시 시작해야 합니다. `aljal.toml`과 `.env`에 적은 채널 중 봇이 찾을 수 없거나 글을 쓸 수 없는 채널도 시작할 때 한 번 DM으로 알려 줍니다.
-
-### v0.3.x에서 올리기
-
-회사 저장소가 v0.3.0이나 v0.3.1 키트를 복사한 것이라면, 새 팀 기능(팀 사이 요청, 협의, 프로젝트 기록, 보고 카드)을 쓰기 전에 이 저장소에서 아래를 복사합니다. 봇만 새 버전으로 바꾸면 직원에게 도구가 없어 이 기능을 쓰지 못합니다.
-
-- `roles/` 폴더 전체입니다. 직무 `researcher`가 새로 생겼습니다. `lead/role.toml`의 도구에는 `assign`, `forward`, `ask_team`, `decline_request`, `discuss`, `bring`, `conclude`, `board_check`, `agree`, `report`가 들어갔습니다. 다른 직무에는 `board_check`가, `marketer`와 `account-manager`에는 `web_search`, `web_fetch`도 들어갔습니다. 역할 파일을 고쳐 쓰고 있다면 덮어쓰지 말고 이 도구와 `role.md`의 새 내용을 옮깁니다.
-- `schemas/project.schema.json`(새 파일)과 `schemas/role.schema.json`
-- `templates/project.md`(새 파일)
-- `scripts/`와 `skills/` 폴더 전체
-- `policy.yaml`과 `AGENTS.md`입니다. 고친 내용이 있으면 덮어쓰지 말고 합칩니다.
-- `records/projects/README.md`(선택)
-- `aljal.toml`은 그대로 둬도 됩니다. 모든 팀을 합친 하루 예산을 바꾸려면 `[company]`에 `budget_usd_per_day`를 넣고, 리서처를 두려면 `examples/aljal.toml`의 `@research1`(Vera) 블록을 옮깁니다.
-
-복사한 뒤 `python3 scripts/validate.py`와 `python3 scripts/config.py org`가 모두 `ok`인지 보고 봇을 다시 시작합니다.
+4. `python3 scripts/config.py org`로 팀, 직원, 직무, 켜짐 여부와 검사 결과를 봅니다. `ok`가 나오면 `deploy`에서 `docker compose up -d --force-recreate`로 봇을 다시 시작합니다. 설정에 오류가 있으면 팀 모드만 꺼지고 나머지 기능은 그대로 돕니다. 오류 내용은 관리자(`GIT_ADMIN`, 없으면 승인자)에게 DM으로 갑니다. 고친 뒤에는 같은 명령으로 다시 시작합니다. `aljal.toml`과 `.env`에 적은 채널 중 봇이 찾을 수 없거나 글을 쓸 수 없는 채널도 시작할 때 한 번 DM으로 알려 줍니다.
 
 ### 쓰는 법
 
@@ -106,7 +94,7 @@ docker compose logs -f bot
 - **owners 밖의 사람**: 팀 채널에 써도 팀장이 맡지 않습니다. 대화마다 한 번 안내합니다.
 - **팀 노트**: 직원은 일하다 알게 된 사실을 팀 노트(`records/teams/<팀>/notes.md`)에 한 줄씩 남기고, 같은 팀 직원은 일할 때마다 이 노트를 참고 자료로 읽습니다. 한 대화(스레드)에서 웹을 검색하거나 읽은 직원, `attachments/`나 `drafts/`의 파일을 읽은 직원, 그런 직원의 글을 넘겨받은 직원이 그 대화에서 남기는 노트는 그 뒤로 바로 남지 않습니다. 바깥 글이 섞였을 수 있어서 스레드에 [저장] [취소] 카드가 뜨고, 일을 맡긴 사람이 [저장]을 눌러야 직원 이름으로 한 줄이 남습니다. 다른 사람이 누르면 그 사람에게만 보이는 안내가 뜹니다.
 - **팀 노트 정리**: 팀 채널이나 그 아래 스레드에서 `@aljal 노트 목록`이라고 하면 그 팀의 노트를 보여 줍니다. `@aljal 노트 지워: 내용 일부`라고 하면 그 말이 들어간 줄마다 [n 지우기]와 [그대로 두기]가 붙은 카드가 뜨고, 말한 사람이 [n 지우기]를 누르면 그 줄이 빠지고 커밋됩니다. `owners`에 있는 사람만 쓸 수 있습니다. 노트는 30줄까지라서, 꽉 차면 직원이 이렇게 정리해 달라고 부탁합니다.
-- **팀 더 켜기**: 다른 팀은 채널을 만들어 `channel`에 ID를 적고 `active = true`로 바꾼 뒤, `config.py org`가 `ok`면 봇을 다시 시작합니다.
+- **팀 더 켜기**: 다른 팀은 채널을 만들어 `channel`에 ID를 적고 `active = true`로 바꾼 뒤, `config.py org`가 `ok`면 `deploy`에서 `docker compose up -d --force-recreate`로 봇을 다시 시작합니다.
 
 상한
 

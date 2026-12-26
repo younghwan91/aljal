@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING
 
 from . import team_notes, textguard, transcripts
 from .calendars import address_in
+from .config import RESTART
 from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
 from .dispatcher import Said, Turn
 from .limits import BoundedCache
@@ -65,14 +66,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 OWNERS_ONLY = "팀장에게 일을 맡길 수 있는 사람은 aljal.toml `[company] owners`에 적힌 사람이에요."
-OFF_TEAM = "{name} 님의 {team} 팀은 지금 꺼져 있어서 일을 맡길 수 없어요. aljal.toml에서 켜고 봇을 다시 시작해 주세요."
+OFF_TEAM = "{name} 님의 {team} 팀은 지금 꺼져 있어서 일을 맡길 수 없어요. aljal.toml에서 켜고 " + RESTART
 OWNER_LINE = "주관: {name}({team}). {other} 몫은 요청이 오면 맡습니다"
 OTHERS_NAMED = ("함께 부른 다른 팀: {who}. 이 일의 주관은 당신이에요. 다른 팀 몫은 ask_team으로 맡기고, 사람에게는 당신이 "
                 "알려 주세요.")
 LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 {leads}명까지, 팀원은 그 팀 팀장이 함께일 때 {guests}명까지 "
             "들어가요.")
 NOT_OPENED = ("협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요. "
-              "ID를 고쳤으면 봇을 다시 시작해야 해요.")
+              "ID를 고쳤으면 " + RESTART)
+CHANGED = "aljal.toml의 팀 설정이 바뀌었는데 저는 아직 예전 설정으로 일하고 있어요. " + RESTART
 FILES_NOT_PASSED = "파일과 함께 쓴 글은 팀장에게 전하지 않았어요. 팀장에게 맡길 일이면 파일 없이 글만 다시 보내 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
@@ -90,6 +92,44 @@ def parent_of(conversation: str | None) -> str | None:
     """The parent channel of a thread (Discord's conversation `thread:<parent id>`), else None."""
     kind, _, parent = (conversation or "").partition(":")
     return (parent or None) if kind == "thread" else None
+
+
+class ChangedTeams:
+    """aljal.toml's teams are read at the start only. A message no flow takes, which the staff would take after a
+    restart with the file as it is now, gets one line per channel in place of silence."""
+
+    def __init__(self, sec: Secretary):
+        self.sec = sec
+        self._path = sec.store.root / "aljal.toml"
+        self._read = self._stamp()              # the file `_desk` was read from; the start's needs none
+        self._desk: TeamDesk | None = None
+        self._told: BoundedCache = BoundedCache(TOLD)
+        self._lock = threading.Lock()
+
+    def _stamp(self) -> tuple:
+        try:
+            st = self._path.stat()
+        except OSError:
+            return ()
+        return st.st_mtime_ns, st.st_size
+
+    def tell(self, msg: Incoming) -> bool:
+        if not (msg.text.strip() or msg.files) or parent_of(msg.conversation):   # whose a thread is, `queue` knows
+            return False
+        if self.sec.team is not None and self.sec.team.hears(msg):   # a file no flow reads, where the staff already are
+            return False
+        with self._lock:
+            if (stamp := self._stamp()) != self._read:
+                from .staff import load_org     # loads scripts/: team mode only
+                org = load_org(self._path.parent)[0]   # None: no team is on, or an error (config.py org shows it)
+                self._read, self._desk = stamp, TeamDesk(self.sec, org, None, None) if org else None
+            if self._desk is None or not self._desk.hears(msg):
+                return False
+            first = msg.channel not in self._told
+            self._told[msg.channel] = True
+        if first:
+            self.sec.say(Route.of(msg, "team"), CHANGED)
+        return True
 
 
 class TeamDesk:

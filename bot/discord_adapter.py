@@ -42,6 +42,7 @@ from functools import partial
 from typing import Callable
 
 from . import cards, limits
+from .config import RESTART
 from .messenger import (MAX_FILE_BYTES, Button, Capabilities, Card, Click, Confirm, FileRef, Form, Incoming,
                         Messenger, Persona, Said, Sent, Submission, after_confirm, chunks, fetch_url, plain)
 
@@ -675,7 +676,7 @@ def configured_channels(bot) -> set[str]:
 
 
 UNSEEN_CHANNELS = ("설정에 적은 채널을 찾을 수 없거나 제가 글을 쓸 수 없어요. 그 채널에서는 일하지 못해요.\n{settings}\n"
-                   "채널 ID를 다시 복사해 적고 봇을 다시 시작해 주세요. ID가 맞으면 그 채널에 저를 초대하고 채널 보기와 "
+                   f"채널 ID를 다시 복사해 적고 {RESTART} ID가 맞으면 그 채널에 저를 초대하고 채널 보기와 "
                    "메시지 보내기 권한을 주세요.")
 
 

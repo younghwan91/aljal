@@ -30,8 +30,9 @@ permissions:
 
 jobs:
   check-identity:
+    # 이 템플릿을 복사한 회사 레포에서는 돌지 않는다: 그곳의 커밋은 회사 봇과 직원의 신원이다.
     # 브랜치·태그 삭제 푸시엔 검사할 커밋도, checkout 할 ref 도 없다.
-    if: ${{ !github.event.deleted }}
+    if: ${{ !github.event.deleted && github.repository == 'younghwan91/aljal' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

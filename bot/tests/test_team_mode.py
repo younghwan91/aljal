@@ -10,6 +10,7 @@ import contextlib
 import datetime as dt
 import importlib.util
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bot import calendars, l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
-from bot.config import Settings
+from bot.config import RESTART, Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
@@ -486,6 +487,16 @@ class TeamModeTests(TeamBase):
         self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
         self.assertEqual(self.send(fd.message(D_JUN, channel=OPS_CHANNEL, guild=True,
                                               attachments=[fd.attachment("r.png", "image/png")])), "receipt")
+
+    def test_a_receipts_answer_in_a_channel_says_the_card_is_in_the_dm(self):
+        for channel, guild, where in ((OPS_CHANNEL, True, "맞으면 DM으로 보낸 카드에서 [맞아요]"),
+                                      (fd.dm_of(D_JUN), False, "맞으면 [맞아요]")):
+            self.bot.secretary.l1.answers["receipt"] = fakes.expense_answer(
+                merchant=f"가게 {guild}", category="소모품비")
+            self.messenger.fetch = lambda url, tail=str(guild).encode(): IMAGE + tail
+            self.send(fd.message(D_JUN, channel=channel, guild=guild,
+                                 attachments=[fd.attachment("r.png", "image/png")]))
+            self.assertIn(where, "\n".join(m.content or "" for m in self.client.posts_to(channel)))
 
     def test_answers_and_calendar_addresses_stay_todays_flows(self):
         asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)   # a flow of today's bot asked @jun here
@@ -980,6 +991,60 @@ class OrgErrorTests(TeamBase):
             fakes.wait_until(lambda: self.client.posts_to(admin))
         (notice,) = self.client.posts_to(admin)
         self.assertIn("`python3 scripts/config.py org`", notice.content)
+
+
+class ChangedSettingsTests(TeamBase):
+    """The team settings are read at the start only: an owner writing where a team was turned on since gets one line."""
+
+    def change(self, toml: str) -> None:
+        (self.root / "aljal.toml").write_text(toml, encoding="utf-8")
+
+    def write(self, text_="이번 달 안내문 써 줘", channel=MKT_CHANNEL, user=D_MINJI, **kw):
+        return self.send(fd.message(user, text_, channel=channel, guild=True, **kw))
+
+    def test_a_team_turned_on_after_the_start_is_told_of_once(self):
+        self.team_toml = EXAMPLE_ORG                              # Marketing off
+        self.change(EXAMPLE_ORG)
+        self.build()
+        self.write()
+        self.assertEqual(self.client.sent, [])                    # nothing changed: not the staff's channel
+        self.change(TEAMS)
+        self.write(user=D_HANA)                                   # not an owner
+        self.assertEqual(self.client.sent, [])
+        self.write()
+        self.write("하나 더")
+        self.write("", attachments=[fd.attachment("r.png", "image/png")])
+        (told,) = self.client.posts_to(MKT_CHANNEL)
+        self.assertIn(RESTART, told.content)
+        self.assertEqual(self.turns(), [])
+
+    def test_the_first_teams_and_the_leads_channel(self):
+        self.change("")                                           # no team mode at the start
+        self.build()
+        self.assertIsNone(self.bot.secretary.team)
+        self.change(TEAMS)
+        self.write("점심 뭐 먹지", LEADS)                            # names nobody: not for the staff
+        self.assertEqual(self.client.sent, [])
+        self.write("@Casey 안내문 써 줘", LEADS)
+        (told,) = self.client.posts_to(LEADS)
+        self.assertIn(RESTART, told.content)
+
+    def test_a_new_owner_is_not_told_that_only_owners_give_work(self):
+        self.build()
+        self.change(re.sub(r'(?m)^owners = \[', 'owners = ["@hana", ', TEAMS))
+        self.write(user=D_HANA)
+        (told,) = self.client.posts_to(MKT_CHANNEL)
+        self.assertIn(RESTART, told.content)
+
+    def test_settings_with_an_error_and_other_channels_stay_silent(self):
+        self.change(EXAMPLE_ORG)
+        self.build()
+        self.change(TEAMS + "\n[[team")
+        self.write()
+        self.change(TEAMS)
+        self.write(channel="300000000000000999")
+        self.assertEqual(self.client.posts_to(MKT_CHANNEL), [])
+        self.assertEqual(self.client.posts_to("300000000000000999"), [])
 
 
 class NoTeamTests(TeamBase):
