@@ -341,6 +341,17 @@ class SlackThreadTests(unittest.TestCase):
         self.assertIsNone(self.store.read("TASK-0004"))
         self.assertEqual(fakes.git_status(self.root), "")
 
+    def test_a_second_list_of_the_thread_says_what_was_made_before(self):
+        self.ask()
+        self.assertNotIn("이미 만든", self.card_text())
+        self.click(cards.THREAD_CREATE)
+        self.sec._seen.clear()
+        self.ask()
+        again = [p for p in self.slack.posts_to("C1") if p.get("blocks")][-1]["blocks"][0]["text"]["text"]
+        self.assertIn("이미 만든", again.split("\n")[2])
+        self.assertIn("1번 `TASK-0001`, 2번 `TASK-0002`, 3번 `TASK-0003`", again)
+        self.assertIn("[고치기]", again.split("\n")[2])
+
     def test_a_closed_dm_does_not_make_the_tasks_twice(self):
         self.ask()
         fakes.refuse(self.slack, "chat_postMessage", {"DU0JUN"})             # the first task's owner
