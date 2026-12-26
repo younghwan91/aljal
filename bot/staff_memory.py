@@ -44,7 +44,8 @@ class StaffTurns(StateDB):
 
     def said(self, conversation: str, speaker: str, line: str, *, heard: str = "", web: bool = False) -> None:
         """One tagged line said in `conversation`. `heard` is the member that already has it (the one a person's
-        message was for); `web` marks words of a staff member who had read outside text (the web or a file)."""
+        message was for); `web` marks words of a staff member who had read outside text (the web or a file), and a person's with a
+        paste."""
         if len(line) > HEARD_CHARS:
             line = line[:HEARD_CHARS] + " …"
         with self._db() as db:

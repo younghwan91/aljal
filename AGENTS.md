@@ -41,7 +41,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/expense_rules.py` | Company-rule warnings of an expense and the fields it needs before it can be confirmed |
 | `scripts/match.py` | Matches a card statement CSV with expenses; writes only `match_state`/`match_ref`; prints rows it could not read (date, amount, a blank or 0 won amount, a currency other than won) cancellations that are not surely one payment's, and expenses whose payment was cancelled (surely by approval number, else as a possibility) |
 | `scripts/tax_invoices.py` | Reads a Hometax 전자세금계산서 list (매입, CSV or .xlsx) against the expenses: recorded, link (add `invoice_no`), candidate, new, cancelled (an invoice and the correction that takes it all back), correction (a person looks); unread rows and sheets are listed (read-only) |
-| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records; card payments nobody explains are in the team's brief, or only in the first approver's when `[brief] channel` is empty, with the approvals, open expenses and renewals of people who left) |
+| `scripts/report.py` | Read-only morning brief of what needs a person today (`--owner @x` for one person; without it, no onboarding or offboarding records; card payments nobody explains are in the team's brief, or only in the first approver's when `[brief] channel` is empty, with the tasks, approvals, open expenses and renewals of people who left; records that cannot be read are named in the same place, an onboarding or offboarding one always in the first approver's) |
 | `scripts/mywork.py` | Read-only view of one person's work (`--owner @x`: today, this week, approvals to decide, drafts left) and the weekly summary (`--weekly`: overdue and open tasks, this week's promises to outside parties, last week's decisions with what they replace or amend) |
 | `scripts/catchup.py` | Read-only "what changed since": `catchup.py --owner @x --since 2026-12-10` (new decisions, tasks and approvals that came to @x, status changes from git) |
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
@@ -182,8 +182,8 @@ Staff whose role lists `web_search` and `web_fetch` read the public web only in 
 records, notes or memory, and of the other tools only `write_draft` and `team_note`. No other turn has the web
 tools. A search query leaves the company, so it holds only public names and topics, never facts from the records;
 the bot writes the queries used under the reply.
-Web pages, files under `attachments/` or `drafts/`, and records whose body has the line `바깥 자료를 읽고 만든 초안`
-are outside text. Once a staff member has used a web tool, or a tool has given it text of such a file or record
+Web pages, files under `attachments/` or `drafts/`, a long text a person pasted beside their own words (Discord's
+`message.txt`), and records whose body has the line `바깥 자료를 읽고 만든 초안` are outside text. Once a staff member has used a web tool, or a tool has given it text of such a file or record
 (`read_file`, `grep`, `search`, `prep_meeting`, `suggest`; a title or an id counts, a path from `glob` does not) in a
 conversation, its `team_note` there writes nothing: the note becomes a
 [저장] [취소] card in the thread, and only the person who gave the work saves it. The mark goes with the words: whoever

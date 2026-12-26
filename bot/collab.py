@@ -64,7 +64,7 @@ NOT_GIVEN = (*REFUSED, "interrupted")   # a result turn that ended so: the lead 
 NOT_HANDED_OVER = ("{name} 님에게 일을 넘기지 못했어요. 팀 채널에 글을 쓸 수 있는지(채널 ID, 봇 권한) 확인하고 "
                    "다시 말씀해 주세요.")
 UNWRITABLE = ("{team}팀 채널에 글을 쓸 수 없어서 시작하지 못했어요. aljal.toml에 적은 그 팀의 채널 ID와 봇의 채널 "
-              "권한을 확인해 주세요.")
+              "권한을 확인해 주세요. ID를 고쳤으면 봇을 다시 시작해야 해요.")
 NOT_AN_OWNER = "일을 맡긴 사람({requester})이 aljal.toml [company] owners에 없어서"
 REQUESTER_LEFT = "일을 맡긴 사람({requester})이 퇴사해서"
 LEAD_GONE = "이 일을 하던 팀장({lead})이 aljal.toml에 없거나 팀이 꺼져서"

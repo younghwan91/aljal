@@ -95,6 +95,7 @@ class FileRef:
     filetype: str = ""    # the platform's own type name when it gives one ("png", "text")
     url: str = ""
     size: int | None = None
+    pasted: bool = False  # the platform's client made this file of a message too long to send (`Incoming.paste`)
 
 
 @dataclass
@@ -113,6 +114,8 @@ class Incoming:
     files: list[FileRef] = field(default_factory=list)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain it is part of, for read_conversation (opaque)
+    paste: str = ""               # a long text pasted beside `text`: it may hold other people's words
+    forwarded: bool = False       # it passes on somebody else's text, which is not in `text`: no order of this person
 
 
 @dataclass(frozen=True)
@@ -297,6 +300,11 @@ class Messenger:
     def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
         """Post `text` as a staff member. Platforms that cannot show another name write it as a bold first line."""
         return self.post(thread or channel, f"**{persona.name}**\n{text}")
+
+    def reaches(self, channel: str) -> bool | None:
+        """Whether the bot can see `channel` and write in it: False only when the platform says no, None when it does
+        not answer. True where it cannot be asked."""
+        return True
 
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """Start a thread on `message` and return its id; None where the platform has no such thread."""

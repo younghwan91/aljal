@@ -60,11 +60,15 @@ REQUEST_REF = "R"               # the `ref` of a turn working on another team's 
 
 NOTICES: dict[str, str] = {
     "budget_day": ("오늘 {team} 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
-                   "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올려 주세요."),
+                   "내일 다시 맡기거나 aljal.toml의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 주세요."),
     "budget_company": ("오늘 AI 팀 전체 예산 ${budget:.2f} 중 ${spent:.2f}을 써서 이 일을 시작하지 않았어요. "
-                       "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올려 주세요."),
+                       "내일 다시 맡기거나 aljal.toml `[company]`의 `budget_usd_per_day`를 올리고 봇을 다시 시작해 "
+                       "주세요."),
     "budget_conversation": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
-                            "계속하려면 새로 맡겨 주세요."),
+                            "계속하려면 이 스레드 밖, 채널에 새 글로 맡겨 주세요."),
+    # one turn alone costs more than the job may: a new message would be refused the same way
+    "budget_conversation_small": ("일 하나에 정한 비용 ${budget:.2f}이 이 직원이 한 번 답하는 데 드는 비용보다 적어서 시작하지 "
+                                  "않았어요. aljal.toml의 `budget_usd_per_project`를 올리고 봇을 다시 시작해 주세요."),
     # the same for a job with a project: a cap card with [계속] follows (bot/reports.py)
     "budget_conversation_card": ("이 일에 정한 비용 ${budget:.2f} 중 ${spent:.2f}을 써서 더 진행하지 않았어요. "
                                  "계속하려면 상한 도달 카드의 [계속]을 눌러 주세요."),
@@ -119,7 +123,8 @@ class Said:
     text: str
     message: str = ""         # the messenger's message id
     at: float | None = None   # when it was said (epoch seconds)
-    web: bool = False         # staff words written after outside text (the web, a file): their reader has read it too
+    web: bool = False         # staff words written after outside text (the web, a file), or a person's with a paste:
+                              # their reader has read it too
 
 
 @dataclass
@@ -883,10 +888,10 @@ class Dispatcher:
         spent = self.queue.spent_in(turn.job_id)
         budget = team.budget_usd_per_project + self.queue.limits(turn.job_id)[1]
         if budget - spent < est * (job_running + 1):
-            return self._job_capped(turn, budget, spent)
+            return self._job_capped(turn, budget, spent, small=budget < est)
         return ""
 
-    def _job_capped(self, turn: Turn, budget: float, spent: float) -> str:
+    def _job_capped(self, turn: Turn, budget: float, spent: float, small: bool) -> str:
         """The notice of a turn the job's budget refused. With a project, the cap card follows, and a staff turn
         also pauses the job so that what waits is kept for [계속]."""
         card = False
@@ -897,8 +902,8 @@ class Dispatcher:
                 self.queue.pause(turn.job_id, "job_budget", turn.team)
         except Exception:   # the person is told all the same
             log.exception("turn %s: could not keep the cap report", turn.id)
-        return NOTICES["budget_conversation_card" if card else "budget_conversation"].format(budget=budget,
-                                                                                           spent=spent)
+        kind = "budget_conversation_card" if card else "budget_conversation_small" if small else "budget_conversation"
+        return NOTICES[kind].format(budget=budget, spent=spent)
 
     def _tell(self, turn: Turn, text: str) -> None:
         """`refuse`, outside the lock (it posts to the messenger); a failed post is logged, never raised."""

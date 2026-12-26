@@ -79,6 +79,13 @@ class DisguisedLinkTests(unittest.TestCase):
         self.assertIn(line, discord_adapter.render(card)["description"])
 
 
+class DecisionCardTests(unittest.TestCase):
+    def test_the_line_to_write_by_hand_is_one_validate_can_read(self):
+        """A bare @hana is no YAML: the decision would drop out of every search and brief."""
+        text = "\n".join(cards.decision_card({"id": "DEC-0001", "title": "가격"}).lines)
+        self.assertIn('`reviewed_by: "@핸들"`', text)
+
+
 class ExpenseCardTests(unittest.TestCase):
     DOC = {"id": "EXP-20261207-01", "merchant": "한우명가", "amount": 640000, "category": "회의비"}
 
