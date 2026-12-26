@@ -421,6 +421,22 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(rep["renewals"], [{"service": "Figma", "renews": "2026-12-20", "admin": "@jun",
                                             "monthly": "약 20,000원"}])
 
+    def test_a_renewal_date_that_has_passed_is_listed_until_the_next_one_is_written(self):
+        """A yearly service whose cell keeps last year's date would be charged unannounced."""
+        def passed(cell: str, use: str = "디자인", today=dt.date(2026, 12, 21)):
+            body = ("## 목록\n\n| 서비스 | 용도 | 관리자 | 월 비용 | 갱신일 |\n|---|---|---|---|---|\n"
+                    f"| Figma | {use} | @jun | 약 20,000원 | {cell} |\n")
+            rep = run(today, docs=[doc({"type": "saas-inventory", "id": "INV-SAAS"}, body)])
+            return rep, report.to_markdown(rep, today, None)
+        rep, text = passed("2026-12-20 (연 결제)")
+        self.assertEqual((rep["renewals"], [x["service"] for x in rep["renewals_passed"]]), ([], ["Figma"]))
+        self.assertIn("- 2026-12-20 Figma 약 20,000원 (관리자 @jun)", text)
+        self.assertIn("`records/inventory/INV-SAAS.md`", text)
+        for cell, use in (("2026-12-21", "디자인"), ("매월 9일", "디자인"), ("매월 9일 (2026-01-09부터)", "디자인"), ("-", "디자인"),
+                          ("- (2026-11-01 해지)", "디자인"), ("2026-12-20", "디자인 (해지 2026-12-01)")):
+            with self.subTest(cell=cell, use=use):
+                self.assertEqual(passed(cell, use)[0]["renewals_passed"], [])
+
     def test_slack_ids_by_header_name(self):
         self.assertEqual(report.chat_ids(DOCS)["@jun"], "U01EXAMPLE2")
         self.assertNotIn("@dohyun", report.chat_ids(DOCS))  # empty cell

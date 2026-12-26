@@ -21,7 +21,8 @@ Reads the records and lists, person by person:
     could not be read: in the team's brief, or in the first approver's own (--owner) when aljal.toml [brief] channel
     is empty and so nobody gets the team's
   - agent-written drafts waiting for a person's review
-  - services renewing in the next 30 days (INV-SAAS)
+  - services renewing in the next 30 days (INV-SAAS), and those whose renewal date has passed: until a person writes the
+    next one, the next charge would come unannounced
   - records whose frontmatter cannot be read (a slip by hand): no other list, search or summary has them. In the
     team's brief, or in the first approver's own like the unreadable statements
 While aljal.toml [brief] channel is empty, the first approver's own brief also has the tasks, approvals, open expenses
@@ -57,6 +58,7 @@ import spend  # noqa: E402
 import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+ENDED = re.compile(r"\(해지(\s*\d|\))")   # how skills/company-registers marks a service that was cancelled
 ACTION = re.compile(r"^- \[ \] (?P<what>.+) \((?P<who>@[A-Za-z0-9_.-]+), ~(?P<due>\d{4}-\d{2}-\d{2})\)$")
 OPEN_TASK = {"proposed", "open", "doing", "blocked"}
 OVER_BUDGET = spend.OVER_BUDGET
@@ -303,8 +305,10 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                 admins = re.findall(r"@[A-Za-z0-9_.-]+", r.get("관리자", ""))
                 renew = _date(r.get("갱신일", ""))
                 nobody = bool(admins) and all(map(left, admins))
-                if renew and today <= renew <= today + dt.timedelta(days=30) and (mine(*admins) or (stands_in and nobody)):
-                    out["renewals"].append({"service": r.get("서비스", ""), "renews": str(renew),
+                passed = bool(renew and renew < today and re.match(r"\d{4}-", r["갱신일"]) and not ENDED.search(r.get("용도", "")))
+                if (passed or renew and today <= renew <= today + dt.timedelta(days=30)) and (
+                        mine(*admins) or (stands_in and nobody)):
+                    out["renewals_passed" if passed else "renewals"].append({"service": r.get("서비스", ""), "renews": str(renew),
                                             "admin": r.get("관리자", ""), "monthly": r.get("월 비용", ""),
                                             **({"left": True} if nobody else {})})
 
@@ -334,7 +338,8 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
     for k in ("expenses_unapproved", "expenses_cancelled", "expenses_refunded", "expenses_to_confirm", "explain_overdue", "expenses_to_explain"):
         out[k].sort(key=order("owner", "date", "doc"))
     out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
-    out["renewals"].sort(key=lambda x: x["renews"])
+    for k in ("renewals", "renewals_passed"):
+        out[k].sort(key=lambda x: x["renews"])
     return out
 
 
@@ -396,7 +401,11 @@ TITLES = {
     "records_unreadable": "읽지 못한 기록 (검색, 브리핑, 요약에서 빠져 있어요)",
     "review": "검토 대기 초안",
     "renewals": "30일 안에 갱신되는 서비스",
+    "renewals_passed": "갱신일이 지난 서비스",
 }
+
+PASSED_HOW = ("`records/inventory/INV-SAAS.md`의 '갱신일'을 다음 갱신 날짜로 고치면 빠지고, 그 30일 전에 다시 알려 드려요. "
+              "해지한 서비스면 `-`로 적어 주세요.")
 
 CANCELLED_HOW = ("취소가 맞으면 `records/expenses/`에서 그 ID의 파일을 지우고, 다른 방법으로 다시 냈으면 `payment_method`를 고치면 "
                  "빠져요. 봇은 지우지 않아요.")
@@ -413,6 +422,11 @@ def _cancelled_line(x: dict) -> str:
     if x["approvals"]:   # it would block every later receipt of that approval
         how += f". 지울 때 {', '.join(x['approvals'])}의 `expenses`에서도 이 ID를 빼 주세요"
     return f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {how}{_marks(x)}"
+
+
+def _renewal_line(x: dict) -> str:
+    return (f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']}"
+            + (", 지금 구성원 아님: 새 관리자를 정해 주세요" if x.get("left") else "") + ")")
 
 
 LINES = {
@@ -441,8 +455,8 @@ LINES = {
     "cards_unreadable": lambda x: f"- {x['file']}",
     "records_unreadable": lambda x: f"- `{x['file']}`",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
-    "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']}"
-                          + (", 지금 구성원 아님: 새 관리자를 정해 주세요" if x.get("left") else "") + ")",
+    "renewals": _renewal_line,
+    "renewals_passed": _renewal_line,
 }
 
 
@@ -479,6 +493,8 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
                 head += "\n" + REFUNDED_HOW
             if key == "records_unreadable":
                 head += "\n" + UNREADABLE_HOW
+            if key == "renewals_passed":
+                head += "\n" + PASSED_HOW
             if key == "review":
                 head += "\n" + _review_how(rep[key])
             lines += [head, ""] + [LINES[key](shown(x)) for x in rep[key]] + [""]
