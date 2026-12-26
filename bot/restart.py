@@ -35,6 +35,8 @@ FLOWS = {"receipt": "영수증 읽기", "invoice": "증빙 읽기", "transcript"
          "thread_tasks": "스레드 정리", "catchup": "놓친 대화 정리"}
 AGAIN = "봇이 다시 시작되면서 하던 일({what})이 끊겼어요. 다시 말해 주세요. 파일이었다면 파일도 다시 보내 주세요."
 SAVED = "봇이 다시 시작되면서 하던 일({what})이 끊겼어요. {ids}까지는 기록했고, 확인할 카드는 DM으로 보내요. 빠진 것이 있으면 말해 주세요."
+DRAFTED = ("봇이 다시 시작되면서 하던 일이 끊겼어요. 지출 초안 {n}건은 만들었고, 확인할 카드는 쓴 사람에게 보내요. 같은 파일을 다시 보내 "
+           "주시면 남은 것을 이어서 볼게요.")
 OFFER_AGAIN = "기록하는 중에 봇이 다시 시작됐어요. 다시 눌러 주세요."
 FIX_AGAIN = "`{id}`을(를) 고치는 중에 봇이 다시 시작됐어요. 카드를 확인하고, 고칠 것이 남았으면 [고칠게요]를 다시 눌러 주세요."
 FOLLOWUP_AGAIN = "후속 메일 초안을 쓰는 중에 봇이 다시 시작됐어요. [후속 초안]을 다시 눌러 주세요."
@@ -155,6 +157,9 @@ def _recover_one(a: "Actions", row: dict) -> None:
         a.proactive.reopen(row["ref"], OFFER_AGAIN)
         return
     what = FLOWS.get(kind, "기록")
+    if kind == "card_statement" and docs:   # up to a hundred, most of them other people's
+        a.messenger.post(row["channel"], DRAFTED.format(n=len(docs)), row["reply_to"] or None)
+        return
     text = SAVED.format(what=what, ids=", ".join(f"`{d}`" for d in docs)) if docs else AGAIN.format(what=what)
     a.messenger.post(row["channel"], text, row["reply_to"] or None)
 

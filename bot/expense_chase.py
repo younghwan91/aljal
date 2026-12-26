@@ -215,6 +215,7 @@ class ExpenseChase:
         found = len(rows) + already + later
         made: dict[str, list[tuple[str, bool]]] = collections.defaultdict(list)
         left, failed = [], []
+        work, key = self.actions.work, self.actions.work.message_key(route.channel, route.id)
         for r in rows:
             owner = owners.get(r.get("card_last4"))
             if not owner:
@@ -226,7 +227,8 @@ class ExpenseChase:
                     already += 1
                     continue
                 doc_id, prefilled, errors = self._draft(r, owner, person.handle)
-            if doc_id:
+            if doc_id:   # a restart before its card went out sends it (restart.py)
+                work.made(key, doc_id)
                 made[owner].append((doc_id, prefilled))
             else:
                 failed.append((r, errors))
@@ -263,6 +265,11 @@ class ExpenseChase:
         """`handle` said the payment `ref` is not their expense's. It goes on as if every statement were read
         now (a later one may cancel it): to another expense it fits, or to a draft without a receipt for whoever holds
         the card. What `handle` should know, or ""."""
+        work, key = self.actions.work, f"refused:{ref}"   # a restart before the draft's card went out sends it
+        with work.during("cards", key, user=self.people.user_for(handle) or ""):
+            return self._refused(ref, handle, lambda doc_id: work.made(key, doc_id))
+
+    def _refused(self, ref: str, handle: str, made) -> str:
         from . import expense_checks   # it imports this module
         rel = match_ask.file_of(ref)
         cards_dir = [f"cards/{p.name}" for p in sorted((self.store.root / "cards").glob("*.csv"))]
@@ -284,6 +291,8 @@ class ExpenseChase:
                 return "그 결제는 취소됐거나 다른 지출에 이미 있어서 따로 적지 않았어요."
             owner, _ = self._holder(row.get("card_last4"))
             doc_id = self._draft(row, owner, handle)[0] if owner else None
+            if doc_id:
+                made(doc_id)
         if not doc_id:   # an older match.py hides it from the brief: promise nothing then
             listed = any(r["ref"] == ref for r in result.get("unasked") or ())
             return (f"{cards.no_link(row['merchant'])} {cards.won(row['amount'])} ({row['date']})은 "

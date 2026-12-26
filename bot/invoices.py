@@ -472,13 +472,14 @@ class Invoices:
         new, later = by_state["new"][:MAX_DRAFTS], len(by_state["new"][MAX_DRAFTS:])
         owners, found, left = self._owners(route, new)
         made: dict[str, list[str]] = collections.defaultdict(list)
-        failed = []
+        failed, work = [], self.actions.work
         for r in new:
             owner = owners.get(r["row"])
             if not owner:
                 continue
             doc_id, errors = self._draft(r, owner, person.handle, found.get(r["row"]))
-            if doc_id:
+            if doc_id:   # a restart before its card went out sends it (restart.py)
+                work.made(work.message_key(route.channel, route.id), doc_id)
                 made[owner].append(doc_id)
             else:
                 failed.append((r, errors))
