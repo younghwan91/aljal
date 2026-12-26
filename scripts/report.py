@@ -22,9 +22,12 @@ Reads the records and lists, person by person:
     is empty and so nobody gets the team's
   - agent-written drafts waiting for a person's review
   - services renewing in the next 30 days (INV-SAAS)
-While aljal.toml [brief] channel is empty, the first approver's own brief also has the approvals and renewals that wait
-on nobody but people who left (INV-PEOPLE).
-Without --owner (the team's brief, for a channel) onboarding and offboarding records are left out.
+  - records whose frontmatter cannot be read (a slip by hand): no other list, search or summary has them. In the
+    team's brief, or in the first approver's own like the unreadable statements
+While aljal.toml [brief] channel is empty, the first approver's own brief also has the tasks, approvals, open expenses
+and renewals that wait on nobody but people who left (INV-PEOPLE).
+Without --owner (the team's brief, for a channel) onboarding and offboarding records are left out; one that cannot be
+read is named in the first approver's own brief.
 
     python3 scripts/report.py                          # records/, markdown
     python3 scripts/report.py examples/records --today 2026-12-14
@@ -115,15 +118,20 @@ def _schemas() -> dict:
         return {}
 
 
-def load(root: Path) -> list[dict]:
+def load(root: Path, unread: list[dict] | None = None) -> list[dict]:
+    """The records under `root`. Those that cannot be read are left out, and added to `unread` when it is given."""
     docs = []
     schemas = _schemas()
     for f in sorted(root.rglob("*.md")):
-        if f.name == "README.md" or f.parent.name == "templates":
+        if f.name in validate.SKIP_NAMES or f.parent.name == "templates":
             continue
         try:
             data, body, _ = validate.parse_frontmatter(f.read_text(encoding="utf-8"))
-        except (validate.FrontmatterError, UnicodeDecodeError, OSError):   # validate.py names such a file
+        except (validate.FrontmatterError, UnicodeDecodeError, OSError):   # validate.py says what is wrong with it
+            if unread is not None:
+                rel = f.relative_to(root)
+                unread.append({"file": (Path(root.resolve().name) / rel).as_posix(), "personal":
+                               rel.parts[0] in PERSONAL or f.name.startswith(("ONB-", "OFF-"))})   # also misplaced
             continue
         if data.get("type") and isinstance(data["type"], str):
             docs.append({"path": f, "data": _as_declared(data, schemas), "body": body})
@@ -165,14 +173,15 @@ def _final_statuses() -> dict[str, set]:
 
 def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
           cards: list[dict] | None = None, rules: dict | None = None, approval: dict | None = None,
-          bad_cards: list[str] | None = None, stands_in: bool = False, cancelled: list[dict] | None = None) -> dict:
+          bad_cards: list[str] | None = None, stands_in: bool = False, cancelled: list[dict] | None = None,
+          unread: list[str] | None = None) -> dict:
     """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]), shown whoever
     `owner` is: the caller passes them only for a reader who may see them (`sees_cards`).
     `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings.
     `approval` is [approval]: without it no expense is held against the threshold. `bad_cards`: statements that
-    could not be read. `stands_in`: `owner` also gets the approvals, open expenses and renewals of people who left
-    (`sees_cards`). `cancelled`: every cancelled payment an expense stands for (`card_rows`); of these `owner` gets
-    their own expenses."""
+    could not be read. `stands_in`: `owner` also gets the tasks, approvals, open expenses and renewals of people
+    who left (`sees_cards`). `cancelled`: every cancelled payment an expense stands for (`card_rows`); of these `owner` gets
+    their own expenses. `unread`: records that could not be read, for this reader."""
     left = leavers(docs, today)
     soon = today + dt.timedelta(days=horizon)
     finals = _final_statuses()
@@ -207,18 +216,20 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             continue
 
         if typ == "task":
-            if status in OPEN_TASK and mine(data.get("owner")):
+            nobody = left(data.get("owner"))
+            if status in OPEN_TASK and (mine(data.get("owner")) or (stands_in and nobody)):
                 add_task({"doc": doc_id, "what": data.get("title"), "owner": data.get("owner"),
                           "due": str(data.get("due")), "status": status,
-                          "blocked_reason": data.get("blocked_reason")})
+                          "blocked_reason": data.get("blocked_reason"), **({"left": "owner"} if nobody else {})})
         elif typ != "project" and not (typ == "meeting" and data.get("tasks")):
             # documents without TASK documents: their unchecked action lines are the tasks (a project's work lines
             # are the AI staff's, not a person's to do)
             for line in validate._strip_html_comments(body).split("\n"):
                 m = ACTION.match(line.strip())
-                if m and mine(m["who"]):
+                nobody = m and left(m["who"])
+                if m and (mine(m["who"]) or (stands_in and nobody)):
                     add_task({"doc": doc_id, "what": m["what"], "owner": m["who"], "due": m["due"],
-                              "status": "open", "blocked_reason": None})
+                              "status": "open", "blocked_reason": None, **({"left": "line"} if nobody else {})})
 
         if typ == "approval":
             amount = data.get("amount")
@@ -312,6 +323,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                      **({"net": c["net"], "refunded": c["refunded"]} if partly else {}), **({"left": True} if nobody else {})})
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
+    out["records_unreadable"] = [{"file": name} for name in unread or []]
 
     def order(*keys):
         return lambda x: tuple(str(x[k] or "") for k in keys)
@@ -360,7 +372,10 @@ def _task_line(x: dict) -> str:
         notes.append("진행 중")
     elif x["status"] == "blocked":
         notes.append(f"막힘: {x.get('blocked_reason') or '사유 없음'}")
-    return f"- {x['owner']} {x['doc']} {x['what']} (~{x['due']}" + "".join(f", {n}" for n in notes) + ")"
+    handover = "" if not x.get("left") else (
+        f" · 담당 {x['owner']} 지금 구성원 아님: `records/`에서 `{x['doc']}` 파일의 "
+        + ("`owner`를 새 담당의 `\"@핸들\"`로" if x["left"] == "owner" else "이 줄을 새 담당으로") + " 바꿔 주세요")
+    return f"- {x['owner']} {x['doc']} {x['what']} (~{x['due']}" + "".join(f", {n}" for n in notes) + ")" + handover
 
 
 TITLES = {
@@ -378,6 +393,7 @@ TITLES = {
     "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
     "cards_without_receipt": "영수증 없는 카드 내역",
     "cards_unreadable": "읽지 못한 카드 내역 파일 (다른 파일은 그대로 봤어요)",
+    "records_unreadable": "읽지 못한 기록 (검색, 브리핑, 요약에서 빠져 있어요)",
     "review": "검토 대기 초안",
     "renewals": "30일 안에 갱신되는 서비스",
 }
@@ -385,6 +401,8 @@ TITLES = {
 CANCELLED_HOW = ("취소가 맞으면 `records/expenses/`에서 그 ID의 파일을 지우고, 다른 방법으로 다시 냈으면 `payment_method`를 고치면 "
                  "빠져요. 봇은 지우지 않아요.")
 
+UNREADABLE_HOW = ("파일을 열어 `python3 scripts/validate.py`가 알려 주는 줄을 고치면 다시 보여요. `@`로 시작하는 값은 "
+                  "`\"@핸들\"`처럼 따옴표로 감싸야 해요.")
 
 REFUNDED_HOW = "`records/expenses/`에서 그 ID의 파일을 열어 `amount`를 실제로 낸 금액으로 고치면 빠져요."
 
@@ -421,6 +439,7 @@ LINES = {
                                      f"{_marks(x)}",
     "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
     "cards_unreadable": lambda x: f"- {x['file']}",
+    "records_unreadable": lambda x: f"- `{x['file']}`",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
     "renewals": lambda x: f"- {x['renews']} {x['service']} {x['monthly']} (관리자 {x['admin']}"
                           + (", 지금 구성원 아님: 새 관리자를 정해 주세요" if x.get("left") else "") + ")",
@@ -435,7 +454,7 @@ def _review_how(items: list[dict]) -> str:
     types = {x["type"] for x in items}
     how = []
     if types - {"approval", "project"}:
-        how.append("`records/`에서 그 ID의 파일을 열어 `reviewed_by`에 확인한 사람의 핸들을 적고 `status`를 바꾸면 빠져요"
+        how.append("`records/`에서 그 ID의 파일을 열어 확인한 사람을 `reviewed_by: \"@핸들\"`처럼 따옴표까지 적고 `status`를 바꾸면 빠져요"
                    " (회의록 `final`, 결정 `accepted`나 `rejected`).")
     if "approval" in types:
         how.append("품의 초안은 요청한 사람이 봇에게 올려 달라고 말하면 돼요.")
@@ -458,6 +477,8 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
                 head += "\n" + CANCELLED_HOW
             if key == "expenses_refunded":
                 head += "\n" + REFUNDED_HOW
+            if key == "records_unreadable":
+                head += "\n" + UNREADABLE_HOW
             if key == "review":
                 head += "\n" + _review_how(rep[key])
             lines += [head, ""] + [LINES[key](shown(x)) for x in rep[key]] + [""]
@@ -551,15 +572,18 @@ def main(argv: list[str] | None = None) -> int:
     except config.ConfigError as e:
         sys.exit(f"config error: {e}")
     today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
-    docs = load(root)
+    unread: list[dict] = []
+    docs = load(root, unread)
     cards, bad, cancelled = [], [], []
     team = sees_cards(args.owner, cfg)
     if not args.no_cards:
         cards, bad, cancelled = card_rows(root, card_files(root, args.cards), cfg)
         if not team:
             cards, bad = [], []
+    # who joins or leaves is never named to a channel: the first approver hears of such a file in their own brief
+    first = args.owner is not None and args.owner == cfg["approval"]["approver"]
     rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad, team,
-                cancelled)
+                cancelled, [x["file"] for x in unread if (first if x["personal"] else team)])
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
     elif args.format in ID_COLUMNS:

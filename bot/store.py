@@ -1605,9 +1605,11 @@ class RecordStore:
 
     def create(self, doc_type: str, *, title: str, owner: str, date: str, fields: dict | None = None,
                body: str | None = None, by: str = "agent", message: str | None = None,
-               extra_paths: list[str] | None = None, line: str = "") -> WriteResult:
+               extra_paths: list[str] | None = None, line: str = "", handle: str = "") -> WriteResult:
+        """`handle`: whose onboarding or offboarding it is; it goes into the id ("" = the owner's, as in new.py)."""
         change = Change(fields=fields or {}, body=body, line=line,
-                        create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by})
+                        create={"type": doc_type, "title": title, "owner": owner, "date": date, "by": by,
+                                "handle": handle})
         return self.write([change], message or f"records: add {doc_type} by {by}", extra_paths)
 
     def update(self, doc_id: str, fields: dict, *, body: str | None = None, message: str | None = None,

@@ -365,7 +365,19 @@ class DispatcherTests(Base):
         self.assertEqual([text for _, text in self.refused],
                          [NOTICES["budget_conversation"].format(budget=0.50, spent=0.45)])
         self.assertTrue(self.refused[0][1].startswith("이 일에 정한 비용 $0.50 중 $0.45을 써서"))
+        self.assertIn("이 스레드 밖, 채널에 새 글로", self.refused[0][1])   # in the thread it is the same job again
         self.assertEqual(self.status(tid), "refused_budget")
+
+    def test_a_job_budget_below_one_turn_says_to_raise_it(self):
+        """A new message would be refused just the same."""
+        self.spend("@daon", 0.60, conversation="c1")
+        d = self.dispatcher(the_org=org(team(project=0.50)))
+        d.submit(make("@daon", "c2"))
+        d.start()
+        self.assertTrue(d.wait_idle(WAIT))
+        ((_, text),) = self.refused
+        self.assertIn("`budget_usd_per_project`를 올리고 봇을 다시 시작", text)
+        self.assertNotIn("새 글로", text)
 
     def test_budget_conversation_reserves_only_for_turns_of_that_conversation(self):
         self.spend("@old", 0.15, conversation="c2")   # 0.15 of 0.30 left: one 0.12 turn fits, two do not
