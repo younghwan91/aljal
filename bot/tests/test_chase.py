@@ -11,14 +11,14 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from bot import cards, expense_chase, l1
+from bot import cards, expense_chase, expense_checks, l1, match_ask
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext
 from bot.config import Settings, load_app_config
 from bot.main import Secretary
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
-from bot.store import RecordStore, State
+from bot.store import Change, RecordStore, State
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN
@@ -329,6 +329,96 @@ class SlackChaseTests(unittest.TestCase):
                 self.assertIn(made["id"], card)
                 self.assertIn(cards.EXPENSE_CONFIRM, self.buttons(self.cards_to("DU0JUN")[-1]))   # still recordable
                 self.assertFalse(self.doc("EXP-20261203-01").get("attachment"))
+
+    LIST = "승인일자,카드번호,가맹점명,승인금액,승인번호\n2026-12-03,****-4821,이마트 성수점,33000,41000001\n"
+    BILL = "이용일자,이용카드,가맹점명,이용금액\n"
+
+    def drafted(self, *texts):
+        """The drafts made from the statements, sent one after the other."""
+        before = {e["id"] for e in self.store.all_of("expense")}
+        for n, text in enumerate(texts):
+            self.upload(text.encode(), ts=f"17966053{n:02d}.000100")
+        return sorted(e["id"] for e in self.store.all_of("expense") if e["id"] not in before)
+
+    def test_the_bill_after_the_approval_list_makes_no_second_draft(self):
+        bill = self.BILL + "2026.12.03,****-4821,이마트,33000\n"
+        for files in ((self.LIST, bill), (bill, self.LIST)):
+            with self.subTest(files[0][:4]):
+                self.setUp()
+                self.assertEqual(self.drafted(*files), ["EXP-20261203-01"])
+
+    def test_a_payment_the_bill_tells_differently_is_drafted_with_a_warning(self):
+        for row, made in (("2026.12.03,****-4821,에스에스지,33000", "EXP-20261203-02"),
+                          ("2026.12.07,****-4821,이마트 성수점,33000", "EXP-20261207-01")):
+            with self.subTest(row):
+                self.setUp()
+                self.assertEqual(self.drafted(self.LIST, self.BILL + row + "\n"), ["EXP-20261203-01", made])
+                card = json.dumps(self.cards_to("DU0JUN")[-1]["blocks"], ensure_ascii=False)
+                self.assertIn("다른 카드 내역으로 적은 `EXP-20261203-01` (이마트 성수점, 2026-12-03)과(와) 같은 결제일 수 있어요", card)
+                self.assertIn("↔ `EXP-20261203-01`", self.slack.posts_to("D1")[-1]["text"])
+                self.assertIn("`EXP-20261203-01`", expense_checks.twin_line(self.store, {**self.doc(made), "attachment": "x"}))
+                doc, body = self.store.read("EXP-20261203-01")
+                fakes.write_record(self.root, "expenses", {**doc, "status": "recorded", "reviewed_by": "@jun"}, body)
+                self.assertIn(f"`{made}` 기록 파일을 지워", expense_checks.twin_line(self.store, self.doc(made)))
+
+    def test_the_receipt_of_a_bills_draft_is_told_when_its_number_comes(self):
+        f, body = expense("EXP-20261203-01", "@jun", "이마트 성수점", "4821", amount=36000, approval_no="41000001")
+        fakes.write_record(self.root, "expenses", f, body)   # 3,000 paid with points
+        self.drafted(self.BILL + "2026.12.03,****-4821,이마트 성수점,33000\n")
+        self.assertEqual(expense_checks.twin_line(self.store, self.doc(self.B)), "")
+        self.upload(self.LIST.encode(), ts="1796606300.000100")
+        self.assertIn(f"`{self.A}` ↔ `{self.B}`", self.slack.posts_to("D1")[-1]["text"])
+        redrawn = [k for n, k in self.slack.calls if n == "chat_update"][-1]
+        self.assertIn(f"`{self.A}` (이마트 성수점, 36,000원, 2026-12-03)", json.dumps(redrawn["blocks"], ensure_ascii=False))
+
+    def test_a_cancellation_that_may_be_a_payments_is_told_on_its_card_and_in_the_brief(self):
+        numbers = "이용일자,카드번호,가맹점명,이용금액,승인번호,거래구분\n"
+        for name, (no, back) in {"no numbers": ("", ""), "masked": ("4100****", "4100****"), "only one": ("41000001", "")}.items():
+            for later in (False, True):
+                for status in ("needs_info", "recorded") if later else ("needs_info",):
+                    with self.subTest(name, later=later, status=status):
+                        self.setUp()
+                        pay, gone = f"20261203,4821,코레일,59800,{no},승인\n", f"20261205,4821,코레일,59800,{back},취소\n"
+                        self.assertEqual(self.drafted(numbers + pay + ("" if later else gone)), [self.A])
+                        if status == "recorded":
+                            doc, body = self.store.read(self.A)
+                            fakes.write_record(self.root, "expenses", {**doc, "status": status, "reviewed_by": "@jun"}, body)
+                        if later:
+                            self.upload((numbers + gone).encode(), ts="1796606300.000100")
+                        shown = [k for n, k in self.slack.calls if k.get("blocks") and self.A in str(k["blocks"])][-1]
+                        self.assertIn("취소일 수 있는 행이 있어요 (2026-12-05, 59,800원)", json.dumps(shown["blocks"], ensure_ascii=False))
+                        brief = self.store.run_script("report.py", "--today", "2026-12-15", "--owner", "@jun").stdout
+                        self.assertRegex(brief, rf"{self.A} .*#\d 행이 이 결제의 취소일 수 있어요")
+
+    def test_a_deleted_expense_settles_the_cancellation_for_good(self):
+        """Two like payments, one cancelled: the deleted one was it. The other's card and the brief are quiet, no draft again."""
+        head, pay = "이용일자,카드번호,가맹점명,이용금액,거래구분\n", "20261203,4821,코레일,59800,승인\n"
+        rows = head + pay * 2 + "20261205,4821,코레일,59800,취소\n"
+        self.assertEqual(self.drafted(rows), [self.A, self.B])
+        self.assertIn("취소일 수", match_ask.cancel_line(self.store, self.doc(self.B)))
+        self.assertTrue(self.store.write([Change(doc_id=self.A, remove=True)], "records: delete").ok)
+        self.assertEqual(match_ask.cancel_line(self.store, self.doc(self.B)), "")
+        self.upload((rows + "20261207,4821,새가게,8000,승인\n").encode(), ts="1796606300.000100")
+        self.assertEqual(sorted(e["id"] for e in self.store.all_of("expense") if e.get("merchant") in ("코레일", "새가게")),
+                         [self.B, "EXP-20261207-01"])
+        brief = self.store.run_script("report.py", "--today", "2026-12-15").stdout
+        self.assertNotIn("취소일 수", brief)
+        self.assertNotIn("영수증 없는 카드 내역", brief)
+
+    def test_two_drafts_of_one_payment_from_before_name_each_other(self):
+        self.drafted(self.LIST)
+        doc, body = self.store.read("EXP-20261203-01")
+        (self.root / "cards/bill.csv").write_text(self.BILL + "2026.12.03,****-4821,이마트 성수점,33000\n", encoding="utf-8")
+        fakes.write_record(self.root, "expenses", {**{k: v for k, v in doc.items() if k != "approval_no"},
+                                                   "id": "EXP-20261203-02", "match_ref": "cards/bill.csv#2"}, body)
+        for mine, other in ((self.A, self.B), (self.B, self.A)):
+            self.assertIn(f"`{other}`", expense_checks.twin_line(self.store, self.doc(mine)))
+
+    def test_a_dash_is_no_approval_number(self):
+        head = self.LIST.splitlines()[0] + "\n"
+        rows = "2026-12-03,****-4821,KT통신,33000,-\n2026-12-04,****-4821,한국전력,55000,-\n"
+        made = self.drafted(head + rows, head + "2026-12-10,****-4821,도시가스,66000,-\n")
+        self.assertEqual([self.doc(i)["merchant"] for i in made], ["KT통신", "한국전력", "도시가스"])
 
     def send_photo(self, data=b"a late receipt", ts="1796620000.000100", user=JUN):
         """The person's photo in the DM; the bot's replies to it."""

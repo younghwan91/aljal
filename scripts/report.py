@@ -321,7 +321,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
             if data and (mine(data.get("owner")) or (stands_in and nobody)):
                 out["expenses_refunded" if partly else "expenses_cancelled"].append(
                     {"doc": i, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
-                     "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"],
+                     "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"], "row": c.get("row", False),
                      "others": [x for x in c["expenses"] if x != i],
                      "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])],
                      **({"net": c["net"], "refunded": c["refunded"]} if partly else {}), **({"left": _handover(data)} if nobody else {})})
@@ -433,7 +433,7 @@ REFUNDED_HOW = "`records/expenses/`에서 그 ID의 파일을 열어 `amount`를
 
 def _cancelled_line(x: dict) -> str:
     how = (f"카드 내역 {x['ref']} 결제가 취소됐어요" if x["sure"] else
-           f"카드 내역 {x['ref']} 결제의 취소일 수 있어요" + (f" ({', '.join(x['others'])}일 수도 있어요)" if x["others"] else ""))
+           f"카드 내역 {x['ref']}" + (" 행이 이 결제의" if x["row"] else " 결제의") + " 취소일 수 있어요" + (f" ({', '.join(x['others'])}일 수도 있어요)" if x["others"] else ""))
     if x["approvals"]:   # it would block every later receipt of that approval
         how += f". 지울 때 {', '.join(x['approvals'])}의 `expenses`에서도 이 ID를 빼 주세요"
     return f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {how}{_marks(x)}"
@@ -466,7 +466,8 @@ LINES = {
                                  f"{x['days']}일 지남){_marks(x)}",
     "expenses_to_explain": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']})"
                                      f"{_marks(x)}",
-    "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})",
+    "cards_without_receipt": lambda x: f"- {x['date']} {_won(x['amount'])} {x['merchant']} ({x['ref']})"
+                                       + (f": {', '.join(x['maybe'])}과(와) 같은 결제일 수 있어요" if x.get("maybe") else ""),
     "cards_unreadable": lambda x: f"- {x['file']}",
     "records_unreadable": lambda x: f"- `{x['file']}`",
     "review": lambda x: f"- {x['owner']} {x['doc']} {x['title']} ({x['status']})",
@@ -577,7 +578,9 @@ def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], lis
     if not good:
         return [], bad, []
     found = match.run(good, root, cfg, write=False)
-    return found["unasked"], bad, [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
+    doubtful = {tuple(sorted(set(c["may"]))): {"ref": c["ref"], "expenses": sorted(set(c["may"])), "sure": False, "row": True}
+                for c in found["cancel_unpaired"] if c["may"]}
+    return found["unasked"], bad, list(doubtful.values()) + [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
                                       for c in found["cancelled_matched"]] + found["cancelled_unmatched"] + [
         {"ref": c["ref"], "expenses": [c["id"]], "sure": True, "net": c["net"], "refunded": c["refunded"]}
         for c in found["refunded_matched"]]

@@ -92,10 +92,6 @@ def _row(ref: str) -> str:
     return f"{ref.rsplit('#', 1)[-1]}행"
 
 
-def _approval(v) -> str:
-    return re.sub(r"\s", "", str(v or "")).lstrip("0")
-
-
 def parse_owners(answer: str | None, unknown: list, is_person, me: str | None = None) -> dict:
     """{card: @handle} from an answer like '4821 @jun, 1234 @minji' (or just '@jun' for one card). `me`: who answers;
     '저요' alone means they spent on every card asked about."""
@@ -199,12 +195,20 @@ class ExpenseChase:
             return
 
         asked = sum(self._ask_match(c.doc_id) for c in changes)
+        for c in result.get("same_number") or []:   # the draft's card says so from now on
+            self.actions.try_card(c["other"])
+        for i in {i for c in result.get("cancel_unpaired") or [] for i in c.get("may") or []}:   # so does that one's
+            doc = (self.store.read(i) or ({},))[0]
+            if doc.get("status") == "recorded":
+                self.actions.confirmed_again(i)
+            elif self.actions.state.card(i):
+                self.actions.try_card(i)
         known = collections.defaultdict(list)
         for e in self.store.all_of("expense"):
-            known[_approval(e.get("approval_no"))].append(e)
+            known[cards.approval_number(e.get("approval_no"))].append(e)
         rows, already, other = [], 0, []   # other: recorded already, over another amount than the card paid
         for r in result["no_receipt"]:
-            if e := next((e for e in known.get(_approval(r.get("approval_no")), ()) if expense_checks.same_approval(r, e)), None):
+            if e := next((e for e in known.get(cards.approval_number(r.get("approval_no")), ()) if expense_checks.same_approval(r, e)), None):
                 already += 1     # recorded already (another statement, another payment method)
                 if e.get("amount") != r["amount"]:
                     other.append((e, r))
@@ -377,7 +381,7 @@ class ExpenseChase:
         if card:
             fields["card_last4"] = card
         approval_no = re.sub(r"\s", "", str(row.get("approval_no") or ""))
-        if re.fullmatch(r"[0-9A-Za-z-]+", approval_no):
+        if cards.approval_number(approval_no) and re.fullmatch(r"[0-9A-Za-z-]+", approval_no):
             fields["approval_no"] = approval_no
         if attendees:
             fields["attendees"] = attendees
@@ -421,6 +425,11 @@ class ExpenseChase:
                          + ", ".join(f"{o} {len(v)}건" for o, v in sorted(made.items())))
         if already:
             lines.append(f"  - 같은 승인번호로 이미 기록된 결제 {already}건은 건너뛰었어요")
+        if maybe := [r for r in result.get("no_receipt") or [] if r.get("maybe")]:
+            lines.append(f"  - 그중 {len(maybe)}건은 다른 카드 내역으로 이미 적은 결제일 수 있어요 (가맹점 이름이나 날짜만 달라요. "
+                         "같은 결제면 확정하지 말아 주세요): " + ", ".join(
+                             f"{_row(r['ref'])} {r['date']} {r['merchant']} {cards.won(r['amount'])} ↔ "
+                             + ", ".join(f"`{i}`" for i in r["maybe"]) for r in maybe[:5]))
         if other:
             lines.append(f"  - 그중 {len(other)}건은 금액이 달라요 (사람이 확인해 주세요. 회사가 낸 돈은 카드에서 나간 금액이에요): " + ", ".join(
                 f"`{e['id']}` {cards.won(e.get('amount'))} (카드에서 나간 금액 {cards.won(r['amount'])})" for e, r in other[:10]))
@@ -446,6 +455,9 @@ class ExpenseChase:
         if part := result.get("refunded_matched"):
             lines.append(f"• 결제가 일부 취소돼 금액을 고쳐야 하는 지출 {len(part)}건 (사람이 확인해 주세요): " + ", ".join(
                 f"`{c['id']}` {cards.won(c['amount'])} → {cards.won(c['net'])}" for c in part[:10]))
+        if twice := result.get("same_number"):
+            lines.append(f"• 같은 결제를 두 번 적었을 수 있는 지출 {len(twice)}건 (승인번호가 같아요, 하나만 확정해 주세요): "
+                         + ", ".join(f"`{c['id']}` ↔ `{c['other']}`" for c in twice[:10]))
         if unread := result.get("unread"):
             lines.append(f"• 날짜나 원화 금액을 읽지 못한 {len(unread)}건은 기록하지 않았어요 (외화일 수 있어요, 직접 확인해 주세요): "
                          + ", ".join(f"{_row(r['ref'])} {r['date']} {r['merchant']} {r['amount']}" for r in unread[:5]))
@@ -645,7 +657,7 @@ class ExpenseChase:
         when `doc` has not."""
         from . import expense_checks   # it imports this module
         read = {"approval_no": x.approval_no, "card_last4": x.card_last4, "amount": x.amount, "date": x.date}
-        if _approval(x.approval_no) == _approval(doc.get("approval_no")):
+        if cards.approval_number(x.approval_no) == cards.approval_number(doc.get("approval_no")):
             return None
         found = [e for e in self.store.all_of("expense") if e.get("id") != doc.get("id") and is_card_draft(e)
                  and e.get("owner") == person.handle and expense_checks.same_approval(read, e)]

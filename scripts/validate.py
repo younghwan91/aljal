@@ -532,8 +532,12 @@ def invoice_key(data: dict) -> tuple:
 
 
 def norm_approval(v) -> str:
-    """A card approval number as it is compared: Excel drops leading zeros when it reads one as a number."""
-    return re.sub(r"\s", "", str(v or "")).lstrip("0")
+    """A card approval number as it is compared, however the card company wrote it (="41000001", 41-000001,
+    41000001(신용)); Excel drops leading zeros when it reads one as a number. "" when nobody can tell which it is:
+    masked (4100****) or without a digit (-, 없음)."""
+    v = str(v or "")
+    s = "" if "*" in v else re.sub(r"[^0-9A-Za-z]", "", re.sub(r"\.0+$", "", v.strip()))
+    return s.lstrip("0") if re.search(r"\d", s) else ""
 
 
 def same_approval(a: dict, b: dict) -> bool:
