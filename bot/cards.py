@@ -306,6 +306,28 @@ def chase_card(doc: dict, body: str = "", missing: list[str] | tuple = (), butto
                          tuple(lines), row))
 
 
+# an expense whose card line is a guess (match_ask.py)
+EXPENSE_MATCH_YES = "expense_match_yes"
+EXPENSE_MATCH_NO = "expense_match_no"
+ACTION_IDS += (EXPENSE_MATCH_YES, EXPENSE_MATCH_NO)
+STAMPED += (EXPENSE_MATCH_YES, EXPENSE_MATCH_NO)
+
+
+def match_card(doc: dict, line: dict) -> Card:
+    """`line`: the statement line as match.py reads it, {} when it cannot be read."""
+    i, ref = doc.get("id", ""), str(doc.get("match_ref"))
+    file, _, row = ref.rpartition("#")
+    paid = f"{line['merchant']} {won(line['amount'])} ({line['date']}), " if line else ""
+    value = stamped(i, _fingerprint(ref, doc.get("merchant"), doc.get("amount"), doc.get("date"), paid))
+    return no_links(Card(
+        f"카드 내역 확인: {i} {doc.get('merchant', '')} {won(doc.get('amount'))}",
+        f"**카드 내역의 이 결제가 맞나요?** `{i}`",
+        (f"적은 지출: **{doc.get('merchant', '-')}** {won(doc.get('amount'))} ({doc.get('date', '-')})",
+         f"카드 내역: {paid}`{file}` {row}행",
+         "금액은 같은데 가맹점 이름이나 날짜가 달라서 여쭤봐요. [아니에요]를 누르면 그 결제는 영수증 없는 결제로 따로 볼게요."),
+        (Button("맞아요", EXPENSE_MATCH_YES, value, "primary"), Button("아니에요", EXPENSE_MATCH_NO, value))))
+
+
 def no_receipt_form(doc_id: str, channel: str, ts: str, missing: list[str] | tuple = ()) -> Form:
     label = f"{doc_id} 영수증이 없는 이유" + (f" (그리고 {', '.join(missing)})" if missing else "")
     return Form(VIEW_NO_RECEIPT, "영수증이 없나요?", label, "예: 분실했어요. 한빛정밀 박상훈 팀장과 점심",

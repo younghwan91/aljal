@@ -490,6 +490,134 @@ class StatementTests(Base):
         self.assertNotIn("뺐습니다", buf.getvalue())
 
 
+class CancelledUnmatchedTests(Base):
+    """The payment and its cancellation came in the same first statement: no row is left to match the expense."""
+    PAID, BACK = "2026-12-09,4821,정담한식,54000,111", "2026-12-11,4821,정담한식,-54000,111"
+
+    def lunch(self, n, date="2026-12-09", no=None, **k):
+        self.add(expense(f"EXP-20261209-0{n}", date, 54000, "정담한식", extra=f'approval_no: "{no}"\n' if no else "", **k))
+
+    def told(self, *rows):
+        result = self.run_match(self.card(rows))
+        return [([i[-2:] for i in c["expenses"]], c["ref"][-2:], c["sure"]) for c in result["cancelled_unmatched"]]
+
+    def test_the_expense_is_named_and_stays_as_it_is(self):
+        for no, sure in (("111", True), (None, False)):
+            for status in ("recorded", "needs_info"):
+                with self.subTest(no=no, status=status):
+                    self.lunch(1, no=no)
+                    f = self.root / "expenses/EXP-20261209-01.md"
+                    f.write_text(f.read_text(encoding="utf-8").replace("status: recorded", f"status: {status}"), encoding="utf-8")
+                    before = f.read_bytes()
+                    self.assertEqual(self.told(self.PAID, self.BACK), [(["01"], "#2", sure)])
+                    self.assertEqual(f.read_bytes(), before)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            match.main([str(self.dir / "cards/card.csv"), "--root", str(self.root)])
+        self.assertIn("- EXP-20261209-01 (cards/card.csv#2, 취소된 결제일 수 있음)", buf.getvalue())
+
+    def test_an_expense_the_new_payment_explains_is_not_named(self):
+        again = "2026-12-11,4821,정담한식,54000,222"
+        self.lunch(1, no="111")
+        self.assertEqual(self.told(self.PAID, self.BACK, again), [])     # its receipt is the only one: matched to the new one
+        for first, second in (("111", "222"), (None, None)):
+            with self.subTest(numbers=bool(first)):
+                self.lunch(1, no=first)
+                self.lunch(2, "2026-12-11", no=second)
+                self.assertEqual(self.told(self.PAID, self.BACK, again), [(["01"], "#2", bool(first))])
+
+    def test_one_of_two_like_payments_names_both_unless_a_number_tells(self):
+        other = "2026-12-09,4821,정담한식,54000,222"
+        for numbers, want in (((None, None), [(["01", "02"], "#2", False)]), (("222", None), [(["02"], "#2", False)]),
+                              (("222", "111"), [(["02"], "#2", True)])):
+            with self.subTest(numbers=numbers):
+                self.lunch(1, no=numbers[0])
+                self.lunch(2, no=numbers[1])
+                self.assertEqual(self.told(self.PAID, other, self.BACK), want)
+        self.lunch(1)
+        self.lunch(2)
+        self.assertEqual(self.told(self.PAID, other, self.BACK, "2026-12-11,4821,정담한식,-54000,222"),
+                         [(["01"], "#2", False), (["02"], "#3", False)])   # both were cancelled
+
+    def test_what_is_surely_another_payment_or_settled_is_not_named(self):
+        cases = {"another number": dict(no="999"), "another day": dict(date="2026-12-01"),
+                 "paid another way since": dict(method="personal_card"),
+                 "a person said it is not this row": dict(ref="cards/card.csv#2")}
+        for name, k in cases.items():
+            with self.subTest(name):
+                self.lunch(1, **k)
+                self.assertEqual(self.told(self.PAID, self.BACK), [])
+        self.lunch(1)
+        self.assertEqual(self.told(self.PAID, "2026-12-11,4821,정담한식,-4000,111"), [])   # in part: matched, less that
+        self.assertEqual(self.state("EXP-20261209-01")[0], "matched")
+
+    def test_rows_the_cancel_column_marks_count_too(self):
+        self.lunch(1, no="111")
+        p = self.dir / "cards/m.csv"
+        p.write_text("이용일자,이용카드,가맹점명,이용금액,승인번호,승인구분\n2026-12-09,4821,정담한식,54000,111,취소\n"
+                     "2026-12-11,4821,정담한식,-54000,111,취소\n", encoding="utf-8")
+        self.assertEqual([c["expenses"] for c in self.run_match(p)["cancelled_unmatched"]], [["EXP-20261209-01"]])
+
+    def test_a_matched_expense_paid_another_way_since_is_settled(self):
+        for method, named in (("corp_card", 1), ("personal_card", 0)):
+            self.lunch(1, no="111", state="matched", ref="cards/card.csv#2", method=method)
+            self.assertEqual(len(self.run_match(self.card([self.PAID, self.BACK]))["cancelled_matched"]), named)
+
+
+class RefusedTests(Base):
+    """`unmatched` with a match_ref: a person said the expense is not that row (the bot's [아니에요])."""
+    ROW = "2026-12-09,4821,(주)에이치푸드,9000,111"
+
+    def refuse(self, ref="cards/card.csv#2", **k):
+        self.add(expense("EXP-20261209-01", "2026-12-09", 9000, k.pop("merchant", "할매국밥"), ref=ref, **k))
+
+    def test_a_no_stays_a_no_and_the_row_has_no_receipt(self):
+        self.refuse()
+        again = self.card([self.ROW, "2026-12-11,4821,카페,5000,3"], name="later.csv")   # the same payment, another export
+        for p in (self.card([self.ROW]), again):
+            with self.subTest(p.name):
+                result = self.run_match(p)
+                self.assertEqual(result["changes"], [])
+                self.assertIn(9000, [r["amount"] for r in result["no_receipt"]])
+                self.assertEqual(self.state("EXP-20261209-01"), ("unmatched", "cards/card.csv#2"))
+
+    def test_the_other_rows_of_that_statement_are_not_offered_one_by_one(self):
+        self.refuse("cards/card.csv#3")
+        p = self.card([self.ROW, "2026-12-09,4821,다른식당,9000,112"])
+        self.assertEqual(self.run_match(p)["changes"], [])
+
+    def test_a_surer_match_still_comes(self):
+        cases = {"the shop, in another row": (["2026-12-09,4821,할매국밥,9000,112"], {}, "matched", "#3"),
+                 "its number, read since": ([], {"extra": 'approval_no: "111"\n'}, "matched", "#2")}
+        for name, (rows, k, state, ref) in cases.items():
+            with self.subTest(name):
+                self.refuse(**k)
+                self.run_match(self.card([self.ROW, *rows]))
+                self.assertEqual(self.state("EXP-20261209-01"), (state, f"cards/card.csv{ref}"))
+
+    def test_another_statement_may_have_a_candidate(self):
+        self.card([self.ROW])
+        self.refuse()
+        self.run_match(self.card(["2026-12-10,4821,에이치에프,9000,115"], name="later.csv"))
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/later.csv#2"))
+
+    def test_a_refused_row_of_the_same_shop_is_not_matched_by_name(self):
+        self.refuse(merchant="에이치푸드")
+        self.assertEqual(self.run_match(self.card([self.ROW]))["changes"], [])
+
+
+class OpenQuestionTests(Base):
+    def test_a_payment_asked_about_in_another_statement_is_not_offered_to_a_second_expense(self):
+        first, second = "2026-12-09,4821,(주)에이치푸드,9000,111", "2026-12-09,4821,(주)에이치푸드,9000,112"
+        self.add(expense("EXP-20261209-01", "2026-12-09", 9000, "할매국밥"))
+        self.run_match(self.card([first]))
+        self.add(expense("EXP-20261209-02", "2026-12-09", 9000, "할매국밥"))
+        result = self.run_match(self.card([first, second], name="later.csv"))
+        self.assertEqual(self.state("EXP-20261209-01"), ("candidate", "cards/card.csv#2"))
+        self.assertEqual(self.state("EXP-20261209-02"), ("candidate", "cards/later.csv#3"))
+        self.assertEqual(result["no_receipt"], [])
+
+
 class WriteTests(Base):
     def test_only_two_lines_change(self):
         text = expense("EXP-20261209-01", "2026-12-09", 54000, "정담한식").replace("\n", "\r\n").replace(

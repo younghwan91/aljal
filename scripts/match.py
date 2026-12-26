@@ -11,7 +11,9 @@ A cancellation (a negative amount, or 취소 in the [card_csv] cancel column) ca
 or another statement; both are left out. After a partial one the payment stays, less what was given back.
 One that is not surely a payment's (its own approval number, no payment here) takes nothing out: it is
 printed with the payments and expenses it may be about. A payment that two overlapping statements hold
-counts once. A row whose currency is not won, or whose amount or date
+counts once. An `unmatched` expense whose match_ref names a row is one a person said is not that row: it does not
+get that row again (but by the approval number), nor another row of that statement as a candidate. An expense nothing matches whose payment was cancelled is printed: by its approval number, or as a
+possibility by amount, date and merchant (all the expenses it may be). A row whose currency is not won, or whose amount or date
 cannot be read, is printed too, and so is one with a blank or 0 won amount that was not cancelled.
 
 The result goes into each expense's frontmatter: `match_state` and `match_ref`
@@ -74,6 +76,7 @@ class CardRow:
     marked: bool = False      # a positive amount the cancel column calls 취소 (`amount` is negative here)
     partial: bool = False     # 부분취소: how much was given back is sure only next to its payment
     settled: bool = False     # a cancellation, or a payment it cancelled whole, that nobody has to look at
+    cancelled: bool = False   # the payment of a pair that cancels itself out
     also: list[str] = field(default_factory=list)   # the same payment's refs in other statements
 
     @property
@@ -378,7 +381,7 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
             neg.settled = True
             original.refunded -= neg.amount
             if original.net <= 0:
-                original.settled = True
+                original.settled = original.cancelled = True
                 left.discard(id(original))
                 out.append(original)
     alone = [r for r in out if r.amount < 0 and not r.settled]
@@ -389,6 +392,8 @@ def drop_cancellations(rows: list[CardRow]) -> tuple[list[CardRow], list[CardRow
                         not r.approval_no or not twin.approval_no
                         or _norm_approval(r.approval_no) == _norm_approval(twin.approval_no)):
                     twin.settled = r.settled = True
+                    if not (r.cancelled or twin.cancelled):   # both rows are negative here: the earlier one was the payment
+                        min(r, twin, key=lambda x: x.date).cancelled = True
     return [r for r in keep if id(r) in left], out
 
 
@@ -429,6 +434,16 @@ def _same_approval(e: Expense, r: CardRow) -> bool:
 
 def _same_amount(e: Expense, r: CardRow) -> bool:
     return e.data["amount"] in (r.amount, r.net)
+
+
+def _refused(e: Expense, r: CardRow, whole_file: bool = False) -> bool:
+    """Whether a person said the expense is not this row (`unmatched` with a match_ref), or not one of its file."""
+    if e.state != "unmatched" or not e.ref:
+        return False
+    refs, ref = (r.ref, *r.also), e.ref
+    if whole_file:
+        refs, ref = [x.rsplit("#", 1)[0] for x in refs], ref.rsplit("#", 1)[0]
+    return ref in refs
 
 
 def _still_its_row(e: Expense, r: CardRow) -> bool:
@@ -500,7 +515,7 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
         if e in done:
             continue
         for r in near.rows(None, e.data["amount"]):
-            if r.used_by or not _same_amount(e, r) or not _card_ok(e, r):
+            if r.used_by or not _same_amount(e, r) or not _card_ok(e, r) or _refused(e, r):
                 continue
             days = _days(e, r)
             if days is None or days > FAR_DAYS:
@@ -508,19 +523,62 @@ def match_rows(expenses: list[Expense], rows: list[CardRow], files: set[str]) ->
             sim = merchant_similarity(e.data.get("merchant", ""), r.merchant)
             if days <= NEAR_DAYS and sim >= SIMILAR:
                 pairs2.append((days, -sim, e.id, order[id(r)], e, r))
-            pairs3.append((days, -sim, e.id, order[id(r)], e, r))
+            if not _refused(e, r, whole_file=True):   # one no, not one question for every lunch of that price
+                pairs3.append((days, -sim, e.id, order[id(r)], e, r))
     assign(pairs2, "matched", "amount+date+merchant")
+    # once the surer matches have their rows: a payment another statement's candidate waits for is no guess for a
+    # second expense, and not one without a receipt, also when this statement repeats it
+    for e in expenses:
+        if e.state == "candidate" and e not in done and e.ref.rsplit("#", 1)[0] not in files and e.ref in by_ref \
+                and not by_ref[e.ref].used_by:
+            by_ref[e.ref].used_by = e.id
     assign(pairs3, "candidate", "amount+date")
 
     for e in open_:
         if e not in done and e.state == "candidate":
             # its row is gone from this statement (or taken by a better match): start over
             e.state, e.ref, e.rule, e.changed = "unmatched", "", "", True
-    # last, so that a surer match had the row first: a payment another statement's candidate waits for is not
-    # one without a receipt, also when this statement repeats it
-    for e in expenses:
-        if e.state == "candidate" and e.ref in by_ref and not by_ref[e.ref].used_by:
-            by_ref[e.ref].used_by = e.id
+
+
+def cancelled_unmatched(gone: list[CardRow], expenses: list[Expense], settled: set[str]) -> list[dict]:
+    """The unmatched expenses whose payment is one of `gone` (payments cancelled whole), one entry per payment: `sure`
+    by the approval number, else a possibility naming every expense that fits it equally well. Run after `match_rows`:
+    an expense another payment explains is only named beside an unmatched one. `settled`: expenses whose own payment
+    was cancelled."""
+    paid = [e for e in expenses if e.data.get("payment_method") == "corp_card" and isinstance(e.data.get("amount"), int)
+            and e.id not in settled]
+    told: dict[int, dict] = {}
+    done: set = set()
+
+    def tell(r: CardRow, found: list[Expense], sure: bool) -> None:
+        done.update(found[:1])
+        told[id(r)] = {"ref": r.ref, "date": r.date.isoformat(), "amount": abs(r.amount), "merchant": r.merchant,
+                       "expenses": sorted(e.id for e in found), "sure": sure}
+
+    def fit(e: Expense, r: CardRow) -> tuple | None:
+        """How well the two fit (less is better), None when they do not."""
+        mine, its = (_norm_approval(x or "") for x in (e.data.get("approval_no"), r.approval_no))
+        named = e.state == "candidate" and e.ref in (r.ref, *r.also)
+        days, sim = _days(e, r), merchant_similarity(e.data.get("merchant") or "", r.merchant)
+        if (e.data["amount"] != abs(r.amount) or not _card_ok(e, r) or (mine and its and mine != its) or days is None
+                or _refused(e, r)):
+            return None
+        return (days, -sim) if (days <= NEAR_DAYS and sim >= SIMILAR) or named else None
+
+    waiting = [e for e in paid if e.state != "matched"]
+    for r in gone:
+        if e := next((e for e in waiting if e not in done and _same_approval(e, r)), None):
+            tell(r, [e], True)
+    pairs = [(how, e.id, i, e, r) for i, r in enumerate(gone) if id(r) not in told
+             for e in waiting if (how := fit(e, r))]
+    best = []
+    for how, _, _, e, r in sorted(pairs, key=lambda p: p[:3]):
+        if e not in done and id(r) not in told:
+            tell(r, [e], False)
+            best.append((how[0], e, r))
+    for days, e, r in best:   # once every payment has its expense: who else it may be
+        tell(r, [e, *(x for x in paid if x not in done and (how := fit(x, r)) and how[0] <= days)], False)
+    return [told[id(r)] for r in gone if id(r) in told]
 
 
 # --------------------------------------------------------------------------- records
@@ -581,11 +639,10 @@ def ref_name(csv_path: Path, root: Path) -> str:
 
 
 def _other_statements(expenses: list[Expense], root: Path, names: dict, given: set[str]) -> list[CardRow]:
-    """Rows of the statements earlier matches point at: an overlapping or later statement repeats or
+    """Rows of the statements earlier matches (and refusals) point at: an overlapping or later statement repeats or
     cancels payments of theirs. One that is gone or broken now is left out."""
     base, rows = root.resolve().parent, []
-    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if e.state in ("matched", "candidate")
-                        and "#" in e.ref} - given):
+    for name in sorted({e.ref.rsplit("#", 1)[0] for e in expenses if "#" in e.ref} - given):
         path = (base / name).resolve()
         if path.is_relative_to(base) and path.is_file():
             try:
@@ -596,8 +653,9 @@ def _other_statements(expenses: list[Expense], root: Path, names: dict, given: s
 
 
 def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool = False) -> dict:
-    """Match the files together. Returns {"changes": [...], "no_receipt": [...], "cancelled": n rows left out as
-    cancelled, "cancelled_matched": expenses whose payment was cancelled, "cancel_unpaired": cancellations a person has
+    """Match the files together. Returns {"changes": [...], "no_receipt": [...], "unasked": the same and the rows
+    only a guess explains that is not in the records yet (nobody was asked), "cancelled": n rows left out as cancelled, "cancelled_matched": expenses whose payment was cancelled, "cancelled_unmatched": the same for expenses
+    no row matches (`cancelled_unmatched`), "cancel_unpaired": cancellations a person has
     to look at, "unread": payments whose date, amount (also blank or 0) or currency (`why`) cannot be read as won}."""
     cfg = cfg or config.load(start=root)
     expenses = load_expenses(root)
@@ -616,9 +674,11 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
     rows, left_out = drop_cancellations(merge_overlaps(all_rows))
     gone = {ref: r for r in left_out if r.amount > 0 for ref in (r.ref, *r.also)}
     cancelled_matched = [{"id": e.id, "ref": e.ref} for e in expenses
-                         if e.state == "matched" and e.ref in gone and _still_its_row(e, gone[e.ref])]
+                         if e.state == "matched" and e.ref in gone and _still_its_row(e, gone[e.ref])
+                         and e.data.get("payment_method") == "corp_card"]   # else paid another way since
     settled = {c["id"] for c in cancelled_matched}
     before = {e.id: e.state for e in expenses}
+    waiting = {e.id: e.ref for e in expenses if e.state == "candidate"}
     match_rows([e for e in expenses if e.id not in settled], rows, given)
     changes = [{"id": e.id, "path": str(e.path), "from": before[e.id], "state": e.state, "ref": e.ref,
                 "rule": e.rule} for e in expenses if e.changed]
@@ -626,9 +686,15 @@ def run(csv_paths: list[Path], root: Path, cfg: dict | None = None, write: bool 
         for e in expenses:
             if e.changed:
                 write_result(e)
+    guessed = {e.id for e in expenses if e.changed and e.state == "candidate"}
+    asked = {waiting[e.id] for e in expenses if e.id in waiting and e.state != "matched"}
+    unasked = [r.as_dict() for r in rows if here(r) and (not r.used_by or r.used_by in guessed)
+               and asked.isdisjoint((r.ref, *r.also))]
     unpaired = unpaired_cancellations([r for r in left_out if here(r)], rows, expenses)
     return {"changes": changes, "no_receipt": [r.as_dict() for r in rows if not r.used_by and here(r)],
+            "unasked": unasked,
             "cancelled": sum(1 for r in left_out if r.settled and here(r)), "cancelled_matched": cancelled_matched,
+            "cancelled_unmatched": cancelled_unmatched([r for r in left_out if r.cancelled and here(r)], expenses, settled),
             "cancel_unpaired": unpaired, "unread": unread}
 
 
@@ -669,10 +735,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n읽지 못한 행 ({len(result['unread'])}, 직접 확인)")
         for r in result["unread"]:
             print(f"- {r['date'] or '날짜 없음'} {r['amount']} {r['merchant']} ({r['ref']}, {UNREAD[r['why']]})")
-    if result["cancelled_matched"]:
-        print(f"\n결제가 취소된 지출 ({len(result['cancelled_matched'])}, 직접 확인)")
-        for c in result["cancelled_matched"]:
-            print(f"- {c['id']} ({c['ref']})")
+    gone = [f"{c['id']} ({c['ref']})" for c in result["cancelled_matched"]] + [
+        f"{', '.join(c['expenses'])} ({c['ref']}" + (")" if c["sure"] else ", 취소된 결제일 수 있음)" if len(c["expenses"]) == 1
+                                                   else ", 이 중 하나가 취소된 결제일 수 있음)")
+        for c in result["cancelled_unmatched"]]
+    if gone:
+        print(f"\n결제가 취소된 지출 ({len(gone)}, 직접 확인)")
+        for line in gone:
+            print(f"- {line}")
     if result["cancel_unpaired"]:
         print(f"\n어느 결제의 취소인지 확실하지 않은 행 ({len(result['cancel_unpaired'])}, 직접 확인)")
         for c in result["cancel_unpaired"]:

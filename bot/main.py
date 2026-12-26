@@ -143,6 +143,7 @@ class Secretary:
         actions.mail.write = self.write_followup
         actions.proactive.record = self.record_offer
         self.chase = ExpenseChase(self)
+        actions.match.refused = self.chase.refused
         self.invoices = Invoices(self)
         self.mywork = MyWork(store, people, messenger, actions.state.path, lambda: self.config().now())
         self.recent = dm_context.RecentDMs(actions.state.path)   # the last DM ask exchanges, for follow-ups

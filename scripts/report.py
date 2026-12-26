@@ -13,6 +13,7 @@ Reads the records and lists, person by person:
     approval covers, or only a rejected or cancelled one (사후 품의): only in the briefs (--owner)
     of the spender and of the approver, and not when the spender is the only approver
   - expenses waiting for the person who spent (needs_info, or a card match to confirm)
+  - expenses whose card payment was cancelled (scripts/match.py), until a person removes or corrects the record
   - card payments drafted from a statement without a receipt (소명 대기), by person;
     those paid more than 7 days ago go to the top of the brief
   - expenses in those lists that touch a company rule (aljal.toml [expense_rules]) are marked
@@ -164,13 +165,14 @@ def _final_statuses() -> dict[str, set]:
 
 def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None = None,
           cards: list[dict] | None = None, rules: dict | None = None, approval: dict | None = None,
-          bad_cards: list[str] | None = None, stands_in: bool = False) -> dict:
+          bad_cards: list[str] | None = None, stands_in: bool = False, cancelled: list[dict] | None = None) -> dict:
     """The brief as data. `cards` are card rows without a receipt (match.run(...)["no_receipt"]), shown whoever
     `owner` is: the caller passes them only for a reader who may see them (`sees_cards`).
     `rules` is aljal.toml [expense_rules]: expenses listed here that touch one carry their warnings.
     `approval` is [approval]: without it no expense is held against the threshold. `bad_cards`: statements that
     could not be read. `stands_in`: `owner` also gets the approvals, open expenses and renewals of people who left
-    (`sees_cards`)."""
+    (`sees_cards`). `cancelled`: every cancelled payment an expense stands for (`card_rows`); of these `owner` gets
+    their own expenses."""
     left = leavers(docs, today)
     soon = today + dt.timedelta(days=horizon)
     finals = _final_statuses()
@@ -293,6 +295,17 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
                                             "admin": r.get("관리자", ""), "monthly": r.get("월 비용", ""),
                                             **({"left": True} if nobody else {})})
 
+    expenses = {d["data"].get("id"): d["data"] for d in docs if d["data"].get("type") == "expense"} if cancelled else {}
+    for c in cancelled or []:
+        for i in c["expenses"]:
+            data = expenses.get(i, {})
+            nobody = left(data.get("owner"))
+            if data and (mine(data.get("owner")) or (stands_in and nobody)):
+                out["expenses_cancelled"].append(
+                    {"doc": i, "title": data.get("title"), "owner": data.get("owner"), "amount": data.get("amount"),
+                     "date": _str(data.get("date")), "ref": c["ref"], "sure": c["sure"],
+                     "others": [x for x in c["expenses"] if x != i],
+                     "approvals": [a.get("id") for a in asked if i in (a.get("expenses") or [])], **({"left": True} if nobody else {})})
     out["cards_without_receipt"] = list(cards or [])
     out["cards_unreadable"] = [{"file": name} for name in bad_cards or []]
 
@@ -302,7 +315,7 @@ def build(docs: list[dict], today: dt.date, horizon: int = 7, owner: str | None 
         out[k].sort(key=order("owner", "due", "doc"))
     out["approvals_pending"].sort(key=order("approver", "doc"))
     out["approvals_open"].sort(key=order("owner", "doc"))
-    for k in ("expenses_unapproved", "expenses_to_confirm", "explain_overdue", "expenses_to_explain"):
+    for k in ("expenses_unapproved", "expenses_cancelled", "expenses_to_confirm", "explain_overdue", "expenses_to_explain"):
         out[k].sort(key=order("owner", "date", "doc"))
     out["cards_without_receipt"].sort(key=lambda x: (x["date"], x["ref"]))
     out["renewals"].sort(key=lambda x: x["renews"])
@@ -355,6 +368,7 @@ TITLES = {
     "approvals_over": "재승인 필요 품의 (지출이 승인 금액의 110% 초과)",
     "expenses_unapproved": "사후 품의가 필요한 지출 (기준 금액 이상, 승인된 품의 없음. 쓴 사람이 확인 카드의 [사후 품의 올리기]로 올려요)",
     "approvals_open": "집행 중 품의",
+    "expenses_cancelled": "카드 결제가 취소된 지출",
     "expenses_to_confirm": "확인 대기 지출",
     "expenses_to_explain": "소명 대기 (영수증 없는 카드 결제)",
     "cards_without_receipt": "영수증 없는 카드 내역",
@@ -362,6 +376,18 @@ TITLES = {
     "review": "검토 대기 초안",
     "renewals": "30일 안에 갱신되는 서비스",
 }
+
+CANCELLED_HOW = ("취소가 맞으면 `records/expenses/`에서 그 ID의 파일을 지우고, 다른 방법으로 다시 냈으면 `payment_method`를 고치면 "
+                 "빠져요. 봇은 지우지 않아요.")
+
+
+def _cancelled_line(x: dict) -> str:
+    how = (f"카드 내역 {x['ref']} 결제가 취소됐어요" if x["sure"] else
+           f"카드 내역 {x['ref']} 결제의 취소일 수 있어요" + (f" ({', '.join(x['others'])}일 수도 있어요)" if x["others"] else ""))
+    if x["approvals"]:   # it would block every later receipt of that approval
+        how += f". 지울 때 {', '.join(x['approvals'])}의 `expenses`에서도 이 ID를 빼 주세요"
+    return f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): {how}{_marks(x)}"
+
 
 LINES = {
     "tasks_overdue": _task_line,
@@ -374,6 +400,7 @@ LINES = {
     "approvals_open": lambda x: f"- {x['owner']} {x['doc']} {x['title']}: {x['line']}",
     "expenses_unapproved": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
                                      f"{x['why']}, 승인자 {x['approver']}",
+    "expenses_cancelled": _cancelled_line,
     "expenses_to_confirm": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}): "
                                      f"{x['check']}{_marks(x)}",
     "explain_overdue": lambda x: f"- {x['owner']} {x['doc']} {x['title']} {_won(x['amount'])} ({x['date']}, "
@@ -415,6 +442,8 @@ def to_markdown(rep: dict, today: dt.date, owner: str | None) -> str:
             if key in PER_PERSON:   # "소명 대기 N건" for each person
                 counts = collections.Counter(shown(x)["owner"] for x in rep[key])
                 head += ": " + ", ".join(f"{who} {n}건" for who, n in sorted(counts.items()))
+            if key == "expenses_cancelled":
+                head += "\n" + CANCELLED_HOW
             if key == "review":
                 head += "\n" + _review_how(rep[key])
             lines += [head, ""] + [LINES[key](shown(x)) for x in rep[key]] + [""]
@@ -464,11 +493,11 @@ def sees_cards(owner: str | None, cfg: dict) -> bool:
     return owner is None or (not cfg["brief"]["channel"] and owner == cfg["approval"]["approver"])
 
 
-def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], list[str]]:
-    """(card rows no expense explains, statements that cannot be read), matching in memory only (nothing is
-    written). A broken statement stops neither the brief nor the other statements."""
+def card_rows(root: Path, files: list[Path], cfg: dict) -> tuple[list[dict], list[str], list[dict]]:
+    """(card rows no record explains, not even as a guess, statements that cannot be read, cancelled payments that expenses still stand
+    for), matching in memory only (nothing is written). A broken statement stops neither the brief nor the others."""
     if not files:
-        return [], []
+        return [], [], []
     import match  # only needed when there are statements
     good, bad = [], []
     for f in files:
@@ -479,7 +508,11 @@ def unreceipted_cards(root: Path, files: list[Path], cfg: dict) -> tuple[list[di
         except (match.CardFileError, OSError) as e:
             print(f"warning: card statement skipped: {e}", file=sys.stderr)
             bad.append(name)
-    return match.run(good, root, cfg, write=False)["no_receipt"] if good else [], bad
+    if not good:
+        return [], bad, []
+    found = match.run(good, root, cfg, write=False)
+    return found["unasked"], bad, [{"ref": c["ref"], "expenses": [c["id"]], "sure": True}
+                                      for c in found["cancelled_matched"]] + found["cancelled_unmatched"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -503,11 +536,14 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"config error: {e}")
     today = dt.date.fromisoformat(args.today) if args.today else config.today(cfg)
     docs = load(root)
-    cards, bad = [], []
+    cards, bad, cancelled = [], [], []
     team = sees_cards(args.owner, cfg)
-    if not args.no_cards and team:
-        cards, bad = unreceipted_cards(root, card_files(root, args.cards), cfg)
-    rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad, team)
+    if not args.no_cards:
+        cards, bad, cancelled = card_rows(root, card_files(root, args.cards), cfg)
+        if not team:
+            cards, bad = [], []
+    rep = build(docs, today, args.days, args.owner, cards, cfg["expense_rules"], cfg["approval"], bad, team,
+                cancelled)
     if args.format == "json":
         print(json.dumps({"today": str(today), "owner": args.owner, **rep}, ensure_ascii=False, indent=2))
     elif args.format in ID_COLUMNS:

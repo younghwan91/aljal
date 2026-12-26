@@ -1734,6 +1734,10 @@ class State(StateDB):
         with self._db() as db:
             db.execute("INSERT OR IGNORE INTO sent (key, at) VALUES (?, ?)", (key, self._now()))
 
+    def unmark_sent(self, key: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM sent WHERE key = ?", (key,))
+
     def card(self, doc_id: str) -> tuple[str, str] | None:
         with self._db() as db:
             row = db.execute("SELECT channel, ts FROM cards WHERE doc_id = ?", (doc_id,)).fetchone()

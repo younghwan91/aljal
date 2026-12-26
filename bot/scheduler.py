@@ -8,6 +8,7 @@
   missed still goes out within BRIEF_LATE, also past midnight; one that quiet hours hold overnight goes out the next
   morning (Friday's on Saturday). On Mondays the weekly summary (`scripts/mywork.py --weekly`:
   overdue and open tasks, this week's promises, last week's decisions) goes first, when it lists anything.
+  An expense whose card line is a guess gets its question with buttons once, a few a day (match_ask.py).
   A person who connected a calendar (calendars.py) then gets the pre-meeting brief (scripts/prep.py) of each
   external meeting still ahead today that the records know about, one card each, at most two.
 - Every 30 minutes, Discord: each person's pinned 내 할 일 DM is edited in place (bot/mywork.py).
@@ -39,7 +40,7 @@ import re
 import threading
 from typing import Callable
 
-from . import approvals, calendars, cards, mail_followup, meter, person_settings, retention, routines, task_followups
+from . import approvals, calendars, cards, mail_followup, match_ask, meter, person_settings, retention, routines, task_followups
 from .mywork import MyWork
 from .config import AppConfig, config_script
 from .messenger import Card, Messenger
@@ -153,7 +154,7 @@ class Scheduler:
                     or prefs.quiet_at(now.time()) or not self._settings_readable():
                 continue
             self.state.mark_sent(key)   # one try a day, like the team post
-            for job in ([self._weekly_dm] if day.weekday() == 0 else []) + [self._brief_dm, self._meeting_prep_dm]:
+            for job in ([self._weekly_dm] if day.weekday() == 0 else []) + [self._brief_dm, self._match_dm, self._meeting_prep_dm]:
                 try:
                     sent += job(person)
                 except (json.JSONDecodeError, ScriptError) as e:
@@ -185,6 +186,11 @@ class Scheduler:
             return 0
         self._dm(self.people.address(person), mine)
         return 1
+
+    def _match_dm(self, person) -> int:
+        """The card lines the brief asks "이 맞는지" about, as cards with buttons, once each, a few a day (match_ask.py)."""
+        return match_ask.ask_waiting(self.store, self.people, self.messenger, self.state, person.handle,
+                                     self.clock().date())
 
     def _meeting_prep_dm(self, person) -> int:
         """Today's external meetings on the person's calendar: the pre-meeting brief of each (calendars.py)."""
