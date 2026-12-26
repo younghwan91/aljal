@@ -316,6 +316,20 @@ class SlackInvoiceTests(unittest.TestCase):
         self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach"])
         self.assertTrue(self.doc("EXP-20261206-01")["attachment"].startswith("attachments/receipts/2026/12/"))
 
+    def test_a_pdf_of_another_payment_is_read_as_an_invoice(self):
+        f, body = expense("EXP-20261106-01", "@jun", "카카오T택시", 18700, status="needs_info", method="corp_card",
+                          card_last4="4821", match_state="matched", match_ref="cards/c.csv#3", evidence="none")
+        f["created_by"] = "agent"
+        fakes.write_record(self.root, "expenses", f, body)
+        self.state.wait_photo(JUN, "EXP-20261106-01")
+        self.l1.answers["receipt_attach"] = self.l1.answers["invoice"]
+        self.upload(PDF)
+        self.assertEqual([r[0] for r in self.l1.runs], ["receipt_attach", "invoice"])
+        self.assertFalse(self.doc("EXP-20261106-01").get("attachment"))
+        self.assertTrue(self.by_invoice("WK-2026-1209")["attachment"].startswith("attachments/invoices/"))
+        self.upload(PDF, ts="1796605300.000100")              # still unconfirmed: its owner gets the card again
+        self.assertEqual(len(self.cards_to("DU0SEO")), 2)
+
     def test_photos_sent_with_a_pdf_are_receipts(self):
         self.upload(PDF, more=(("r.jpg", "image/jpeg", b"\xff\xd8 photo"),))
         self.assertEqual([r[0] for r in self.l1.runs], ["receipt", "invoice"])
