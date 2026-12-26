@@ -4,13 +4,15 @@ purchase gets one "기록할까요?" card in its thread; no agent run until a bu
 Detection on realistic messages first (hits and the near misses that must stay quiet), then the router, then
 the whole path on Slack (card, once per message, hourly cap, who may press, the flow it runs) and on Discord.
 """
+import contextlib
 import datetime as dt
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from bot import cards, proactive
 from bot.actions import Actions
-from bot.agent import PendingQuestions
+from bot.agent import AgentOutcome, PendingQuestions
 from bot.config import Settings, load_app_config, load_settings
 from bot.main import Secretary
 from bot.messenger import Incoming
@@ -241,6 +243,29 @@ class SlackOfferTests(unittest.TestCase):
         self.assertIn("skills/decision-record/SKILL.md", prompt)
         doc = self.store.read("DEC-0001")[0]
         self.assertEqual((doc["status"], doc.get("decided_by")), ("proposed", None))
+
+    def test_a_run_that_fails_gives_the_buttons_back(self):
+        def fail(prompt, ctx):
+            raise RuntimeError("down")
+        self.say(DECISIONS[0])
+        failed = lambda *a, **kw: AgentOutcome(False, "잠시 뒤에 다시 해 주세요.", [], [])  # noqa: E731
+        for name, run in {"an API error": failed, "a bug": fail}.items():
+            with self.subTest(name), mock.patch.object(self.agent, "run", run), \
+                    (self.assertLogs("aljal", "ERROR") if run is fail else contextlib.nullcontext()):
+                self.assertEqual(self.click(cards.PROACTIVE_DECISION, MINJI), "ok")
+                update = self.slack.named("chat_update")[-1]
+                self.assertTrue([b for b in update["blocks"] if b["type"] == "actions"])
+                self.assertIn("다시 눌러", update["blocks"][-1]["elements"][0]["text"])
+        self.agent.behaviour = decide
+        self.assertEqual(self.click(cards.PROACTIVE_DECISION, MINJI), "ok")
+        self.assertIsNotNone(self.store.read("DEC-0001"))
+
+    def test_a_run_that_fails_after_saving_stays_closed(self):
+        self.say(DECISIONS[0])
+        half = lambda *a, **kw: AgentOutcome(False, "멈췄어요.", ["DEC-0001"], [])  # noqa: E731
+        with mock.patch.object(self.agent, "run", half), mock.patch.object(self.sec, "finish"):
+            self.click(cards.PROACTIVE_DECISION, MINJI)
+        self.assertEqual(self.click(cards.PROACTIVE_DECISION, MINJI), "stale")
 
     def test_approval_button_and_ignore(self):
         self.say(PURCHASES[0])

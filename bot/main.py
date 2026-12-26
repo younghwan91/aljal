@@ -962,9 +962,13 @@ class Secretary:
         try:
             outcome = self.agent.run(prompt, ctx)
             self.finish(route, ctx, outcome)
-        except Exception:  # the card is closed; say so in the thread instead of going quiet
+            failed = not outcome.ok and not (outcome.created or outcome.updated)
+        except Exception:  # say so in the thread instead of going quiet
+            failed = not (ctx.created or ctx.updated)
             log.exception("proactive %s on %s failed", flow, offer["message"])
             self.say(route, "기록하다가 문제가 생겼어요. 저를 불러서 다시 말해 주세요.")
+        if failed:
+            self.actions.proactive.reopen(str(offer["id"]), "기록하지 못했어요. 다시 눌러 주세요.")
 
     def flow_approval(self, route: Route) -> None:
         self._text_flow(route, "approval")
