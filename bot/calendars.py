@@ -424,6 +424,10 @@ class Calendars:
     def connected(self, handle: str | None) -> bool:
         return self.db.get(handle) is not None
 
+    def state(self, handle: str) -> str:
+        """For 내 설정: "" not connected, "unreadable", or "ok". May download the calendar."""
+        return "" if not self.connected(handle) else "unreadable" if self.feed(handle) is None else "ok"
+
     def _load(self, url: str) -> Feed:
         try:
             data = self.fetch(url)
@@ -724,7 +728,7 @@ def on_message(sec: "Secretary", route: "Route") -> None:
             return
         if cal.connected(person.handle):
             card = person_settings.settings_card(person.handle, sec.actions.prefs.get(person.handle),
-                                                 sec.config().brief.time, calendar=True)
+                                                 sec.config().brief.time, calendar=cal.state(person.handle))
             sec.messenger.send_dm(route.user, card)
             if not route.is_dm:
                 sec.say(route, "캘린더 설정은 DM으로 보냈어요.")
@@ -804,7 +808,7 @@ class Buttons:
         gone = self.a.calendars.disconnect(handle)
         if click.channel and click.message:
             card = person_settings.settings_card(handle, self.a.prefs.get(handle), self.a.config().brief.time,
-                                                 calendar=False)
+                                                 calendar="")
             note = "캘린더 연결을 끊었어요. 주소도 지웠어요" if gone else "이미 끊겨 있어요"
             self.a.redraw(click.channel, click.message, card.noted(f"{note} — {self.a._stamp()}"))
         return "ok" if gone else "stale"

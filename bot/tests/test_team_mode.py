@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
+from bot import calendars, l1, llm, main, meter, repo_tools, staff, team_memory, team_notes
 from bot.config import Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
@@ -492,8 +492,17 @@ class TeamModeTests(TeamBase):
         self.assertEqual(self.send(fd.message(D_JUN, "법인카드요", channel=OPS_CHANNEL, guild=True)), "answer")
         self.assertEqual(asked.result(1), "법인카드요")
         ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
-        self.assertIsNone(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)))   # never to a model
+        self.assertEqual(self.send(fd.message(D_JUN, ical, channel=OPS_CHANNEL, guild=True)), "calendar")   # never to a model
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
+
+    def test_a_calendar_address_an_owner_posts_unaddressed_is_warned_about(self):
+        ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
+        for n, line in enumerate((ical, f"@Taylor {ical} 이 일정 봐 줘"), 1):
+            self.assertEqual(self.send(fd.message(D_MINJI, line, channel=OPS_CHANNEL, guild=True)), "calendar")
+            self.assertEqual([m.content for m in self.client.sent], [calendars.NOT_IN_DM] * n)
+        self.assertFalse(self.bot.actions.calendars.connected("@minji"))
+        self.assertIsNone(self.send(fd.message(D_MINJI, ical, channel="300000000000000099", guild=True)))
+        self.assertEqual((self.turns(), self.llm.calls), ([], []))
 
     def test_an_order_or_a_stop_word_is_no_answer_to_a_waiting_question(self):
         for line, kind in (("@Taylor 배포 일정 정리해 줘", "team"), ("멈춰", "team"), ("@jun", "answer"),
