@@ -425,8 +425,13 @@ class Calendars:
         return self.db.get(handle) is not None
 
     def state(self, handle: str) -> str:
-        """For 내 설정: "" not connected, "unreadable", or "ok". May download the calendar."""
-        return "" if not self.connected(handle) else "unreadable" if self.feed(handle) is None else "ok"
+        """For 내 설정: "" not connected, "unreadable" when the last read failed, or "ok". Never downloads: the card
+        must not wait for the calendar's host."""
+        if not self.connected(handle):
+            return ""
+        with self._lock:
+            hit = self._cache.get(handle)
+        return "unreadable" if hit and hit[3] is None else "ok"
 
     def _load(self, url: str) -> Feed:
         try:
@@ -709,6 +714,7 @@ HOW_TO = ("캘린더를 연결하면 영수증 시각 근처 일정으로 용도
           "• 주소는 봇에만 저장하고 기록·로그에는 남기지 않아요. 끊으려면 `내 설정`에서 [캘린더 끊기]를 누르세요.")
 NOT_IN_DM = ("캘린더 비밀 주소는 저와의 DM으로만 받아요. 여기 올린 주소는 저장하지 않았어요. 다른 사람도 볼 수 있으니 "
              "메시지를 지우고, Google 캘린더의 '캘린더 통합'에서 비밀 주소를 재설정한 뒤 새 주소를 DM으로 보내 주세요.")
+REST_NOT_DONE = "함께 쓴 말은 아직 처리하지 않았어요. 부탁이 있으면 주소를 빼고 다시 보내 주세요."
 NOT_HTTPS = ("https:// 로 시작하는 캘린더 주소만 받아요. 저장하지 않았어요. 보낸 메시지는 지워도 돼요.")
 CONNECTED = ("캘린더를 연결했어요 (읽기만 해요). 앞으로 일주일 일정 {n}개가 보여요.\n"
              "• 주소는 이 봇의 상태 DB에만 두고 기록·로그·답장에는 남기지 않아요. 보낸 메시지는 지워도 돼요.\n"
@@ -737,7 +743,8 @@ def on_message(sec: "Secretary", route: "Route") -> None:
         return
     if not route.is_dm:
         log.warning("a calendar address was posted outside a DM by %s in %s; not stored", route.user, route.channel)
-        sec.say(route, NOT_IN_DM)
+        rest = re.sub(r"<[@#!][^>]*>|@[\w-]+", " ", URL.sub(" ", route.text))   # without addresses and mentions
+        sec.say(route, f"{NOT_IN_DM}\n{REST_NOT_DONE}" if re.search(r"\w", rest) else NOT_IN_DM)
         return
     person = sec._who(route)
     if not person:

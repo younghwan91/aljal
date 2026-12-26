@@ -499,7 +499,10 @@ class TeamModeTests(TeamBase):
         ical = "https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/private-abc/basic.ics"
         for n, line in enumerate((ical, f"@Taylor {ical} 이 일정 봐 줘"), 1):
             self.assertEqual(self.send(fd.message(D_MINJI, line, channel=OPS_CHANNEL, guild=True)), "calendar")
-            self.assertEqual([m.content for m in self.client.sent], [calendars.NOT_IN_DM] * n)
+            self.assertEqual(len(self.client.sent), n)
+        alone, order = (m.content for m in self.client.sent)
+        self.assertEqual(alone, calendars.NOT_IN_DM)
+        self.assertEqual(order, f"{calendars.NOT_IN_DM}\n{calendars.REST_NOT_DONE}")   # its other words are not lost silently
         self.assertFalse(self.bot.actions.calendars.connected("@minji"))
         self.assertIsNone(self.send(fd.message(D_MINJI, ical, channel="300000000000000099", guild=True)))
         self.assertEqual((self.turns(), self.llm.calls), ([], []))

@@ -207,7 +207,7 @@ def settings_card(handle: str, prefs: Prefs, default_brief: str, calendar: str |
     lines = tuple(f"{label}: {current(key, prefs, default_brief)}" for key, label in KEYS.items())
     if calendar is not None:
         lines += ({"ok": "캘린더: 연결됨 (읽기만 해요)",
-                   "unreadable": "캘린더: 연결했지만 지금 읽지 못해요. 계속 이러면 비공개 주소를 새로 복사해 저에게 DM으로 보내 주세요"}
+                   "unreadable": "캘린더: 연결했지만 마지막으로 볼 때 읽지 못했어요. 계속 이러면 비공개 주소를 새로 복사해 저에게 DM으로 보내 주세요"}
                   .get(calendar, "캘린더: 연결 안 됨 (`캘린더`라고 말하면 연결 방법을 알려 드려요)"),)
     lines += ("바꾸려면 `아침 9시 반에 브리핑 줘`, `밤 10시부터 아침 8시까지 연락하지 마`, `메일은 간결하게 써줘`처럼 "
               "말해 주세요.", PRIVATE)

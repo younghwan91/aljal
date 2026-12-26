@@ -478,12 +478,16 @@ class SlackTests(unittest.TestCase):
         self.connect()
         self.cal._cache.clear()
         self.fetch.error = OSError(f"could not reach {URL}")
+        reads = len(self.fetch.urls)
+        self.assertIn("캘린더: 연결됨", self.settings_card()["blocks"][0]["text"]["text"])
+        self.assertEqual(len(self.fetch.urls), reads)   # the card never waits for the calendar's host
+        self.cal.feed("@jun")
         card = self.settings_card()
-        self.assertIn("지금 읽지 못해요", card["blocks"][0]["text"]["text"])
+        self.assertIn("마지막으로 볼 때 읽지 못했어요", card["blocks"][0]["text"]["text"])
         self.assertIn(cards.CALENDAR_DISCONNECT, repr(card))
         self.assertNotIn(SECRET, repr(card))
         self.on_event(dm("캘린더", ts="1796605900.000100"))
-        self.assertIn("지금 읽지 못해요", repr(self.slack.posts_to(f"D{JUN}")[-1]))
+        self.assertIn("마지막으로 볼 때 읽지 못했어요", repr(self.slack.posts_to(f"D{JUN}")[-1]))
 
     def test_my_settings_shows_connected_never_the_address(self):
         card = self.settings_card()
