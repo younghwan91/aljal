@@ -469,6 +469,8 @@ class SlackChaseTests(unittest.TestCase):
                 "amount": 12000, "approver": "@minji", "payment_method": "corp_card"}, body="## 목적\n\n커피\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n| 커피 | 1 | 12000 | 12000 |\n\n## 첨부\n\n없음\n")
             self.assertTrue(made.ok, made.errors)
             self.assertTrue(self.store.update(self.B, {"approval": made.id}).ok)
+            fakes.write_record(self.root, "approvals", dict(APPROVAL, id="APR-0099", owner="@jun"), APPROVAL_BODY)
+            self.assertTrue(self.store.update(self.A, {"approval": "APR-0099"}).ok)
 
         def referred():
             body = self.store.read("EXP-20261201-01")[1]
@@ -489,6 +491,38 @@ class SlackChaseTests(unittest.TestCase):
                     for english in ("already", "not updated", "duplicate", "records/"):
                         self.assertNotIn(english, reply)
                     self.assertEqual(bool(self.doc(self.A).get("attachment")), data == b"taken again")
+
+    def test_the_approval_of_the_removed_draft_moves_to_the_one_that_stays(self):
+        """The approval names the removed one in `expenses` and in its text, as [사후 품의 올리기] writes it."""
+        for on_a in (False, True):
+            for data in (b"a late receipt", b"taken again"):
+                with self.subTest(on_a=on_a, data=data):
+                    self.setUp()
+                    self.warned()
+                    fakes.write_record(self.root, "approvals", dict(APPROVAL, id="APR-0099", owner="@jun", expenses=[self.B]),
+                                       APPROVAL_BODY + f"\n사후 품의: 이미 결제했다 (`{self.B}`).\n")
+                    for i in (self.B, self.A)[:1 + on_a]:
+                        self.assertTrue(self.store.update(i, {"approval": "APR-0099"}).ok)
+                    reply = self.send_photo(data)
+                    self.assertIn("같은 결제라서 지우고", reply)
+                    self.assertEqual("품의 `APR-0099`" in reply, not on_a)
+                    self.assertIsNone(self.store.read(self.B))
+                    self.assertEqual(self.doc(self.A)["approval"], "APR-0099")
+                    apr, body = self.store.read("APR-0099")
+                    self.assertEqual(apr["expenses"], [self.A])
+                    self.assertIn(f"(`{self.A}`)", body)
+                    self.assertIn(", ok", self.script("validate.py", "records"))
+                    self.assertEqual(fakes.git_status(self.root), "")
+
+    def test_two_different_approvals_keep_both_drafts_and_are_named(self):
+        self.warned()
+        for i, apr in ((self.A, "APR-0098"), (self.B, "APR-0099")):
+            fakes.write_record(self.root, "approvals", dict(APPROVAL, id=apr, owner="@jun"), APPROVAL_BODY)
+            self.assertTrue(self.store.update(i, {"approval": apr}).ok)
+        reply = self.send_photo()
+        self.assertIn("APR-0098", reply)
+        self.assertIn("APR-0099", reply)
+        self.assertIsNotNone(self.store.read(self.B))
 
     def test_a_photo_that_cannot_be_read_again_or_is_no_receipt_changes_nothing(self):
         for name, answer in {"no receipt": fakes.not_an_expense(), "failed": l1.L1Error("지금은 읽지 못해요.")}.items():
