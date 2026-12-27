@@ -343,6 +343,19 @@ bot tests, ruff and validate.
   - A non-owner's text over 2,000 characters in the leads channel gets no answer; `이미 상의해서 정했어요` with two leads
     named can open a discussion; `records-search` in `policy.yaml` does not name the exception for AI staff.
 
+## Release v0.5.0 (2026-12-28)
+
+#203 to #207, the first release after the owner began using the bot on a real Discord server.
+
+- Leads channel: a text that names nobody goes to the first team that is on (#203); talk is answered in the channel and
+  a thread opens only for work (#204).
+- Development from a task card: [개발 시작], a confirm card, then Claude Code in Orca on the bot's computer, and the PR
+  link back in the thread (#205). Off until `[dev] repos` is set.
+- README cut to a front page with three drawn chat GIFs; the long parts are in `docs/guide.md` (#206, #207).
+- Checked: every PR passed CI; #204 was tried live on Haiku; the host program made one real pull request through Orca.
+- Not checked: the [개발 시작] and [이대로 시작] buttons were pressed only with the fake Discord client, never on a real
+  server. Development is not isolated: Claude Code runs as the user, with a deny list and its automatic check.
+
 ## Open
 
 - "멈춰" and [멈춤]: a turn already running still writes its records, cards and project lines, and a report already
