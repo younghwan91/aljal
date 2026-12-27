@@ -112,6 +112,7 @@ KEPT: dict[str, str] = {
     "teams_users": "user conversation service_url tenant_id at",
     "teams_cards": "conversation value message at",
     "retention_marks": "key",
+    "dev_jobs": "id task repo user channel message thread state",   # work started from a task card
 }
 
 _LOCK = threading.Lock()   # one sweep at a time: several messengers share these files (hub.py)

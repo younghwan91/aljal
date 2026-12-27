@@ -1152,6 +1152,7 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     [[team]] or the team settings have errors (team mode off, the admin is told, everything else works)."""
     from . import staff                       # loads scripts/org.py and config.py next to bot/: team mode only
     from .collab import Collab
+    from .dev_start import DevDesk
     from .reports import Buttons
     from .staff_runner import StaffRunner
     org, errors, warnings = staff.load_org(settings.records_dir)
@@ -1181,6 +1182,8 @@ def _team_mode(settings: Settings, people: People, messenger: Messenger, agent: 
     runner = StaffRunner(agent, lambda: org, queue, memory, desk.post, secretary.finish_cards, desk.refuse,
                          collab=collab)
     secretary.team = desk
+    dev_team = next((t.channel for t in org.teams.values() if t.name.casefold() == "dev"), "")
+    secretary.actions.dev = DevDesk(secretary.actions, lambda: org.owners, lambda: dev_team or org.leads_channel)
     log.info("team mode: %s", ", ".join(f"{t.name} ({t.lead})" for t in org.teams.values()))
     return dispatcher
 
@@ -1248,6 +1251,7 @@ def build(settings: Settings, messenger: Messenger, store: RecordStore | None = 
         secretary.changed_teams = ChangedTeams(secretary)   # before the settings are read: no change falls in between
     dispatcher = _team_mode(settings, people, messenger, runner, secretary, config) \
         if messenger.name == "discord" else None
+    scheduler.dev = actions.dev
     return Bot(settings, store, people, state, questions, agent, actions, secretary, scheduler, dispatcher)
 
 

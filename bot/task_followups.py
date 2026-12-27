@@ -238,7 +238,7 @@ class TaskFollowups:
             return outcome
         doc, body = loaded
         if cards.changed(click.value, cards.task_fingerprint(doc)):
-            return self.a._outdated(click, cards.task_card(doc, body))
+            return self.a._outdated(click, self.a.task_card(doc, body))
         today = self._today()
         new_due = max(due_of(doc, today), today) + dt.timedelta(days=1)
         return self._owner_moved_due(doc, body, new_due, click, "하루 미루기", "postponed")
@@ -280,7 +280,7 @@ class TaskFollowups:
             return self.a._invalid(click, res.errors)
         new, new_body = self.a.store.read(doc["id"])
         self.a.redraw(click.channel, click.message,
-                      cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
+                      self.a.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
         if doc.get("requested_by") != owner:
             self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {_title(doc)}의 기한을 "
                                                    f"{doc.get('due')} → {new_due}로 바꿨어요 ({how}).")
