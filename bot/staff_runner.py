@@ -63,6 +63,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PIN_HEAD = "[원래 요청] "
+EARLIER_HEAD = "[이 채널에서 조금 전에 오간 말. 지금 온 말이 이어지는 것이면 참고하고, 아니면 무시]"
+EARLIER = dt.timedelta(hours=3)   # how far back, and of how many conversations and lines
+EARLIER_CONVERSATIONS, EARLIER_LINES = 6, 10
 HEARD_HEAD = "[그 사이 이 스레드에서 다른 사람·직원이 한 말]"
 STATUS_OF_STOP = {"end_turn": "done", "loop": "loop"}   # any other stop: the turn did not finish -> failed
 # the loop's stop reasons of a failed turn, as dispatcher.STOP_CODES; one not here (the API's next one): other_stop
@@ -332,7 +335,7 @@ class StaffRunner:
         if first_person and not turn.web_turn:
             self.memory.pin(member.handle, turn.history, first_person)   # the first one ever is kept
         if not turn.web_turn:
-            said = [*self._heard(member, turn, state), *said]
+            said = [*self._earlier(member, turn), *self._heard(member, turn, state), *said]
         messages = self._window(member, turn, said, now, tags, state, block)
         state.sent, state.first_added = messages, len(messages)
         if turn.web_turn:
@@ -369,6 +372,9 @@ class StaffRunner:
             notes = (self._handed(member, org, turn, reply, res.stop), self.collab.reports.progress(member, turn))
             if note := "\n".join(filter(None, notes)):
                 reply += "\n\n" + note
+        if self.collab is not None and (ctx.outside_read or ctx.drafts):   # goes on with a file: in a thread of its own
+            self.collab.desk.open_work(turn)
+            ctx.thread = turn.thread
         if turn.kind != DISCUSS:
             try:
                 retried(lambda: self.post(member, turn, reply))
@@ -462,6 +468,15 @@ class StaffRunner:
         for tool in tools:
             if tool["name"] == "web_fetch":
                 tool["url_sources"] = {**tool["url_sources"], "user_input": {"type": mode}}
+
+    def _earlier(self, member: Staff, turn: Turn) -> list[str]:
+        """What was just said in the channel, for a message that begins a conversation there: a person goes on talking
+        without a thread. What was written after outside text stays in the thread it was written in."""
+        if turn.kind != "ask" or turn.source != "person":
+            return []
+        found = self.queue.before(turn, self.now() - EARLIER, EARLIER_CONVERSATIONS)
+        lines = self.memory.last_lines(found, EARLIER_LINES) if found else []
+        return [EARLIER_HEAD, *(self._from(member, speaker, line) for speaker, line in lines)] if lines else []
 
     def _heard(self, member: Staff, turn: Turn, state: _Run) -> list[str]:
         """What others said in this thread since the member's last turn here, under its heading. Outside text a

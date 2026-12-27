@@ -19,7 +19,7 @@ from bot.tests.test_agent_loop import reply, server, text, usage
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, CASEY_AS, MIKA, MKT_CHANNEL, NORA, PRODUCT_CHANNEL, TAYLOR,
                                           CollabBase, assigns, calls, everything, result_of, said_in, says, tools_of)
 from bot.tests.test_staff_runner import Crash
-from bot.tests.test_team_mode import LEADS, TEAMS
+from bot.tests.test_team_mode import LEADS, TEAMS, in_threads
 
 TAYLOR_AS, NORA_AS = "Taylor (Product · Lead)", "Nora (Product · Product manager)"
 MKT_NOTE = "한빛정밀 견적 하한은 7천만 원이에요"
@@ -389,6 +389,7 @@ class AskTeamTests(RequestBase):
         self.assertIn("초안이에요.", posted)
         self.assertNotIn(MKT_NOTE, posted)
 
+    @in_threads
     def test_another_team_called_into_a_thread_does_not_hear_note_lines(self):
         self.note("Marketing", MKT_NOTE)
         self.llm.add(CASEY, says(f"확인했어요.\n{MKT_NOTE}"))
@@ -751,6 +752,7 @@ class RequestRestartTests(RequestBase):
         self.assertIn("요청한 팀: Product", given)
         self.assertNotIn(PRODUCT_NOTE, given)
 
+    @in_threads
     def test_a_line_of_a_team_turned_off_since_is_heard_without_its_notes(self):
         self.note("Product", PRODUCT_NOTE)
         self.build()
@@ -784,6 +786,7 @@ class RequestRestartTests(RequestBase):
         self.assertIn("1월 11일", "\n".join(said_in(self.llm.of(CASEY)[0])))
         self.assertEqual(self.llm.of(TAYLOR), [])
 
+    @in_threads
     def test_a_request_turn_faster_than_settle_keeps_its_answer_and_decline(self):
         self.stopped()
         msg = self.ask("@Casey 확인해 줘")

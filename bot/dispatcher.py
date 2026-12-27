@@ -116,6 +116,15 @@ PHASES = frozenset({"start", "end", "error"})
 SOURCES = frozenset({"person", "staff"})
 
 
+REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
+
+
+def asked_message(conversation: str) -> str | None:
+    """The message a conversation without a thread began with."""
+    message = conversation.removeprefix(REPLY)
+    return message if message.isdigit() else None
+
+
 def turn_id() -> str:
     return "T" + secrets.token_hex(6)
 
@@ -138,7 +147,8 @@ class Turn:
     id: str                   # "" until enqueued
     staff: str
     team: str
-    conversation: str         # the thread id (or reply:<message id>)
+    conversation: str         # the thread id, also before the thread is there: Discord gives a thread the id of the
+                              # message it is opened on (or reply:<message id> where none could be opened)
     channel: str
     thread: str | None
     source: str               # person | staff: who made this turn
@@ -426,6 +436,24 @@ class TurnQueue(StateDB):
             row = db.execute(f"SELECT {COLUMNS} FROM turns WHERE conversation = ? ORDER BY rowid LIMIT 1",
                              (conversation,)).fetchone()
         return _turn(row) if row else None
+
+    def set_thread(self, conversation: str, thread: str) -> None:
+        """A thread was opened on the message this conversation began with: its turns answer there from now on."""
+        with self._db() as db:
+            db.execute("UPDATE turns SET thread = ? WHERE conversation = ? AND thread IS NULL", (thread, conversation))
+
+    def before(self, turn: Turn, since: dt.datetime, limit: int) -> list[str]:
+        """The newest `limit` conversations a person began in the turn's channel since `since`, before this turn, and
+        that have no thread of their own, oldest first; none when the turn is not the first of its own."""
+        after = since.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        with self._db() as db:
+            if db.execute("SELECT 1 FROM turns WHERE conversation = ? AND rowid < (SELECT rowid FROM turns WHERE id = ?)",
+                          (turn.conversation, turn.id)).fetchone():
+                return []
+            rows = db.execute("SELECT conversation FROM turns WHERE channel = ? AND thread IS NULL AND created_at >= ? "
+                              "AND source = 'person' AND rowid < (SELECT rowid FROM turns WHERE id = ?) GROUP BY conversation "
+                              "ORDER BY MAX(rowid) DESC LIMIT ?", (turn.channel, after, turn.id, limit)).fetchall()
+        return [c for (c,) in reversed(rows)]
 
     def outcome_of(self, turn: str) -> str:
         """The turn's status, or that of the turn it was merged into; "" when there is no such turn."""
