@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 from bot import cards, dev_start  # noqa: E402
 
 WIDTH = 760
+SPEED = 3   # the scenes below are timed for reading every word; the GIFs play this many times faster
 PEOPLE = {"민지": "#8b6f47", "준": "#4a7a8c"}
 STAFF = {"aljal": "Secretary · Lead", "Taylor": "Product · Lead", "Casey": "Marketing · Lead"}
 CSS = """
@@ -85,7 +86,7 @@ class Scene:
     def shot(self, seconds: float) -> None:
         foot = f"<footer>{markup(self.box)}▏</footer>" if self.box else "<footer class=e>메시지 보내기</footer>"
         self.frames.append((f"<!doctype html><meta charset=utf-8><style>{CSS}</style><header>{self.head}</header>"
-                            f"<main>{''.join(self.items)}</main>{foot}", seconds))
+                            f"<main>{''.join(self.items)}</main>{foot}", seconds / SPEED))
 
     def room(self, name: str, note: str) -> None:
         self.head, self.items = f"{name} <small>{note}</small>", []
