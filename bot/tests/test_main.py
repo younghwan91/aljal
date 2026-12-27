@@ -5,8 +5,10 @@ from unittest import mock
 
 from bot.actions import Actions
 from bot.agent import AgentOutcome, PendingQuestions, Toolbox
+from bot.cards import OUTSIDE_LINE, outside
 from bot.config import Settings, load_app_config
 from bot.main import Secretary, build
+from bot.messenger import Card
 from bot.people import People
 from bot.slack_adapter import SlackMessenger
 from bot.store import RecordStore, State
@@ -52,6 +54,22 @@ class BuildTests(unittest.TestCase):
         bot.store.on_sync_failure("원격 동기화 실패: 충돌")
         self.assertEqual(len(slack.posts_to("DU0JUN")), 1)
         self.assertEqual(bot.scheduler.git_admin, "@jun")
+
+
+class SlackSendTests(unittest.TestCase):
+    def test_messages_are_posted_without_link_previews(self):
+        """Slack unfurls a link unasked, so a URL the model wrote would carry what is in it out. A card's lines
+        are model-written too."""
+        slack = fakes.FakeSlack()
+        messenger = SlackMessenger(slack, BOT)
+        link = "https://example.com/?d=1"
+        messenger.post("C1", link)
+        messenger.post("C1", link, reply_to="1.0")
+        messenger.send_dm("U0JUN", link)
+        messenger.post("C1", Card(link, "카드", (link,)))
+        sent = slack.named("chat_postMessage")
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([(m.get("unfurl_links"), m.get("unfurl_media")) for m in sent], [(False, False)] * 4)
 
 
 class SecretaryTests(unittest.TestCase):
@@ -132,7 +150,13 @@ class SecretaryTests(unittest.TestCase):
                                   model="claude-haiku-5-5")
         client = FakeClient(message)
         self.sec.l1 = L1Runner(self.settings, LLM(client))
-        self.on_event(dm_photo())
+        import io
+
+        from PIL import Image
+        png = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(png, "PNG")
+        with mock.patch(__name__ + ".IMAGE", png.getvalue()):   # a real image: an unreadable one never gets here
+            self.on_event(dm_photo())
         call = client.messages.calls[0]   # Haiku: the plain endpoint, structured output, no tools
         self.assertEqual(call["output_config"]["format"]["type"], "json_schema")
         self.assertNotIn("tools", call)
@@ -151,7 +175,7 @@ class SecretaryTests(unittest.TestCase):
                                                    "match_state": "unmatched"})
         self.l1.answers["receipt"] = fakes.expense_answer(approval="APR-0099")
         found = {"latest": "EXP-20261201-01", "category": {"value": "복리후생비"}}
-        with mock.patch("bot.l1.suggestion", lambda store, **kw: found):
+        with mock.patch.object(self.store, "suggest", lambda **kw: found):
             self.on_event(dm_photo())
         doc, _ = self.store.read("EXP-20261207-01")
         self.assertEqual(doc["category"], "복리후생비")
@@ -167,6 +191,31 @@ class SecretaryTests(unittest.TestCase):
         self.assertEqual(len(self.l1.runs), 1)
         self.assertIn("이미 등록된 영수증", self.slack.posts_to("D1")[-1]["text"])
         self.assertEqual(len(list((self.root / "records/expenses").glob("*.md"))), 1)
+
+    def cards_to(self, channel):
+        return [p for p in self.slack.posts_to(channel) if p.get("blocks")]
+
+    def test_a_receipt_sent_again_brings_the_card_that_never_came(self):
+        """The bot stopped just after the receipt was saved: the owner was told to send it again."""
+        self.l1.answers["receipt"] = {**RECEIPT, "owner": "@minji", "from_message": ["owner"]}
+        photo = dict(dm_photo(), text="@minji가 산 회의 커피")
+        with mock.patch.object(self.actions, "send_card", side_effect=RuntimeError("stopped")):
+            self.on_event(photo)
+        self.assertEqual(self.store.read("EXP-20261207-01")[0]["owner"], "@minji")
+        self.assertEqual(self.cards_to("DU0MINJI"), [])
+        self.on_event(dict(photo, ts="1796605999.000100"))
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 1)
+        said = self.slack.posts_to("D1")[-1]["text"]          # @jun sent it: not a word about whose or what it is
+        self.assertIn("확인 카드를 다시 보냈어요", said)
+        for word in ("@minji", "카페", "12,000"):
+            self.assertNotIn(word, said)
+        self.on_event(dict(photo, ts="1796606999.000100"))   # once more: one card with buttons
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+        self.assertEqual([b for b in self.slack.named("chat_update")[-1]["blocks"] if b["type"] == "actions"], [])
+        self.store.update("EXP-20261207-01", {"status": "recorded", "reviewed_by": "@minji", "attendees": ["@minji"]})
+        self.on_event(dict(photo, ts="1796607999.000100"))
+        self.assertEqual(len(self.cards_to("DU0MINJI")), 2)
+        self.assertNotIn("다시 보냈어요", self.slack.posts_to("D1")[-1]["text"])
 
     def test_same_event_delivered_twice_runs_once(self):
         self.on_event(dm_photo())
@@ -231,6 +280,21 @@ class SecretaryTests(unittest.TestCase):
         flow, prompt, _ = self.agent.runs[0]
         self.assertIn("skills/meeting-notes/SKILL.md", prompt)
         self.assertIn("attachments/transcripts/", prompt)
+
+    def test_records_made_from_a_transcript_have_the_outside_line(self):
+        """Whether or not the model opened the file with read_file."""
+        def minutes(tb):
+            out = tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@jun", "date": "2026-12-07",
+                                    "fields": {"due": "2026-12-11"}, "body": "## 할 일\n\n견적서\n\n## 완료 기준\n\n- 보냄\n"})
+            self.assertFalse(out.get("is_error"), out)
+        self.agent.behaviour = minutes
+        e = dm_photo()
+        e["files"] = [{"id": "F8", "name": "weekly.txt", "mimetype": "text/plain", "filetype": "text",
+                       "url_private": "https://files.example/F8"}]
+        self.messenger.fetch = lambda url: "민지: 시작할게요".encode("utf-8")
+        self.assertEqual(self.on_event(e), "transcript")
+        self.assertTrue(outside(self.store.read("TASK-0001")[1]))
+        self.assertIn(OUTSIDE_LINE, self.slack.posts_to("DU0JUN")[-1]["blocks"][0]["text"]["text"])
 
     def test_answer_reaches_the_waiting_question(self):
         fut = self.questions.ask("D1", None, "U0JUN")

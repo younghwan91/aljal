@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import atexit
 import datetime as dt
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -307,6 +309,10 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
         (root / "scripts" / "new.py").write_text(NEW_PY.replace("__TYPES__", types).replace("def create(", "def _create("
                                                  ).replace("= create(", "= _create("), encoding="utf-8")
     (root / "scripts" / "report.py").write_text(REPORT_PY, encoding="utf-8")
+    from bot.main import SCRIPTS_NEED
+    for name in ("report", "validate"):   # as new as the bot (main._old_scripts)
+        with (root / "scripts" / f"{name}.py").open("a", encoding="utf-8") as f:
+            f.writelines(f"def {n}(): ...\n" for n in SCRIPTS_NEED[name])
     (root / "schemas").mkdir()
     (root / "schemas" / "_common.schema.json").write_text(
         '{"required": ["type", "id", "title", "date", "owner", "status", "created_by"]}', encoding="utf-8")
@@ -320,6 +326,20 @@ def make_repo(with_git: bool = True, in_process: bool = True) -> Path:
     if with_git:
         _init(root)
     return root
+
+
+def keep_imports(test) -> None:
+    """The scripts of a temporary repo put themselves first on sys.path and import each other by bare name: undo both
+    after `test`, or a later one imports from a folder that is gone."""
+    path, modules = list(sys.path), dict(sys.modules)
+
+    def undo():
+        sys.path[:] = path
+        for name in ("config", "validate"):
+            sys.modules.pop(name, None)
+            if name in modules:
+                sys.modules[name] = modules[name]
+    test.addCleanup(undo)
 
 
 def real_repo() -> Path:
@@ -351,6 +371,18 @@ def example_repo(team_toml: str | None = None) -> Path:
     return root
 
 
+def set_status(root: Path, handle: str, status: str) -> None:
+    """Write `status` in the 상태 column of `handle`'s row in INV-PEOPLE."""
+    path = root / "records" / "inventory" / "INV-PEOPLE.md"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    column = next([c.strip() for c in x.split("|")].index("상태") for x in lines if x.startswith("| 핸들"))
+    at = next(n for n, x in enumerate(lines) if x.startswith(f"| {handle} |"))
+    cells = lines[at].split("|")
+    cells[column] = f" {status} "
+    lines[at] = "|".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def git_log(root: Path) -> list[str]:
     return _git(root, "log", "--format=%an <%ae>|%s").strip().splitlines()
 
@@ -369,6 +401,17 @@ def write_record(root: Path, folder: str, fields: dict, body: str = "# 제목\n\
         _git(root, "add", "-A")
         _git(root, "commit", "-q", "-m", f"add {fields['id']}")
     return path
+
+
+def refuse(client, call: str, channels: set[str] | None = None) -> None:
+    """Make `client.call` raise, as a messenger does for closed DMs (`channels`) or a deleted card (None: always)."""
+    real = getattr(client, call)
+
+    def fail(**kw):
+        if channels is None or kw.get("channel") in channels:
+            raise RuntimeError(f"{call} refused")
+        return real(**kw)
+    setattr(client, call, fail)
 
 
 class FakeSlack:
@@ -449,6 +492,11 @@ def wait_until(cond, timeout: float = 10.0, step: float = 0.005) -> bool:
     raise AssertionError("condition not met within %.0fs" % timeout)
 
 
+def unstamped(value: str) -> str:
+    """A button id or value without the fingerprint of what its card showed (cards.stamped)."""
+    return re.sub(r"~[0-9a-f]{8}", "", value)
+
+
 def fixed_clock(year=2026, month=12, day=8, hour=10, minute=0):
     kst = dt.timezone(dt.timedelta(hours=9))
     return lambda: dt.datetime(year, month, day, hour, minute, tzinfo=kst)
@@ -463,7 +511,7 @@ def dedent(s: str) -> str:
 def expense_answer(**over) -> dict:
     """An L1 `Expense` answer: a readable card slip of 12,000 won at 카페, 회의비; `over` replaces fields."""
     answer = {"is_expense": True, "reason": None, "title": "카페 · 회의 커피", "date": "2026-12-07", "time": None,
-              "amount": 12000, "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
+              "amount": 12000, "currency": "KRW", "vat": None, "merchant": "카페", "merchant_biz_no": None, "card_last4": None,
               "approval_no": None, "invoice_no": None, "evidence": "card_slip", "payment_method": "corp_card",
               "category": "회의비", "attendees": [], "counterparty": None, "service": None, "owner": None,
               "from_message": [], "approval": None, "purpose": "회의", "notes": []}

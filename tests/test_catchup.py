@@ -70,6 +70,14 @@ class ExampleTests(unittest.TestCase):
         self.assertIn("- APR-0009 노트북 1,500,000원 (@jun 요청, 2026-12-20까지 필요)", text)
         self.assertEqual(catchup.build(docs, catchup.parse_since("2026-12-11", KST), "@minji")["approvals"], [])
 
+    def test_who_leaves_is_only_in_a_persons_own_catch_up(self):
+        docs = [{"path": Path("OFF-1.md"), "body": "", "data": {
+            "type": "offboarding", "id": "OFF-20261231-jun", "title": "@jun", "date": "2026-12-10", "owner": "@minji",
+            "status": "done", "done_at": "2026-12-10"}}]
+        for owner, listed in ((None, []), ("@minji", ["OFF-20261231-jun"])):
+            data = catchup.build(docs, catchup.parse_since("2026-12-08", KST), owner)
+            self.assertEqual([x["doc"] for x in data["changes"]], listed)
+
     def test_nothing_changed(self):
         text = run(str(EXAMPLES), "--owner", "@jun", "--since", "2027-06-01")
         self.assertIn("# 놓친 기록 6/1 이후 · @jun", text)
@@ -125,6 +133,15 @@ class GitTests(unittest.TestCase):
         self.assertEqual([(c["doc"], c["from"], c["to"]) for c in out["changes"]],
                          [("APR-0001", "requested", "approved"), ("TASK-0001", "open", "doing")])
         self.assertEqual([t["doc"] for t in out["tasks"]], ["TASK-0003"])     # new, not a status change
+
+    def test_a_record_written_up_later_is_new(self):
+        # Friday's meeting, minutes written on Monday: `date` is Friday
+        record(self.root / "records" / "decisions", {"type": "decision", "id": "DEC-0001", "title": "가격",
+                                                     "date": "2026-12-09", "status": "proposed"})
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "minutes", when="2026-12-12T09:00:00+09:00")
+        out = json.loads(run(str(self.root / "records"), "--since", "2026-12-10", "--format", "json"))
+        self.assertEqual([d["doc"] for d in out["decisions"]], ["DEC-0001"])
 
     def test_whole_team_and_markdown(self):
         text = run(str(self.root / "records"), "--since", "2026-12-10")

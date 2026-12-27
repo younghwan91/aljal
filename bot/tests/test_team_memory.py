@@ -199,6 +199,23 @@ class FlowTests(unittest.TestCase):
                        mentions=["U0JUN"], conversation="1.0")
         self.assertEqual(classify(msg).kind, "memory")
 
+    def test_a_state_db_from_before_team_note_cards_keeps_its_cards(self):
+        import sqlite3
+        db = self.root / ".aljal" / "old.db"
+        db.parent.mkdir(exist_ok=True)
+        with sqlite3.connect(db) as old:
+            old.execute("CREATE TABLE memory_proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL, "
+                        "kind TEXT NOT NULL, entries TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL)")
+            old.execute("INSERT INTO memory_proposals (handle, kind, entries, state, at) VALUES "
+                        "('@minji', 'add', '[[\"회의실은 3층\", \"@minji\", \"\"]]', 'open', 'x')")
+        old.close()
+        proposals = team_memory.Proposals(db)
+        self.assertEqual(proposals.get("1"), team_memory.Proposal("1", "@minji", "add", [Entry("회의실은 3층", "@minji", "")],
+                                                                  "open", ""))
+        pid = proposals.propose("@jun", "add", [Entry("견적은 부가세 별도", "@sec-lead", "")], team="Secretary")
+        self.assertEqual(proposals.get(pid).team, "Secretary")
+        self.assertEqual(team_memory.Proposals(db).get(pid).team, "Secretary")   # opened again: no second ALTER
+
     def test_the_agent_is_told_it_cannot_write_memory(self):
         self.assertIn("You cannot write records/memory.md", system_prompt("slack"))
 

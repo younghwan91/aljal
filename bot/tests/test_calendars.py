@@ -8,6 +8,7 @@ import io
 import logging
 import shutil
 import subprocess
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -231,6 +232,28 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(calendars.fetch(URL.replace("https://", "webcal://"), opener=opener), CALENDAR)
         self.assertEqual(opener.requests, [(URL, calendars.TIMEOUT)])
 
+    def test_a_server_that_trickles_is_cut_at_the_deadline(self):
+        class Trickle(Response):
+            def read1(self, n=-1):
+                time.sleep(0.02)
+                return b"x"
+
+            def read(self, n=-1):
+                raise AssertionError("read() waits for a whole block, past the deadline")
+        with self.assertRaises(CalendarError) as caught:
+            calendars.fetch(URL, opener=Opener(Trickle(b"")), timeout=0.1)
+        self.assertEqual(caught.exception.reason, "timeout")
+
+    def test_a_rule_for_every_second_is_left_out(self):
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:x"]
+        for uid, rule in (("a", "FREQ=SECONDLY"), ("b", "FREQ=DAILY;COUNT=2")):
+            lines += ["BEGIN:VEVENT", f"UID:{uid}", f"SUMMARY:{uid}", "DTSTART:20261207T000000Z",
+                      "DTEND:20261207T000100Z", f"RRULE:{rule}", "END:VEVENT"]
+        start = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        feed = calendars.parse("\r\n".join([*lines, "END:VCALENDAR", ""]).encode(), start,
+                               start + dt.timedelta(days=3), dt.timezone.utc)
+        self.assertEqual([e.title for e in feed.events], ["b", "b"])
+
     def test_refuses_without_saying_the_address(self):
         cases = {
             "http://cal.example/x.ics": (None, "scheme"),
@@ -300,6 +323,10 @@ class ParseTests(unittest.TestCase):
                     cal.connect("@jun", URL)
                 self.assertEqual(caught.exception.reason, "format")
                 self.assertFalse(cal.connected("@jun"))
+
+    def test_every_kind_of_company_is_known_by_its_name(self):
+        for name in ("(주)한빛", "주식회사 한빛", "유한회사 한빛", "한빛(유)"):
+            self.assertEqual(calendars._company(name), "한빛", name)
 
     def test_public_mail_says_nothing_about_the_company(self):
         feed = parse(ics(LUNCH, calname="jun.park@gmail.com"), *window(), KST)
@@ -447,6 +474,21 @@ class SlackTests(unittest.TestCase):
         self.on_event(dm("내 설정", user=user, ts=f"1796606{len(self.slack.calls):03d}.000100"))
         return self.slack.posts_to(f"D{user}")[-1]
 
+    def test_my_settings_say_when_the_calendar_cannot_be_read(self):
+        self.connect()
+        self.cal._cache.clear()
+        self.fetch.error = OSError(f"could not reach {URL}")
+        reads = len(self.fetch.urls)
+        self.assertIn("캘린더: 연결됨", self.settings_card()["blocks"][0]["text"]["text"])
+        self.assertEqual(len(self.fetch.urls), reads)   # the card never waits for the calendar's host
+        self.cal.feed("@jun")
+        card = self.settings_card()
+        self.assertIn("마지막으로 볼 때 읽지 못했어요", card["blocks"][0]["text"]["text"])
+        self.assertIn(cards.CALENDAR_DISCONNECT, repr(card))
+        self.assertNotIn(SECRET, repr(card))
+        self.on_event(dm("캘린더", ts="1796605900.000100"))
+        self.assertIn("마지막으로 볼 때 읽지 못했어요", repr(self.slack.posts_to(f"D{JUN}")[-1]))
+
     def test_my_settings_shows_connected_never_the_address(self):
         card = self.settings_card()
         self.assertIn("캘린더: 연결 안 됨", card["blocks"][0]["text"]["text"])
@@ -590,7 +632,7 @@ class SlackTests(unittest.TestCase):
         self.slack.threads[("C1", "1.0")] = [
             {"ts": "1.0", "user": JUN, "text": f"제 캘린더 <{URL}>"},
             {"ts": "1.1", "user": MINJI, "text": "견적서 금요일까지 부탁해요"}]
-        text = self.sec._read_thread("C1", "1.0")
+        text = self.sec._read_thread("C1", "1.0").text
         self.assertNotIn(SECRET, text)
         self.assertIn("견적서", text)
 

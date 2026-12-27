@@ -33,13 +33,14 @@ import re
 import secrets
 import ssl
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
 from . import limits
-from .hub import Endpoint
+from .hub import Endpoint, StartError
 from .messenger import (BOLD, Button, Capabilities, Card, Click, FileRef, Form, History, Incoming, Messenger, Said,
-                        Sent, chunks, plain)
+                        Sent, after_confirm, chunks, plain, wait_out)
 from .statedb import StateDB
 from .webhooks import Workers
 
@@ -165,6 +166,9 @@ class CallbackStore(StateDB):
     TABLES = (
         "CREATE TABLE IF NOT EXISTS telegram_callbacks (token TEXT PRIMARY KEY, action TEXT NOT NULL, "
         "value TEXT NOT NULL, at TEXT NOT NULL)",
+        # the open confirm questions: who was asked about which button of which card
+        "CREATE TABLE IF NOT EXISTS telegram_prompts (chat TEXT NOT NULL, message TEXT NOT NULL, user TEXT NOT NULL, "
+        "card TEXT NOT NULL, action TEXT NOT NULL, value TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (chat, message))",
     )
 
     def __init__(self, path: Path, limit: int = 20000):
@@ -190,6 +194,31 @@ class CallbackStore(StateDB):
         with self._db() as db:
             row = db.execute("SELECT action, value FROM telegram_callbacks WHERE token = ?", (token,)).fetchone()
         return (row[0], row[1]) if row else None
+
+    def ask(self, chat: str, message: str, user: str, card: str, action: str, value: str) -> None:
+        """Remember the confirm question just sent as `message`: only `user` may answer it."""
+        at = self._now()
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO telegram_prompts (chat, message, user, card, action, value, at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)", (chat, message, user, card, action, value, at))
+            db.execute("DELETE FROM telegram_prompts WHERE rowid IN (SELECT rowid FROM telegram_prompts "
+                       "ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?)", (self.limit,))
+
+    def asked(self, chat: str, message: str) -> str | None:
+        """Who the open question `message` is for; None when it is no question, or an answered one."""
+        with self._db() as db:
+            row = db.execute("SELECT user FROM telegram_prompts WHERE chat = ? AND message = ?",
+                             (chat, message)).fetchone()
+        return row[0] if row else None
+
+    def answer(self, chat: str, message: str) -> tuple[str, str, str] | None:
+        """Close the question and return its (card message, action_id, value); None when it is closed already."""
+        where = "WHERE chat = ? AND message = ?"
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")   # two presses at once: one answers
+            row = db.execute(f"SELECT card, action, value FROM telegram_prompts {where}", (chat, message)).fetchone()
+            db.execute(f"DELETE FROM telegram_prompts {where}", (chat, message))
+        return tuple(row) if row else None
 
 
 def encode(store: CallbackStore, kind: str, action: str, value: str, card: str = "") -> str:
@@ -392,6 +421,12 @@ class TelegramMessenger(Messenger):
 
     # ---------------------------------------------------------------- sending
 
+    def _call(self, method: str, **params) -> Any:
+        """A send or a card edit, waiting out a rate limit (429). Progress edits and what the click's own spinner
+        waits for go straight to `api.call`: late, they are worth nothing."""
+        return wait_out(lambda: self.api.call(method, **params),
+                        lambda e: (e.retry_after or 1) if isinstance(e, TelegramError) and e.code == 429 else None)
+
     def _remember(self, msg: dict | None, text: str, bot: bool = True) -> None:
         if isinstance(msg, dict) and msg.get("message_id"):
             chat = str((msg.get("chat") or {}).get("id", ""))
@@ -405,12 +440,12 @@ class TelegramMessenger(Messenger):
         if reply_to:
             params["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
         try:
-            msg = self.api.call("sendMessage", text=rendered, parse_mode="HTML", **params)
+            msg = self._call("sendMessage", text=rendered, parse_mode="HTML", **params)
         except TelegramError as e:
             if "parse" not in e.description.lower():
                 raise
             log.warning("Telegram refused the HTML of a message; sending it as plain text")
-            msg = self.api.call("sendMessage", text=plain(source)[:MESSAGE_LIMIT], **params)
+            msg = self._call("sendMessage", text=plain(source)[:MESSAGE_LIMIT], **params)
         self._remember(msg, source)
         return msg
 
@@ -439,8 +474,8 @@ class TelegramMessenger(Messenger):
     def update(self, channel: str, message: str, card: Card) -> None:
         markup = keyboard(self.callbacks, card.buttons) if card.buttons else {"inline_keyboard": []}
         try:
-            self.api.call("editMessageText", chat_id=channel, message_id=int(message), text=card_html(card, self.name_of),
-                          parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
+            self._call("editMessageText", chat_id=channel, message_id=int(message), text=card_html(card, self.name_of),
+                       parse_mode="HTML", reply_markup=markup, link_preview_options={"is_disabled": True})
         except TelegramError as e:
             if "not modified" not in e.description:
                 raise
@@ -522,19 +557,29 @@ class TelegramMessenger(Messenger):
         try:
             parsed = decode(self.callbacks, str(query.get("data") or ""))
             if parsed is None:
-                answer.say("오래된 버튼이에요. 최근 카드에서 다시 눌러 주세요.")
-                return "stale"
+                return self._old_button(answer)
             kind, card, action_id, value = parsed
+            if kind in (YES, NO):   # only on a question this bot asked, and from the person it asked
+                asked = self.callbacks.asked(chat, message)
+                if asked is not None and asked != user:
+                    answer.say("이 확인은 버튼을 누른 사람만 할 수 있어요.")
+                    return "denied"
+                question = self.callbacks.answer(chat, message) if asked else None
+                if question is None:
+                    return self._old_button(answer)
+                card, action_id, value = question   # what was asked, not what the callback says
             if kind == NO:
                 self._edit_note(chat, message, "취소했어요.")
                 return "cancelled"
             if kind == ASK:
-                confirm = inbox.confirm_for(action_id, value)
+                confirm = inbox.confirm_for(action_id, value, user)
                 if confirm:
                     yes = encode(self.callbacks, YES, action_id, value, card=message)
-                    self._send_text(chat, confirm.text, f"<b>{to_html(confirm.title)}</b>\n{to_html(confirm.text)}",
-                                    message or None, {"inline_keyboard": [[{"text": confirm.yes[:64], "callback_data": yes},
-                                                                           {"text": "취소", "callback_data": f"{NO}:"}]]})
+                    sent = self._send_text(
+                        chat, confirm.text, f"<b>{to_html(confirm.title)}</b>\n{to_html(confirm.text)}", message or None,
+                        {"inline_keyboard": [[{"text": confirm.yes[:64], "callback_data": yes},
+                                              {"text": "취소", "callback_data": f"{NO}:"}]]})
+                    self.callbacks.ask(chat, str(sent.get("message_id", "")), user, message, action_id, value)
                     return "asked"
                 # the record moved on and its card has no such button: the handler says so
             prompt = None
@@ -544,11 +589,16 @@ class TelegramMessenger(Messenger):
             timer.start()
             outcome = inbox.click(Click(action_id, value, user, chat, message, handle=answer))
             if prompt:
-                self._edit_note(chat, prompt, "처리했어요." if outcome == "ok" else "처리하지 않았어요.")
+                self._edit_note(chat, prompt, after_confirm(outcome))
             return outcome
         finally:
             timer.cancel()
             answer.done()
+
+    @staticmethod
+    def _old_button(answer: _Answer) -> str:
+        answer.say("오래된 버튼이에요. 최근 카드에서 다시 눌러 주세요.")
+        return "stale"
 
     def _edit_note(self, chat: str, message: str, text: str) -> None:
         try:
@@ -565,7 +615,8 @@ START_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업�
 
 
 class Receiver:
-    """Routes updates to bounded worker pools: messages and clicks apart, so clicks never wait behind agent runs."""
+    """Routes updates to bounded worker pools: messages in one, clicks and answers in the other, so neither waits
+    behind agent runs."""
 
     def __init__(self, messenger: TelegramMessenger, inbox, messages: Workers | None = None,
                  clicks: Workers | None = None):
@@ -594,7 +645,8 @@ class Receiver:
             msg = self.m.incoming(m)
             if msg is None:
                 return True
-            return self.messages.submit(self.inbox.message, msg, block=block, timeout=timeout)
+            return self.inbox.receive(msg, partial(self.clicks.submit, block=block, timeout=timeout),
+                                      partial(self.messages.submit, block=block, timeout=timeout))
         if "callback_query" in update:
             return self.clicks.submit(self.m.on_callback, update["callback_query"], self.inbox, block=block,
                                       timeout=timeout)
@@ -631,7 +683,13 @@ def check_secret(secret: str) -> Callable[[dict, bytes], bool]:
 def endpoint(settings, web) -> Endpoint:
     """The Telegram side of hub.run: the messenger now, receiving once the core is built."""
     api = BotAPI(settings.telegram_bot_token)
-    me = api.call("getMe")
+    try:
+        me = api.call("getMe")
+    except TelegramError as e:
+        if e.code not in (401, 404):
+            raise
+        raise StartError("Telegram refused TELEGRAM_BOT_TOKEN. Copy the token from @BotFather into deploy/.env, then "
+                         "`docker compose up -d` again (docs/telegram.md)") from None
     messenger = TelegramMessenger(api, CallbackStore(settings.state_db), bot_id=str(me["id"]),
                                   username=me.get("username") or "")
     url = settings.telegram_webhook_url

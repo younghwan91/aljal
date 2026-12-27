@@ -58,6 +58,20 @@ class MoneyTests(unittest.TestCase):
         self.assertTrue(m["over"])
         self.assertEqual(spend.line(m), "승인 60만 / 집행 66만 / 초과 6만")
 
+    def test_a_closed_approval_keeps_its_approved_money(self):
+        apr = {**APR, "status": "closed", "approved_amount": 600000, "expenses": []}
+        m = spend.table([apr, exp(1, 700000, approval="APR-0001")])["APR-0001"]
+        self.assertEqual((spend.line(m), m["over"]), ("승인 60만 / 집행 70만 / 초과 10만", True))
+
+    def test_zero_approved_by_hand_is_zero(self):
+        m = spend.table([{**APR, "approved_amount": 0, "expenses": []}])["APR-0001"]
+        self.assertEqual(m["approved"], 0)
+
+    def test_a_link_that_is_not_an_id_stops_nobody(self):
+        docs = [{**APR, "expenses": [["x"], "EXP-20261202-01"]}, {**exp(1, 1000), "approval": []},
+                {**exp(2, 1000), "approval": ["APR-0001"]}]
+        self.assertEqual(spend.table(docs)["APR-0001"]["spent"], 1000)
+
     def test_amounts_that_are_not_whole_won_are_left_out(self):
         m = spend.table([{**APR, "amount": "64만"}, exp(1, "1,000원", approval="APR-0001")])["APR-0001"]
         self.assertEqual((m["approved"], m["spent"], m["remaining"], m["over"]), (None, 0, None, False))
@@ -67,6 +81,13 @@ class MoneyTests(unittest.TestCase):
 class BriefTests(unittest.TestCase):
     def run_brief(self, docs, today, owner=None):
         return report.build([doc(d) for d in docs], today, 7, owner)
+
+    def test_an_approval_nobody_decided_has_no_approved_money(self):
+        for status in ("requested", "rejected", "cancelled"):
+            m = spend.table([{**APR, "status": status}, exp(1, 120000, approval="APR-0001")])["APR-0001"]
+            self.assertEqual((m["approved"], m["remaining"], m["over"]), (None, None, False), status)
+            word = {"requested": "승인 전", "rejected": "반려됨", "cancelled": "취소됨"}[status]
+            self.assertEqual(spend.line(m), f"{word} (요청 64만) / 집행 12만", status)
 
     def test_open_spending_shows_for_a_week_after_the_last_activity(self):
         docs = [APR, exp(1, 420000, date="2026-12-02")]
@@ -107,7 +128,8 @@ class CommandLineTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             spend.main(["--root", str(ROOT / "examples" / "records"), "--json", "APR-0002"])
-        self.assertEqual(json.loads(out.getvalue())["APR-0002"]["remaining"], 1100000)
+        asked = json.loads(out.getvalue())["APR-0002"]   # requested: the money is asked for, not approved
+        self.assertEqual((asked["requested"], asked["approved"], asked["remaining"]), (1100000, None, None))
 
 
 if __name__ == "__main__":

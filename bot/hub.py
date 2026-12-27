@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 FORM_TTL = 900          # seconds a form asked in a message waits for its answer
 MAX_PENDING_FORMS = 500
 CANCEL_WORDS = ("취소", "cancel")
+ASK_AGAIN = ("invalid", "busy")   # outcomes a new answer can change; any other refusal ends the form
 ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": "telegram_adapter",
             "kakaowork": "kakaowork_adapter", "teams": "teams_adapter", "naverworks": "naverworks_adapter"}
 
@@ -47,6 +48,7 @@ ADAPTERS = {"slack": "slack_adapter", "discord": "discord_adapter", "telegram": 
 class _Waiting:
     form: Form
     until: float
+    file_told: bool = False   # the person was told that a file is not the answer
 
 
 class PendingForms:
@@ -77,6 +79,15 @@ class PendingForms:
     def drop(self, user: str, channel: str) -> None:
         with self._lock:
             self._items.pop((user, channel), None)
+
+    def tell_of_file(self, user: str, channel: str) -> bool:
+        """True once per form: an album is several messages, one note is enough."""
+        with self._lock:
+            w = self._items.get((user, channel))
+            first = w is not None and not w.file_told
+            if first:
+                w.file_told = True
+            return first
 
     def __len__(self) -> int:
         return len(self._items)
@@ -117,7 +128,7 @@ class Routed(Messenger):
             return text
 
         def sub(m: re.Match) -> str:
-            person = self.people.by_user(m.group(1))
+            person = self.people.who(m.group(1))
             if person is None:
                 return m.group(0)
             there = person.user_id(target.name)
@@ -163,6 +174,14 @@ class Routed(Messenger):
         target, native = self._target(channel)
         return (target or self.own).open_thread(native, message, name)
 
+    def reaches(self, channel: str) -> bool | None:
+        target, native = self._target(channel)
+        return (target or self.own).reaches(native)
+
+    def edits_old(self, channel: str) -> bool:
+        target, native = self._target(channel)
+        return (target or self.own).edits_old(native)
+
     def update(self, channel: str, message: str, card: Card) -> None:
         target, native = self._target(channel)
         if target is not None:
@@ -188,8 +207,13 @@ class Routed(Messenger):
         if self.capabilities.modal:
             self.own.open_form(click, form)
             return
-        self.forms.wait(click.user, click.channel, form)
-        self.own.post(click.channel, form_prompt(form, self.own.mention(click.user)), click.message or None)
+        self.forms.wait(click.user, click.channel, form)   # before the send: an answer can be faster
+        try:
+            self.own.post(click.channel, form_prompt(form, self.own.mention(click.user)), click.message or None)
+        except Exception:   # nobody saw it: their next message is not its answer
+            if self.forms.get(click.user, click.channel) is form:
+                self.forms.drop(click.user, click.channel)
+            raise
 
     def react(self, channel: str, message: str, name: str = "eyes") -> None:
         if self.capabilities.reactions:
@@ -231,9 +255,37 @@ class Inbox:
         if msg is None:
             return None
         form = self.messenger.forms.get(msg.user, msg.channel)
-        if form is not None:
+        if form is None:
+            return self.bot.secretary.on_message(msg)
+        if not msg.files:
             return self._answer(form, msg)
+        # a receipt sent meanwhile, its caption included, is no answer: it goes its own way and the question stays
+        try:
+            if self.messenger.forms.tell_of_file(msg.user, msg.channel):
+                self.messenger.own.post(msg.channel, f"파일은 따로 볼게요. **{form.title}** 답은 글로만 적어 주세요. "
+                                                     "그만두려면 `취소`라고 보내 주세요.", msg.reply_to)
+        except Exception:
+            log.warning("could not say that a form still waits", exc_info=True)
         return self.bot.secretary.on_message(msg)
+
+    def receive(self, msg: Incoming, clicks: Callable[..., bool], messages: Callable[..., bool]) -> bool:
+        """Sort `msg` as it arrives (the one method that does not block); `clicks` and `messages` queue fn(*args) for
+        their workers. The message workers may all be held by runs that wait for an answer, so a run's answer is
+        handed over right here and a form's goes to the click workers. Returns whether it was taken or queued."""
+        if self.messenger.forms.get(msg.user, msg.channel) is None:
+            return self.bot.secretary.take_answer(msg) or messages(self.message, msg)
+        if msg.files:
+            return messages(self.message, msg)
+        return clicks(self._form_answer, msg, messages)
+
+    def _form_answer(self, msg: Incoming, messages: Callable[..., bool]) -> None:
+        """On a click worker. The form may have its answer by now: then this is an ordinary message, and an agent run
+        must not hold the worker."""
+        form = self.messenger.forms.get(msg.user, msg.channel)
+        if form is not None:
+            self._answer(form, msg)
+        elif not (self.bot.secretary.take_answer(msg) or messages(self.message, msg)):
+            log.error("message %s was dropped: the message queue is full", msg.id)
 
     def _answer(self, form: Form, msg: Incoming) -> str:
         forms, own = self.messenger.forms, self.messenger.own
@@ -242,18 +294,19 @@ class Inbox:
             forms.drop(msg.user, msg.channel)
             own.post(msg.channel, "취소했어요.", reply_to)
             return "form"
-        rejected = []
-
-        def reject(text: str) -> None:
-            rejected.append(text)
-            own.post(msg.channel, f"{text}\n다시 적어 주세요. 그만두려면 `취소`라고 보내 주세요.", reply_to)
+        rejected: list[str] = []
         sub = Submission(form=form.kind, user=msg.user, text=msg.text, meta=dict(form.meta),
-                         accept=lambda: forms.drop(msg.user, msg.channel), reject=reject)
+                         accept=lambda: forms.drop(msg.user, msg.channel), reject=rejected.append)
+        outcome = None
         try:
-            self.bot.actions.on_form(sub)
+            outcome = self.bot.actions.on_form(sub)
         finally:
-            if not rejected:
+            again = bool(rejected) and outcome in ASK_AGAIN
+            if not again:
                 forms.drop(msg.user, msg.channel)
+            for text in rejected:
+                own.post(msg.channel, f"{text}\n다시 적어 주세요. 그만두려면 `취소`라고 보내 주세요." if again else text,
+                         reply_to)
         return "form"
 
     def click(self, click: Click) -> str:
@@ -262,8 +315,12 @@ class Inbox:
     def form(self, sub: Submission) -> str:
         return self.bot.actions.on_form(sub)
 
-    def confirm_for(self, action_id: str, value: str):
-        return self.bot.actions.confirm_for(action_id, value)
+    def confirm_for(self, action_id: str, value: str, user: str):
+        return self.bot.actions.confirm_for(action_id, value, user)
+
+    def knows(self, user: str) -> bool:
+        """Whether this is a current person of the register: an adapter asks before it fetches anything for them."""
+        return self.bot.people.by_user(user) is not None
 
 
 # --------------------------------------------------------------------------- wiring
@@ -278,6 +335,10 @@ class Endpoint:
     serve: Callable[[Inbox], Any]
 
 
+class StartError(Exception):
+    """A platform cannot connect because of its settings; the message says what to change."""
+
+
 def wire(routed: dict[str, Routed]) -> None:
     """Let every platform's messenger reach the others."""
     for name, r in routed.items():
@@ -288,6 +349,8 @@ def _fatal(name: str, serve: Callable[[], Any]) -> Callable[[], None]:
     def run():
         try:
             serve()
+        except StartError as e:
+            log.error("%s did not start: %s", name, e)
         except Exception:
             log.exception("%s stopped", name)
         else:
@@ -304,11 +367,18 @@ def run(settings) -> None:
 
     web = WebhookServer(settings.webhook_host, settings.webhook_port)
     store = RecordStore(settings.records_dir, git_push=settings.git_push)
+    try:
+        store.recover_rebase()   # before anything reads a record: a killed rebase leaves the remote's versions
+    except Exception:  # writes are refused and the sync tells the admin, as with a person's unfinished rebase
+        log.exception("could not check for a rebase that was cut off")
     endpoints, routed, bots = {}, {}, {}
     for name in settings.platforms:
         own = dataclasses.replace(settings, messenger=name)
         module = importlib.import_module(f".{ADAPTERS[name]}", __package__)
-        endpoints[name] = module.endpoint(own, web)
+        try:
+            endpoints[name] = module.endpoint(own, web)
+        except StartError as e:
+            raise SystemExit(f"{name} did not start: {e}") from None
         routed[name] = Routed(endpoints[name].messenger)
     wire(routed)
     for n, name in enumerate(settings.platforms):

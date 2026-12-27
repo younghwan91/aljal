@@ -19,12 +19,14 @@ from __future__ import annotations
 import collections
 import re
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
+LIMIT_WAIT = 60   # seconds one send may wait for a platform's rate limit, all its tries together
 # adapters normalise their mentions to this form; Teams user ids look like `29:1AbC-dEf_…`, NAVER WORKS ids have -
 MENTION = re.compile(r"<@([A-Za-z0-9-]+|29:[A-Za-z0-9_.:=+/-]+)>")
 BOLD = re.compile(r"\*\*(.+?)\*\*")   # the neutral markup's **bold**
@@ -93,6 +95,7 @@ class FileRef:
     filetype: str = ""    # the platform's own type name when it gives one ("png", "text")
     url: str = ""
     size: int | None = None
+    pasted: bool = False  # the platform's client made this file of a message too long to send (`Incoming.paste`)
 
 
 @dataclass
@@ -111,6 +114,8 @@ class Incoming:
     files: list[FileRef] = field(default_factory=list)
     time: float | None = None     # sent at, unix seconds
     conversation: str | None = None   # the thread or reply chain it is part of, for read_conversation (opaque)
+    paste: str = ""               # a long text pasted beside `text`: it may hold other people's words
+    forwarded: bool = False       # it passes on somebody else's text, which is not in `text`: no order of this person
 
 
 @dataclass(frozen=True)
@@ -144,6 +149,13 @@ class Submission:
     handle: Any = None            # the adapter's own handle for answering this submission
 
 
+def after_confirm(outcome: str) -> str:
+    """What a confirm prompt says once its button's handler has ended."""
+    if outcome == "error":   # the handler may have written before it failed (actions.on_click tells the person)
+        return "처리하다가 문제가 생겼어요."
+    return "처리했어요." if outcome == "ok" else "처리하지 않았어요."
+
+
 @dataclass(frozen=True)
 class Sent:
     channel: str
@@ -173,9 +185,24 @@ def chunks(text: str, limit: int) -> list[str]:
             buf = line
         else:
             buf = f"{buf}\n{line}" if buf else line
-    if buf.strip():
-        out.append(buf)
-    return out
+    out.append(buf)
+    return [piece for piece in out if piece.strip()]   # no platform takes a blank message
+
+
+def wait_out(call: Callable[[], Any], wait_of: Callable[[Exception], float | None]) -> Any:
+    """`call()`, tried again after the pause the platform's rate limit asks for: `wait_of(error)` in seconds, None for
+    any other error. A refused call did nothing, so nothing goes out twice. Past LIMIT_WAIT the error is raised."""
+    left = LIMIT_WAIT
+    while True:
+        try:
+            return call()
+        except Exception as e:
+            wait = wait_of(e)
+            if wait is None or max(wait, 1) > left:
+                raise
+        wait = max(wait, 1)
+        left -= wait
+        time.sleep(wait)
 
 
 class History:
@@ -238,6 +265,7 @@ class Capabilities:
     reactions: bool = False   # `react` works (the 👀 on a received message)
     files_in: bool = False    # people can send files the bot downloads (receipts, transcripts)
     dm: bool = False          # the bot can open a DM with a person by user id (`send_dm`)
+    text_in: bool = True      # what people type reaches the bot, so it can ask and wait for the answer (ask_user)
     text_edit: bool = True    # with `edit`: plain messages can be edited too (`edit_text`); else only cards
     edit_within: int = 0      # seconds after sending that `update` can still edit (0: no limit); later it re-sends
 
@@ -250,6 +278,10 @@ class Messenger:
     id_column = ""       # INV-PEOPLE column holding this platform's user ids
     card_field: str | None = None   # record field noting the card message, if the platform keeps one
     capabilities = Capabilities()
+
+    def edits_old(self, channel: str) -> bool:
+        """True when a card sent there days ago can still be edited (else `update` sends a second message)."""
+        return self.capabilities.edit and not self.capabilities.edit_within
 
     @property
     def home_tab(self) -> bool:
@@ -268,6 +300,11 @@ class Messenger:
     def post_as(self, channel: str, persona: Persona, text: str, thread: str | None = None) -> Sent:
         """Post `text` as a staff member. Platforms that cannot show another name write it as a bold first line."""
         return self.post(thread or channel, f"**{persona.name}**\n{text}")
+
+    def reaches(self, channel: str) -> bool | None:
+        """Whether the bot can see `channel` and write in it: False only when the platform says no, None when it does
+        not answer. True where it cannot be asked."""
+        return True
 
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """Start a thread on `message` and return its id; None where the platform has no such thread."""

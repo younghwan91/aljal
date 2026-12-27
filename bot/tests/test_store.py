@@ -29,6 +29,47 @@ tags:
 """
 
 
+class RemoveTests(unittest.TestCase):
+    """Change(remove=True): a record goes in the same commit as the change that replaces it, or not at all."""
+
+    def setUp(self):
+        self.root = fakes.real_repo()
+        self.store = RecordStore(self.root)
+        self.ids = [self.store.create("task", title=t, owner="@jun", date="2026-12-07", fields={
+            "due": "2026-12-11", "requested_by": "@minji", "source": "slack"}, body="## 할 일\n\n견적\n\n## 완료 기준\n\n끝\n").id for t in ("하나", "둘")]
+
+    def remove(self, **fields):
+        return self.store.write([Change(doc_id=self.ids[0], fields=fields), Change(doc_id=self.ids[1], remove=True)],
+                                "records: one task")
+
+    def test_removed_in_one_commit_and_kept_by_git(self):
+        path = self.store.path_of(self.ids[1])
+        before = len(fakes.git_log(self.root))
+        res = self.remove(due="2026-12-12")
+        self.assertTrue(res.ok, res.errors)
+        self.assertIsNone(self.store.read(self.ids[1]))
+        self.assertEqual((path.exists(), fakes.git_status(self.root), len(fakes.git_log(self.root))),
+                         (False, "", before + 1))
+        self.assertEqual(self.store.check_all(), {})
+
+    def test_everything_stays_when_the_write_is_refused(self):
+        def refused(**fields):
+            self.assertFalse(self.remove(**fields).ok)
+            self.assertIsNotNone(self.store.read(self.ids[1]))
+            self.assertEqual(self.store.read(self.ids[0])[0]["due"], "2026-12-11")
+        refused(due="no date")                                    # the other change is not valid
+        with mock.patch.object(self.store, "commit", side_effect=store_mod.ScriptError("no")):
+            refused(due="2026-12-12")
+        self.assertEqual(fakes.git_status(self.root), "")
+        self.assertTrue(self.store.update(self.ids[0], {}, body=f"# 하나\n\n## 할 일\n\n{self.ids[1]} 다음\n\n## 완료 기준\n\n끝\n").ok)
+        self.assertEqual(self.store.referring(self.ids[1]), [self.ids[0]])
+        refused(due="2026-12-12")                                 # a record names it
+        path = self.store.path_of(self.ids[0])
+        self.assertFalse(self.store.in_git(self.root / "none.md"))
+        path.write_text(path.read_text(encoding="utf-8") + "x", encoding="utf-8")
+        self.assertFalse(self.store.in_git(path))                 # a person's edit git does not have
+
+
 class FrontmatterTests(unittest.TestCase):
     def test_format_value(self):
         self.assertEqual(format_value(45000), "45000")
@@ -41,6 +82,15 @@ class FrontmatterTests(unittest.TestCase):
         self.assertEqual(format_value('그가 "네" 했다'), "'그가 \"네\" 했다'")
         self.assertEqual(format_value(["@a", "TASK-0001"]), '["@a", TASK-0001]')
         self.assertEqual(format_value(None), '""')
+
+    def test_a_list_with_a_comment_inside_is_replaced_whole(self):
+        doc = '---\nattendees:\n  - "@jun"\n  # 손님\n\n  - "@minji"\n# 상태\nstatus: draft\n---\n\n본문\n'
+        text = set_fields(doc, {"attendees": ["@jun"]})
+        self.assertEqual(text, '---\nattendees: ["@jun"]\n# 상태\nstatus: draft\n---\n\n본문\n')
+
+    def test_a_key_with_nothing_after_it_is_empty_not_a_list(self):
+        data, _ = parse("---\napproval:\nexpenses:\n  - EXP-20261205-01\nowner: x\n---\n")
+        self.assertEqual(data, {"approval": None, "expenses": ["EXP-20261205-01"], "owner": "x"})
 
     def test_parse_and_set_fields(self):
         data, body = parse(DOC)
@@ -453,6 +503,29 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(self.store.sync.run_once())
         self.assertEqual(self.remote_log()[:2], ["records: add TASK-0001", "add TASK-0007"])
         self.assertEqual(sorted(t["id"] for t in self.store.all_of("task")), ["TASK-0001", "TASK-0007"])
+
+    def test_a_sync_waits_for_a_write_before_it_rebases(self):
+        other = self.clone()
+        fakes.write_record(other, "tasks", {**TASK, "id": "TASK-0007"})
+        git(other, "push", "-q")
+        fetched, done = threading.Event(), []
+        net = self.store.sync._net
+
+        def fetch(*args):
+            out = net(*args)
+            fetched.set()
+            return out
+        head = git(self.root, "rev-parse", "HEAD")
+        with mock.patch.object(self.store.sync, "_net", fetch):
+            worker = threading.Thread(target=lambda: done.append(self.store.sync._attempt()))
+            with self.store.writing():
+                worker.start()
+                self.assertTrue(fetched.wait(30))
+                worker.join(0.5)                     # without the lock the rebase would be over by now
+                self.assertEqual((done, git(self.root, "rev-parse", "HEAD")), ([], head))
+            worker.join(30)
+        self.assertEqual(done, ["ok"])
+        self.assertNotEqual(git(self.root, "rev-parse", "HEAD"), head)
 
     def clone(self):
         other = self.root.parent / (self.root.name + "-other")

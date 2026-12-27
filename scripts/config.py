@@ -40,6 +40,8 @@ DEFAULTS: dict = {
         "approval_no": ["승인번호"],
         "card": ["카드번호", "이용카드"],
         "time": ["승인시간", "이용시간", "승인시각"],
+        "currency": ["통화", "통화코드", "이용통화", "거래통화", "결제통화", "통화구분"],
+        "cancel": ["취소여부", "취소구분", "승인구분", "승인상태", "거래상태", "매출구분", "거래구분"],
     },
     # Hometax 전자세금계산서 list export (매입). A name used twice ("상호") means its first column (the supplier).
     "tax_invoice_csv": {
@@ -97,8 +99,11 @@ def _check(cfg: dict) -> dict:
         raise ConfigError(f"approval.approver: must look like @handle, got {a['approver']!r}")
     if a["second_approver"] and not HANDLE.match(str(a["second_approver"])):
         raise ConfigError(f"approval.second_approver: must be @handle or empty, got {a['second_approver']!r}")
-    if not re.match(r"^\d{2}:\d{2}$", str(cfg["brief"]["time"])):
-        raise ConfigError(f"brief.time: must be HH:MM, got {cfg['brief']['time']!r}")
+    # not "9:00": older copies of this file in a company's repo refuse it, so report.py there would fail
+    if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", str(cfg["brief"]["time"])):
+        raise ConfigError("brief.time: must be HH:MM from 00:00 to 23:59, two digits each, like \"09:00\", got "
+                          f"{cfg['brief']['time']!r}")
+    timezone(cfg)   # an unknown one stops every brief
     r = cfg["expense_rules"]
     if not isinstance(r["weekend"], bool):
         raise ConfigError(f"expense_rules.weekend: must be true or false, got {r['weekend']!r}")
@@ -133,7 +138,9 @@ def load(path: Path | str | None = None, start: Path | None = None) -> dict:
     if tomllib is None:
         raise ConfigError(f"{path}: reading it needs Python 3.11 or newer (tomllib)")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))   # -sig: Notepad may put a byte order mark first
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: not UTF-8. Save it again as UTF-8") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from None
     return _check(_merge(DEFAULTS, data))
@@ -180,7 +187,7 @@ def _org(cfg: dict, path: Path | None) -> int:
         print(f"error: {e}")
         sys.exit(1)
     errors, warnings = org.check(o, org.people(root))
-    cols = ["팀", "직원", "이름", "직무", "도구 수"]
+    cols = ["팀", "상태", "직원", "이름", "직무", "도구 수"]
     print(" | ".join(cols))
     for row in org.table(o):
         print(" | ".join(str(row[c]) for c in cols))

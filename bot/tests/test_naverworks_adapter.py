@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from bot import cards
+from bot import approvals, cards
 from bot.actions import Actions
 from bot.agent import PendingQuestions, system_prompt
-from bot.config import Settings, load_app_config, load_settings
+from bot.config import ApprovalRules, Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
 from bot.messenger import Card, FileRef
@@ -80,9 +80,11 @@ class WorksBase(unittest.TestCase):
                            self.messenger)
         self.receiver = Receiver(self.nw, self.inbox, frozenset({ROOM}), messages=Inline(), clicks=Inline())
         self.outcomes = []
-        for name in ("message", ):
-            orig = getattr(self.receiver, name)
-            setattr(self.receiver, name, lambda event, orig=orig: self.outcomes.append(orig(event)))
+        for obj, name in ((self.inbox, "message"), (self.inbox, "_answer"), (self.receiver, "message")):
+            def record(*args, orig=getattr(obj, name)):
+                self.outcomes.append(orig(*args))
+                return self.outcomes[-1]
+            setattr(obj, name, record)
         orig_click = self.nw.on_click
         self.nw.on_click = lambda event, inbox: self.outcomes.append(orig_click(event, inbox))
 
@@ -129,9 +131,96 @@ class MessageTests(WorksBase):
         self.assertTrue(all(len(p) <= 2000 for p in parts))
         self.assertEqual("\n".join(parts), text)
 
+    def test_a_list_full_of_mentions_loses_nothing(self):
+        lines = [f"- <@{N_SEO}> TASK-{i:04d} 확인" for i in range(120)]
+        self.sec.say(ROOM, "\n".join(lines))
+        sent = "\n".join(c["text"] for c in self.api.sent_to(ROOM))
+        self.assertEqual(sent, "\n".join(lines).replace(f"<@{N_SEO}>", f'<m userId="{N_SEO}">'))
+
     def test_mentions_become_native(self):
         self.sec.say(ROOM, f"<@{N_SEO}> 확인해 주세요 **꼭**")
         self.assertEqual(self.api.sent_to(ROOM)[-1]["text"], f'<m userId="{N_SEO}"> 확인해 주세요 꼭')
+
+
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(DM + N_JUN, None, N_JUN)
+        self.receiver.event(fw.text(N_SEO, "이번 주 지출 알려줘"))
+        self.receiver.event(fw.text(N_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(DM + N_JUN, None, N_JUN)
+        self.receiver.event(fw.text(N_JUN, "54000원"))
+        self.receiver.event(fw.text(N_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
+
+    def test_record_text_calls_nobody(self):
+        for name in ('<m userId="all">', '<**m userId="all">**', '<`m userId="all">`', "<@all>", "<`@ALL`>"):
+            with self.subTest(name):
+                self.nw.post(ROOM, Card("x", f"**품의** {name}", (f"구매처: {name}",), footer=name))
+                self.nw.post(ROOM, f"구매처: {name}")
+                for text in self.api.texts(ROOM)[-2:]:
+                    self.assertNotIn("<m", text)
+
+
+class ManyButtonsTests(WorksBase):
+    """A button template holds 10 buttons; a card with more goes out in several messages."""
+
+    MTG = "MTG-20261207-01"
+
+    def setUp(self):
+        super().setUp()
+        path = self.root / "records/inventory/INV-PEOPLE.md"
+        lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
+        row = next(x for x in lines if x.startswith("| @jun |"))
+        lines += [row.replace("@jun", f"@p{i}").replace("0a000000", f"0b00000{i}") for i in range(8)]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        fakes.write_record(self.root, "meetings", {
+            "type": "meeting", "id": self.MTG, "title": "주간", "date": "2026-12-07", "owner": "@minji",
+            "status": "draft", "created_by": "agent", "reviewed_by": "", "attendees": ["@minji"]})
+        item = {"detail": "", "quote": "", "volunteer": "", "owner": "", "due": "", "due_text": "", "state": "open",
+                "task": ""}
+        self.actions.triage.offer(self.MTG, [{**item, "title": "견적 받기"}, {**item, "title": "장소 예약"}], "@minji",
+                                  N_MINJI)
+
+    def buttons(self):
+        """label -> postback of every button now on the messages sent to @minji."""
+        shown = {}
+        ids = iter(range(10 ** 6))
+        for name, p in self.api.calls:
+            if name == "send_to_user" and p["user"] == N_MINJI:
+                shown[self.first + next(ids)] = p["content"]
+            elif name == "update_user_message":
+                shown[int(p["message"])] = p["content"]
+        return {a["label"]: a["postback"] for c in shown.values() for a in c.get("actions", [])
+                if a["type"] == "message"}
+
+    @property
+    def first(self):
+        return int(self.actions.triage.book.card(self.MTG)[1])
+
+    def test_every_button_of_a_long_card_can_be_pressed(self):
+        want = [b.label for b in self.actions.triage.card(self.MTG).buttons]
+        self.assertGreater(len(want), 10)
+        self.assertEqual(sorted(self.buttons()), sorted(want))
+        self.assertTrue(all(len(c["actions"]) <= 10 for c in self.api.sent_to(N_MINJI)))
+        sent = len(self.api.sent_to(N_MINJI))
+        self.send(fw.press(N_MINJI, self.buttons()["@p7"]))
+        self.assertEqual(self.actions.triage.book.item(self.MTG, 1).owner, "@p7")
+        self.assertEqual(len(self.api.sent_to(N_MINJI)), sent)             # both messages edited, none added
+        self.send(fw.press(N_MINJI, self.buttons()["버림"]))               # of the second message: the first card moves on
+        self.assertEqual([i.state for i in self.actions.triage.book.items(self.MTG)], ["dropped", "open"])
+        self.assertTrue(all("|2" in p for p in self.buttons().values()))   # every button is about the next item now
+        self.send(fw.press(N_MINJI, self.buttons()["버림"]))
+        self.assertEqual(self.buttons(), {})                               # nothing left to press anywhere
 
 
 class FileTests(WorksBase):
@@ -148,7 +237,7 @@ class FileTests(WorksBase):
         card = self.api.sent_to(N_JUN)[-2]
         self.assertEqual(card["type"], "button_template")
         self.assertIn("EXP-20261207-01", card["contentText"])
-        self.assertEqual([p.split(":", 2)[2] for p in self.api.postbacks(card)],
+        self.assertEqual([fakes.unstamped(p.split(":", 2)[2]) for p in self.api.postbacks(card)],
                          ["expense_confirm:EXP-20261207-01", "expense_fix:EXP-20261207-01"])
 
     def test_file_type_is_known_only_after_download(self):
@@ -163,6 +252,16 @@ class FileTests(WorksBase):
             self.nw.download_to(refs[0], dest, 5)
         self.nw.spool.drop("F-doc")
         self.assertEqual(self.nw.download(FileRef(id="F-doc")), self.api.files["F-doc"][0])   # not spooled: the API
+
+    def test_files_of_people_not_in_the_register_are_not_downloaded(self):
+        stranger = "ffffffff-0000-4000-8000-000000000009"
+        self.send(fw.file(stranger, "F-receipt"))
+        self.assertIn("아직 몰라요", self.api.texts(stranger)[-1])
+        self.send(fw.file(stranger, "F-receipt", channel=ROOM))
+        fakes.set_status(self.root, "@jun", "퇴사 2020-01-01")
+        self.send(fw.file(N_JUN, "F-receipt"))
+        self.assertIn("아직 몰라요", self.api.texts(N_JUN)[-1])
+        self.assertEqual(self.api.named("download_to") + self.api.named("download"), [])
 
     def test_room_files_outside_receipt_channels_are_not_downloaded(self):
         self.assertIsNone(self.send(fw.file(N_JUN, "F-receipt", channel="999")))
@@ -183,8 +282,8 @@ class ButtonTests(WorksBase):
     def approve(self, user):
         """Press [승인] on the card, then [승인] on the "승인할까요?" template, as `user`."""
         ask, reject = self.api.postbacks(self.card())
-        self.assertTrue(ask.startswith("aljal-ask:") and ask.endswith(":approval_approve:APR-0001"))
-        self.assertTrue(reject.startswith("aljal:") and reject.endswith(":approval_reject:APR-0001"))
+        self.assertTrue(ask.startswith("aljal-ask:") and fakes.unstamped(ask).endswith(":approval_approve:APR-0001"))
+        self.assertTrue(reject.startswith("aljal:") and fakes.unstamped(reject).endswith(":approval_reject:APR-0001"))
         self.assertEqual(self.send(fw.press(user, ask, label="승인")), "asked")
         prompt = self.api.sent_to(N_MINJI)[-1]
         self.assertEqual(prompt["type"], "button_template")
@@ -200,9 +299,11 @@ class ButtonTests(WorksBase):
 
     def test_wrong_person_is_refused_by_actions(self):
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        self.assertEqual(self.approve(N_SEO), "denied")
+        sent = len(self.api.sent_to(N_MINJI))
+        ask = self.api.postbacks(self.card())[0]
+        self.assertEqual(self.send(fw.press(N_SEO, ask, label="승인")), "denied")
+        self.assertEqual(len(self.api.sent_to(N_MINJI)), sent)               # no question
         self.assertEqual(self.api.texts(N_SEO)[-1], "이 버튼은 @minji만 누를 수 있어요 (승인자).")   # by DM
-        self.assertIn("처리하지 않았어요.", self.api.named("update_user_message")[-1]["content"]["contentText"])
         self.assertEqual(self.store.path_of("APR-0001").read_text(encoding="utf-8"), before)
         # a hand-made "click" payload with the right card key is refused the same way
         key = self.api.postbacks(self.card())[0].split(":")[1]
@@ -256,6 +357,16 @@ class ButtonTests(WorksBase):
         self.assertEqual(self.api.named("update_user_message"), [])
         self.assertEqual(self.api.texts(N_JUN)[-1], "알림\n\n끝")
 
+    def test_a_reminder_sends_the_new_card_only(self):
+        """The old card is more than a day old, so closing it would be a second message under the new one."""
+        self.state.set_card("APR-0001", self.card_chat, self.card_message, at=fakes.fixed_clock(day=7, hour=9)())
+        self.clock.t += EDIT_WINDOW
+        before = len(self.api.sent_to(N_MINJI))
+        now = fakes.fixed_clock(day=8, hour=10)()
+        self.assertTrue(approvals.remind_waiting(self.store, self.people, self.messenger, self.state, now, ApprovalRules()))
+        (card,) = self.api.sent_to(N_MINJI)[before:]
+        self.assertIn("다시 보내요", card["contentText"])
+
     def test_a_refused_edit_falls_back_to_a_new_message(self):
         self.api.fail["update_user_message"] = NaverWorksError("HTTP 400", 400)
         self.messenger.update(self.card_chat, self.card_message, cards.task_card(TASK).closed("완료"))
@@ -304,8 +415,8 @@ class ReceivingTests(unittest.IsolatedAsyncioTestCase):
         self.ep = endpoint(self.settings, self.web)
         self.got, self.done = [], threading.Event()
         inbox = SimpleNamespace(bot=SimpleNamespace(scheduler=SimpleNamespace(start=lambda: None)),
-                                message=lambda msg: self.got.append(msg) or self.done.set(),
-                                confirm_for=lambda a, v: None, click=lambda c: "ok")
+                                receive=lambda msg, clicks, messages: self.got.append(msg) or self.done.set() or True,
+                                confirm_for=lambda a, v, u: None, click=lambda c: "ok")
         self.ep.serve(inbox)
         self.client = TestClient(TestServer(self.web.app()))
         await self.client.start_server()

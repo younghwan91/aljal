@@ -4,18 +4,22 @@ KakaoWork is a notifications-and-approvals channel: cards and DMs go out; clicks
 requests (Request URL) and modal submits come back through kakaowork_adapter.Receiver -> hub.Inbox ->
 Actions.on_click / on_form, the handlers every platform uses.
 """
+import asyncio
 import dataclasses
+import datetime as dt
 import json
 import unittest
+from unittest import mock
 
 from bot import cards
+from bot.agent import RunContext, Toolbox
 from bot.config import Settings, load_settings
 from bot.hub import ADAPTERS, Inbox, Routed, wire
 from bot.kakaowork import render
 from bot.kakaowork.verify import Verifier
 from bot.kakaowork_adapter import (CALLBACK_PATH, REQUEST_PATH, KakaoWorkMessenger, Receiver, check_jwt, endpoint,
                                    main)
-from bot.messenger import Card
+from bot.messenger import Card, after_confirm
 from bot.people import People
 from bot.tests import fake_kakaowork as fk
 from bot.tests import fakes
@@ -77,7 +81,7 @@ class ApprovalTests(KakaoWorkBase):
         self.assertIn("APR-0001", fk.texts(msg))
         self.assertEqual([b["text"] for b in fk.buttons(msg)], ["승인", "반려"])
         for b in fk.buttons(msg):   # values are ids only (their length limit is not documented)
-            self.assertEqual(json.loads(b["action"]["value"])["v"], "APR-0001")
+            self.assertEqual(fakes.unstamped(json.loads(b["action"]["value"])["v"]), "APR-0001")
             self.assertLess(len(b["action"]["value"]), 64)
 
     def test_confirm_via_modal_approves_and_closes_the_card(self):
@@ -97,12 +101,17 @@ class ApprovalTests(KakaoWorkBase):
         view = self.modal(K_MINJI, msg, "승인")
         self.assertIn("이미 처리됐어요", view["blocks"][0]["text"])
 
+    def test_a_press_with_nothing_to_say_still_gets_an_answer(self):
+        msg = self.send_approval_card()
+        with mock.patch.object(self.receiver.inbox, "confirm_for", return_value=None), \
+                mock.patch.object(self.receiver.inbox, "click", return_value="ok"):
+            self.assertEqual(self.modal(K_MINJI, msg, "승인")["blocks"][0]["text"], after_confirm("ok"))
+
     def test_wrong_person_is_refused_by_actions(self):
         msg = self.send_approval_card()
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        view = self.modal(K_SEO, msg, "승인")                        # anyone may open the question...
-        self.assertEqual(self.receiver.callback(fk.submit_modal(K_SEO, view)), "denied")   # ...the click is checked
-        self.assertIn("@minji만 누를 수 있어요", fk.texts(self.kw_api.sent_to(K_SEO)[-1]))   # told by DM
+        view = self.modal(K_SEO, msg, "승인")                        # refused before the question, which has the amount
+        self.assertEqual([b.get("text") for b in view["blocks"]], ["이 버튼은 @minji만 누를 수 있어요 (승인자)."])
         view = self.modal(K_SEO, msg, "반려")                        # a form button: refused before the form opens
         self.assertIn("@minji만 누를 수 있어요", view["blocks"][0]["text"])
         self.assertNotIn("input", [b["type"] for b in view["blocks"]])
@@ -199,6 +208,18 @@ class UnsupportedTests(KakaoWorkBase):
         with self.assertRaises(ValueError):
             self.kw.download(None)
 
+    def test_the_agent_does_not_wait_for_an_answer_nobody_can_type(self):
+        bot = self.bots["kakaowork"]
+        ctx = RunContext(flow="receipt_fix", requester="@minji", requester_user=K_MINJI, channel=f"9{K_MINJI}",
+                         thread=None, today=dt.date(2026, 12, 7), platform="kakaowork",
+                         say=lambda text: self.routed["kakaowork"].post(f"9{K_MINJI}", text))
+        box = Toolbox(self.store, bot.people, bot.secretary.config(), ctx, bot.questions, 0.2)
+        got = asyncio.run(box.ask_user({"question": "참석자가 누구예요?"}))
+        self.assertTrue(got.get("is_error"))
+        self.assertIn("cannot be asked here", got["content"][0]["text"])
+        self.assertEqual(self.kw_api.sent_to(K_MINJI), [])
+        self.assertTrue(self.bots["slack"].questions.reachable)
+
     def test_plain_messages_as_blocks_with_handles(self):
         self.routed["kakaowork"].send_dm(K_MINJI, "**오늘 챙길 것**\n\n- <@8000003> 견적서 (TASK-0001)")
         msg = self.kw_api.sent_to(K_MINJI)[-1]
@@ -221,6 +242,11 @@ class WiringTests(unittest.TestCase):
         self.assertEqual((s.platforms, s.kakaowork_app_key, s.kakaowork_verify_jwt),
                          (("slack", "kakaowork"), "kw-secret", True))
         self.assertNotIn("KAKAOWORK_APP_KEY", env)
+        base = {"MESSENGER": "kakaowork", "KAKAOWORK_APP_KEY": "k", "ANTHROPIC_API_KEY": "k", "RECORDS_DIR": str(root)}
+        for given, want in ((None, True), ("", True), ("0", False)):   # refused unless switched off by name
+            with self.subTest(given=given):
+                extra = {} if given is None else {"KAKAOWORK_VERIFY_JWT": given}
+                self.assertEqual(load_settings({**base, **extra}).kakaowork_verify_jwt, want)
         self.assertEqual(dataclasses.replace(s, messenger="kakaowork").state_db.name, "state-kakaowork.db")
         with self.assertRaises(SystemExit):
             load_settings({"MESSENGER": "kakaowork", "RECORDS_DIR": str(root)})
@@ -236,7 +262,8 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(web.routes), {CALLBACK_PATH, REQUEST_PATH})
         self.assertTrue(web.routes[REQUEST_PATH].reply)
         self.assertFalse(web.routes[CALLBACK_PATH].reply)
-        self.assertTrue(web.routes[CALLBACK_PATH].verify({}, b"{}"))             # JWT not required: no header passes
+        self.assertFalse(web.routes[CALLBACK_PATH].verify({}, b"{}"))            # else anyone could press [승인]
+        self.assertFalse(web.routes[REQUEST_PATH].verify({}, b"{}"))
         self.assertFalse(web.routes[CALLBACK_PATH].verify({"Authorization": "Basic x"}, b"{}"))
         required = check_jwt(Verifier(lambda: [], required=True))
         self.assertFalse(required({}, b"{}"))

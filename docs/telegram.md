@@ -17,14 +17,17 @@
 
 - **INV-PEOPLE의 `Telegram ID` 칸**: 각자 봇과의 대화에서 `/start`를 보내면 봇이 그 사람의 숫자 ID를 알려 줍니다. `@username`이 아니라 이 숫자를 적습니다. 이 칸이 비어 있는 사람은 Telegram으로 카드를 받거나 버튼을 누를 수 없습니다.
 - **먼저 `/start`**: Telegram 봇은 먼저 말을 건 적 없는 사람에게 DM을 보낼 수 없습니다. 모두 한 번씩 봇에게 `/start`를 보내게 합니다.
+- **회사 밖 사람이 있는 그룹에는 넣지 않습니다**: 채널에 올라간 봇의 답은 그곳에 있는 사람이 모두 읽습니다. 그룹은 비공개로 만들고 초대 링크는 직원에게만 줍니다.
 - **채널 ID**: 그룹 ID는 `-100`으로 시작하는 숫자입니다. 그룹에서 봇을 멘션하면 로그의 `event ... in <ID>`에서 볼 수 있습니다. `aljal.toml`의 `[brief] channel`, `RECEIPT_CHANNELS`, `PROACTIVE_CHANNELS`에 이 숫자를 적습니다.
 
 ## 4. 띄우기
 
 ```bash
-cd <회사 레포>/deploy
-cp .env.example .env   # MESSENGER=telegram, TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY
-docker compose up -d
+cd <회사 레포>
+git config user.name "aljal" && git config user.email "<봇 메일 주소>"   # 봇이 커밋에 쓰는 이름
+cd deploy
+cp .env.example .env   # MESSENGER=telegram, TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, RECORDS_HOST_DIR=..
+docker compose up -d --build
 ```
 
 로그에 `aljal Telegram bot up`이 보이면 봇에게 영수증 사진을 한 장 보내 봅니다.
@@ -41,7 +44,7 @@ docker compose up -d
 ## Slack과 다른 점
 
 - **확인 한 번 더**: [승인]·[사후 품의 올리기]·업무 [취소]를 누르면 "승인할까요?" 메시지가 뜨고, 거기서 한 번 더 눌러야 처리됩니다.
-- **입력 창 대신 메시지**: Telegram에는 입력 창(모달)이 없습니다. [반려]·[막힘]·[고칠게요]처럼 글을 받는 버튼을 누르면 봇이 질문을 보내고, 누른 사람이 그 대화에 보내는 다음 메시지를 답으로 받습니다. `취소`라고 보내면 그만둡니다. 15분이 지나면 질문은 사라집니다.
+- **입력 창 대신 메시지**: Telegram에는 입력 창(모달)이 없습니다. [반려]·[막힘]·[고칠게요]처럼 글을 받는 버튼을 누르면 봇이 질문을 보내고, 누른 사람이 그 대화에 보내는 다음 메시지를 답으로 받습니다. `취소`라고 보내면 그만둡니다. 그사이 보낸 사진이나 파일은 설명글이 있어도 답으로 치지 않고 따로 처리합니다. 15분이 지나면 질문은 사라집니다.
 - **누른 사람에게만 보이는 안내**: 권한이 없을 때 같은 안내는 누른 사람 화면의 알림 창으로 뜹니다. 길면 DM으로 갑니다.
 - **대화 읽기**: Telegram 봇은 지난 대화를 읽을 수 없습니다. `정리`(답장 사슬)와 `놓친 거`는 봇이 켜진 뒤 본 메시지만 씁니다(메모리에만, 재시작하면 사라짐). 그룹에서는 privacy mode를 꺼야 다른 사람의 메시지도 봅니다.
 - **파일**: 봇이 받을 수 있는 파일은 20MB까지입니다.

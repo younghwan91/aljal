@@ -77,34 +77,6 @@ def fridays(today: dt.date) -> list[tuple[str, dt.date]]:
     return [(f"{names[0]} ({friday.month}/{friday.day})", friday), (f"{names[1]} ({nxt.month}/{nxt.day})", nxt)]
 
 
-def parse_due(text: str, today: dt.date) -> dt.date | None:
-    """A typed deadline: 2026-12-24, 12/24, 12월 24일, 오늘, 내일, 모레, 금요일, 이번 주 금, 다음 주 수요일."""
-    s = re.sub(r"\s+", "", text or "")
-    s = re.sub(r"(전까지|까지|쯤)$", "", s)
-    if s in ("오늘", "내일", "모레"):
-        return today + dt.timedelta(days=("오늘", "내일", "모레").index(s))
-    try:
-        m = re.fullmatch(r"(\d{4})[-./년](\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        m = re.fullmatch(r"(\d{1,2})[-./월](\d{1,2})일?", s)
-        if m:
-            month, day = int(m.group(1)), int(m.group(2))
-            d = dt.date(today.year, month, day)
-            return d if d >= today else dt.date(today.year + 1, month, day)
-    except ValueError:
-        return None
-    m = re.fullmatch(r"(이번주|다음주)?([월화수목금토일])(요일)?", s)
-    if m and (m.group(1) or m.group(3) or m.group(2) != "일"):
-        wd = WEEKDAYS.index(m.group(2))
-        monday = today - dt.timedelta(days=today.weekday())
-        if m.group(1) == "이번주":
-            return monday + dt.timedelta(days=wd)
-        if m.group(1) == "다음주":
-            return monday + dt.timedelta(days=7 + wd)
-        return today + dt.timedelta(days=(wd - today.weekday()) % 7)
-    return None
-
 
 def add_action_item(body: str, line: str) -> str:
     """The meeting body with `line` appended to `## 액션아이템` (a lone '- 없음' goes)."""
@@ -177,20 +149,25 @@ def clean_open_items(args: dict, store: RecordStore, people: People, made: list[
 
 
 def task_change(*, title: str, owner: str, due: str, source: str, date: str, clicker: str, due_text: str = "",
-                quote: str = "", detail: str = "") -> Change:
+                quote: str = "", detail: str = "", outside: bool = False) -> Change:
     """The TASK a person's click makes from an item the agent listed: status proposed, `requested_by` the
-    clicker, written by the bot's code (created_by agent, as the words are the agent's)."""
+    clicker, written by the bot's code (created_by agent, as the words are the agent's). `outside`: they come from
+    outside text (cards.OUTSIDE_LINE)."""
     fields = {"status": "proposed", "requested_by": clicker, "due": due, "due_text": due_text or None,
               "source": source, "quote": quote or None}
     body = f"## 할 일\n\n{detail or title}\n\n## 완료 기준\n\n- {title} (확인 필요)\n"
-    return Change(fields=fields, body=body,
+    return Change(fields=fields, body=body, line=cards.OUTSIDE_LINE if outside else "",
                   create={"type": "task", "title": title, "owner": owner, "date": date, "by": "agent"})
 
 
-def sent_note(task: str, owner: str, sent: str, id_column: str) -> str:
-    """What happened to the owner's task card, from `Actions.send_card`'s result."""
+def sent_note(task: str, owner: str, sent: str, id_column: str, clash: str = "") -> str:
+    """What happened to the owner's task card, from `Actions.try_card`'s result (`clash`: People.unreachable_by)."""
+    if sent.startswith("no_id:") and clash:
+        return f"`{task}`를 만들었어요. {owner}에게 업무 카드는 보내지 못했어요. {clash}"
     if sent.startswith("no_id:"):
         return f"`{task}`를 만들었어요. {owner}의 {id_column}가 INV-PEOPLE에 없어 업무 카드는 보내지 못했어요."
+    if sent == "failed":
+        return f"`{task}`를 만들었어요. {owner}에게 업무 카드를 보내지 못했어요 (DM이 막혀 있을 수 있어요). 직접 알려 주세요."
     return f"`{task}`를 만들어 {owner}에게 보냈어요."
 
 
@@ -233,7 +210,7 @@ def triage_card(meeting: dict, items: list[Item], today: dt.date, owners: list[s
         buttons.append(Button("버림", cards.TRIAGE_DROP, v, "danger"))
     left = sum(1 for it in items if it.state == "open")
     title = f"**회의에서 담당·기한이 빠진 할 일** `{mid}` {meeting.get('title', '')}"
-    return Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer)
+    return cards.no_links(Card(f"회의 할 일 정리: {mid} {left}건 남음", title, tuple(lines), tuple(buttons), footer))
 
 
 # --------------------------------------------------------------------------- bookkeeping
@@ -337,7 +314,10 @@ class Triage:
     def refresh(self, meeting_id: str, channel: str, message: str, note: str = "") -> None:
         where = (channel, message) if channel and message else self.book.card(meeting_id)
         if where:
-            self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            try:
+                self.messenger.update(where[0], where[1], self.card(meeting_id, note))
+            except Exception:   # the pick is saved; the card shows it at the next one
+                log.warning("could not redraw the triage card of %s", meeting_id, exc_info=True)
 
     def apply(self, item: Item, action: str, choice: str, clicker: str, channel: str, message: str,
               due_text: str = "") -> tuple[str, list[str]]:
@@ -379,12 +359,18 @@ class Triage:
         meeting, body = loaded if loaded else ({}, "")
         change = task_change(title=item.title, owner=item.owner, due=item.due, due_text=item.due_text,
                              quote=item.quote, detail=item.detail, source=item.meeting, clicker=clicker,
-                             date=str(meeting.get("date") or self.clock().date().isoformat()))
-        res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
-                                         f"by {clicker}")
-        if not res.ok:
-            return res.errors, ""
-        task = res.id
+                             date=str(meeting.get("date") or self.clock().date().isoformat()),
+                             outside=cards.outside(body))
+        # a stop between these commits leaves the task made and the item open: the next pick goes on with that task
+        task = next((str(t["id"]) for t in self.store.all_of("task") if loaded and t.get("source") == item.meeting
+                     and (t.get("title"), t.get("owner"), str(t.get("due"))) == (item.title, item.owner, item.due)
+                     and t.get("status") == "proposed" and t["id"] not in (meeting.get("tasks") or [])), None)
+        if task is None:
+            res = self.store.write([change], f"records: add {{ids}} (task) from {item.meeting}, owner and due picked "
+                                             f"by {clicker}")
+            if not res.ok:
+                return res.errors, ""
+            task = res.id
         notes = []
         if loaded:
             tasks = [t for t in (meeting.get("tasks") or []) if t] + [task]
@@ -395,5 +381,6 @@ class Triage:
                 log.warning("could not link %s to %s: %s", task, item.meeting, linked.errors)
                 notes.append(f"회의록에 `{task}`를 잇지 못했어요 ({'; '.join(linked.errors)[:200]}).")
         self.book.update(item, state="done", task=task)
-        notes.insert(0, sent_note(task, item.owner, self.send_card(task, new=True), self.messenger.id_column))
+        notes.insert(0, sent_note(task, item.owner, self.send_card(task, new=True), self.messenger.id_column,
+                                  self.people.unreachable_by(item.owner)))
         return [], " ".join(notes)

@@ -77,13 +77,13 @@ def resolve_due(text: str, base: dt.date) -> dt.date | None:
     """A due date from a date or the words of the table in skills/task/SKILL.md step 4, counted
     from `base` (today, KST). Weeks start on Monday. None when the words are not in the table."""
     t = _TIME.sub("", re.sub(r"\s+", "", text or "")).strip(".,!~")
-    t = re.sub(r"까지$", "", t)
+    t = re.sub(r"(전까지|까지|쯤)$", "", t)
     monday = base - dt.timedelta(days=base.weekday())
     if m := re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?", t):
         return _date(*map(int, m.groups()))
     if m := re.fullmatch(r"(\d{4})년(\d{1,2})월(\d{1,2})일", t):
         return _date(*map(int, m.groups()))
-    if m := (re.fullmatch(r"(\d{1,2})월(\d{1,2})일", t) or re.fullmatch(r"(\d{1,2})[/.](\d{1,2})", t)):
+    if m := (re.fullmatch(r"(\d{1,2})월(\d{1,2})일", t) or re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})", t)):
         return _next_month_day(base, int(m[1]), int(m[2]))
     if t in ("오늘", "오늘중"):
         return base
@@ -93,7 +93,9 @@ def resolve_due(text: str, base: dt.date) -> dt.date | None:
         return base + dt.timedelta(days=2)
     if m := re.fullmatch(r"(\d{1,3})일(안에|안|이내|뒤|후)", t):
         return base + dt.timedelta(days=int(m[1]))
-    if m := re.fullmatch(r"(이번주|다음주)?([월화수목금토일])요일", t):
+    if m := re.fullmatch(r"(이번주|다음주)?([월화수목금토일])(요일)?", t):
+        if not m[1] and not m[3] and m[2] == "일":   # a day of the month without its number
+            return None
         wd = WEEKDAYS.index(m[2])
         if not m[1]:
             return base + dt.timedelta(days=(wd - base.weekday()) % 7)
@@ -135,17 +137,21 @@ def add_history(body: str, entry: str) -> str:
 
 # --------------------------------------------------------------------------- cards and forms
 
+def _title(doc: dict) -> str:
+    return cards.no_link(str(doc.get("title", "")))
+
+
 def requester_buttons(doc: dict) -> tuple[Button, ...]:
     """[3일 연장] [담당 변경] [취소] while the task is still open, else none."""
     if doc.get("status") not in OPEN:
         return ()
     i = doc.get("id", "")
     return (
-        Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, i, "primary"),
+        Button(f"{EXTEND_DAYS}일 연장", cards.TASK_EXTEND, cards.stamped(i, cards.task_fingerprint(doc)), "primary"),
         Button("담당 변경", cards.TASK_REASSIGN, i),
         Button("취소", cards.TASK_DROP, i, "danger",
-               Confirm("이 업무를 취소할까요?", f"`{i}` {doc.get('title', '')}을(를) 취소로 닫고 담당자에게 알려요.",
-                       "업무 취소")),
+               Confirm("이 업무를 취소할까요?", f"`{i}` {_title(doc)}을(를) 취소로 닫고 담당자에게 "
+                       "알려요.", "업무 취소")),
     )
 
 
@@ -166,7 +172,7 @@ def requester_card(doc: dict, body: str = "", why: str = "overdue", today: dt.da
         header, text = "막힌 업무", f"{owner}님의 `{i}` {title}이(가) 막혔어요: {doc.get('blocked_reason', '')}"
     else:
         header, text = "기한 지난 업무", f"`{i}` {title}의 기한({due})이 지났어요. 담당: {owner}"
-    return Card(text, f"**{header}** `{i}` {title}", tuple(lines), requester_buttons(doc))
+    return cards.no_links(Card(text, f"**{header}** `{i}` {title}", tuple(lines), requester_buttons(doc)))
 
 
 def _why(doc: dict) -> str:
@@ -231,6 +237,8 @@ class TaskFollowups:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.task_fingerprint(doc)):
+            return self.a._outdated(click, cards.task_card(doc, body))
         today = self._today()
         new_due = max(due_of(doc, today), today) + dt.timedelta(days=1)
         return self._owner_moved_due(doc, body, new_due, click, "하루 미루기", "postponed")
@@ -271,11 +279,10 @@ class TaskFollowups:
         if not res.ok:
             return self.a._invalid(click, res.errors)
         new, new_body = self.a.store.read(doc["id"])
-        if click.channel and click.message:
-            self.a.messenger.update(click.channel, click.message,
-                                    cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
+        self.a.redraw(click.channel, click.message,
+                      cards.task_card(new, new_body).noted(f"{how} — 기한 {new_due}, {self.a._stamp()}"))
         if doc.get("requested_by") != owner:
-            self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {doc.get('title', '')}의 기한을 "
+            self.a.notify(doc.get("requested_by"), f"{owner}님이 `{doc['id']}` {_title(doc)}의 기한을 "
                                                    f"{doc.get('due')} → {new_due}로 바꿨어요 ({how}).")
         return "ok"
 
@@ -338,15 +345,15 @@ class TaskFollowups:
             return self.a._invalid(click, res.errors)
         stamp = self.a._stamp()
         old_card = self.a.state.card(doc_id)                 # the old owner's card, before the new one replaces it
-        sent = self.a.send_card(doc_id, new=True)            # the new owner's fresh card, back to [수락]
-        unsent = "" if sent == "sent" else f" ({new}의 {self.a.messenger.id_column}가 없어 카드를 보내지 못했어요.)"
+        why = self.a.not_sent(self.a.try_card(doc_id, new=True), new)   # the new owner's fresh card, back to [수락]
+        unsent = f" ({why}.)" if why else ""
         closed = cards.task_card(doc, body)
         if role == "owner":
             self.a._close_card(click.channel, click.message, closed, f"넘김 — {new}에게, {stamp}{unsent}")
             if old_card and old_card != (click.channel, click.message):
                 self.a._close_card(*old_card, closed, f"넘김 — {new}에게, {stamp}")
             if doc.get("requested_by") not in (old, new):
-                self.a.notify(doc.get("requested_by"), f"{old}님이 `{doc_id}` {doc.get('title', '')}을(를) "
+                self.a.notify(doc.get("requested_by"), f"{old}님이 `{doc_id}` {_title(doc)}을(를) "
                                                        f"{new}에게 넘겼어요.")
         else:
             self.a._close_card(click.channel, click.message, requester_card(doc, body, _why(doc)),
@@ -354,7 +361,7 @@ class TaskFollowups:
             if old_card:
                 self.a._close_card(*old_card, closed, f"담당 변경 — {new} ({actor}), {stamp}")
             if old != actor:
-                self.a.notify(old, f"{actor}님이 `{doc_id}` {doc.get('title', '')}의 담당을 {new}(으)로 바꿨어요. "
+                self.a.notify(old, f"{actor}님이 `{doc_id}` {_title(doc)}의 담당을 {new}(으)로 바꿨어요. "
                                    "이 업무는 더 챙기지 않아도 돼요.")
         return "ok"
 
@@ -365,6 +372,8 @@ class TaskFollowups:
         if outcome:
             return outcome
         doc, body = loaded
+        if cards.changed(click.value, cards.task_fingerprint(doc)):
+            return self.a._outdated(click, requester_card(doc, body, _why(doc), self._today()))
         requester, today = doc["requested_by"], self._today()
         new_due = max(due_of(doc, today), today) + dt.timedelta(days=EXTEND_DAYS)
         res = self._move_due(doc, body, new_due, requester, f"{EXTEND_DAYS}일 연장", "extended")
@@ -374,9 +383,9 @@ class TaskFollowups:
         self.a._close_card(click.channel, click.message, requester_card(new, new_body, _why(new)),
                            f"{EXTEND_DAYS}일 연장 — 기한 {new_due}, {self.a._stamp()}")
         if self.a.state.card(doc_id):
-            self.a.send_card(doc_id)                         # the owner's card shows the new due date
+            self.a.try_card(doc_id)                          # the owner's card shows the new due date
         if doc["owner"] != requester:
-            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {doc.get('title', '')}의 기한을 "
+            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {_title(doc)}의 기한을 "
                                         f"{new_due}로 {EXTEND_DAYS}일 늘렸어요.")
         return "ok"
 
@@ -397,7 +406,7 @@ class TaskFollowups:
             self.a._close_card(*owner_card, cards.task_card({**doc, "status": "dropped"}, body),
                                f"취소됨 — {requester}, {stamp}")
         if doc["owner"] != requester:
-            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {doc.get('title', '')}을(를) 취소했어요. "
+            self.a.notify(doc["owner"], f"{requester}님이 `{doc_id}` {_title(doc)}을(를) 취소했어요. "
                                         "더 하지 않아도 돼요.")
         return "ok"
 
@@ -429,20 +438,37 @@ def remind_overdue(store: RecordStore, people: People, state: State, send: Calla
     for task in store.all_of("task"):
         if task.get("status") not in LATE or due_of(task, today) >= today:
             continue
-        key = f"overdue:{task.get('id')}:{today.isoformat()}"
-        if state.was_sent(key):
+        try:
+            key = _remind_one_overdue(store, people, state, send, task["id"], today, held)
+        except Exception:  # one failed DM must not keep the others from theirs; a later run tries again
+            log.exception("overdue reminder for %s failed", task.get("id"))
             continue
-        loaded = store.read(task["id"])
-        body = loaded[1] if loaded else ""
-        requester, owner = task.get("requested_by"), task.get("owner")
-        if requester and requester != owner:
-            to, card = requester, requester_card(task, body, "overdue", today)
-        else:
-            to, card = owner, cards.task_card(task, body, header="기한 지남")
-        user = people.user_for(to)
-        if not user or held(to):
-            continue
-        send(user, card)
-        state.mark_sent(key)
-        sent.append(key)
+        if key:
+            sent.append(key)
     return sent
+
+
+def _remind_one_overdue(store: RecordStore, people: People, state: State, send: Callable[[str, Card], None],
+                        task_id: str, today: dt.date, held: Callable[[str], bool]) -> str:
+    """The key of the DM sent about `task_id`, "" when none was."""
+    key = f"overdue:{task_id}:{today.isoformat()}"
+    if state.was_sent(key):
+        return ""
+    # read again: the task may have been finished or moved while the others were going out
+    loaded = store.read(task_id)
+    if not loaded:
+        return ""
+    task, body = loaded
+    if task.get("status") not in LATE or due_of(task, today) >= today:
+        return ""
+    requester, owner = task.get("requested_by"), task.get("owner")
+    if requester and requester != owner:
+        to, card = requester, requester_card(task, body, "overdue", today)
+    else:
+        to, card = owner, cards.task_card(task, body, header="기한 지남")
+    user = people.user_for(to)
+    if not user or held(to):
+        return ""
+    send(user, card)
+    state.mark_sent(key)
+    return key

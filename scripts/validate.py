@@ -120,7 +120,7 @@ def _split_flow(inner: str) -> list[str]:
 
 def parse_frontmatter(text: str) -> tuple[dict, str, int]:
     """Parse the flat YAML subset aljal uses. Returns (data, body, body_start_line)."""
-    lines = text.split("\n")
+    lines = text.removeprefix("\ufeff").split("\n")   # Notepad may put a byte order mark first
     if not lines or lines[0].strip() != "---":
         raise FrontmatterError("file must start with a '---' frontmatter block")
     try:
@@ -137,7 +137,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if item:
             if list_key is None:
                 raise FrontmatterError(f"line {n}: list item without a key")
-            data[list_key].append(_scalar(_strip_comment(item.group(1))))
+            data[list_key] = [*(data[list_key] or []), _scalar(_strip_comment(item.group(1)))]
             continue
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
         if not m:
@@ -146,7 +146,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str, int]:
         if key in data:
             raise FrontmatterError(f"line {n}: duplicate key {key!r}")
         if raw == "":
-            data[key] = []
+            data[key] = None   # as in YAML: a list only once an item follows
             list_key = key
             continue
         list_key = None
@@ -197,12 +197,22 @@ def load_schemas(schema_dir: Path = SCHEMA_DIR) -> dict[str, Schema]:
 
 
 def id_regex(schemas: dict[str, Schema]) -> re.Pattern:
-    """One unanchored regex that finds any aljal id inside text."""
+    """One unanchored regex that finds any aljal id inside text. The name of a draft or an attachment is no id: the
+    handle at the end of an ONB or OFF id takes dots and hyphens, so it would take the rest of the file name too."""
     parts = [s.id_pattern.pattern.strip("^$") for s in schemas.values()]
-    return re.compile(r"(?<![A-Za-z0-9-])(?:" + "|".join(parts) + r")(?![A-Za-z0-9_-])")
+    return re.compile(r"(?<![A-Za-z0-9-])(?<!drafts/)(?<!attachments/)(?:" + "|".join(parts)
+                      + r")(?<!\.)(?<!\.md)(?![A-Za-z0-9_-])")
 
 
 # --------------------------------------------------------------------------- checks
+
+def is_date(text: str) -> bool:
+    """A real day written YYYY-MM-DD (fromisoformat alone also takes 20261124)."""
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) and dt.date.fromisoformat(text))
+    except ValueError:
+        return False
+
 
 def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
     if template and isinstance(value, str) and PLACEHOLDER.search(value):
@@ -221,11 +231,11 @@ def _check_value(key: str, value, spec: dict, template: bool) -> list[str]:
         if "pattern" in spec and not re.search(spec["pattern"], value):
             errs.append(f"{key}: {value!r} does not match {spec['pattern']}")
         if spec.get("format") == "date":
-            try:
-                dt.date.fromisoformat(value)
-            except ValueError:
+            if not is_date(value):
                 errs.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
     elif t == "integer":
+        if isinstance(value, str) and re.fullmatch(r"\d+", value):
+            return [f"{key}: remove the quotes around the number ({key}: {value})"]
         if isinstance(value, bool) or not isinstance(value, int):
             return [f"{key}: must be a whole number without commas or units (3780000), got {value!r}"]
         if "minimum" in spec and value < spec["minimum"]:
@@ -283,6 +293,8 @@ def check_sections(schema: Schema, body: str, template: bool) -> list[str]:
                     continue
                 if not pat.match(s.strip()):
                     errs.append(f"'## {name}': item does not match the required format: {s.strip()!r}")
+                elif (due := re.search(r", ~(\d{4}-\d{2}-\d{2})\)$", s)) and not is_date(due.group(1)):
+                    errs.append(f"'## {name}': {due.group(1)} is not a day in the calendar: {s.strip()!r}")
         if "table_header" in rule:
             errs += _check_table(name, rule, content, template)
     return errs
@@ -346,9 +358,20 @@ def is_template(path: Path) -> bool:
     return path.parent.name == "templates"
 
 
+# the registers a company makes once; templates name them
+MADE_ONCE = {"INV-SAAS": 'saas-inventory --title "SaaS 목록"', "INV-PEOPLE": 'people --title "구성원"'}
+
+
+def _unreadable(e: Exception) -> str:
+    return "file is not UTF-8: save it again as UTF-8" if isinstance(e, UnicodeDecodeError) else f"file cannot be read: {e}"
+
+
 def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list[str]]:
     template = is_template(path)
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:   # one bad file must not stop every other check
+        return None, [_unreadable(e)]
     try:
         data, body, _ = parse_frontmatter(text)
     except FrontmatterError as e:
@@ -358,8 +381,7 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         return None, [f"type: unknown document type {doc_type!r}; one of {sorted(schemas)}"]
     schema = schemas[doc_type]
     errs = []
-    # `key:` with nothing after it parses as []; for a non-list field that means "empty".
-    # `key: ""` on a number or list field means the same.
+    # `key: []` on a field that is no list, and `key: ""` on a number or list field, mean "empty" like `key:`.
     for k, v in data.items():
         t = schema.properties.get(k, {}).get("type")
         if (v == [] and t != "array") or (v == "" and t in ("integer", "array", "boolean")):
@@ -379,6 +401,8 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
         if data.get(a) and data.get(a) == data.get(b) and not (template and PLACEHOLDER.search(str(data.get(a)))):
             errs.append(f"{b}: must be a different person from {a} ({data.get(a)})")
     if not template:
+        if doc_type == "people":
+            errs += check_shared_ids(schema, body)
         errs += check_conditional(schema, data)
         errs += check_title_excludes(schema, data)
         for m in PLACEHOLDER.finditer(text):
@@ -399,6 +423,29 @@ def check_file(path: Path, schemas: dict[str, Schema]) -> tuple[Doc | None, list
             errs.append(f"status: an agent-written document cannot be '{status}' "
                         f"until a person sets reviewed_by (policy.yaml: review-before-final)")
     return Doc(path, data, body, template), errs
+
+
+def check_shared_ids(schema: Schema, body: str) -> list[str]:
+    """Two people of the register with one chat id: the bot cannot tell them apart, so one could approve as the other.
+    Who left does not count (up to the last working day in `퇴사 <날짜>` they are current, as in bot/people.py), and one
+    person may have two rows."""
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()   # in Korea
+
+    def left(status: str) -> bool:
+        day = status.removeprefix("퇴사").strip()
+        return status.startswith("퇴사") and not (is_date(day) and today <= day)
+    header = schema.section_rules["목록"]["table_header"]
+    rows = [r for r in table_rows(sections_of(body).get("목록", []), header) or []
+            if not left(r.get("상태", ""))]
+    errs = []
+    for column in (c for c in header if c.endswith(" ID")):
+        who: dict[str, dict[str, None]] = {}
+        for r in rows:
+            if r.get(column):
+                who.setdefault(r[column], {})[r["핸들"]] = None
+        errs += [f"'## 목록': {', '.join(handles)} have the same {column} ({i}); write each person's own"
+                 for i, handles in who.items() if len(handles) > 1]
+    return errs
 
 
 def check_conditional(schema: Schema, data: dict) -> list[str]:
@@ -484,25 +531,50 @@ def invoice_key(data: dict) -> tuple:
     return ("invoice", no, re.sub(r"[^0-9a-z가-힣]", "", merchant))
 
 
+def norm_approval(v) -> str:
+    """A card approval number as it is compared, however the card company wrote it (="41000001", 41-000001,
+    41000001(신용)); Excel drops leading zeros when it reads one as a number. "" when nobody can tell which it is:
+    masked (4100****) or without a digit (-, 없음)."""
+    v = str(v or "")
+    s = "" if "*" in v else re.sub(r"[^0-9A-Za-z]", "", re.sub(r"\.0+$", "", v.strip()))
+    return s.lstrip("0") if re.search(r"\d", s) else ""
+
+
+def same_approval(a: dict, b: dict) -> bool:
+    """Whether two expenses hold the same card approval: the number and the card's last 4 digits. Where a receipt
+    masks them (one has none), the number with the same amount and day: numbers repeat between cards."""
+    no = norm_approval(a.get("approval_no"))
+    if not no or no != norm_approval(b.get("approval_no")):
+        return False
+    if a.get("card_last4") and b.get("card_last4"):
+        return str(a["card_last4"]) == str(b["card_last4"])
+    return a.get("amount") == b.get("amount") and str(a.get("date")) == str(b.get("date"))
+
+
 def check_duplicate_expenses(records: list[Doc]) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
     """(errors, warnings) for expenses that record the same payment twice.
 
-    The same receipt image (sha256), the same card approval (approval_no + card_last4)
+    The same receipt image (sha256), the same card approval (`same_approval`)
     or the same invoice (`invoice_key`) is an error. The same date, amount and merchant
     is only a warning: two coffees on one day are real.
     """
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
     seen: dict[tuple, str] = {}
+    approvals: dict[str, list[dict]] = {}
     expenses = sorted((d for d in records if d.data.get("type") == "expense"), key=lambda d: str(d.data.get("id")))
     for d in expenses:
         x = d.data
         keys = []
         if x.get("sha256"):
             keys.append((errors, ("sha256", x["sha256"]), "the same receipt image (sha256) as"))
-        if x.get("approval_no") and x.get("card_last4"):
-            keys.append((errors, ("approval", str(x["approval_no"]), str(x["card_last4"])),
-                         "the same card approval (approval_no + card_last4) as"))
+        if no := norm_approval(x.get("approval_no")):
+            first = next((e for e in approvals.get(no, []) if same_approval(e, x)), None)
+            if first:
+                by = "card_last4" if first.get("card_last4") and x.get("card_last4") else "amount + date"
+                errors.setdefault(d.path, []).append(
+                    f"duplicate: the same card approval (approval_no + {by}) as {first.get('id')}")
+            approvals.setdefault(no, []).append(x)
         if x.get("invoice_no"):
             keys.append((errors, invoice_key(x), "the same invoice (invoice_no) as"))
         if x.get("date") and x.get("amount") is not None and x.get("merchant"):
@@ -533,15 +605,20 @@ def _check_group(records: list[Doc], schemas: dict[str, Schema]) -> dict[Path, l
         text = json.dumps(d.data, ensure_ascii=False) + "\n" + _strip_html_comments(d.body)
         for ref in sorted(set(rx.findall(text))):
             if ref != own and ref not in known:
-                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the checked files")
+                make = MADE_ONCE.get(ref, "")
+                out.setdefault(d.path, []).append(f"reference {ref} does not exist in the records" + (
+                    f"; make it: python3 scripts/new.py {make} --owner @<handle> --by human" if make else ""))
     return out
 
 
 def check_memory(path: Path) -> list[str]:
     """Errors of a team memory file (records/memory.md): one `- text (@handle, YYYY-MM-DD)` line per entry."""
     errs, entries = [], 0
-    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), path.read_text(encoding="utf-8"),
-                  flags=re.S)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return [_unreadable(e)]
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     for n, line in enumerate(text.split("\n"), start=1):
         line = line.rstrip()
         if not line.strip() or line.startswith("#"):
@@ -577,7 +654,8 @@ def collect(paths: list[str]) -> list[Path]:
 
 def check(paths: list[str], schemas: dict[str, Schema] | None = None
           ) -> tuple[dict[Path, list[str]], dict[Path, list[str]]]:
-    """(errors, warnings) for every document under `paths`. Warnings never fail a run."""
+    """(errors, warnings) for every document under `paths`. Warnings never fail a run.
+    Ids and duplicates are checked against the whole records folder, even when `paths` names one file of it."""
     schemas = schemas or load_schemas()
     errors: dict[Path, list[str]] = {}
     warnings: dict[Path, list[str]] = {}
@@ -592,11 +670,20 @@ def check(paths: list[str], schemas: dict[str, Schema] | None = None
             errors[f] = errs
         if doc:
             docs.append(doc)
+    asked = {d.path.resolve() for d in docs}
+    for root in {records_root(d.path) for d in docs if not d.template} - {None}:
+        for f in collect([str(root)]):
+            if f.resolve() not in asked and not is_memory_file(f):
+                doc, _ = check_file(f, schemas)
+                if doc:
+                    docs.append(doc)
     for path, errs in check_references(docs, schemas).items():
-        errors.setdefault(path, []).extend(errs)
+        if path.resolve() in asked:
+            errors.setdefault(path, []).extend(errs)
     for records in _groups(docs):
         for path, warns in check_duplicate_expenses(records)[1].items():
-            warnings.setdefault(path, []).extend(warns)
+            if path.resolve() in asked:
+                warnings.setdefault(path, []).extend(warns)
     return errors, warnings
 
 

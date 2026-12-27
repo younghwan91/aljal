@@ -10,10 +10,11 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from bot import cards
 from bot.actions import Actions
-from bot.agent import PendingQuestions, RunContext, Toolbox, system_prompt
+from bot.agent import AgentOutcome, PendingQuestions, RunContext, Toolbox, system_prompt
 from bot.config import Settings, load_app_config, load_settings
 from bot.hub import Inbox, Routed, wire
 from bot.main import Secretary
@@ -82,6 +83,82 @@ class TelegramBase(unittest.TestCase):
         return self.store.read(doc_id)[0]
 
 
+class BusyTests(TelegramBase):
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(T_JUN, None, T_JUN)
+        self.receiver.update(ft.message(T_SEO, "이번 주 지출 알려줘"))
+        self.receiver.update(ft.message(T_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+        fakes.write_record(self.root, "approvals", dict(APPROVAL), APPROVAL_BODY)
+        self.actions.send_card("APR-0001")
+        self.click(T_MINJI, "a::approval_reject:APR-0001", *self.state.card("APR-0001"))
+        self.receiver.update(ft.message(T_MINJI, "예산 초과"))
+        self.assertEqual((self.doc("APR-0001")["status"], len(queued)), ("rejected", 1))
+
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(T_JUN, None, T_JUN)
+        self.receiver.update(ft.message(T_JUN, "54000원"))
+        self.receiver.update(ft.message(T_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
+
+
+class RateLimitTests(TelegramBase):
+    def setUp(self):
+        super().setUp()
+        self.slept = []
+        patch = mock.patch("time.sleep", self.slept.append)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def limited(self, method, seconds, after=0, times=1):
+        """The API refuses `times` calls of `method` after the first `after`."""
+        real, left = self.api.call, [after, times]
+
+        def call(name, http_timeout=None, **params):
+            if name == method:
+                if left[0]:
+                    left[0] -= 1
+                elif left[1]:
+                    left[1] -= 1
+                    raise TelegramError(name, f"Too Many Requests: retry after {seconds}", 429, seconds)
+            return real(name, http_timeout, **params)
+        self.api.call = call
+
+    def test_an_answer_waits_the_limit_out_and_each_part_arrives_once(self):
+        self.agent.run = lambda prompt, ctx, model=None: AgentOutcome(
+            True, "\n".join(f"- 줄 {i} " + "가" * 50 for i in range(150)), [], [])
+        self.limited("sendMessage", 7, after=1)
+        self.assertEqual(self.send(ft.message(T_JUN, "지출 다 보여줘")), "ask")
+        lines = "\n".join(m["text"] for m in self.api.sent_to(T_JUN)).split("\n")
+        self.assertEqual((self.slept, [int(x.split()[2]) for x in lines]), ([7], list(range(150))))
+
+    def test_a_card_edit_waits_and_a_progress_edit_does_not(self):
+        self.limited("editMessageText", 2, times=2)
+        self.tg.update(T_JUN, "5", Card("t", "t"))
+        self.assertEqual((self.slept, len(self.api.named("editMessageText"))), ([2, 2], 1))
+        self.limited("editMessageText", 2)
+        with self.assertRaises(TelegramError):
+            self.tg.edit_text(T_JUN, "5", "진행 중")
+        self.assertEqual(self.slept, [2, 2])
+
+    def test_the_wait_is_bounded(self):
+        for seconds in (3600, 25):
+            with self.subTest(seconds=seconds):
+                self.slept.clear()
+                self.limited("sendMessage", seconds, times=9)
+                with self.assertRaises(TelegramError):
+                    self.tg.send_dm(T_JUN, "답이에요")
+                self.assertLessEqual(sum(self.slept), 60)
+
+
 class MessageFlowTests(TelegramBase):
     def test_dm_receipt_becomes_an_expense_and_a_card_for_the_spender(self):
         photo = ft.message(T_JUN, "회의 커피", photo=True)
@@ -99,7 +176,7 @@ class MessageFlowTests(TelegramBase):
         card, reply = self.api.sent_to(T_JUN)[-2:]
         self.assertIn("<b>", card["text"])
         self.assertIn("EXP-20261207-01", card["text"])
-        self.assertEqual((card["parse_mode"], self.api.buttons(card)),
+        self.assertEqual((card["parse_mode"], [fakes.unstamped(b) for b in self.api.buttons(card)]),
                          ("HTML", ["a::expense_confirm:EXP-20261207-01", "a::expense_fix:EXP-20261207-01"]))
         self.assertIn("EXP-20261207-01</code> 카페 12,000원", reply["text"])
         self.assertNotIn("reply_parameters", reply)                              # a DM: no reply reference
@@ -203,7 +280,8 @@ class CardTests(TelegramBase):
         self.assertEqual(sent.channel, T_MINJI)
         self.assertTrue(msg["text"].startswith("<b>품의 승인 요청 APR-0001 노트북 구매</b>"))
         self.assertIn("<b>1,500,000원</b>", msg["text"])
-        self.assertEqual(self.api.buttons(msg), ["c::approval_approve:APR-0001", "a::approval_reject:APR-0001"])
+        self.assertEqual([fakes.unstamped(b) for b in self.api.buttons(msg)],
+                         ["c::approval_approve:APR-0001", "a::approval_reject:APR-0001"])
         self.messenger.update(sent.channel, sent.message, cards.task_card(TASK).closed("완료 — 2026-12-08 10:00"))
         edit = self.api.named("editMessageText")[-1]
         self.assertEqual(edit["reply_markup"], {"inline_keyboard": []})        # closed: buttons removed
@@ -291,11 +369,13 @@ class ButtonTests(TelegramBase):
 
     def test_wrong_person_is_refused_by_actions(self):
         before = self.store.path_of("APR-0001").read_text(encoding="utf-8")
-        outcome, qid = self.approve(T_SEO)
+        sent = len(self.api.named("sendMessage"))
+        outcome, qid = self.click(T_SEO, "c::approval_approve:APR-0001", self.card_chat, self.card_message)
         self.assertEqual(outcome, "denied")
+        self.assertEqual(len(self.api.named("sendMessage")), sent)            # no question, so no amount shown
+        self.assertEqual(self.api.named("editMessageText"), [])
         alert = self.answers(qid)[0]
         self.assertEqual((alert["text"], alert["show_alert"]), ("이 버튼은 @minji만 누를 수 있어요 (승인자).", True))
-        self.assertEqual(self.api.named("editMessageText")[-1]["text"], "처리하지 않았어요.")
         self.assertEqual(self.store.path_of("APR-0001").read_text(encoding="utf-8"), before)
         # skipping the question (a hand-made callback) is refused the same way
         outcome, _ = self.click(T_SEO, "a::approval_approve:APR-0001", self.card_chat, self.card_message)
@@ -323,12 +403,47 @@ class ButtonTests(TelegramBase):
         self.assertIn("이미 처리됐어요", self.answers(qid)[0]["text"])
 
     def test_cancel_on_the_confirm_message(self):
-        outcome, _ = self.click(T_MINJI, "n:", self.card_chat, 77)
+        prompt = self.ask()
+        outcome, _ = self.click(T_MINJI, "n:", self.card_chat, prompt)
         self.assertEqual(outcome, "cancelled")
-        self.assertEqual(self.api.named("editMessageText")[-1], {"chat_id": self.card_chat, "message_id": 77,
+        self.assertEqual(self.api.named("editMessageText")[-1], {"chat_id": self.card_chat, "message_id": prompt,
                                                                  "text": "취소했어요.",
                                                                  "reply_markup": {"inline_keyboard": []}})
         self.assertEqual(self.doc("APR-0001")["status"], "requested")
+
+    def ask(self):
+        """@minji presses [승인]: the message id of the question."""
+        self.assertEqual(self.click(T_MINJI, "c::approval_approve:APR-0001", self.card_chat, self.card_message)[0], "asked")
+        return self.api.messages[-1]["message_id"]
+
+    def test_yes_and_no_count_only_on_a_question_and_for_the_person_asked(self):
+        yes = f"y:{self.card_message}:approval_approve:APR-0001"
+        for user in (T_MINJI, T_SEO, "6000000009"):                           # the card itself is no question
+            for data in ("n:", yes):
+                self.assertEqual(self.click(user, data, self.card_chat, self.card_message)[0], "stale")
+        prompt = self.ask()
+        for user in (T_SEO, "6000000009"):
+            for data in ("n:", yes):
+                outcome, qid = self.click(user, data, self.card_chat, prompt)
+                self.assertEqual(outcome, "denied")
+                self.assertTrue(self.answers(qid)[0]["text"])
+        self.assertEqual(self.api.named("editMessageText"), [])
+        self.assertEqual(self.doc("APR-0001")["status"], "requested")
+        # what was asked is what counts, whatever the callback says, and it counts once
+        self.assertEqual(self.click(T_MINJI, "y:1:task_drop:TASK-0001", self.card_chat, prompt)[0], "ok")
+        self.assertEqual((self.doc("APR-0001")["status"], self.doc("TASK-0001")["status"]), ("approved", "proposed"))
+        self.assertEqual(self.click(T_MINJI, "n:", self.card_chat, prompt)[0], "stale")
+        self.assertEqual(self.api.named("editMessageText")[-1]["text"], "처리했어요.")
+
+    def test_a_question_survives_a_restart(self):
+        prompt = self.ask()
+        self.tg.callbacks = CallbackStore(self.tg.callbacks.path)
+        self.assertEqual(self.click(T_MINJI, "n:", self.card_chat, prompt)[0], "cancelled")
+
+    def test_a_stranger_in_a_group_reads_nothing_through_the_question(self):
+        for data in ("c::task_drop:TASK-0001", "c::approval_approve:APR-0001"):
+            self.assertEqual(self.click("6000000009", data, GROUP, 5)[0], "denied")
+        self.assertEqual(self.api.sent_to(GROUP), [])
 
     def test_reject_reason_is_asked_in_a_message(self):
         outcome, qid = self.click(T_MINJI, "a::approval_reject:APR-0001", self.card_chat, self.card_message)

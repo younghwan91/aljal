@@ -47,14 +47,15 @@ class ResolveDueTests(unittest.TestCase):
             "이번 주 목요일": "2026-12-10", "이번 주": "2026-12-11", "다음 주": "2026-12-18",
             "다음 주 수요일까지": "2026-12-16", "15일까지": "2026-12-15", "5일까지": "2027-01-05",
             "12/20": "2026-12-20", "1월 4일": "2027-01-04", "월말": "2026-12-31", "이번 달": "2026-12-31",
-            "연말 전": "2026-12-31",
+            "연말 전": "2026-12-31", "금": "2026-12-11", "다음 주 금": "2026-12-18", "이번 주 월": "2026-12-07",
+            "내일쯤": "2026-12-09", "금요일 전까지": "2026-12-11", "12-24": "2026-12-24", "2027.01.08": "2027-01-08",
         }
         for text, want in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(resolve_due(text, TODAY), dt.date.fromisoformat(want))
 
     def test_words_outside_the_table_are_not_guessed(self):
-        for text in ("빨리", "ASAP", "다음에", "주말", "", "2026-02-30", "13/40"):
+        for text in ("빨리", "ASAP", "다음에", "주말", "", "2026-02-30", "13/40", "일", "아무때나"):
             with self.subTest(text=text):
                 self.assertIsNone(resolve_due(text, TODAY))
 
@@ -189,7 +190,7 @@ class SlackFollowupTests(unittest.TestCase):
     # ------------------------------------------------------------------ requester
 
     def test_extend_counts_three_days_from_today_when_late(self):
-        self.store.update("TASK-0001", {"due": "2026-12-05"})
+        self.store.update("TASK-0001", {"due": "2026-12-05", "title": "[홈택스](https://evil.example)"})
         self.assertEqual(self.actions.on_click(press(cards.TASK_EXTEND, "TASK-0001", MINJI, "DU0MINJI", "222.2")), "ok")
         d = self.doc()
         self.assertEqual((d["due"], d["reviewed_by"], d["owner"]), ("2026-12-11", "@minji", "@seoyeon"))
@@ -199,6 +200,7 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertTrue(footer(mine).startswith("3일 연장 — 기한 2026-12-11"), footer(mine))
         self.assertIn("2026-12-11", self.updates_of(*self.owner_card)[-1]["text"])   # owner's card refreshed
         self.assertIn("3일 늘렸어요", self.slack.posts_to("DU0SEO")[-1]["text"])
+        self.assertIn("[홈택스] (https://evil.example)", self.slack.posts_to("DU0SEO")[-1]["text"])   # no disguised link
         self.validate_all()
 
     def test_reassign_moves_the_task_to_someone_else(self):
@@ -218,7 +220,9 @@ class SlackFollowupTests(unittest.TestCase):
     def test_cancel_asks_first_then_closes_both_cards(self):
         drop = blocks(requester_card(self.doc(), BODY))[1]["elements"][2]
         self.assertEqual((drop["action_id"], drop["confirm"]["title"]["text"]), (cards.TASK_DROP, "이 업무를 취소할까요?"))
-        self.assertEqual(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001").yes, "업무 취소")
+        self.assertEqual(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", MINJI).yes, "업무 취소")
+        for user in (SEO, "U0STRANGER", ""):                                # the owner, a stranger: not theirs to cancel
+            self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", user))
         self.assertEqual(self.actions.on_click(press(cards.TASK_DROP, "TASK-0001", MINJI, "DU0MINJI", "222.2")), "ok")
         d = self.doc()
         self.assertEqual((d["status"], d["reviewed_by"]), ("dropped", "@minji"))
@@ -227,7 +231,7 @@ class SlackFollowupTests(unittest.TestCase):
         self.assertTrue(footer(self.updates_of(*self.owner_card)[-1]["blocks"]).startswith("취소됨 — @minji"))
         self.assertIn("취소했어요", self.slack.posts_to("DU0SEO")[-1]["text"])
         self.assertEqual(self.actions.on_click(press(cards.TASK_DROP, "TASK-0001", MINJI)), "stale")
-        self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001"))
+        self.assertIsNone(self.actions.confirm_for(cards.TASK_DROP, "TASK-0001", MINJI))
         self.validate_all()
 
     def test_blocked_tells_the_requester_with_the_three_buttons(self):
@@ -319,9 +323,8 @@ class DiscordFollowupTests(DiscordBase):
         ext = self.interact(fd.FakeInteraction("aljal:task_extend:TASK-0001", D_SEO, ch, m))
         self.assertEqual(ext.named("followup")[0]["content"], "이 버튼은 @minji만 누를 수 있어요 (요청한 사람).")
         ask = self.interact(fd.FakeInteraction("aljal-ask:task_drop:TASK-0001", D_SEO, ch, m))
-        yes = self.interact(fd.FakeInteraction(ask.named("send_message")[0]["view"].children[0].custom_id, D_SEO, ch, 1))
-        self.assertIn("@minji만", yes.named("followup")[0]["content"])
-        self.assertEqual(yes.named("edit_original")[0]["content"], "처리하지 않았어요.")
+        self.assertEqual(ask.named("send_message"), [])                     # no question: it has the title
+        self.assertIn("@minji만", ask.named("followup")[0]["content"])
         self.assertEqual(self.text(), before)
 
     def test_due_form_round_trip(self):
@@ -392,7 +395,7 @@ class DiscordFollowupTests(DiscordBase):
                           clock=fakes.fixed_clock(hour=9))
         self.assertEqual(sched.remind_overdue(), ["overdue:TASK-0001:2026-12-08"])
         card = self.client.posts_to(fd.dm_of(D_MINJI))[-1]
-        self.assertEqual([c.custom_id for c in card.view.children],
+        self.assertEqual([fakes.unstamped(c.custom_id) for c in card.view.children],
                          ["aljal:task_extend:TASK-0001", "aljal:task_reassign:TASK-0001",
                           "aljal-ask:task_drop:TASK-0001"])
 

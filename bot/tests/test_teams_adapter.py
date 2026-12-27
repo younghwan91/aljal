@@ -146,6 +146,26 @@ class TeamsBase(unittest.TestCase):
 
 
 class MessageTests(TeamsBase):
+    def test_an_answer_someone_waits_for_does_not_queue_behind_the_runs(self):
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)   # all busy
+        asked = self.questions.ask(dm_of(MS_JUN), None, MS_JUN)
+        self.receiver.activity(activity(MS_SEO, "이번 주 지출 알려줘"))
+        self.receiver.activity(activity(MS_JUN, "54000원"))
+        self.assertEqual((asked.done() and asked.result(), len(queued)), ("54000원", 1))
+
+    def test_what_is_written_right_after_an_answer_is_no_work_for_the_click_workers(self):
+        ran = []
+        self.receiver.clicks = SimpleNamespace(submit=lambda fn, *a, **kw: ran.append((fn, a)) or True)   # busy: later
+        queued = []
+        self.receiver.messages = SimpleNamespace(submit=lambda fn, *a, **kw: queued.append(a) or True)
+        asked = self.questions.ask(dm_of(MS_JUN), None, MS_JUN)
+        self.receiver.activity(activity(MS_JUN, "54000원"))
+        self.receiver.activity(activity(MS_JUN, "그리고 지난달 것도 알려줘"))
+        for fn, a in ran:
+            fn(*a)
+        self.assertEqual((asked.result(0), len(queued), self.agent.runs), ("54000원", 1, []))
+
     def test_dm_task_mentions_become_handles_and_the_card_goes_to_a_new_1to1_chat(self):
         def make_task(tb):
             tb.create_record({"type": "task", "title": "견적서 보내기", "owner": "@seoyeon", "date": "2026-12-07",
@@ -274,6 +294,9 @@ class ButtonTests(TeamsBase):
     def test_approve_asks_in_a_dialog_and_only_the_approver_counts(self):
         data = self.buttons["approval_approve"]
         self.assertEqual(data["msteams"], {"type": "task/fetch"})
+        self.assertEqual(self.receiver.activity(invoke(MS_SEO, "task/fetch", data, conv=self.card_chat,
+                                                       replyToId=self.card_message)),
+                         render.message_task("이 버튼은 @minji만 누를 수 있어요 (승인자)."))   # before the question
         asked = self.receiver.activity(invoke(MS_MINJI, "task/fetch", data, conv=self.card_chat,
                                               replyToId=self.card_message))
         self.assertEqual(asked["task"]["type"], "continue")                   # answered at once, nothing written
@@ -325,7 +348,7 @@ class ButtonTests(TeamsBase):
         def slow(click):
             release.wait(5)
             self.messenger.reply_private(click, "늦은 안내")
-        inbox = SimpleNamespace(click=slow, confirm_for=lambda a, v: None)
+        inbox = SimpleNamespace(click=slow, confirm_for=lambda a, v, u: None)
         receiver = Receiver(self.teams, inbox, messages=Inline(), clicks=Workers(1, 4, "t"), wait=0.05)
         data = {"aljal": {"action": "approval_reject", "value": "APR-0001"}, "msteams": {"type": "task/fetch"}}
         self.assertEqual(receiver.activity(invoke(MS_MINJI, "task/fetch", data, conv=self.card_chat)),
@@ -420,7 +443,7 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         confirm = Confirm("승인할까요?", "`APR-0001` 150만원", "승인")
         bot = SimpleNamespace(people=SimpleNamespace(handle_for=lambda uid: None),
                               scheduler=SimpleNamespace(start=lambda: started.append(1)))
-        ep.serve(SimpleNamespace(bot=bot, confirm_for=lambda a, v: confirm))
+        ep.serve(SimpleNamespace(bot=bot, confirm_for=lambda a, v, u: confirm))
         self.assertEqual(started, [1])
         button = render.card_content(Card("x", "x", (), (Button("승인", "approval_approve", "APR-0001",
                                                                        confirm=confirm),)))["actions"][0]["data"]

@@ -20,11 +20,17 @@ import json
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / ".aljal" / "index.db"
 COLUMNS = ("id", "type", "title", "date", "owner", "status", "path")
+# limits of one --sql statement: a recursive CTE runs forever and zeroblob() allocates whatever it is told to
+SQL_SECONDS = 5.0
+SQL_MAX_BYTES = 1_000_000        # one value
+SQL_MAX_COLUMNS = 64
+SQL_MAX_RESULT = 2_000_000       # characters of all rows together
 
 
 class SearchError(Exception):
@@ -162,14 +168,27 @@ def run_sql(con: sqlite3.Connection, sql: str, limit: int | None = None) -> tupl
         # a second guard behind the read-only connection: only reads and functions
         return sqlite3.SQLITE_OK if action in READ_ONLY_ACTIONS else sqlite3.SQLITE_DENY
     con.set_authorizer(authorizer)
+    if hasattr(con, "setlimit"):   # Python 3.11+
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, SQL_MAX_BYTES)
+        con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, SQL_MAX_COLUMNS)
+    deadline = time.monotonic() + SQL_SECONDS
+    con.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
     try:
         cur = con.execute(body)
         names = [d[0] for d in cur.description or []]
-        rows = cur.fetchmany(limit) if limit else cur.fetchall()
+        rows, size = [], 0
+        for row in cur:
+            size += sum(len(v) if isinstance(v, (str, bytes)) else 8 for v in row)
+            if size > SQL_MAX_RESULT:
+                raise SearchError("sql error: the result is too large; select fewer columns or add LIMIT")
+            rows.append(row)
+            if limit and len(rows) >= limit:
+                break
     except sqlite3.DatabaseError as e:
         raise SearchError(f"sql error: {e}") from None
     finally:
         con.set_authorizer(None)
+        con.set_progress_handler(None, 0)
     return names, [tuple(r) for r in rows]
 
 

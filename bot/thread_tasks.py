@@ -23,9 +23,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-from typing import TYPE_CHECKING, Callable
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Collection
 
-from . import cards, triage
+from . import cards, textguard, triage
 from .messenger import MENTION, Button, Card, Click, Form, Said, Submission
 from .people import People
 from .statedb import StateDB
@@ -38,34 +40,61 @@ log = logging.getLogger(__name__)
 MAX_ITEMS = triage.MAX_ITEMS
 MAX_MESSAGES = 200        # read at most this many messages of a thread
 MAX_CHARS = 20000         # and give the agent at most this much of it (the first message, then the latest)
+MAX_CARD = 1700           # characters of a preview's lines: Slack shows 2900 of a card and NAVER WORKS 2000
+MIN_ROOM = 90             # but at least this many for each item's detail and quote
+MAX_DETAIL = 450          # and no more of one detail (a KakaoWork text block holds 500)
+SAID_BY = {"stranger": "(INV-PEOPLE에 없는 사람의 말)", "unknown": "(누구의 말인지 확인 못 함)"}
 STATES = {"open": "", "fixing": "고치는 중이에요", "created": "이미 만들었어요", "dropped": "이미 버렸어요"}
 
 
 # --------------------------------------------------------------------------- the conversation as text
 
+@dataclass(frozen=True)
+class ReadBack:
+    """A conversation as the agent reads it, and the messages in it by who wrote them."""
+    text: str
+    known: tuple[str, ...] = ()       # of people in INV-PEOPLE
+    strangers: tuple[str, ...] = ()   # of anyone else
+
+
 def transcript(said: list[Said], people: People, tz: dt.tzinfo, skip: str = "") -> str:
+    """The text of `read_back`."""
+    return read_back(said, people, tz, skip).text
+
+
+def read_back(said: list[Said], people: People, tz: dt.tzinfo, skip: str = "") -> ReadBack:
     """The conversation for the agent, oldest first: `[12/07 14:03] @jun: 견적서는 제가 금요일까지 보낼게요`.
     People are INV-PEOPLE handles where known; bot messages and the message `skip` (the request) are left out."""
     def who(user: str) -> str:
         return people.handle_for(user) or f"<@{user}>(INV-PEOPLE에 없음)"
 
-    lines = []
+    def result(kept: list[tuple[str, str, bool]], *note: str) -> ReadBack:
+        lines = [line for line, _, _ in kept]
+        return ReadBack("\n".join([*lines[:1], *note, *lines[1:]]), tuple(t for _, t, known in kept if known),
+                        tuple(t for _, t, known in kept if not known))
+
+    lines: list[tuple[str, str, bool]] = []   # (line, message, whether its author is in INV-PEOPLE)
     for m in said if len(said) <= MAX_MESSAGES else [said[0], *said[-(MAX_MESSAGES - 1):]]:
         if m.bot or (skip and m.id == skip) or not m.text.strip():
             continue
         when = dt.datetime.fromtimestamp(m.time, tz).strftime("%m/%d %H:%M") if m.time else "--/-- --:--"
-        text = " ".join(MENTION.sub(lambda x: who(x.group(1)), m.text).split())
-        lines.append(f"[{when}] {who(m.user)}: {text}")
-    if sum(len(x) + 1 for x in lines) <= MAX_CHARS:
-        return "\n".join(lines)
-    keep, size = [], len(lines[0]) + 40
+        text = _plain(MENTION.sub(lambda x: who(x.group(1)), m.text))
+        lines.append((f"[{when}] {who(m.user)}: {text}", text, people.by_user(m.user) is not None))
+    if sum(len(x[0]) + 1 for x in lines) <= MAX_CHARS:
+        return result(lines)
+    keep, size = [], len(lines[0][0]) + 40
     for line in reversed(lines[1:]):
-        if size + len(line) + 1 > MAX_CHARS:
+        if size + len(line[0]) + 1 > MAX_CHARS:
             break
         keep.append(line)
-        size += len(line) + 1
+        size += len(line[0]) + 1
     cut = len(lines) - 1 - len(keep)
-    return "\n".join([lines[0], f"(… 중간 메시지 {cut}개 생략 …)", *reversed(keep)])
+    return result([lines[0], *reversed(keep)], f"(… 중간 메시지 {cut}개 생략 …)")
+
+
+def _plain(text: str) -> str:
+    """A message as one line that cannot close the prompt's block."""
+    return " ".join(textguard.untagged(text).split())
 
 
 # --------------------------------------------------------------------------- the agent's list
@@ -89,8 +118,38 @@ def clean_items(args: dict, people: People, today: dt.date) -> list[dict]:
                                                                                   *p.called)]
             if len(known) == 1:
                 raise ValueError(f"item {i}: {name} is {known[0].handle} in INV-PEOPLE; put that in owner")
-        out.append({**item, "owner_name": name, "task": ""})
+        # the title and the deadline words are shown whole on the card, so what is made is what was seen
+        out.append({**item, "title": item["title"][:80], "due_text": item["due_text"][:30], "owner_name": name,
+                    "task": ""})
     return out
+
+
+def mark(items: list[dict], read: ReadBack, before: Collection[dict] = ()) -> None:
+    """Sets on each item whether the list was made from words of someone not in INV-PEOPLE (`outside`: its TASK gets
+    cards.OUTSIDE_LINE) and, if so, whose the item's own message is (`said_by`, a key of SAID_BY; "" for a person in
+    INV-PEOPLE). `before` is the list the agent changed: its mark stays, whatever has gone from the thread since."""
+    outside = bool(read.strangers) or any(it.get("outside") for it in before)
+    for it in items:
+        it["outside"], it["said_by"] = outside, _said_by(it["quote"], read) if outside else ""
+
+
+def _said_by(quote: str, read: ReadBack) -> str:
+    quote = _plain(quote).strip("\"'“”‘’«»… ")
+    if quote and any(quote in text for text in read.strangers):
+        return "stranger"
+    return "" if quote and any(quote in text for text in read.known) else "unknown"
+
+
+def found_line(items: list[dict], again: bool = False) -> str:
+    """What the bot says about the list (`again`: after [고치기]). None of the model's words are in it."""
+    if not items:
+        return "할 일을 찾지 못했어요."
+    out = [f"할 일 목록을 다시 정리했어요. 할 일은 {len(items)}개예요." if again else f"할 일 {len(items)}개를 찾았어요."]
+    if gaps := sum(1 for it in items if not (it["owner"] and it["due"])):
+        out.append(f"담당이나 기한이 빈 것이 {gaps}개 있어요.")
+    if strange := sum(1 for it in items if it.get("said_by")):
+        out.append(f"INV-PEOPLE에 없는 사람의 말에서 나왔을 수 있는 것이 {strange}개 있으니 카드에서 확인해 주세요.")
+    return " ".join(out)
 
 
 def missing(items: list[dict], people: People, today: dt.date) -> list[str]:
@@ -119,8 +178,32 @@ def _item_line(n: int, it: dict) -> str:
     return f"{n}. **{it['title']}** — {owner}, {due}"
 
 
-def preview_card(preview: dict, today: dt.date, people: People, footer: str = "") -> Card:
-    """Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
+def _words(it: dict, room: int) -> list[str]:
+    """What else the TASK will hold, in about `room` characters: the detail (what is cut is said) and the message it
+    came from, with whose it is when that is nobody in INV-PEOPLE."""
+    quote, detail = (it.get("quote") or "")[:min(100, room // 3)], it.get("detail") or ""
+    said_by = SAID_BY.get(it.get("said_by") or "", "")
+    out = []
+    if detail:
+        shown = min(MAX_DETAIL, room - len(quote) - len(said_by))
+        out.append("내용: " + (detail if len(detail) <= shown
+                             else f"{detail[:shown - 20]}… ({len(detail)}자 중 {shown - 20}자만 보여요)"))
+    if quote or said_by:
+        out.append("> " + " ".join(x for x in (quote, said_by) if x))
+    return out
+
+
+def _made_before(it: dict, made: Collection[dict]) -> str:
+    """The TASK of an item in `made` for the same person that has this one's title or rests on the same message, or ""."""
+    def same(key: str, x: dict) -> bool:
+        a, b = ("".join(str(i.get(key) or "").split()) for i in (it, x))
+        return bool(a) and a == b
+    return next((x["task"] for x in made if same("owner", x) and (same("title", x) or same("quote", x))), "")
+
+
+def preview_card(preview: dict, today: dt.date, people: People, footer: str = "",
+                 made: Collection[dict] = ()) -> Card:
+    """`made`: items this thread's earlier previews made. Every item, then [모두 만들기] (when nothing is missing) [고치기] [버림] while the preview is open."""
     items, state, pid = preview["items"], preview["state"], str(preview["id"])
     gaps = missing(items, people, today) if state in ("open", "fixing") else []
     if state == "created":
@@ -134,16 +217,23 @@ def preview_card(preview: dict, today: dt.date, people: People, footer: str = ""
     else:
         head = "[모두 만들기]를 누르면 업무 지시(TASK)를 만들어 담당자에게 보내요. 틀린 곳은 [고치기]로 알려 주세요."
     lines = [head]
-    for n, it in enumerate(items, 1):
-        lines.append(_item_line(n, it))
-        if it.get("quote") and not it.get("task") and state != "dropped":
-            lines.append(f"> {it['quote'][:100]}")
+    if state in ("open", "fixing") and any(it.get("outside") for it in items):
+        lines.append(f"INV-PEOPLE에 없는 사람의 말도 읽고 찾은 목록이라, 만드는 업무에 '{cards.OUTSIDE_LINE}' 줄이 붙어요.")
+    if state in ("open", "fixing") and (same := [f"{n}번 `{task}`" for n, it in enumerate(items, 1)
+                                                 if (task := _made_before(it, made))]):
+        lines.append(f"이 스레드에서 이미 만든 업무와 같아 보여요: {', '.join(same)}. 두 번 만들지 않으려면 [고치기]로 빼 주세요.")
+    heads = [_item_line(n, it) for n, it in enumerate(items, 1)]
+    room = max((MAX_CARD - sum(map(len, lines + heads))) // max(len(items), 1), MIN_ROOM)   # for each item's words
+    for line, it in zip(heads, items):
+        lines.append(line)
+        if not it.get("task") and state != "dropped":
+            lines += _words(it, room)
     buttons: tuple[Button, ...] = ()
     if state == "open":
         buttons = ((() if gaps or not items else (Button("모두 만들기", cards.THREAD_CREATE, pid, "primary"),))
                    + (Button("고치기", cards.THREAD_FIX, pid), Button("버림", cards.THREAD_DROP, pid, "danger")))
     title = f"**스레드에서 찾은 할 일 {len(items)}개**" + (f" (요청: {preview['asker']})" if preview.get("asker") else "")
-    return Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer)
+    return cards.no_links(Card(f"스레드 할 일 {len(items)}개 미리보기", title, tuple(lines), buttons, footer))
 
 
 def fix_form(pid: str, channel: str, message: str) -> Form:
@@ -188,6 +278,23 @@ class ThreadBook(StateDB):
         out["items"] = json.loads(out["items"])
         return out
 
+    def tasks(self) -> set[str]:
+        """The TASKs previews have made."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created'").fetchall()
+        return {it["task"] for (items,) in rows for it in json.loads(items) if it.get("task")}
+
+    def made_in(self, channel: str, conversation: str) -> list[dict]:
+        """The items of this conversation that earlier previews made into TASKs."""
+        with self._db() as db:
+            rows = db.execute("SELECT items FROM thread_previews WHERE state = 'created' AND channel = ? AND "
+                              "conversation = ?", (channel, conversation)).fetchall()
+        return [it for (items,) in rows for it in json.loads(items) if it.get("task")]
+
+    def fixing(self) -> list[int]:
+        with self._db() as db:
+            return [i for (i,) in db.execute("SELECT id FROM thread_previews WHERE state = 'fixing'")]
+
     def set(self, pid: str | int, **changes) -> None:
         if "items" in changes:
             changes["items"] = json.dumps(changes["items"], ensure_ascii=False)
@@ -219,7 +326,9 @@ class ThreadTasks:
         return self.a.clock().date()
 
     def card(self, preview: dict, footer: str = "") -> Card:
-        return preview_card(preview, self._today(), self.a.people, footer)
+        made = [it for it in self.book.made_in(preview["channel"], preview["conversation"])
+                if self.a.store.read(it["task"])]
+        return preview_card(preview, self._today(), self.a.people, footer, made)
 
     def offer(self, asker: str, channel: str, conversation: str, thread: str | None, reply_to: str | None,
               items: list[dict]) -> str:
@@ -247,8 +356,8 @@ class ThreadTasks:
         """Redraw the preview where it was posted (never where a click or form says it is)."""
         if preview["card_channel"] and preview["card_message"]:
             card = self.card(preview)
-            self.a.messenger.update(preview["card_channel"], preview["card_message"],
-                                    card.closed(footer) if close else card.noted(footer))
+            self.a.redraw(preview["card_channel"], preview["card_message"],
+                          card.closed(footer) if close else card.noted(footer))
 
     def create_all(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
@@ -263,21 +372,46 @@ class ThreadTasks:
         clicker = self.a.people.handle_for(click.user)
         changes = [triage.task_change(title=it["title"], owner=it["owner"], due=it["due"], due_text=it["due_text"],
                                       quote=it["quote"], detail=it["detail"], source=self.a.messenger.name,
-                                      date=today.isoformat(), clicker=clicker) for it in items]
-        res = self.a.store.write(changes, f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
-                                          f"confirmed by {clicker}")
-        if not res.ok:
-            return self.a._invalid(click, res.errors)
+                                      date=today.isoformat(), clicker=clicker, outside=bool(it.get("outside")))
+                   for it in items]
+        self._link_made(items, clicker)
+        todo = [(it, change) for it, change in zip(items, changes) if not it["task"]]
+        if todo:
+            res = self.a.store.write([change for _, change in todo],
+                                     f"records: add {{ids}} (task) from a {self.a.messenger.label} thread, "
+                                     f"confirmed by {clicker}")
+            if not res.ok:
+                return self.a._invalid(click, res.errors)
+            for (it, _), task in zip(todo, res.ids):
+                it["task"] = task
         notes = []
-        for it, task in zip(items, res.ids):
-            it["task"] = task
-            sent = self.a.send_card(task, new=True)
-            if sent.startswith("no_id:"):
-                notes.append(triage.sent_note(task, it["owner"], sent, self.a.messenger.id_column))
-        self.book.set(preview["id"], state="created", items=items)
-        preview.update(state="created", items=items)
+        with self.a.work.during("cards", f"thread:{preview['id']}", user=click.user,
+                                docs=tuple(it["task"] for it in items)):
+            self.book.set(preview["id"], state="created", items=items)   # first: another press must not make them again
+            preview.update(state="created", items=items)
+            for it in items:
+                sent = self.a.try_card(it["task"], new=True)
+                if self.a.not_sent(sent, it["owner"]):
+                    notes.append(triage.sent_note(it["task"], it["owner"], sent, self.a.messenger.id_column,
+                                                  self.a.people.unreachable_by(it["owner"])))
         self._redraw(preview, " ".join([f"모두 만들었어요 — {clicker}, {self.a._stamp()}."] + notes), close=True)
         return "ok"
+
+    def _link_made(self, items: list[dict], clicker: str) -> None:
+        """Put in each item the TASK an earlier press made for it when a stop, or a locked state db, kept that from
+        the preview: the clicker's, still proposed, on no other preview and never sent as a card."""
+        def key(title, owner, due, quote) -> tuple[str, ...]:   # quotation marks may be stored changed
+            return tuple(re.sub(r"[\s\"']", "", str(x or "")) for x in (title, owner, due, quote))
+        listed = self.book.tasks()
+        free = [t for t in self.a.store.all_of("task")
+                if t.get("status") == "proposed" and t.get("source") == self.a.messenger.name
+                and t.get("requested_by") == clicker and t["id"] not in listed and self.a.state.card(t["id"]) is None]
+        for it in items:
+            wanted = key(it["title"], it["owner"], it["due"], it["quote"])
+            task = next((t for t in free if key(*(t.get(k) for k in ("title", "owner", "due", "quote"))) == wanted), None)
+            if task:
+                free.remove(task)
+                it["task"] = str(task["id"])
 
     def drop(self, value: str, click: Click) -> str:
         outcome, preview = self._check(value, click.user, lambda t: self.a.messenger.reply_private(click, t))
@@ -311,6 +445,12 @@ class ThreadTasks:
         self._redraw(preview, f"고치는 중: {words[:200]}")
         self.a.background(lambda: self._redo(preview, sub.user, words))
         return "ok"
+
+    def recover(self) -> None:
+        """At start: a preview whose correction a restart cut off opens again, with its buttons."""
+        for pid in self.book.fixing():
+            self.book.set(pid, state="open")
+            self._redraw(self.book.get(pid), "고치는 중에 봇이 다시 시작됐어요. [고치기]를 다시 눌러 주세요.")
 
     def _redo(self, preview: dict, user: str, words: str) -> None:
         items, note = None, "고치지 못했어요. 다시 [고치기]를 눌러 주세요."

@@ -27,6 +27,12 @@ class StateDBTests(unittest.TestCase):
         self.assertTrue(self.path.parent.is_dir())
         self.assertEqual(self.keys(Notes(self.path)), [])
 
+    def test_only_its_owner_may_read_it(self):
+        self.path.parent.mkdir()
+        self.path.touch(mode=0o644)   # a file from before
+        Notes(self.path)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
     def test_a_block_that_ends_is_committed(self):
         notes = Notes(self.path)
         with notes._db() as db:

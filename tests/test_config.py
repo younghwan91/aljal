@@ -36,6 +36,14 @@ class ConfigTests(unittest.TestCase):
     def write(self, text):
         (self.dir / "aljal.toml").write_text(text, encoding="utf-8")
 
+    def test_a_file_saved_by_notepad(self):
+        path = self.dir / "aljal.toml"
+        path.write_bytes("\ufeff# 승인\n[approval]\nthreshold = 5\n".encode())
+        self.assertEqual(config.load(path)["approval"]["threshold"], 5)
+        path.write_bytes("# 승인\n".encode("cp949"))
+        with self.assertRaisesRegex(config.ConfigError, "UTF-8"):
+            config.load(path)
+
     def test_defaults_when_file_missing(self):
         self.assertIsNone(config.find(self.dir))
         self.assertEqual(config.load(start=self.dir), config.DEFAULTS)
@@ -75,6 +83,23 @@ class ConfigTests(unittest.TestCase):
                 self.write(text)
                 with self.assertRaises(config.ConfigError):
                     config.load(start=self.dir)
+
+    def test_brief_time(self):
+        for time in ("08:30", "23:59", "00:05"):
+            with self.subTest(time=time):
+                self.write(f'[brief]\ntime = "{time}"\n')
+                self.assertEqual(config.load(start=self.dir)["brief"]["time"], time)
+        # "9:00" too: older copies of the scripts in a company's repo refuse it, and its briefs would stop
+        for text in ('"9:00"', '"0:05"', '"24:00"', '"25:00"', '"08:60"', '"8:5"', '"아침 9시"', "9"):
+            with self.subTest(text=text):
+                self.write(f"[brief]\ntime = {text}\n")
+                with self.assertRaisesRegex(config.ConfigError, 'brief.time: .*like "09:00"'):
+                    config.load(start=self.dir)
+
+    def test_an_unknown_timezone(self):
+        self.write('timezone = "Asia/Seol"\n')
+        with self.assertRaisesRegex(config.ConfigError, "timezone"):
+            config.load(start=self.dir)
 
     def test_expense_rules(self):
         self.write('[expense_rules]\nweekend = true\nlate_night = [22, 6]\nper_person = { "회의비" = 30000 }\n')
@@ -128,7 +153,7 @@ class ConfigTests(unittest.TestCase):
         with redirect_stdout(buf):
             rc = config.main(["--config", str(ROOT / "examples" / "aljal.toml"), "org"])
         self.assertEqual(rc, 0)
-        self.assertIn("다온 (경영지원팀장)", buf.getvalue())
+        self.assertIn("aljal (Secretary · Lead)", buf.getvalue())
         self.assertIn("ok", buf.getvalue())
         shutil.copytree(ROOT / "examples" / "records", self.dir / "records")
         self.write('[company]\nowners = ["@minji"]\nleads_channel = ""\n'

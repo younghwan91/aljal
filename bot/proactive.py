@@ -203,13 +203,17 @@ class Proactive:
         return str(oid)
 
     def _check(self, value: str, click: Click):
-        """(outcome, None) unless the clicker wrote or was mentioned in this open offer's message."""
+        """(outcome, None) unless the clicker wrote or was mentioned in this open offer's message, and is registered."""
         offer = self.book.get(value)
         if offer is None:
             self.a.messenger.reply_private(click, "이 제안을 찾을 수 없어요 (오래된 카드일 수 있어요).")
             return "missing", None
         if click.user != offer["author"] and click.user not in offer["mentions"]:
             self.a.messenger.reply_private(click, "이 버튼은 메시지를 쓴 사람이나 언급된 사람만 누를 수 있어요.")
+            return "denied", None
+        if self.a.people.by_user(click.user) is None:
+            self.a.messenger.reply_private(click, f"INV-PEOPLE의 {self.a.messenger.id_column} 칸에 "
+                                                  f"`{click.user}`를 적어 주면 그때부터 기록할 수 있어요.")
             return "denied", None
         if offer["state"] != "open":
             self.a.messenger.reply_private(click, f"이 제안은 {STATES.get(offer['state'], offer['state'])}.")
@@ -218,7 +222,7 @@ class Proactive:
 
     def _close(self, offer: dict, note: str) -> None:
         if offer["card_channel"] and offer["card_message"]:
-            self.a.messenger.update(offer["card_channel"], offer["card_message"], offer_card(offer).closed(note))
+            self.a.redraw(offer["card_channel"], offer["card_message"], offer_card(offer).closed(note))
 
     def _who(self, user: str) -> str:
         return self.a.people.handle_for(user) or self.a.messenger.mention(user)
@@ -227,19 +231,32 @@ class Proactive:
         outcome, offer = self._check(value, click)
         if outcome:
             return outcome
-        if self.a.people.by_user(click.user) is None:
-            self.a.messenger.reply_private(click, f"INV-PEOPLE의 {self.a.messenger.id_column} 칸에 "
-                                                  f"`{click.user}`를 적어 주면 그때부터 기록할 수 있어요.")
-            return "denied"
         if self.record is None:
             self.a.messenger.reply_private(click, "지금은 기록할 수 없어요. 잠시 뒤에 다시 눌러 주세요.")
             return "invalid"
         flow = next(k for k, aid in cards.PROACTIVE_IDS_BY_KIND.items() if aid == click.action_id)
+        key = self.a.work.message_key(offer["channel"], offer["message"])
+        self.a.work.begin("offer", key, user=click.user, channel=offer["channel"], reply_to=offer["reply_to"],
+                          ref=str(offer["id"]))
         self.book.set(offer["id"], state="recorded")
         offer["state"] = "recorded"
         self._close(offer, f"{BUTTONS[flow]} — {self._who(click.user)}, {self.a._stamp()}. 정리해서 이 스레드에 알려 드려요.")
-        self.a.background(lambda: self.record(offer, flow, click.user))
+
+        def run() -> None:
+            try:
+                self.record(offer, flow, click.user)
+            finally:
+                self.a.work.end(key)
+        self.a.background(run)
         return "ok"
+
+    def reopen(self, value: str, note: str) -> None:
+        """The recording failed, or a restart cut it off, before it made a record: the card gets its buttons back."""
+        if (offer := self.book.get(value)) and offer["state"] == "recorded":
+            self.book.set(offer["id"], state="open")
+            offer["state"] = "open"
+            if offer["card_channel"] and offer["card_message"]:
+                self.a.redraw(offer["card_channel"], offer["card_message"], offer_card(offer).noted(note))
 
     def ignore(self, value: str, click: Click) -> str:
         outcome, offer = self._check(value, click)

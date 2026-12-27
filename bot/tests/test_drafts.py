@@ -6,6 +6,7 @@ with `status: draft`, is committed, and that the uploader is told where it is.
 import datetime as dt
 import unittest
 
+from bot import drafts
 from bot.actions import Actions
 from bot.agent import PendingQuestions, RunContext, Toolbox
 from bot.config import Settings, load_app_config
@@ -82,6 +83,20 @@ class WriteDraftToolTests(unittest.TestCase):
         r = self.tb.write_draft({"source": "slack", "kind": "mail", "text": MAIL, "name": "year-end-thanks"})
         self.assertNotIn("is_error", r, text_of(r))
         self.assertTrue((self.root / "drafts/slack-20261207-year-end-thanks-mail.md").exists())
+
+    def test_a_doc_needs_only_a_title_and_is_not_a_mail(self):
+        doc = "---\ntitle: 협업툴 시장 조사\n---\n\n## 질문\n\n국내 시장 규모 (출처: <https://a.example>)\n"
+        r = self.tb.write_draft({"source": "slack", "kind": "doc", "name": "market-size", "text": doc})
+        self.assertNotIn("is_error", r, text_of(r))
+        rel = "drafts/slack-20261207-market-size-doc.md"
+        self.assertEqual(self.tb.ctx.drafts, [rel])
+        self.assertFalse(drafts.is_mail(rel))   # no [보냄] card, no reply follow-up
+        meta, body = parse((self.root / rel).read_text(encoding="utf-8"))
+        self.assertEqual((meta["title"], meta["status"], meta["owner"]), ("협업툴 시장 조사", "draft", "@minji"))
+        self.assertIn("국내 시장 규모", body)
+        refused = self.tb.write_draft({"source": "slack", "kind": "doc", "name": "no-title",
+                                       "text": "---\nsubject: s\n---\n\n본문\n"})
+        self.assertIn("title is required", text_of(refused))
 
     def test_refusals(self):
         bad = {

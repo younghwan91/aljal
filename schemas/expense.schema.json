@@ -144,12 +144,12 @@
     "match_ref": {
       "type": "string",
       "pattern": "^([^#\\s][^#]*#[0-9]+)?$",
-      "description": "대조된 카드 내역 (파일#행). scripts/match.py가 쓴다."
+      "description": "대조된 카드 내역 (파일#행). scripts/match.py가 쓴다. match_state가 unmatched인데 값이 있으면 쓴 사람이 이 지출의 결제가 아니라고 답한 행이다."
     }
   },
   "x-id-prefix": "EXP",
   "x-id-format": "EXP-{date}-{seq:02d}",
-  "x-id-pattern": "^EXP-\\d{8}-\\d{2}$",
+  "x-id-pattern": "^EXP-\\d{8}-\\d{2,3}$",
   "x-dir": "expenses",
   "x-final-statuses": [
     "recorded"

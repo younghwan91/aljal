@@ -2,9 +2,13 @@
 import datetime as dt
 import io
 import json
+import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -87,11 +91,31 @@ class Base(unittest.TestCase):
         return {str(p.relative_to(self.root)): e for p, e in validate.run([str(self.root)]).items()}
 
 
+class FirstMistakeTests(Base):
+    def test_a_byte_order_mark_is_not_an_error(self):
+        self.write("decisions/DEC-0001.md", "\ufeff" + GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(self.errors(), {})
+
+    def test_a_number_in_quotes_says_to_remove_them(self):
+        errs = validate._check_value("amount", "54000", {"type": "integer"}, False)
+        self.assertEqual(errs, ["amount: remove the quotes around the number (amount: 54000)"])
+
+    def test_a_missing_register_comes_with_the_command_that_makes_it(self):
+        self.write("decisions/DEC-0001.md", GOOD_DECISION.replace("\nb\n", "\nINV-SAAS\n"))
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertIn("scripts/new.py saas-inventory", self.errors()["decisions/DEC-0001.md"][0])
+
+
 class FrontmatterTests(unittest.TestCase):
     def test_lists_inline_and_block(self):
         data, _, _ = validate.parse_frontmatter(GOOD_MEETING)
         self.assertEqual(data["attendees"], ["@minji", "@jun"])
         self.assertEqual(data["decisions"], ["DEC-0001"])
+
+    def test_a_key_with_nothing_after_it_is_empty_not_a_list(self):
+        data, _, _ = validate.parse_frontmatter('---\napproval:\nexpenses:\n  - EXP-20261205-01\nowner: x\n---\n')
+        self.assertEqual(data, {"approval": None, "expenses": ["EXP-20261205-01"], "owner": "x"})
 
     def test_comma_inside_quoted_list_item(self):
         data, _, _ = validate.parse_frontmatter('---\na: ["x, y", z]\n---\n')
@@ -139,6 +163,17 @@ class RecordTests(Base):
         self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
         errs = self.errors()["decisions/DEC-0001.md"]
         self.assertTrue(any("reviewed_by" in e for e in errs), errs)
+
+    def test_an_id_with_a_handle_ends_where_the_handle_does(self):
+        """ONB and OFF ids end in a handle, which may hold dots and hyphens: a file name or a full stop is no part."""
+        find = validate.id_regex(validate.load_schemas(validate.ROOT / "schemas")).findall
+        for text, ids in (("drafts/ONB-20270104-dohyun-doc.md", []), ("drafts/OFF-20261231-hana-mail.md를 썼다", []),
+                          ("drafts/DEC-0001-mail.md", []), ("ONB-20270104-dohyun.", ["ONB-20270104-dohyun"]),
+                          ("records/onboarding/ONB-20270104-dohyun.md", ["ONB-20270104-dohyun"]),
+                          ("ONB-20270104-do.hyun-2, OFF-20261231-hana", ["ONB-20270104-do.hyun-2", "OFF-20261231-hana"]),
+                          ("records/decisions/DEC-0001.md", ["DEC-0001"])):
+            with self.subTest(text):
+                self.assertEqual(find(text), ids)
 
     def test_reviewed_agent_record_can_be_final(self):
         text = GOOD_DECISION.replace("status: proposed", "status: accepted").replace(
@@ -233,6 +268,28 @@ created_by: human
 """
 
 
+class DateTests(Base):
+    def test_only_real_days_written_yyyy_mm_dd(self):
+        self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        path = "records/meetings/MTG-20261207-01.md"
+        self.write(path, GOOD_MEETING.replace("~2026-12-10", "~2026-11-31"))
+        self.assertIn("2026-11-31 is not a day", self.errors()[path][0])
+        self.write(path, GOOD_MEETING.replace("date: 2026-12-07", 'date: "20261207"'))   # Python 3.11 reads it
+        self.assertIn("is not a YYYY-MM-DD date", self.errors()[path][0])
+
+
+class OneFileTests(Base):
+    def test_one_file_is_checked_against_the_records_around_it(self):
+        dec = self.write("records/decisions/DEC-0001.md", GOOD_DECISION)
+        mtg = self.write("records/meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(validate.run([str(mtg)]), {})
+        broken = self.write("records/decisions/DEC-0002.md", "---\ntype: decision\nid: DEC-0002\n---\n")
+        self.assertEqual(validate.run([str(mtg)]), {})   # another file's errors are not this one's
+        self.assertIn(broken, validate.run([str(broken)]))
+        dec.unlink()
+        self.assertIn("reference DEC-0001 does not exist", validate.run([str(mtg)])[mtg][0])
+
+
 class RegisterTests(Base):
     def test_table_cells_are_checked(self):
         self.write("inventory/INV-SAAS.md", SAAS)
@@ -244,9 +301,9 @@ class RegisterTests(Base):
 
 class TeamNotesCheckTests(Base):
     def test_validate_checks_team_notes(self):
-        self.write("records/teams/x/notes.md", "# 노트\n\n- 좋은 줄 (@ops-lead, 2026-12-21)\n")
+        self.write("records/teams/x/notes.md", "# 노트\n\n- 좋은 줄 (@sec-lead, 2026-12-21)\n")
         self.assertEqual(self.errors(), {})
-        self.write("records/teams/x/notes.md", "- 좋은 줄 (@ops-lead, 2026-12-21)\n형식 아님\n")
+        self.write("records/teams/x/notes.md", "- 좋은 줄 (@sec-lead, 2026-12-21)\n형식 아님\n")
         self.assertIn("line 2: expected", self.errors()["records/teams/x/notes.md"][0])
         sys.path.insert(0, str(ROOT / "scripts"))
         import index
@@ -488,6 +545,12 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", 'time: "25:00"\nmatch_state:'))
         self.assertTrue(any(e.startswith("time:") for e in self.errors()["expenses/EXP-20261205-01.md"]))
 
+    def test_the_hundredth_expense_of_a_day(self):
+        text = EXPENSE.replace("EXP-20261205-01", "EXP-20261205-100")
+        self.write("expenses/EXP-20261205-100.md", text)
+        self.write("approvals/APR-0001.md", APPROVAL.replace("expenses: []", "expenses: [EXP-20261205-100]"))
+        self.assertEqual(self.errors(), {})
+
     def test_expense_date_must_match_id(self):
         self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("date: 2026-12-05", "date: 2026-12-06"))
         self.assertTrue(any("must be the day in the id" in e for e in self.errors()["expenses/EXP-20261205-01.md"]))
@@ -524,6 +587,34 @@ class NewTypeTests(Base):
         self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no='"30012345"').replace(
             "amount: 3780000", "amount: 1"))
         self.assertTrue(any("approval_no + card_last4" in e for e in self.errors()["expenses/EXP-20261205-02.md"]))
+
+    def test_a_card_approval_written_another_way_is_the_same(self):
+        first = EXPENSE.replace("match_state:", 'approval_no: "01234567"\nmatch_state:')
+        no_card = lambda text: re.sub(r"^card_last4:.*\n", "", text, flags=re.M)
+        self.write("expenses/EXP-20261205-01.md", first)
+        cases = {   # name: (the second expense, whether it is the same payment)
+            "Excel dropped the zero": (self.second_expense(approval_no='"1234567"'), True),
+            "no card digits": (no_card(self.second_expense(approval_no='"01234567"')), True),
+            "no card digits, another amount": (no_card(self.second_expense(approval_no='"01234567"')).replace(
+                "amount: 3780000", "amount: 1"), False),
+            "another card": (re.sub(r"^card_last4:.*$", 'card_last4: "0001"', self.second_expense(
+                approval_no='"01234567"'), flags=re.M), False),
+            "another number": (self.second_expense(approval_no='"7654321"'), False),
+            "no number": (self.second_expense(), False),
+        }
+        for name, (text, same) in cases.items():
+            with self.subTest(name):
+                self.write("expenses/EXP-20261205-02.md", text)
+                errs = self.errors().get("expenses/EXP-20261205-02.md", [])
+                self.assertEqual(any("same card approval" in e and "EXP-20261205-01" in e for e in errs), same, errs)
+
+    def test_a_number_nobody_can_read_is_no_approval(self):
+        for no in ("-", "없음", "4100****"):
+            with self.subTest(no):
+                self.write("expenses/EXP-20261205-01.md", EXPENSE.replace("match_state:", f'approval_no: "{no}"\nmatch_state:'))
+                self.write("expenses/EXP-20261205-02.md", self.second_expense(approval_no=f'"{no}"').replace(
+                    "amount: 3780000", "amount: 1"))
+                self.assertFalse(any("card approval" in e for e in self.errors().get("expenses/EXP-20261205-02.md", [])))
 
     def test_same_invoice_is_rejected(self):
         # a 국세청 approval number is one document, whatever merchant name each record wrote
@@ -597,6 +688,30 @@ class PeopleTests(Base):
         # 'jun' is not a Slack id; the empty cell written as `||` is still a cell, and empty is allowed
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("'Slack ID' cell 'jun'", errs[0])
+
+    def test_two_people_with_one_chat_id(self):
+        same = PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | 7000000001 | | | |")
+        self.write("inventory/INV-PEOPLE.md", same)
+        errs = self.errors()["inventory/INV-PEOPLE.md"]
+        self.assertEqual(len(errs), 2, errs)   # one line for each column; empty cells are no ID
+        for column, err in zip(("Slack ID", "Telegram ID"), errs):
+            for word in ("@minji", "@jun", column):
+                self.assertIn(word, err)
+        # who left keeps the ID in their row, and one person may have two rows
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", "CTO | 2025-09-01 | 퇴사 2026-12-01"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+        # until their last working day is over the bot counts them as current, so it would know neither
+        ahead = dt.date.today() + dt.timedelta(days=30)
+        self.write("inventory/INV-PEOPLE.md", same.replace("CTO | 2025-09-01 | 재직", f"CTO | 2025-09-01 | 퇴사 {ahead}"))
+        self.assertEqual(len(self.errors()["inventory/INV-PEOPLE.md"]), 2)
+        self.write("inventory/INV-PEOPLE.md", same.replace("| @jun |", "| @minji |"))
+        self.assertNotIn("inventory/INV-PEOPLE.md", self.errors())
+
+    def test_a_shared_chat_id_is_no_error_of_other_records(self):
+        self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01ABCDEF | | | | | |"))
+        self.write("decisions/DEC-0001.md", GOOD_DECISION)
+        self.write("meetings/MTG-20261207-01.md", GOOD_MEETING)
+        self.assertEqual(list(self.errors()), ["inventory/INV-PEOPLE.md"])
 
     def test_discord_id_column(self):
         self.write("inventory/INV-PEOPLE.md", PEOPLE.replace("| jun | | | | | |", "| U01JUN | @jun | | | | |"))
@@ -720,6 +835,14 @@ class NewTests(Base):
 class NewCreateTests(Base):
     """new.create: the import path the bot uses instead of running new.py."""
 
+    def test_today_is_the_company_day_not_the_hosts(self):
+        kst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+        for tz in ("Etc/GMT+12", "Pacific/Kiritimati"):   # one of them is always on another day than Seoul
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "new.py"), "task", "--title", "x", "--owner",
+                                  "@jun", "--root", str(self.root)], capture_output=True, text=True, check=True,
+                                 env={**os.environ, "TZ": tz}).stdout.strip()
+            self.assertEqual(validate.parse_frontmatter(Path(out).read_text(encoding="utf-8"))[0]["date"], kst, tz)
+
     def test_create_returns_id_and_path_like_the_cli(self):
         doc_id, path = new.create("task", title="견적서", owner="@jun", date="2026-12-07", root=self.root)
         self.assertEqual((doc_id, path), ("TASK-0001", self.root / "tasks" / "TASK-0001.md"))
@@ -728,12 +851,81 @@ class NewCreateTests(Base):
         self.assertEqual(new.create("task", title="b", owner="@jun", date="2026-12-07", root=self.root)[0],
                          "TASK-0002")
 
+    def test_numbering_goes_past_the_width_of_one_digit(self):
+        for doc_type, last in (("task", "TASK-0012"), ("expense", "EXP-20261207-12")):
+            ids = [new.create(doc_type, title="x", owner="@jun", date="2026-12-07", root=self.root)[0]
+                   for _ in range(12)]
+            self.assertEqual((len(set(ids)), ids[-1]), (12, last))
+
+    def test_a_deleted_records_number_is_not_used_again(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), "-c", "commit.gpgsign=false", *args], check=True,
+                           capture_output=True)
+        git("init", "-q")
+        # throwaway repo: only a fallback identity where the machine has none (CI)
+        if subprocess.run(["git", "-C", str(self.root), "config", "user.email"], capture_output=True).returncode:
+            git("config", "user.name", "Records Bot")
+            git("config", "user.email", "records-bot@example.com")
+        made = [new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)[1] for _ in range(2)]
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", "two")
+        made[1].unlink()
+        git("commit", "-q", "--no-verify", "-am", "drop the second")
+        self.assertEqual(new.create("task", title="y", owner="@jun", date="2026-12-07", root=self.root)[0], "TASK-0003")
+        # a long-running caller reads the history once, then only what is new, also after a rebase
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", "three")
+        (self.root / "tasks" / "TASK-0003.md").unlink()
+        git("commit", "-q", "--no-verify", "-am", "drop the third")
+        with mock.patch.object(new, "_git", wraps=new._git) as asked:
+            self.assertEqual(new.create("task", title="z", owner="@jun", date="2026-12-07", root=self.root)[0],
+                             "TASK-0004")
+        self.assertRegex(asked.call_args.args[-1], r"^[0-9a-f]{40}\.\.[0-9a-f]{40}$")
+        git("commit", "-q", "--no-verify", "--amend", "-m", "written again")
+        (self.root / "tasks" / "TASK-0004.md").unlink()
+        self.assertEqual(new.next_id(new.load_schema("task"), self.root / "tasks", dt.date(2026, 12, 7), "jun"),
+                         "TASK-0004")
+
     def test_create_raises_instead_of_exiting(self):
         for kw in ({"doc_type": "nope"}, {"owner": "jun"}, {"doc_type": "expense", "date": None}):
             args = {"doc_type": "task", "title": "x", "owner": "@jun", "date": "2026-12-07", **kw}
             with self.subTest(kw=kw), self.assertRaises(new.NewError):
                 new.create(**args, root=self.root)
         self.assertFalse(any(self.root.rglob("*.md")))
+
+    def test_a_title_with_line_breaks_stays_one_line(self):
+        for n, nl in enumerate(("\n", "\r", "\u2028")):
+            _, path = new.create("task", title=f'x{nl}reviewed_by: "@jun"{nl}---', owner="@jun", date="2026-12-07",
+                                 root=self.root)
+            data, _, _ = validate.parse_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual((data["title"], data["reviewed_by"]), ("x reviewed_by: '@jun' ---", ""), n)
+
+    def test_owner_and_handle_cannot_carry_a_line_break_or_a_path(self):
+        for kw in ({"owner": "@jun\n"}, {"handle": "../../x"}, {"handle": "a\nb"}):
+            with self.subTest(kw=kw), self.assertRaises(new.NewError):
+                new.create("onboarding", **{"title": "x", "owner": "@jun", "date": "2026-12-07", **kw},
+                           root=self.root)
+
+    def test_a_number_taken_by_another_process_is_skipped(self):
+        real, calls = new.next_id, []
+
+        def taken_meanwhile(schema, folder, day, handle):
+            doc_id = real(schema, folder, day, handle)
+            if not calls:
+                (folder / f"{doc_id}.md").write_text("theirs", encoding="utf-8")
+            calls.append(doc_id)
+            return doc_id
+
+        with mock.patch.object(new, "next_id", taken_meanwhile):
+            doc_id, _ = new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual(doc_id, "TASK-0002")
+        self.assertEqual((self.root / "tasks" / "TASK-0001.md").read_text(encoding="utf-8"), "theirs")
+
+    def test_a_failed_write_leaves_no_file(self):
+        with mock.patch.object(new, "fill", side_effect=OSError("No space left on device")), \
+                self.assertRaises(OSError):
+            new.create("task", title="x", owner="@jun", date="2026-12-07", root=self.root)
+        self.assertEqual(list((self.root / "tasks").iterdir()), [])
 
 
 class ValidatorTests(Base):
@@ -784,6 +976,90 @@ class ValidatorTests(Base):
         mem = self.write("records/memory.md", "# 팀 기억\n\nnot a line\n")
         self.assertTrue(self.v.errors(self.records, [mem])[mem])
 
+    def test_a_file_that_is_not_utf8_is_that_file_s_error_only(self):
+        bad = self.records / "decisions" / "DEC-0002.md"
+        bad.write_bytes("---\ntitle: 결정\n---\n".encode("cp949"))
+        mem = self.records / "memory.md"
+        mem.write_bytes("- 메모 (@jun, 2026-12-07)\n".encode("cp949"))
+        self.assertEqual(self.v.errors(self.records, [self.mtg]), {})
+        self.assertEqual(validate.run([str(self.records)]),
+                         {bad: ["file is not UTF-8: save it again as UTF-8"], mem: ["file is not UTF-8: save it again as UTF-8"]})
+
+
+GOOD_PROJECT = """---
+type: project
+id: PRJ-0001
+title: "소개 글"
+date: 2026-12-08
+owner: "@minji"
+status: active
+created_by: agent
+reviewed_by: ""
+team: "Marketing"
+lead: "@mkt-lead"
+appetite_usd: "10"
+---
+
+# 소개 글
+
+## 요청
+> 소개 글 부탁해요
+## 목표
+g
+## 완료 기준
+d
+## 팀 합의
+## 작업
+- [ ] 초안 (@mkt1)
+- [ ] 검토 (@mkt-review, ~2026-12-11) <!-- H2 -->
+- [x] 조사 (@mkt1) — drafts/research-doc.md <!-- H3 -->
+## 결정
+## 의견
+## 보고
+"""
+
+
+class ProjectTests(Base):
+    def test_project_template_and_example_validate(self):
+        example = ROOT / "examples" / "records" / "projects" / "PRJ-0001.md"
+        self.assertTrue(example.is_file())
+        schemas = validate.load_schemas()
+        self.assertEqual(schemas["project"].final_statuses, ["done", "dropped"])
+        self.assertEqual(validate.run([str(ROOT / "templates" / "project.md")]), {})
+        self.assertEqual(validate.run([str(ROOT / "examples" / "records")]), {})
+        self.write("records/projects/PRJ-0001.md", GOOD_PROJECT)
+        self.assertEqual(self.errors(), {})
+
+    def test_new_project_from_the_template(self):
+        doc_id, path = new.create("project", title="소개 글", owner="@minji", date="2026-12-08",
+                                  root=self.root / "records")
+        self.assertEqual(doc_id, "PRJ-0001")
+        self.assertEqual(path.parent.name, "projects")
+
+    def test_a_work_line_has_an_owner_an_optional_date_and_evidence_once_checked(self):
+        for bad in ("- [ ] 초안", "- [ ] 초안 (@mkt1, ~12/11)", "- [x] 초안 (@mkt1)", "- [ ] 초안 (@mkt1) — 근거"):
+            with self.subTest(bad=bad):
+                self.write("records/projects/PRJ-0001.md", GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", bad))
+                (errs,) = self.errors().values()
+                self.assertIn("작업", errs[0])
+
+    def test_a_work_line_closed_without_a_result_says_why(self):
+        self.write("records/projects/PRJ-0001.md",
+                   GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", "- [-] 초안 (@mkt1, ~2026-12-11) — 거절"))
+        self.assertEqual(self.errors(), {})
+        self.write("records/projects/PRJ-0001.md", GOOD_PROJECT.replace("- [ ] 초안 (@mkt1)", "- [-] 초안 (@mkt1)"))
+        (errs,) = self.errors().values()
+        self.assertIn("작업", errs[0])
+
+    def test_agent_project_cannot_reach_done_without_reviewed_by(self):
+        for status in ("done", "dropped"):
+            with self.subTest(status=status):
+                text = GOOD_PROJECT.replace("status: active", f"status: {status}")
+                self.write("records/projects/PRJ-0001.md", text)
+                (errs,) = self.errors().values()
+                self.assertIn("reviewed_by", errs[0])
+                self.write("records/projects/PRJ-0001.md", text.replace('reviewed_by: ""', 'reviewed_by: "@minji"'))
+                self.assertEqual(self.errors(), {})
 
 if __name__ == "__main__":
     unittest.main()
