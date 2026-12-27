@@ -356,6 +356,8 @@ bot tests, ruff and validate.
 - Not checked: the [개발 시작] and [이대로 시작] buttons were pressed only with the fake Discord client, never on a real
   server. Development is not isolated: Claude Code runs as the user, with a deny list and its automatic check.
 
+v0.5.1 (2026-12-28): only the README GIFs, three times faster (#210). No code change.
+
 ## Open
 
 - "멈춰" and [멈춤]: a turn already running still writes its records, cards and project lines, and a report already
