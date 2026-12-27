@@ -81,7 +81,8 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(set(intruder) | {cards.TASK_RESUME} | set(cards.TASK_FOLLOWUP_IDS) | set(cards.TRIAGE_IDS)
                          | set(cards.THREAD_IDS) | set(cards.DRAFT_IDS) | set(cards.SETTING_IDS)
                          | set(cards.CALENDAR_IDS) | set(cards.ROUTINE_IDS) | set(cards.MEMORY_IDS)
-                         | set(cards.PROACTIVE_IDS) | set(cards.PROJECT_IDS),
+                         | set(cards.PROACTIVE_IDS) | set(cards.PROJECT_IDS)
+                         | {cards.DEV_ASK, cards.DEV_GO, cards.DEV_CANCEL},   # test_dev_start.py
                          set(cards.ACTION_IDS))
         before = {i: self.text(i) for i in ("APR-0001", "EXP-20261207-01", "TASK-0001")}
         commits = fakes.git_log(self.root)

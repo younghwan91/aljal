@@ -1,11 +1,12 @@
 """[개발 시작] (bot/dev_start.py): the confirm card, the one request file, and the news in its thread."""
 import json
+import re
 
 from bot import cards, dev_start, repo_tools
 from bot.messenger import Click
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
-from bot.tests.test_team_mode import LEADS, TEAMS, TeamBase
+from bot.tests.test_team_mode import LEADS, TeamBase
 
 TASK = {"type": "task", "id": "TASK-0901", "title": "상태 화면에 갱신 시각 표시", "date": "2026-12-07", "owner": "@minji",
         "status": "open", "created_by": "agent", "reviewed_by": "@minji", "requested_by": "@minji", "due": "2026-12-11",
@@ -15,10 +16,11 @@ URL = "https://github.com/younghwan91/orca-glance/pull/12"
 
 
 class DevStartTests(TeamBase):
-    team_toml = TEAMS + '\n[dev]\nrepos = ["orca-glance"]\n'
-
     def setUp(self):
         super().setUp()
+        toml = self.root / "aljal.toml"                        # the template's, with the example's teams
+        toml.write_text(re.sub(r"(?m)^repos = \[\]", 'repos = ["orca-glance"]', toml.read_text(encoding="utf-8")),
+                        encoding="utf-8")
         fakes.write_record(self.root, "tasks", dict(TASK), BODY)
         self.build()
         self.dev = self.bot.actions.dev
