@@ -323,7 +323,7 @@ def check(org: dict, people: dict[str, str]) -> tuple[list[str], list[str]]:
     for t in active:
         if t["channel"] and t["channel"] == org["leads_channel"]:
             warns.append(f"company.leads_channel is also the channel of team {t['name']}: a message there that names no "
-                         "staff member starts nothing. Give the leads a channel of their own")
+                         "staff member goes to that team. Give the leads a channel of their own")
     days = [("company.budget_usd_per_day", org.get("budget_usd_per_day", 10.0)),
             *((f"[[team]] {t['name']} budget_usd_per_day", t["budget_usd_per_day"]) for t in active)]
     for key, usd in days if active else []:
