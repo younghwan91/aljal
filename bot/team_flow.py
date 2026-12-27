@@ -32,8 +32,10 @@ for that one notice.
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
 the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
 bot/collab.py), else the thread's staff member, else the channel's team lead, else (leads channel, nobody named) the lead
-of the first team that is on, Secretary as shipped, who is told to pass other teams' work on; a top-level message gets a thread of
-its own, which is the conversation from then on. A member named has the message kept word for word for them; one
+of the first team that is on, Secretary as shipped, who is told to pass other teams' work on; a top-level message is a
+conversation of its own, answered in the channel; a thread is opened on it (`open_work`) once it is work: a member or
+several leads are named, or the turn hands something on, writes a draft or reads outside text. The next message
+in the channel is given what was just said there (staff_runner.py `_earlier`). A member named has the message kept word for word for them; one
 whose team is off gets a notice. Leads and members of other teams named beside the lead who takes it are noted in
 its input, and each other lead named leaves one line saying who owns the work. A message naming two or more leads
 that asks them to talk it over (의논, 논의, 협의, 상의, 토론, discuss) opens a discussion instead (bot/discussion.py),
@@ -53,7 +55,7 @@ from . import team_notes, textguard, transcripts
 from .calendars import address_in
 from .config import RESTART
 from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
-from .dispatcher import Said, Turn
+from .dispatcher import REPLY, Said, Turn, asked_message
 from .limits import BoundedCache
 from .messenger import Incoming, Sent
 from .router import Route, code_command
@@ -87,7 +89,6 @@ STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '�
 _STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
 MAX_PASTE = 20_000   # characters of a message Discord's client made a file of that still count as a message
 THREAD_NAME = 40   # characters of the message that name its thread
-REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
 
 
@@ -290,8 +291,10 @@ class TeamDesk:
         if parent:   # a message in the thread: the thread is the conversation
             channel, thread, conversation = parent, route.channel, route.channel
         else:
-            channel, thread = route.channel, self._open_thread(route)
-            conversation = thread or f"{REPLY}{route.id}"
+            channel, thread, conversation = route.channel, None, route.id
+            if self._is_work(named, leads):
+                thread = self._open_thread(route)
+                conversation = thread or f"{REPLY}{route.id}"
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles("\n\n".join(filter(None, (route.text, route.paste))))
@@ -403,6 +406,20 @@ class TeamDesk:
 
     def _open_thread(self, route: Route) -> str | None:
         return self._thread_on(route.channel, route.id, route.text.strip()[:THREAD_NAME])
+
+    def _is_work(self, named: list, leads: list) -> bool:
+        """Whether a message is work for more than the lead who takes it, before anybody has read it."""
+        return bool(named) or len(leads) > 1
+
+    def open_work(self, turn: Turn) -> None:
+        """A thread for a turn that answers in the channel, before its first hand-off or its answer is posted. Where
+        none can be opened the work goes on in the channel."""
+        if turn.thread is not None or not turn.conversation.isdigit():   # not a message's id
+            return
+        first = next((s.text for s in turn.inputs if s.kind == "person"), "")
+        if thread := self._thread_on(turn.channel, turn.conversation, first.strip()[:THREAD_NAME]):
+            self.queue.set_thread(turn.conversation, thread)
+            turn.thread = thread
 
     def _thread_on(self, channel: str, message: str, name: str) -> str | None:
         try:
@@ -521,6 +538,6 @@ class TeamDesk:
 
     def notice(self, channel: str, thread: str | None, conversation: str, user: str | None, text: str) -> None:
         """A line as the bot where a person asked, mentioning them (`user` None: nobody to mention)."""
-        reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
+        reply_to = None if thread else asked_message(conversation)
         text = f"{self.sec.messenger.mention(user)} {text}" if user else text
         self.sec.messenger.post(thread or channel, text, reply_to)

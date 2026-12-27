@@ -27,7 +27,8 @@ from bot.config import RESTART, Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
-from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY, UNNAMED
+from bot.staff_runner import EARLIER_HEAD
+from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY, UNNAMED, TeamDesk
 from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
@@ -53,6 +54,10 @@ APPROVAL = {"type": "approval", "title": "개발용 노트북 2대", "owner": "@
             "fields": {"status": "requested", "amount": 3800000, "payment_method": "corp_card", "vendor": "하늘전자"},
             "body": "## 목적\n\n개발용 노트북 교체\n\n## 품목\n\n| 품명 | 수량 | 단가 | 금액 |\n|---|---|---|---|\n"
                     "| 노트북 | 2 | 1,900,000 | 3,800,000 |\n\n## 첨부\n\n- 견적서 (확인 필요)\n"}
+
+
+# what a job does once it has its thread: every message is taken for work, which opens one at once
+in_threads = mock.patch.object(TeamDesk, "_is_work", lambda *a: True)
 
 
 class HeldLLM(LLM):
@@ -127,6 +132,7 @@ class TeamModeTests(TeamBase):
         super().setUp()
         self.build()
 
+    @in_threads
     def test_leads_channel_request_runs_the_lead(self):
         self.llm.responses = [
             (reply(text("지난 품의부터 볼게요"), tool_use("s1", "search", {"query": "노트북", "type": "approval"}),
@@ -170,6 +176,7 @@ class TeamModeTests(TeamBase):
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertEqual(fakes.git_status(self.root), "")
 
+    @in_threads
     def test_catchup_lists_what_the_staff_did_in_their_threads(self):
         """Staff answer in threads, under webhook names the channel read back leaves out: `놓친 거` takes their part
         from the turn queue."""
@@ -298,20 +305,64 @@ class TeamModeTests(TeamBase):
         self.assertFalse(self.bot.secretary.team.claims(self.messenger.incoming(in_team_channel)))
 
     def test_a_text_that_names_nobody_in_the_leads_channel_goes_to_the_first_team(self):
-        self.llm.responses = [(reply(text("네, 정리할게요")), usage()), (reply(text("Casey에게 맡겼어요")), usage())]
+        self.llm.responses = [(reply(text("네, 정리할게요")), usage()), (reply(text("네, 쓸게요")), usage())]
         msg = self.leads("이번 주 할 일 정리해 줘")
         self.assertEqual(self.send(msg), "team")
         self.settle()
         (turn,) = self.turns()
         self.assertEqual((turn[0], [i["text"] for i in turn[3]]), ("@sec-lead", [msg.content, UNNAMED]))
-        (thread,) = self.client.threads
-        self.assertEqual((thread.parent, thread.message), (int(LEADS), msg.id))
-        self.send(fd.message(D_MINJI, "고마워", channel=thread.id, guild=True, thread_of=LEADS))
-        self.settle()
-        self.assertEqual([i["text"] for i in self.turns()[1][3]], ["고마워"])   # the thread is that lead's now
         self.send(self.leads("@Casey 소개 글 써 줘"))                         # a name still decides
         self.settle()
-        self.assertEqual((self.turns()[2][0], len(self.turns()[2][3])), ("@mkt-lead", 1))
+        self.assertEqual((self.turns()[1][0], len(self.turns()[1][3])), ("@mkt-lead", 1))
+
+    def test_talk_in_a_channel_is_answered_there_and_goes_on_without_a_thread(self):
+        self.llm.responses = [(reply(text("네, 무엇을 도와드릴까요?")), usage()), (reply(text("Kim이라고 하셨어요")), usage())]
+        first, second = self.leads("안녕, 나는 Kim이야"), self.leads("내 이름이 뭐라고?")
+        for msg in (first, second):
+            self.assertEqual(self.send(msg), "team")
+            self.settle()
+        self.assertEqual(self.client.threads, [])
+        self.assertEqual([(p.webhook.channel, p.thread, p.content) for p in self.client.webhook_sends],
+                         [(int(LEADS), None, "네, 무엇을 도와드릴까요?"), (int(LEADS), None, "Kim이라고 하셨어요")])
+        sent = json.dumps(self.llm.calls[1]["messages"], ensure_ascii=False)
+        for line in (EARLIER_HEAD, "나는 Kim이야", "무엇을 도와드릴까요?"):
+            self.assertIn(line, sent)
+        self.assertNotIn(EARLIER_HEAD, json.dumps(self.llm.calls[0]["messages"], ensure_ascii=False))
+        self.assertEqual([t[2] for t in self.turns()], [str(first.id), str(second.id)])   # two jobs, not one
+
+    def test_a_draft_moves_the_talk_to_a_thread_which_the_channel_does_not_hear(self):
+        self.llm.responses = [
+            (reply(tool_use("d1", "write_draft", {"kind": "doc", "source": "discord", "name": "intro",
+                                                 "text": "---\ntitle: 소개 글\n---\n\n초안 본문"}), stop="tool_use"), usage()),
+            (reply(text("초안을 썼어요")), usage()), (reply(text("고쳤어요")), usage()), (reply(text("네")), usage())]
+        msg = fd.message(D_MINJI, "소개 글 초안 써 줘", channel=MKT_CHANNEL, guild=True)
+        self.send(msg)
+        self.settle()
+        (thread,) = self.client.threads
+        self.assertEqual((thread.id, thread.parent, thread.name), (msg.id, int(MKT_CHANNEL), "소개 글 초안 써 줘"))
+        self.assertEqual(self.client.webhook_sends[0].thread.id, thread.id)
+        self.send(fd.message(D_MINJI, "더 짧게", channel=thread.id, guild=True, thread_of=MKT_CHANNEL))
+        self.settle()
+        self.assertEqual([(t[0], t[2]) for t in self.turns()], [("@mkt-lead", str(msg.id))] * 2)   # one conversation
+        self.assertEqual(self.client.webhook_sends[1].thread.id, thread.id)
+        self.send(fd.message(D_MINJI, "안녕", channel=MKT_CHANNEL, guild=True))
+        self.settle()
+        self.assertNotIn(EARLIER_HEAD, json.dumps(self.llm.calls[-1]["messages"], ensure_ascii=False))
+        self.assertEqual(len(self.client.threads), 1)
+
+    def test_a_request_to_another_team_opens_the_thread_its_answer_comes_back_to(self):
+        self.llm.responses = [
+            (reply(tool_use("a1", "ask_team", {"team": "Marketing", "kind": "요청", "outcome": "소개 글", "request": "소개 글 초안"}),
+                   stop="tool_use"), usage()),
+            (reply(text("Casey에게 맡겼어요")), usage()), (reply(text("소개 글이에요")), usage()),
+            (reply(text("받아 왔어요")), usage())]
+        msg = self.leads("신제품 소개 글 써 줘")
+        self.send(msg)
+        self.settle()
+        self.assertIn(msg.id, [t.id for t in self.client.threads])
+        mine = [p for p in self.client.webhook_sends if p.username.startswith("aljal") and p.thread and p.thread.id == msg.id]
+        self.assertTrue(any("맡겼어요" in p.content for p in mine), mine)
+        self.assertTrue(any("받아 왔어요" in p.content for p in mine), mine)
 
     def test_what_people_say_to_each_other_in_the_leads_channel_makes_no_turn(self):
         for msg in (self.leads("점심 뭐 먹지", user=D_HANA), self.leads(f"<@{D_JUN}> 점심 뭐 먹지", mentions=[D_JUN]),
@@ -360,6 +411,7 @@ class TeamModeTests(TeamBase):
         self.assertIn("EXP-20261207-01", reply_.content)
         self.assertEqual((self.client.threads, self.client.webhook_sends, self.turns()), ([], [], []))
 
+    @in_threads
     def test_a_file_in_a_staff_thread_says_the_lead_does_not_get_it(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
         self.send(self.leads("@aljal 거래처 답장 준비하자"))
@@ -455,6 +507,7 @@ class TeamModeTests(TeamBase):
         self.assertEqual([who for who, *_ in self.turns()], ["@sec-lead"])
         self.assertEqual(self.said_by("@jun"), ["이 글 요약해줘\n\n" + paste.strip()])
 
+    @in_threads
     def test_a_long_message_in_a_staff_thread_reaches_its_lead(self):
         self.send(self.leads("@aljal 거래처 답장 준비하자"))
         self.settle()
@@ -563,6 +616,7 @@ class TeamModeTests(TeamBase):
                 self.assertEqual(asked.done(), answer)
                 self.bot.questions.cancel(OPS_CHANNEL, None, asked)
 
+    @in_threads
     def test_duplicate_delivery_makes_one_turn(self):
         self.llm.responses = [(reply(text("네, 볼게요")), usage())]
         msg = self.leads("@aljal 이번 주 할 일 정리해 줘")
@@ -574,6 +628,7 @@ class TeamModeTests(TeamBase):
         self.assertEqual(len(self.client.webhook_sends), 1)
         self.assertEqual(len(self.llm.calls), 1)
 
+    @in_threads
     def test_persona_posts_coming_back_make_no_turn(self):
         self.llm.responses = [(reply(text("@aljal 확인했어요, 이어서 할게요")), usage())]
         self.send(self.leads("@aljal 이번 주 할 일 정리해 줘"))
@@ -588,6 +643,7 @@ class TeamModeTests(TeamBase):
 
     # ------------------------------------------------------------------ who may give work in a team channel
 
+    @in_threads
     def test_owner_plain_text_in_a_team_channel_is_a_lead_turn(self):
         self.llm.responses = [(reply(text("정리해 볼게요")), usage())]
         msg = fd.message(D_MINJI, "이번 주 지출 정리해 줘", channel=OPS_CHANNEL, guild=True)
@@ -719,6 +775,7 @@ class TeamModeTests(TeamBase):
         self.assertEqual((len(texts_), texts_[-1]), (team_memory.MAX_ENTRIES, WEB_NOTE))
         self.assertNotIn("메모 7", texts_)
 
+    @in_threads
     def test_after_web_use_later_notes_in_the_conversation_wait_too(self):
         """Turn 1 reads the web and notes nothing; turn 2 in the same thread reads no page, but the page is still in the
         lead's history, so its note is a card. A new conversation writes directly."""
@@ -826,6 +883,7 @@ class TeamNotesCommandTests(TeamBase):
         self.assertIn("노트 지워:", said.content)
         self.assertEqual((self.turns(), self.llm.calls, self.client.threads), ([], [], []))
 
+    @in_threads
     def test_commands_to_the_bot_in_a_staff_thread_stay_with_the_code(self):
         """A staff member cannot save team memory or list routines: handed such a command it could only say it did."""
         self.llm.responses = [(reply(text("일정 볼게요")), usage())]
@@ -839,6 +897,7 @@ class TeamNotesCommandTests(TeamBase):
                 self.assertEqual(self.send(self.to_bot(line, channel=str(thread.id), thread_of=OPS_CHANNEL)), kind)
         self.assertEqual(len(self.turns()), 1)                   # none of them became a staff turn
 
+    @in_threads
     def test_work_said_to_the_bot_in_a_staff_thread_is_still_the_staffs(self):
         self.llm.responses = [(reply(text("일정 볼게요")), usage()), (reply(text("표로 정리했어요")), usage())]
         self.send(fd.message(D_MINJI, "이번 주 일정 알려 줘", channel=OPS_CHANNEL, guild=True))
@@ -849,6 +908,7 @@ class TeamNotesCommandTests(TeamBase):
         self.settle()
         self.assertEqual(len(self.turns()), 2)
 
+    @in_threads
     def test_the_asker_removes_a_line_in_a_staff_thread(self):
         """In the thread of a staff turn (where a full-notes answer sends people), the command still goes to the bot."""
         self.llm.responses = [(reply(text("노트가 꽉 찼어요")), usage())]
@@ -917,6 +977,7 @@ class FollowUpTests(TeamBase):
     def make_llm(self):
         return HeldLLM((reply(text("보고 있어요")), usage()), (reply(text("둘 다 반영할게요")), usage()))
 
+    @in_threads
     def test_follow_up_while_running_is_one_next_turn(self):
         self.build()
         self.send(self.leads("@aljal 한빛정밀 미팅 준비해 줘"))
@@ -942,6 +1003,7 @@ class FollowUpTests(TeamBase):
 class RefusalTests(TeamBase):
     team_toml = TEAMS.replace('lead = "@mkt-lead"\n', 'lead = "@mkt-lead"\nbudget_usd_per_day = 0.0\n')
 
+    @in_threads
     def test_a_refused_turn_is_told_in_its_thread(self):
         self.build()
         self.send(fd.message(D_MINJI, "블로그 글 초안 부탁해요", channel=MKT_CHANNEL, guild=True))
@@ -953,6 +1015,7 @@ class RefusalTests(TeamBase):
         self.assertEqual((self.client.webhook_sends, self.llm.calls), ([], []))
         self.assertEqual([t[1] for t in self.turns()], ["refused_budget"])
 
+    @in_threads
     def test_without_a_thread_the_work_goes_on_in_replies(self):
         self.build()
         self.llm.responses = [(reply(text("볼게요")), usage())]

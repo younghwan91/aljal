@@ -21,7 +21,7 @@ from bot.tests.test_collab_assign import CASEY, CASEY_AS, MIKA, MIKA_AS, TAYLOR,
 from bot.tests.test_collab_report import ReportBase, reports
 from bot.tests.test_collab_requests import asks
 from bot.tests.test_projects import ASK, checks
-from bot.tests.test_team_mode import LEADS, MKT_CHANNEL
+from bot.tests.test_team_mode import LEADS, MKT_CHANNEL, in_threads
 
 GOT_IT = "맡겼어요."
 
@@ -67,6 +67,7 @@ class StopBase(ReportBase):
 
 
 class WordTests(StopBase):
+    @in_threads
     def test_the_stop_word_with_a_screenshot_stops_the_job(self):
         self.llm.add(CASEY, assigns(MIKA), self.hold(says(GOT_IT)))
         job = self.job(self.ask(ASK))
@@ -88,6 +89,7 @@ class WordTests(StopBase):
                       "@minji 멈춰", "@Casey", "<@100000000000000001> 멈춰", "멈춰\n그리고 다시 해 줘", "그만", ""):
             self.assertFalse(desk.stop_word(text_), text_)
 
+    @in_threads
     def test_a_sentence_holding_the_word_is_ordinary_work(self):
         self.llm.add(CASEY, says("네."), says("확인할게요."))
         msg = self.ask(ASK)
@@ -98,6 +100,7 @@ class WordTests(StopBase):
 
 
 class ThreadTests(StopBase):
+    @in_threads
     def test_a_running_answer_arrives_and_nothing_follows_it(self):
         self.llm.add(CASEY, self.hold(assigns(MIKA)), says("Mika 님께 맡길게요."))
         msg = self.ask(ASK)
@@ -179,6 +182,7 @@ class ThreadTests(StopBase):
         self.assertEqual(self.cards_in(self.thread(msg)), [])
         self.assertEqual(self.status(), ("active", ""))
 
+    @in_threads
     def test_nothing_to_stop_is_said_and_nothing_changes(self):
         self.llm.add(CASEY, says("네."))
         msg = self.ask(ASK)
@@ -430,6 +434,7 @@ class SettleBusyTests(StopBase):
     def statuses(self) -> list[str]:
         return [s for (s,) in self.rows("status")]
 
+    @in_threads
     def test_the_stop_applies_before_the_lock_is_free(self):
         job = self.queued_behind_a_running_turn()
         with self.collab._lock:
@@ -440,6 +445,7 @@ class SettleBusyTests(StopBase):
         self.assertEqual(said, [STOPPED + STILL_RUNNING])
         self.go()
 
+    @in_threads
     def test_what_the_person_writes_while_the_stop_waits_is_new_work(self):
         job = self.queued_behind_a_running_turn()
         with self.collab._lock:
@@ -474,6 +480,7 @@ class CapButtonTests(StopBase):
 
 
 class AfterTests(StopBase):
+    @in_threads
     def test_a_hand_off_kept_after_the_stop_by_a_stopped_turn_never_runs(self):
         """A tool that passed its check just before the word was typed writes its row just after."""
         self.llm.add(CASEY, self.hold(says("네.")))

@@ -69,6 +69,15 @@ class StaffTurns(StateDB):
                              (conversation, since, upto, staff, staff, HEARD_LINES)).fetchall()
         return [(speaker, line, bool(web)) for speaker, line, web in reversed(got)], upto
 
+    def last_lines(self, conversations: list[str], limit: int) -> list[tuple[str, str]]:
+        """The newest `limit` (speaker, line) said in these conversations, oldest first, without what was written after
+        outside text: that stays in its own conversation."""
+        marks = ", ".join("?" * len(conversations))
+        with self._db() as db:
+            got = db.execute(f"SELECT speaker, line FROM thread_lines WHERE conversation IN ({marks}) AND web = 0 "
+                             "ORDER BY id DESC LIMIT ?", (*conversations, limit)).fetchall()
+        return got[::-1]
+
     def heard_up_to(self, staff: str, conversation: str, upto: int) -> None:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO thread_heard (staff, conversation, upto) VALUES (?,?,?)",

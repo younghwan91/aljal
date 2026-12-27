@@ -205,7 +205,7 @@ class PartialMessage:
         if getattr(self, "partial", False):
             raise ValueError("This message does not have guild info attached.")
         limit(1 <= len(name.strip()) <= 100, "thread name must be 1-100")
-        thread = SimpleNamespace(id=next(_ids), name=name, parent=self.channel, message=self.id)
+        thread = SimpleNamespace(id=self.id, name=name, parent=self.channel, message=self.id)   # as Discord: the same id
         self.client.threads.append(thread)
         return thread
 
