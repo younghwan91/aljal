@@ -12,6 +12,7 @@ from bot.tests import fake_discord as fd
 from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_collab_assign import (BOTH_ON, CASEY, MIKA, TAYLOR, CollabBase, assigns, calls, says)
+from bot.tests.test_team_mode import in_threads
 from bot.tests.test_collab_report import DECIDE
 from bot.tests.test_collab_requests import MKT_NOTE, asks
 
@@ -108,6 +109,7 @@ class RestartTests(GoneBase):
             self.restart(NO_MARKETING)
         self.assertIn(ANSWER, "\n".join(m.content for m in self.client.posts_to(fd.dm_of(D_MINJI))))
 
+    @in_threads
     def test_a_queued_message_of_someone_no_longer_an_owner_starts_nothing(self):
         self.stopped()
         msg = self.ask("@Casey 새 품의 정리해 줘")
@@ -128,6 +130,7 @@ class UnpostedTests(GoneBase):
     def dms(self) -> list[str]:
         return [m.content for m in self.client.posts_to(fd.dm_of(D_MINJI))]
 
+    @in_threads
     def test_an_answer_that_cannot_be_posted_goes_to_the_person_by_dm(self):
         self.llm.add(CASEY, says(ANSWER))
         with mock.patch.object(self.messenger, "post_as", side_effect=TimeoutError("slow")):

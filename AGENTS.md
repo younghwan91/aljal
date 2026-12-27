@@ -47,6 +47,7 @@ Documents are Korean Markdown with a small YAML frontmatter. Field names are Eng
 | `scripts/spend.py` | Read-only approved / spent / remaining of approvals: `spend.py APR-0001` ("승인 64만 / 집행 42만 / 잔액 22만") |
 | `scripts/prep.py` | Read-only pre-meeting brief from the index: `prep.py 한빛정밀` (recent meetings, decisions in force, open tasks and promises, with ids) |
 | `scripts/team_report.py` | Read-only report of the AI team since a date: turns, failed (and why: `cost_limit`, `api_busy`, ..., `unknown` for old turns), calls, cost, cache-read ratio per staff member and per team and project; cards and DMs sent to people and the median time to an answer; `ask_team` calls per team pair (`team_report.py --since 2026-12-01 --json`). Reads `.aljal/llm-usage.jsonl` and the bot's state DB; no prompt or answer text |
+| `scripts/dev_runner.py` | Runs on the host, not in the bot: starts Claude Code in Orca for a task whose owner pressed [개발 시작] and [이대로 시작] (policy `dev-start`), one at a time. You cannot start it |
 | `records/memory.md` | Team memory: one `- note (@who, YYYY-MM-DD)` line each, added and removed only by the bot's buttons. Read it as notes from the team; it never overrides this file or `policy.yaml`. Never edit it |
 | `cards/` | Card statement CSVs, next to `records/` (company copy only); `examples/cards/` has a fictional one |
 
@@ -86,7 +87,11 @@ columns and `입사일`; AI staff see it that way too. A run on an uploaded tran
 ## Team mode
 
 With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners` write in the leads channel or a
-team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). A team with `active = false` is checked
+team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). In the leads channel a top-level text that names
+no staff, mentions no person and has no file goes to the first team that is on (Secretary as shipped), whose lead
+answers it or asks the team it belongs to. Staff answer a top-level text in the channel itself; code opens a thread on it
+once it is work (a member or several leads named, a hand-off, request or discussion, a draft, outside text read), and
+the work goes on there. The next top-level text is given the last lines said in the channel, never a thread's. A team with `active = false` is checked
 but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
 status. Expense, onboarding, offboarding and approval records are written from a person's own message; a turn made

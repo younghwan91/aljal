@@ -648,7 +648,7 @@ class Reports(StateDB):
         carded = card is None
         if card is not None:
             try:
-                reply_to = None if thread else conversation.partition("reply:")[2] or None
+                reply_to = None if thread else limits.asked_message(conversation)
                 retried(lambda: sec.messenger.post(thread or channel, card, reply_to))
                 carded = True
                 sent.append("card")

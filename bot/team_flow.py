@@ -5,8 +5,8 @@
 `flow_team` calls `TeamDesk.take`. Claimed are text messages only (no files, no calendar address, not the answer
 to a question the bot asked):
 
-- in `[company] leads_channel` or a thread under it: a lead is named (`@Robin`), or the thread belongs to a staff
-  member;
+- in `[company] leads_channel` or a thread under it: a lead is named (`@Robin`), the thread belongs to a staff
+  member, or an owner wrote a top-level text that names no staff and mentions no person (`_unnamed`);
 - in a `[[team]] channel` or a thread under one: a lead is named, the thread belongs to a staff member, or an
   owner wrote it without addressing the bot (so `@봇 기억해 ...`, settings, routines and catch-up stay today's).
 
@@ -31,8 +31,11 @@ for that one notice.
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
 the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
-bot/collab.py), else the thread's staff member, else the channel's team lead; a top-level message gets a thread of
-its own, which is the conversation from then on. A member named has the message kept word for word for them; one
+bot/collab.py), else the thread's staff member, else the channel's team lead, else (leads channel, nobody named) the lead
+of the first team that is on, Secretary as shipped, who is told to pass other teams' work on; a top-level message is a
+conversation of its own, answered in the channel; a thread is opened on it (`open_work`) once it is work: a member or
+several leads are named, or the turn hands something on, writes a draft or reads outside text. The next message
+in the channel is given what was just said there (staff_runner.py `_earlier`). A member named has the message kept word for word for them; one
 whose team is off gets a notice. Leads and members of other teams named beside the lead who takes it are noted in
 its input, and each other lead named leaves one line saying who owns the work. A message naming two or more leads
 that asks them to talk it over (의논, 논의, 협의, 상의, 토론, discuss) opens a discussion instead (bot/discussion.py),
@@ -51,8 +54,9 @@ from typing import TYPE_CHECKING
 from . import team_notes, textguard, transcripts
 from .calendars import address_in
 from .config import RESTART
+from .dev_start import COMMAND
 from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
-from .dispatcher import Said, Turn
+from .dispatcher import REPLY, Said, Turn, asked_message
 from .limits import BoundedCache
 from .messenger import Incoming, Sent
 from .router import Route, code_command
@@ -75,6 +79,8 @@ LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 
 NOT_OPENED = ("협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요. "
               "ID를 고쳤으면 " + RESTART)
 CHANGED = "aljal.toml의 팀 설정이 바뀌었는데 저는 아직 예전 설정으로 일하고 있어요. " + RESTART
+UNNAMED = ("팀장 회의실에 아무도 부르지 않고 쓴 말이라 당신이 받았어요. 당신 팀의 일이나 인사, 질문이면 직접 답하고, 다른 팀의 일이면 "
+           "ask_team으로 그 팀 팀장에게 요청한 뒤 누구에게 맡겼는지 알려 주세요. 어느 팀 일인지 모르겠으면 한 번만 물어보세요.")
 FILES_NOT_PASSED = "파일과 함께 쓴 글은 팀장에게 전하지 않았어요. 팀장에게 맡길 일이면 파일 없이 글만 다시 보내 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
@@ -84,7 +90,6 @@ STOP_WHERE = "어느 일인지 알 수 없어요. 멈출 일의 스레드에 '�
 _STOP = re.compile(r"((?:@[^\s@]+(?:\s*(?:님|씨)(?![가-힣]))?[\s,:]*)*)(?:멈춰(?:\s?(?:줘|주세요))?|멈춤)[\s.,!?~…。！？]*")
 MAX_PASTE = 20_000   # characters of a message Discord's client made a file of that still count as a message
 THREAD_NAME = 40   # characters of the message that name its thread
-REPLY = "reply:"   # the conversation of a message no thread could be opened on: reply:<message id>
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
 
 
@@ -237,7 +242,12 @@ class TeamDesk:
         if msg.addressed or not self._is_owner(msg.user):
             return False
         # in the leads channel a member's name is claimed too: their lead takes it, or they are told it is off
-        return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text))
+        return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text)) or self._unnamed(msg)
+
+    def _unnamed(self, msg: Incoming) -> bool:
+        """Whether an owner's text in the leads channel is for whoever takes what names nobody. Not in a thread people
+        opened there, not with a file, and not when it is said to a person."""
+        return parent_of(msg.conversation) is None and bool(msg.text.strip()) and not msg.files and not msg.mentions
 
     def stop_word(self, text: str) -> bool:
         """Whether the whole message asks to stop; a sentence that only holds the word is ordinary work."""
@@ -269,6 +279,11 @@ class TeamDesk:
         if self.stop_word(route.text):
             self._stop(route, person.handle, parent)
             return
+        if self.sec.actions.dev and (m := COMMAND.fullmatch(route.text.strip())):   # code only, no turn
+            why, _ = self.sec.actions.dev.offer(m[1], route.user)
+            if why:
+                self.sec.say(route, why)
+            return
         named, leads = self.org.members_in(route.text), self.org.leads_in(route.text)
         off = self.org.off_in(route.text)
         for staff in off:
@@ -282,8 +297,10 @@ class TeamDesk:
         if parent:   # a message in the thread: the thread is the conversation
             channel, thread, conversation = parent, route.channel, route.channel
         else:
-            channel, thread = route.channel, self._open_thread(route)
-            conversation = thread or f"{REPLY}{route.id}"
+            channel, thread, conversation = route.channel, None, route.id
+            if self._is_work(named, leads):
+                thread = self._open_thread(route)
+                conversation = thread or f"{REPLY}{route.id}"
         work = self.collab.job_of(conversation) if self.collab else ""
         job = self.queue.job_of(conversation) or work or conversation
         line = self.sec._handles("\n\n".join(filter(None, (route.text, route.paste))))
@@ -296,6 +313,8 @@ class TeamDesk:
             if self.collab:
                 self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
         inputs = [Said(person.handle, "person", "사람", line, route.id, route.time, web=bool(route.paste))]
+        if not (named or leads or parent) and route.channel == self.org.leads_channel:
+            inputs.append(Said("@봇", "code", "안내", UNNAMED, at=route.time))
         other_leads = [s for s in leads if s != member]
         if others := [*other_leads, *(m for m in named if m.team != member.team)]:
             who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
@@ -372,14 +391,14 @@ class TeamDesk:
 
     def _target(self, route: Route, parent: str | None) -> Staff | None:
         """The first lead named, else the lead of the first member named, else the staff member the thread belongs
-        to, else the channel's team lead."""
+        to, else the channel's team lead, else (the leads channel) the first team's."""
         if leads := self.org.leads_in(route.text):
             return leads[0]
         if named := self.org.members_in(route.text):
             return self.org.staff[named[0].team.lead]
         if parent and (owner := self._thread_staff(route.channel)) and owner in self.org.staff:
             return self.org.staff[owner]
-        team = self.org.team_of(route.channel, parent)
+        team = self.org.team_of(route.channel, parent) or next(iter(self.org.teams.values()), None)
         return self.org.staff.get(team.lead) if team else None
 
     def _thread_staff(self, conversation: str) -> str | None:
@@ -393,6 +412,20 @@ class TeamDesk:
 
     def _open_thread(self, route: Route) -> str | None:
         return self._thread_on(route.channel, route.id, route.text.strip()[:THREAD_NAME])
+
+    def _is_work(self, named: list, leads: list) -> bool:
+        """Whether a message is work for more than the lead who takes it, before anybody has read it."""
+        return bool(named) or len(leads) > 1
+
+    def open_work(self, turn: Turn) -> None:
+        """A thread for a turn that answers in the channel, before its first hand-off or its answer is posted. Where
+        none can be opened the work goes on in the channel."""
+        if turn.thread is not None or not turn.conversation.isdigit():   # not a message's id
+            return
+        first = next((s.text for s in turn.inputs if s.kind == "person"), "")
+        if thread := self._thread_on(turn.channel, turn.conversation, first.strip()[:THREAD_NAME]):
+            self.queue.set_thread(turn.conversation, thread)
+            turn.thread = thread
 
     def _thread_on(self, channel: str, message: str, name: str) -> str | None:
         try:
@@ -511,6 +544,6 @@ class TeamDesk:
 
     def notice(self, channel: str, thread: str | None, conversation: str, user: str | None, text: str) -> None:
         """A line as the bot where a person asked, mentioning them (`user` None: nobody to mention)."""
-        reply_to = conversation[len(REPLY):] if conversation.startswith(REPLY) else None
+        reply_to = None if thread else asked_message(conversation)
         text = f"{self.sec.messenger.mention(user)} {text}" if user else text
         self.sec.messenger.post(thread or channel, text, reply_to)

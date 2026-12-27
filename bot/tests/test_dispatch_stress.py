@@ -38,7 +38,7 @@ from bot.tests.fakes import D_MINJI
 from bot.tests.test_agent_loop import reply, text, tool_use, usage
 from bot.tests.test_dispatcher import SEOUL, Base, org, team
 from bot.tests.test_main import IMAGE
-from bot.tests.test_team_mode import BOT, MKT_CHANNEL, OPS_CHANNEL, TEAMS, TeamBase
+from bot.tests.test_team_mode import BOT, MKT_CHANNEL, OPS_CHANNEL, TEAMS, TeamBase, in_threads
 
 WAIT = 20   # seconds for the queue to drain; reached only when something hangs
 
@@ -289,6 +289,7 @@ class Stress(TeamBase):
 
 
 class DispatchStressTests(Stress):
+    @in_threads
     def test_hundreds_of_messages_with_failures_duplicates_and_kills(self):
         self.run_stress(seed=20261223, messages=300, batches=6, threads=16)
 

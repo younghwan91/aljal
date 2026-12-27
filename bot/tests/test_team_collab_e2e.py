@@ -27,7 +27,7 @@ from bot.tests import test_collab_report as report_tests
 from bot.tests.test_collab_report import ReportBase, reports
 from bot.tests.test_collab_requests import MKT_NOTE, PRODUCT_NOTE, asks
 from bot.tests.test_projects import MKT_TOOLS, checks
-from bot.tests.test_team_mode import LEADS, MKT_CHANNEL
+from bot.tests.test_team_mode import LEADS, MKT_CHANNEL, in_threads
 
 TAYLOR_AS = "Taylor (Product · Lead)"
 TEAM_OF = {CASEY: "Marketing", MIKA: "Marketing", QUINN: "Marketing", TAYLOR: "Product", NORA: "Product"}
@@ -427,6 +427,7 @@ class CapTests(CompanyBase):
         super().setUp()
         self.build()
 
+    @in_threads
     def test_every_cap_in_one_company(self):
         """One after the other in one company, each on its own job; the company's day budget last: an unread result,
         the same call 3 times, $1 per turn, depth 1, 3 discussion rounds, 30 staff turns, the job budget and the

@@ -292,6 +292,7 @@ class CollabTools:
             return _refuse(f"two hand-offs to {member.name} in this work did not finish. Do not assign them again: "
                            "do it yourself, or tell the person what did not work.")
         browse = web == YES
+        self._open_work()
         channel, thread = self.collab.desk.work_thread(job, member.team, title=task)
         self.collab.desk.post_to(self.member, channel, thread,
                                  announcement(member, task, deliver, materials, bounds, browse))
@@ -433,6 +434,7 @@ class CollabTools:
                 return _refuse("you already asked the sponsor about this team in this work. Do not ask again: tell "
                                "the person and end your turn.")
             sponsor = self.collab.desk.reader(self.member.team.sponsor)
+            self._open_work()
             lines.insert(1, f"{self.collab.desk.mention(sponsor)} 결정이 필요해요.")
             thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
             hid = self.collab.hand_off(self.turn, lead, kind="decision", task=request, deliver=outcome,
@@ -444,6 +446,7 @@ class CollabTools:
                            "Tell the person you asked and end your turn.")
         if refused := self._asked_before(team, [h for h in earlier if h.kind == "request"]):
             return refused
+        self._open_work()
         thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
         hid = self.collab.hand_off(self.turn, lead, kind="request", task=request, deliver=outcome, materials=due,
                                    web=self.ctx.outside_read)
@@ -523,6 +526,7 @@ class CollabTools:
                            "again in your own words, without the team note.")
         if refused := self._discussed(discussions.in_job(self.turn.job_id)):
             return refused
+        self._open_work()
         try:
             did = discussions.open_discussion(
                 self.turn.job_id, self.member, leads, members, question, needed,
@@ -539,6 +543,11 @@ class CollabTools:
         return _result(f"queued: the discussion with {names} starts after your turn ends; you speak first. You do NOT "
                        "have the conclusion yet; it comes to you as a message. Do not guess it: end your turn now with "
                        "one short line to the person.")
+
+    def _open_work(self) -> None:
+        """What is handed on comes back to a thread, not to the channel."""
+        self.collab.desk.open_work(self.turn)
+        self.ctx.thread = self.turn.thread   # where a question of this turn waits
 
     def _discussed(self, found: list) -> dict | None:
         """Why no other discussion may be opened in this work now, or None."""

@@ -25,7 +25,7 @@ from bot.tests import fakes
 from bot.tests.fakes import D_JUN, D_MINJI
 from bot.tests.test_agent_loop import reply, server, text, tool_use, usage
 from bot.tests.test_staff_runner import LLM
-from bot.tests.test_team_mode import BOT, LEADS, MKT_CHANNEL, TEAMS, TeamBase
+from bot.tests.test_team_mode import BOT, LEADS, MKT_CHANNEL, TEAMS, TeamBase, in_threads
 
 PRODUCT_CHANNEL = "300000000000000102"
 BOTH_ON = TEAMS.replace('name = "Product"\nactive = false\n', 'name = "Product"\nactive = true\n')
@@ -676,6 +676,7 @@ class HandOffTests(CollabBase):
             with self.subTest(written):
                 self.assertTrue(may_fetch([f"{written} 를 읽어"], person))
 
+    @in_threads
     def test_a_colleagues_handle_is_read_as_their_name(self):
         self.llm.add(CASEY, says("@product-lead 님과 `@mkt1`, @dev-lead 에게 물을게요. help@mkt1.example"))
         msg = self.ask("@Casey 일정 알려 줘")
@@ -712,6 +713,7 @@ class HandOffTests(CollabBase):
         (answer,) = [c for who, _, c in self.posts() if who == MIKA_AS]
         self.assertEqual(answer, "조사 끝\n\n검색어: `협업툴 시장 규모`")
 
+    @in_threads
     def test_web_read_follows_a_hand_off_both_ways(self):
         def reads(*more):
             return reply(server("server_tool_use"), server("web_search_tool_result"), *more,
@@ -734,6 +736,7 @@ class HandOffTests(CollabBase):
         self.assertTrue(seen(MIKA, f"web:{self.thread_of(msg)}"))
         self.assertTrue(seen(CASEY, self.thread_of(msg)))
 
+    @in_threads
     def test_file_read_follows_a_hand_off_both_ways(self):
         """Words written after reading attachments/ or drafts/ carry that along, like words after web use: whoever
         is given them has read outside text too."""
@@ -891,6 +894,7 @@ class RestartTests(CollabBase):
         self.assertIn("팀장이 이어서", notices)
         self.assertNotIn("다시 말씀해", notices)
 
+    @in_threads
     def test_a_result_turn_cut_off_after_a_tool_is_given_again(self):
         self.stopped()
         msg, turn = self.lead_turn()

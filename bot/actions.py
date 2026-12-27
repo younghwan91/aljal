@@ -80,6 +80,7 @@ class Actions:
         self.match = match_ask.Buttons(self)      # is this card line the expense's payment? (match_ask.py)
         self.memory = team_memory.Buttons(self)   # 기억해 / 잊어 cards: records/memory.md (team_memory.py)
         self.proactive = Proactive(self)       # "기록할까요?" under channel messages (proactive.py)
+        self.dev = None                        # [개발 시작] (dev_start.DevDesk): Discord team mode only
         self.reports = None                    # [승인] [수정 요청] [계속] [멈춤] (reports.Buttons): team mode only
 
     @staticmethod
@@ -108,6 +109,10 @@ class Actions:
             return False
         return True
 
+    def task_card(self, doc: dict, body: str) -> Card:
+        card = cards.task_card(doc, body)
+        return self.dev.with_button(card, doc) if self.dev else card
+
     def card_for(self, doc: dict, body: str) -> tuple[str | None, Card] | None:
         """(recipient handle, card) for a record that waits on a person, else None."""
         t, status = doc.get("type"), doc.get("status")
@@ -116,7 +121,7 @@ class Actions:
         if t == "approval" and status == "requested":
             return doc.get("approver"), cards.approval_card(doc, body)
         if t == "task" and status in ("proposed", "open", "doing", "blocked"):
-            return doc.get("owner"), cards.task_card(doc, body)
+            return doc.get("owner"), self.task_card(doc, body)
         if t == "project" and status == "review":
             return doc.get("owner"), cards.report_card(doc, body)
         return None
@@ -214,7 +219,7 @@ class Actions:
         elif kind == "approval":
             card, role = cards.approval_card(doc, body, buttons=False), "승인자가"
         else:
-            card, role = cards.task_card(doc, body), "담당이"
+            card, role = self.task_card(doc, body), "담당이"
         self._close_card(*old, card, f"{role} {now}(으)로 바뀌었어요 — {self._stamp()}")
 
     def card_again(self, doc_id: str) -> str:
@@ -377,7 +382,8 @@ class Actions:
         }.get(aid) or self.followups.clicks().get(aid) or self.threads.clicks().get(aid) or self.mail.clicks().get(aid) \
             or self.calendar_buttons.clicks().get(aid) or self.routine_buttons.clicks().get(aid) \
             or self.match.clicks().get(aid) or self.memory.clicks().get(aid) or self.proactive.clicks().get(aid) \
-            or (self.reports.clicks().get(aid) if self.reports else None)
+            or (self.reports.clicks().get(aid) if self.reports else None) \
+            or (self.dev.clicks().get(aid) if self.dev else None)
         if handler is None:
             if aid in cards.PROJECT_IDS:
                 self.messenger.reply_private(click, "지금은 AI 팀이 꺼져 있어요. aljal.toml의 [[team]] 설정을 확인해 주세요.")
@@ -728,7 +734,7 @@ class Actions:
         if not res.ok:
             return self._invalid(click, res.errors)
         new = {**doc, **{k: v for k, v in fields.items() if v is not None}}
-        self.redraw(click.channel, click.message, cards.task_card(new, body).noted(note))
+        self.redraw(click.channel, click.message, self.task_card(new, body).noted(note))
         return "ok"
 
     def task_accept(self, doc_id: str, click: Click) -> str:
