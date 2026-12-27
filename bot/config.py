@@ -230,6 +230,8 @@ class AppConfig:
     approval: ApprovalRules = field(default_factory=ApprovalRules)
     brief: Brief = field(default_factory=Brief)
     mail_followup_days: int = 3   # [mail_followup] days: business days after a sent mail before "답장 왔나요?"
+    dev_repos: tuple[str, ...] = ()   # [dev]: where [개발 시작] may start work (dev_start.py); empty: off
+    dev_channel: str = ""
 
     @property
     def tz(self) -> dt.tzinfo:
@@ -272,4 +274,6 @@ def load_app_config(records_dir: Path) -> AppConfig:
                                second_approver=a["second_approver"] or "", second_over=a["second_over"]),
         brief=Brief(time=b["time"], channel=b["channel"] or ""),
         mail_followup_days=data["mail_followup"]["days"],
+        # an older scripts/config.py in the records repo knows no [dev]
+        dev_repos=tuple(data.get("dev", {}).get("repos", ())), dev_channel=str(data.get("dev", {}).get("channel", "")),
     )

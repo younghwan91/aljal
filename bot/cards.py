@@ -55,6 +55,9 @@ ACTION_IDS += PROJECT_IDS
 STAMPED = (EXPENSE_CONFIRM, APPROVAL_APPROVE, APPROVAL_REJECT, TASK_POSTPONE, TASK_EXTEND, PROJECT_APPROVE,
            PROJECT_CHANGES, EXPENSE_LATE_APPROVAL)
 STAMP = "~"
+DEV_ASK, DEV_GO, DEV_CANCEL = "dev_ask", "dev_go", "dev_cancel"   # dev_start.py
+ACTION_IDS += (DEV_ASK, DEV_GO, DEV_CANCEL)
+STAMPED += (DEV_GO,)
 
 # form kinds (Slack modal callback ids)
 VIEW_TASK_BLOCKED = "task_blocked_reason"

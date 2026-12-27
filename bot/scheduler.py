@@ -77,6 +77,7 @@ class Scheduler:
         self.calendars = calendars.Calendars(state.path, people, lambda: self.clock())   # read only
         self.routines = routines.RoutineDB(state.path)
         self.run_routine: Callable[[routines.Routine], None] | None = None   # main.Secretary.run_routine
+        self.dev = None   # dev_start.DevDesk: set by build with team mode
         self.recover: Callable[[], None] | None = None   # what a restart cut off, once the messenger is connected
         self.git_admin: str | None = None   # GIT_ADMIN; None: aljal.toml's approver hears about a failed push
         self.on_config_error: Callable[[str], None] | None = None   # what report.py said of aljal.toml, "" when it ran
@@ -367,6 +368,9 @@ class Scheduler:
                           next_run_time=dt.datetime.now(tz) + dt.timedelta(minutes=first))
         sched.add_job(self._safe(self.forget_old_text), IntervalTrigger(days=1, timezone=tz), id="retention",
                       misfire_grace_time=None, next_run_time=dt.datetime.now(tz))
+        if self.dev:   # the news of work started from a task card (dev_start.py)
+            logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)   # else a line per poll
+            sched.add_job(self._safe(self.dev.poll), IntervalTrigger(seconds=10, timezone=tz), id="dev")
         if self.recover:
             sched.add_job(self._safe(self.recover), id="recover", misfire_grace_time=None)   # now, once
         sched.start()

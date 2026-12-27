@@ -194,6 +194,18 @@ rules:
       - 에이전트는 onboarding/offboarding 체크리스트와 실행 순서까지만 만든다.
       - 실행한 뒤 inventory/INV-SAAS.md의 '사용자' 칸을 같은 날 고친다.
 
+  - id: dev-start
+    tier: approve
+    summary: 업무 하나를 이 컴퓨터의 Claude Code에 넘겨 개발을 시작한다. 업무 담당자가 확인 카드의 [이대로 시작]을 누른 그 건만 시작한다.
+    actions:
+      - 확인 카드에 보인 제목, 할 일, 완료 기준을 전달 프로그램(scripts/dev_runner.py)에 넘기기 (봇 코드)
+      - 시작, 질문, 완료(PR 링크) 소식을 스레드에 올리기 (봇 코드)
+    limits:
+      - 누를 수 있는 사람은 owners에 있는 그 업무의 담당자뿐이다. AI 직원은 시작하지 못한다.
+      - 저장소는 aljal.toml `[dev] repos`와 전달 프로그램의 설정에 모두 있는 것만 된다. 한 번에 하나만 돈다.
+      - 카드를 올린 뒤 업무가 바뀌었으면 시작하지 않고 새 카드를 보여 준다.
+      - PR을 병합하고 업무를 done으로 바꾸는 것은 사람이 한다.
+
   - id: secrets
     tier: forbid
     summary: 비밀정보를 읽거나 옮기거나 적는 것.

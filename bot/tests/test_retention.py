@@ -18,6 +18,7 @@ from bot.calendars import CalendarDB
 from bot.collab import Collab
 from bot.config import load_app_config
 from bot.discussion import Discussions
+from bot.dev_start import DevJobs
 from bot.dispatcher import Said, Turn, TurnQueue
 from bot.dm_context import RecentDMs
 from bot.mywork import HomeMessages
@@ -622,7 +623,8 @@ class InventoryTests(unittest.TestCase):
         path = Path(tmp.name) / "state.db"
         built = [cls(path) for cls in (
             TurnQueue, StaffTurns, State, RecentDMs, OfferBook, ThreadBook, TriageBook, Proposals, SettingsDB,
-            RoutineDB, CalendarDB, HomeMessages, OutsideReads, CardStore, TeamsStore, CallbackStore, retention.Retention)]
+            RoutineDB, CalendarDB, HomeMessages, OutsideReads, CardStore, TeamsStore, CallbackStore, DevJobs,
+            retention.Retention)]
         built.append(Collab(path, queue=None, dispatcher=None, org=None, desk=None))
         built += [cls(path, None) for cls in (Discussions, Projects, Reports)]
         built.append(OpenWork(path, "slack"))

@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING
 from . import team_notes, textguard, transcripts
 from .calendars import address_in
 from .config import RESTART
+from .dev_start import COMMAND
 from .discussion import MAX_DISCUSS_GUESTS, MAX_DISCUSS_LEADS, Back, asks_discussion
 from .dispatcher import REPLY, Said, Turn, asked_message
 from .limits import BoundedCache
@@ -277,6 +278,11 @@ class TeamDesk:
         parent = parent_of(route.conversation)
         if self.stop_word(route.text):
             self._stop(route, person.handle, parent)
+            return
+        if self.sec.actions.dev and (m := COMMAND.fullmatch(route.text.strip())):   # code only, no turn
+            why, _ = self.sec.actions.dev.offer(m[1], route.user)
+            if why:
+                self.sec.say(route, why)
             return
         named, leads = self.org.members_in(route.text), self.org.leads_in(route.text)
         off = self.org.off_in(route.text)

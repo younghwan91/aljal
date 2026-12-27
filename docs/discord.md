@@ -113,3 +113,37 @@ docker compose logs -f bot
 - **내 할 일**: Slack은 앱의 홈 탭에 보여 주고, Discord는 알잘과의 DM에 고정한 메시지 하나를 30분마다 고쳐 씁니다(고쳐도 알림은 가지 않습니다). 처음 보내는 것만 DM이라 낮 시간과 그 사람의 조용한 시간을 지킵니다. 지우면 다음 번에 다시 보내고 고정합니다.
 - **카드 위치**: Slack은 카드 메시지 위치를 기록의 `slack_ts`에도 적지만, Discord는 봇의 `.aljal/state-discord.db`에만 둡니다.
 - **Slack과 같이 쓰기**: `MESSENGER=slack,discord`로 한 봇이 둘 다 맡습니다. DM·카드는 그 사람의 ID가 있는 메신저 중 `MESSENGER` 순서로 첫 번째로 갑니다([docs/telegram.md](telegram.md)의 '다른 메신저와 같이 쓰기'와 같습니다).
+
+## 업무 카드에서 개발 시작하기
+
+업무 카드의 [개발 시작]을 누르면 봇이 도는 컴퓨터의 [Orca](https://github.com/stablyai/orca)에서 Claude Code가 그 업무를 개발하고, PR 링크를 Discord로 알려 줍니다. 처음에는 꺼져 있습니다. AI 팀을 켠 Discord에서만 됩니다.
+
+준비물: 같은 컴퓨터(Linux)에 켜져 있는 Orca, 로그인한 Claude Code와 `gh`, Orca에 등록한 저장소.
+
+1. 전달 프로그램을 설치합니다. `이름=저장소 경로:PR을 받을 브랜치`로 적습니다.
+
+   ```bash
+   python3 scripts/dev_runner.py install --office ~/git/my-office --repo my-app=~/git/my-app:main
+   ```
+
+2. `aljal.toml`에 같은 이름을 적습니다.
+
+   ```toml
+   [dev]
+   repos = ["my-app"]
+   ```
+
+쓰는 순서는 이렇습니다.
+
+1. 업무 카드에서 [개발 시작]을 누르거나, 팀 채널에 `TASK-0001 개발 시작`이라고 적습니다. `owners`에 있는 그 업무의 담당자만 할 수 있습니다.
+2. 확인 카드에 넘길 글이 모두 보입니다. 나눈 대화는 넘어가지 않으니, 빠진 것이 있으면 취소하고 업무를 고칩니다.
+3. [이대로 시작]을 누르면 Orca에 작업이 생깁니다. 열어서 보거나 직접 말을 걸 수 있습니다.
+4. 질문, 완료, 두 시간 넘김을 스레드에 알려 줍니다. 답은 Orca에서 합니다.
+5. PR을 보고 직접 병합한 뒤 업무 카드에서 [완료]를 누릅니다.
+
+알아 둘 점입니다.
+
+- 한 번에 하나만 합니다. 답을 기다리는 작업도 자리를 차지합니다. 그만두려면 Orca에서 그 작업을 닫습니다.
+- 개발은 Claude Code의 요금제(구독)를 씁니다. Claude Code에 API 키가 넘어가 있으면 시작하지 않습니다.
+- PR 병합과 비밀 파일 읽기 등은 막고, 나머지 명령은 Claude Code의 자동 검사가 봅니다. **격리는 아닙니다.** 개발하는 Claude Code는 사용자 계정으로 돌고, 자기가 고친 코드를 실행할 수 있습니다. 중요한 저장소는 넣기 전에 한 번 더 생각해 주세요.
+- 문제가 있으면 `journalctl --user -u aljal-dev-runner`를 봅니다. 컴퓨터에서 로그아웃해도 돌게 하려면 `loginctl enable-linger`를 한 번 실행합니다. 전달 프로그램은 회사 레포 밖에 복사되므로 업데이트한 뒤에는 1번을 다시 실행합니다.

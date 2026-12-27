@@ -59,6 +59,8 @@ DEFAULTS: dict = {
     "expense_rules": {"weekend": False, "late_night": [], "per_person": {}},
     # the bot asks "답장 왔나요?" this many business days (Mon-Fri) after a person marked a mail draft sent
     "mail_followup": {"days": 3},
+    # [개발 시작] on a task card (Discord team mode): repo names the host program may start; empty: off
+    "dev": {"repos": [], "channel": ""},
 }
 
 
@@ -118,6 +120,12 @@ def _check(cfg: dict) -> dict:
     days = cfg["mail_followup"]["days"]
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ConfigError(f"mail_followup.days: must be a whole number of business days from 1 to 30, got {days!r}")
+    repos = cfg["dev"]["repos"]
+    if not isinstance(repos, list) or not all(isinstance(r, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}", r)
+                                              for r in repos) or len(repos) > 4:
+        raise ConfigError(f"dev.repos: must be a list of at most 4 repo names, got {repos!r}")
+    if not re.fullmatch(r"[0-9]*", str(cfg["dev"]["channel"])):
+        raise ConfigError(f"dev.channel: must be a Discord channel id (digits) or empty, got {cfg['dev']['channel']!r}")
     for table in ("card_csv", "tax_invoice_csv"):
         for key, names in cfg[table].items():
             if isinstance(names, str):
