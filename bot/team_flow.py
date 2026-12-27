@@ -5,8 +5,8 @@
 `flow_team` calls `TeamDesk.take`. Claimed are text messages only (no files, no calendar address, not the answer
 to a question the bot asked):
 
-- in `[company] leads_channel` or a thread under it: a lead is named (`@Robin`), or the thread belongs to a staff
-  member;
+- in `[company] leads_channel` or a thread under it: a lead is named (`@Robin`), the thread belongs to a staff
+  member, or an owner wrote a top-level text that names no staff and mentions no person (`_unnamed`);
 - in a `[[team]] channel` or a thread under one: a lead is named, the thread belongs to a staff member, or an
   owner wrote it without addressing the bot (so `@봇 기억해 ...`, settings, routines and catch-up stay today's).
 
@@ -31,7 +31,8 @@ for that one notice.
 `take` turns a claimed message into a person turn for the dispatcher (bot/dispatcher.py): only people in
 `[company] owners` give work (others are told once per conversation); the turn goes to the lead named first, else
 the lead of a member named, else the lead a person reaches in this thread (a work, request or decision thread,
-bot/collab.py), else the thread's staff member, else the channel's team lead; a top-level message gets a thread of
+bot/collab.py), else the thread's staff member, else the channel's team lead, else (leads channel, nobody named) the lead
+of the first team that is on, Secretary as shipped, who is told to pass other teams' work on; a top-level message gets a thread of
 its own, which is the conversation from then on. A member named has the message kept word for word for them; one
 whose team is off gets a notice. Leads and members of other teams named beside the lead who takes it are noted in
 its input, and each other lead named leaves one line saying who owns the work. A message naming two or more leads
@@ -75,6 +76,8 @@ LEFT_OUT = ("{who} 님은 협의에 부르지 않았어요. 협의에는 팀장 
 NOT_OPENED = ("협의 스레드를 열지 못해서 시작하지 못했어요. aljal.toml의 leads_channel 채널 ID와 봇의 채널 권한을 확인해 주세요. "
               "ID를 고쳤으면 " + RESTART)
 CHANGED = "aljal.toml의 팀 설정이 바뀌었는데 저는 아직 예전 설정으로 일하고 있어요. " + RESTART
+UNNAMED = ("팀장 회의실에 아무도 부르지 않고 쓴 말이라 당신이 받았어요. 당신 팀의 일이나 인사, 질문이면 직접 답하고, 다른 팀의 일이면 "
+           "ask_team으로 그 팀 팀장에게 요청한 뒤 누구에게 맡겼는지 알려 주세요. 어느 팀 일인지 모르겠으면 한 번만 물어보세요.")
 FILES_NOT_PASSED = "파일과 함께 쓴 글은 팀장에게 전하지 않았어요. 팀장에게 맡길 일이면 파일 없이 글만 다시 보내 주세요."
 STOPPED = "이 일의 남은 작업을 멈췄어요."
 STILL_RUNNING = " 지금 쓰고 있던 답은 올라올 수 있지만, 거기서 이어지는 일은 없어요."
@@ -237,7 +240,12 @@ class TeamDesk:
         if msg.addressed or not self._is_owner(msg.user):
             return False
         # in the leads channel a member's name is claimed too: their lead takes it, or they are told it is off
-        return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text))
+        return not in_leads or bool(self.org.members_in(msg.text) or self.org.off_in(msg.text)) or self._unnamed(msg)
+
+    def _unnamed(self, msg: Incoming) -> bool:
+        """Whether an owner's text in the leads channel is for whoever takes what names nobody. Not in a thread people
+        opened there, not with a file, and not when it is said to a person."""
+        return parent_of(msg.conversation) is None and bool(msg.text.strip()) and not msg.files and not msg.mentions
 
     def stop_word(self, text: str) -> bool:
         """Whether the whole message asks to stop; a sentence that only holds the word is ordinary work."""
@@ -296,6 +304,8 @@ class TeamDesk:
             if self.collab:
                 self.collab.keep_words(job, named_member.handle, line, speaker=person.handle, message=route.id)
         inputs = [Said(person.handle, "person", "사람", line, route.id, route.time, web=bool(route.paste))]
+        if not (named or leads or parent) and route.channel == self.org.leads_channel:
+            inputs.append(Said("@봇", "code", "안내", UNNAMED, at=route.time))
         other_leads = [s for s in leads if s != member]
         if others := [*other_leads, *(m for m in named if m.team != member.team)]:
             who = ", ".join(f"{s.name}({s.team.name}팀)" for s in others)
@@ -372,14 +382,14 @@ class TeamDesk:
 
     def _target(self, route: Route, parent: str | None) -> Staff | None:
         """The first lead named, else the lead of the first member named, else the staff member the thread belongs
-        to, else the channel's team lead."""
+        to, else the channel's team lead, else (the leads channel) the first team's."""
         if leads := self.org.leads_in(route.text):
             return leads[0]
         if named := self.org.members_in(route.text):
             return self.org.staff[named[0].team.lead]
         if parent and (owner := self._thread_staff(route.channel)) and owner in self.org.staff:
             return self.org.staff[owner]
-        team = self.org.team_of(route.channel, parent)
+        team = self.org.team_of(route.channel, parent) or next(iter(self.org.teams.values()), None)
         return self.org.staff.get(team.lead) if team else None
 
     def _thread_staff(self, conversation: str) -> str | None:

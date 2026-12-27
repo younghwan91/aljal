@@ -86,7 +86,9 @@ columns and `입사일`; AI staff see it that way too. A run on an uploaded tran
 ## Team mode
 
 With `[[team]]` in `aljal.toml` (Discord only), what people in `[company] owners` write in the leads channel or a
-team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). A team with `active = false` is checked
+team's channel goes to AI staff (`[[staff]]`, job descriptions in `roles/`). In the leads channel a top-level text that names
+no staff, mentions no person and has no file goes to the first team that is on (Secretary as shipped), whose lead
+answers it or asks the team it belongs to. A team with `active = false` is checked
 but not run. Staff are AI, not people: they are
 not in INV-PEOPLE. The rules above bind them unchanged: they never set `reviewed_by`, `decided_by` or a final
 status. Expense, onboarding, offboarding and approval records are written from a person's own message; a turn made

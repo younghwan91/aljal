@@ -27,7 +27,7 @@ from bot.config import RESTART, Settings
 from bot.discord_adapter import DiscordMessenger
 from bot.dispatcher import NOTICES
 from bot.hub import Inbox, Routed
-from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY
+from bot.team_flow import FILES_NOT_PASSED, OWNERS_ONLY, UNNAMED
 from bot.team_memory import Entry
 from bot.tests import fake_discord as fd
 from bot.tests import fakes
@@ -297,8 +297,26 @@ class TeamModeTests(TeamBase):
         in_team_channel = fd.message(D_MINJI, "@aljal 품의 올려줘", channel=LEADS)   # a DM, whatever its channel id
         self.assertFalse(self.bot.secretary.team.claims(self.messenger.incoming(in_team_channel)))
 
-    def test_no_lead_mentioned_makes_no_turn(self):
-        self.assertIsNone(self.send(self.leads("점심 뭐 먹지")))
+    def test_a_text_that_names_nobody_in_the_leads_channel_goes_to_the_first_team(self):
+        self.llm.responses = [(reply(text("네, 정리할게요")), usage()), (reply(text("Casey에게 맡겼어요")), usage())]
+        msg = self.leads("이번 주 할 일 정리해 줘")
+        self.assertEqual(self.send(msg), "team")
+        self.settle()
+        (turn,) = self.turns()
+        self.assertEqual((turn[0], [i["text"] for i in turn[3]]), ("@sec-lead", [msg.content, UNNAMED]))
+        (thread,) = self.client.threads
+        self.assertEqual((thread.parent, thread.message), (int(LEADS), msg.id))
+        self.send(fd.message(D_MINJI, "고마워", channel=thread.id, guild=True, thread_of=LEADS))
+        self.settle()
+        self.assertEqual([i["text"] for i in self.turns()[1][3]], ["고마워"])   # the thread is that lead's now
+        self.send(self.leads("@Casey 소개 글 써 줘"))                         # a name still decides
+        self.settle()
+        self.assertEqual((self.turns()[2][0], len(self.turns()[2][3])), ("@mkt-lead", 1))
+
+    def test_what_people_say_to_each_other_in_the_leads_channel_makes_no_turn(self):
+        for msg in (self.leads("점심 뭐 먹지", user=D_HANA), self.leads(f"<@{D_JUN}> 점심 뭐 먹지", mentions=[D_JUN]),
+                    fd.message(D_MINJI, "점심 뭐 먹지", channel="400000000000000001", guild=True, thread_of=LEADS)):
+            self.assertIsNone(self.send(msg))
         self.assertEqual((self.client.sent, self.client.threads, self.client.reactions, self.client.webhook_sends),
                          ([], [], [], []))
         self.assertEqual(self.turns(), [])
@@ -1023,8 +1041,7 @@ class ChangedSettingsTests(TeamBase):
         self.build()
         self.assertIsNone(self.bot.secretary.team)
         self.change(TEAMS)
-        self.write("점심 뭐 먹지", LEADS)                            # names nobody: not for the staff
-        self.assertEqual(self.client.sent, [])
+        self.write("안내문 써 줘", LEADS)                            # names nobody: the first team's
         self.write("@Casey 안내문 써 줘", LEADS)
         (told,) = self.client.posts_to(LEADS)
         self.assertIn(RESTART, told.content)
