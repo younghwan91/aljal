@@ -262,6 +262,13 @@ class HandOffTests(CollabBase):
         self.assertEqual(content, "Mika 님에게 맡겼어요.\n\n(이번 답에서 일을 넘긴 팀원: Mika. 제 답이 끝나면 시작해요.)\n"
                                   "프로젝트 PRJ-0002 (active) · 작업 줄 0/1 체크")
 
+    def test_a_reply_naming_a_colleague_without_claiming_a_hand_off_gets_no_line(self):
+        self.llm.add(CASEY, says("Mika 님이 입력 필요로 답했어요. 내용을 주시면 다시 요청할게요."))
+        self.ask("@Casey 확인해 줘")
+        self.settle()
+        ((_, _, content),) = self.posts()
+        self.assertEqual(content, "Mika 님이 입력 필요로 답했어요. 내용을 주시면 다시 요청할게요.")
+
     def test_a_reply_naming_nobody_gets_no_line(self):
         self.llm.add(CASEY, says("확인했어요. Benefit 표를 볼게요."))
         self.ask("@Casey 확인해 줘")

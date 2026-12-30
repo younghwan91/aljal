@@ -75,6 +75,7 @@ CODE_OF_STOP = {**{s: s for s in ("cost_limit", "web_limit", "output_limit", "ma
 HANDED = "(이번 답에서 일을 넘긴 팀원: {names}. 제 답이 끝나면 시작해요.)"
 UNPOSTED = "스레드에 답을 올리지 못해서 DM으로 보내요."
 NOT_HANDED = "(이번 답에서 새로 넘긴 일은 없어요.)"
+CLAIMED_HANDOFF = re.compile(r"맡겼|맡겨\s*뒀|넘겼|넘겨\s*뒀|요청했|부탁했|물어봤|물어\s*봤|전했|전달했|시켰|보냈")
 DISCUSSING = "(협의를 열었어요. 결론은 이 스레드에 올라와요.)"
 ASKED = "(이번 답에서 요청한 팀: {teams}. 답은 따로 와요.)"
 NOT_ASKED = "({name} 님은 {team}팀이라 아직 전하지 않았어요. @{lead} 님을 불러 주세요.)"
@@ -427,7 +428,7 @@ class StaffRunner:
         lines += [NOT_ASKED.format(name=m.name, team=m.team.name, lead=org.staff[m.team.lead].name) for m in missed]
         if any(h.kind == DISCUSS for h in made):
             lines.append(DISCUSSING)
-        if not lines and org.mentioned(reply, member.handle):
+        if not lines and org.mentioned(reply, member.handle) and CLAIMED_HANDOFF.search(reply):
             return NOT_HANDED
         return "\n".join(lines)
 
