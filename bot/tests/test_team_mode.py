@@ -591,7 +591,7 @@ class TeamModeTests(TeamBase):
 
     def test_an_order_or_a_stop_word_is_no_answer_to_a_waiting_question(self):
         for line, kind in (("@Taylor 배포 일정 정리해 줘", "team"), ("멈춰", "team"), ("@jun", "answer"),
-                           ("@Clara 제가 썼어요", "answer")):
+                           ("@aljal 제가 썼어요", "answer")):
             with self.subTest(line=line):
                 asked = self.bot.questions.ask(OPS_CHANNEL, None, D_JUN)
                 queued: list = []
