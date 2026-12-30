@@ -57,7 +57,7 @@ TEMPLATE = "template"
 MORE = "more"                        # a further message with the buttons one template has no room for
 RECORD_ID = re.compile(r"\b[A-Z]{2,5}-[0-9][0-9A-Za-z-]*")
 
-ID_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업무 지시, 질문을 받아요.\n"
+ID_TEXT = ("비서 Clara예요. 이 대화에서 영수증 사진, 품의, 업무 지시, 질문을 받아요.\n"
            "NAVER WORKS ID: {user}\n회사 INV-PEOPLE의 'NAVER WORKS ID' 칸에 이 값이 있어야 카드를 받고 버튼을 누를 수 있어요.")
 
 
@@ -356,7 +356,7 @@ def _record_id(card: Card) -> str:
         found = RECORD_ID.search(render.plain(text))
         if found:
             return found.group(0)
-    return render.plain(card.title)[:100] or "알잘"
+    return render.plain(card.title)[:100] or "Clara"
 
 
 # --------------------------------------------------------------------------- the callback loop

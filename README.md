@@ -17,7 +17,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/scene-team.gif" alt="Discord 팀장 채널에서 민지가 이번 주 급한 일을 묻자 aljal이 업무와 품의 세 건을 답하고, 이어 Taylor와 Casey에게 의논을 맡기자 두 팀장이 의견을 나눈 뒤 날짜는 사람이 정해야 한다고 결론 내는 화면" width="760">
+  <img src="docs/assets/scene-team.gif" alt="Discord 팀장 채널에서 You가 이번 주 급한 일을 묻자 Clara가 업무와 품의 세 건을 답하고, 이어 Taylor와 Casey에게 의논을 맡기자 두 팀장이 의견을 나눈 뒤 날짜는 사람이 정해야 한다고 결론 내는 화면" width="760">
 </p>
 
 <p align="center"><sub>가상의 회사 예시랩의 팀장 채널입니다. 답은 AI 직원이 실제로 한 말에서 몇 문장을 빼 줄였고, 화면은 새로 그렸습니다.</sub></p>
@@ -48,10 +48,10 @@ python3 scripts/index.py examples/records && python3 scripts/prep.py 한빛정�
 
 ## 비서가 하는 일
 
-첫 직원은 비서 aljal입니다. 팀원마다 DM으로 따로 대화하고 회사에 내는 것만 기록으로 남깁니다.
+첫 직원은 비서 Clara입니다. 팀원마다 DM으로 따로 대화하고 회사에 내는 것만 기록으로 남깁니다.
 
 <p align="center">
-  <img src="docs/assets/scene-approval.gif" alt="준이 DM으로 모니터 2대 품의를 부탁하자 민지의 DM에 승인 카드가 가고, 민지가 승인을 누르자 준에게 결과가 오는 화면" width="760">
+  <img src="docs/assets/scene-approval.gif" alt="준이 DM으로 모니터 2대 품의를 부탁하자 승인자(You)의 DM에 승인 카드가 가고, 승인을 누르자 준에게 결과가 오는 화면" width="760">
 </p>
 
 <p align="center"><sub>품의가 오가는 모습을 지어낸 대화로 그렸습니다. 카드는 승인자에게만 가고 [승인]도 승인자만 누를 수 있습니다.</sub></p>
@@ -78,7 +78,7 @@ python3 scripts/index.py examples/records && python3 scripts/prep.py 한빛정�
 Discord에서는 채널마다 AI 팀을 둘 수 있습니다. 팀장에게 일을 주면 팀장이 직접 하거나 팀원에게 나누고 결과를 보고합니다. 여러 팀이 걸린 일은 팀장끼리 의논해 결론을 가져옵니다.
 
 <p align="center">
-  <img src="docs/assets/org.svg" alt="직원 구성도: 사람 아래에 일곱 팀이 있다. Secretary(팀장 aljal, 켜짐, DM으로도 부른다), Product(Taylor; Nora Product Manager, Iris Designer, Vera Researcher), Dev(Jordan; Alex·Ben Engineer, Sam Reviewer), Infra(Owen; Kai SRE), Marketing(Casey; Mika Marketer, Quinn Reviewer), Sales(Leo; Ella Account Manager), Support(Zoe; Finn Support Agent). Secretary 말고는 꺼져 있다" width="675">
+  <img src="docs/assets/org.svg" alt="직원 구성도: 사람 아래에 일곱 팀이 있다. Secretary(팀장 Clara, 켜짐, DM으로도 부른다), Product(Taylor; Nora Product Manager, Iris Designer, Vera Researcher), Dev(Jordan; Alex·Ben Engineer, Sam Reviewer), Infra(Owen; Kai SRE), Marketing(Casey; Mika Marketer, Quinn Reviewer), Sales(Leo; Ella Account Manager), Support(Zoe; Finn Support Agent). Secretary 말고는 꺼져 있다" width="675">
 </p>
 
 <p align="center"><sub>기본 조직은 팀 7개, 직원 18명입니다. 처음에는 Secretary(비서)만 켜 두고 필요한 팀을 하나씩 켭니다.</sub></p>

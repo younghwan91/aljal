@@ -13,16 +13,16 @@ REPO = Path(__file__).resolve().parents[2]
 OPS_NOTE = "Secretary 노트: 한빛정밀 견적은 부가세 별도"
 MKT_NOTE = "Marketing 노트: 뉴스레터는 격주 발송"
 MEMORY_NOTE = "한빛정밀 건은 @jun이 담당"
-# today's assistant prompts at eb40145 (sha256): staff share its rules line by line, and today's runs must not change
+# today's assistant prompts (sha256): staff share its rules line by line, and today's runs must not change
 TODAY_SHA256 = {
-    "template": "2cc1b8fa382229948362c3054d497a40ec1b768565e1de2968c40e498482d2aa",
-    "slack": "2e4a063d40414f3745c191165fcb4b2274ce7ba6e24ce1a31120b64a510480c0",
-    "discord": "7180d6356177c4df1461509819ad57d20258265fa6347ea74f619bff7bc7d4b4",
-    "telegram": "e73537599043e8157b0009c6fbaa4eee0dda3006eaecea98b8ffbfd0f01b2478",
-    "kakaowork": "f8e10042dbaa937c75fe4000323b88a976ebf8d23901ccb344f4d7ca45eeab33",
-    "teams": "b031d9d0d855631ff888e3e94b0c0dd4e518ee2608fd0882b1799b8714ee9084",
-    "naverworks": "080c03d7ee7f1c3767553e39db5b6569ffa6817cd021289e505d811a7382341a",
-    "l1": "538d0f8ff532b99b7da0f5a8317ae9c13ab2d84b088e8c29cb3161ac2b8e0622",
+    "template": "9ca16110dea5093813acf367c81bc87e36726caa6a3297cc1c2d29ab135f300a",
+    "slack": "1ea5265aa08f71ed7cbc8f3a1f2a22918dd5f8b45b295495eee189aadfcf6204",
+    "discord": "63bb49276da7d058b780929da8d1f57acbee75acdf92d436249aa76584fc7e4b",
+    "telegram": "d419cac08cc8ca2e6d56823e262f106d1aaf55d2c8ddd135e31eeda739155cfd",
+    "kakaowork": "79194f2425f8cedeb62475553ea7c4fc85f0bbd5f42d896fd533ec18aad83724",
+    "teams": "354f897332160f08d09a298234b2a1d92a943c096aab884fc37a94c08d4e23bb",
+    "naverworks": "2a1b609343a0a7e1f7ba41cbf2a510e06f7dae01ed48040444d6a6fbef1e0424",
+    "l1": "9b8e674b3dcfd826e97509a9cbfbdef223a6e7e3b64c908b683d4a940014e69b",
 }
 
 TOML = """\

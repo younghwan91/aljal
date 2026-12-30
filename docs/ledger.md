@@ -358,6 +358,8 @@ bot tests, ruff and validate.
 
 v0.5.1 (2026-12-28): only the README GIFs, three times faster (#210). No code change.
 
+v0.5.2 (2026-12-31): rename the default AI secretary to Clara (keeping aljal for the repository and identifiers), refresh avatars and rebuild the demo scene GIFs with Clara and You (#213).
+
 ## Open
 
 - "멈춰" and [멈춤]: a turn already running still writes its records, cards and project lines, and a report already

@@ -610,7 +610,7 @@ class TelegramMessenger(Messenger):
 
 # --------------------------------------------------------------------------- the update loop
 
-START_TEXT = ("알잘이에요. 이 대화에서 영수증 사진, 품의, 업무 지시, 질문을 받아요.\n"
+START_TEXT = ("비서 Clara예요. 이 대화에서 영수증 사진, 품의, 업무 지시, 질문을 받아요.\n"
               "Telegram ID: `{user}` — 회사 INV-PEOPLE의 `Telegram ID` 칸에 이 숫자가 있어야 카드를 받고 버튼을 누를 수 있어요.")
 
 

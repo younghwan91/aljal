@@ -27,8 +27,8 @@ from bot import cards, dev_start  # noqa: E402
 
 WIDTH = 760
 SPEED = 3   # the scenes below are timed for reading every word; the GIFs play this many times faster
-PEOPLE = {"민지": "#8b6f47", "준": "#4a7a8c"}
-STAFF = {"aljal": "Secretary · Lead", "Taylor": "Product · Lead", "Casey": "Marketing · Lead"}
+PEOPLE = {"You": "#8b6f47", "준": "#4a7a8c"}
+STAFF = {"Clara": "Secretary · Lead", "Taylor": "Product · Lead", "Casey": "Marketing · Lead"}
 CSS = """
 *{box-sizing:border-box;margin:0}
 body{width:760px;height:100vh;background:#fff;color:#24292f;font:15px/1.55 'Noto Sans KR',sans-serif;
@@ -117,13 +117,13 @@ class Scene:
         self.say(who, text, hold)
 
     def card(self, c: cards.Card, hold: float) -> None:
-        self.items.append(self.message("aljal", card(c)))
+        self.items.append(self.message("Clara", card(c)))
         self.shot(hold)
 
     def press(self, c: cards.Card, label: str, then: cards.Card) -> None:
-        self.items[-1] = self.message("aljal", card(c, on=label))
+        self.items[-1] = self.message("Clara", card(c, on=label))
         self.shot(0.8)
-        self.items[-1] = self.message("aljal", card(then))
+        self.items[-1] = self.message("Clara", card(then))
 
     def line(self, text: str) -> None:
         self.items.append(f"<div class=s>{html.escape(text)}</div>")
@@ -133,44 +133,44 @@ def team() -> Scene:
     s = Scene(560, roles=True)
     s.room("# leads", "사람과 AI 팀장들이 있는 채널")
     s.shot(0.5)
-    s.person("민지", "이번 주 급한 일 세 가지만 짧게 알려 줘")
-    s.staff("aljal", "**이번 주 급한 일 세 가지예요.**\n"
+    s.person("You", "이번 주 급한 일 세 가지만 짧게 알려 줘")
+    s.staff("Clara", "**이번 주 급한 일 세 가지예요.**\n"
             "• **TASK-0005 (open)** 계정 생성 목록 확정 (@jun): 기한 12-18이 지났고 아직 열려 있어요.\n"
             "• **TASK-0006 (blocked)** @dohyun 노트북 초기 설정 (@jun): 막힌 상태이고 기한은 12-31이에요.\n"
-            "• **APR-0002 (requested)** 한빛정밀 시험용 태블릿 2대, 1,100,000원: @minji 승인을 기다려요.", 4.2)
-    s.person("민지", "@Taylor @Casey 좌석 추가 기능 소식을 고객에게 언제 알릴지 의논해 줘")
+            "• **APR-0002 (requested)** 한빛정밀 시험용 태블릿 2대, 1,100,000원: @you 승인을 기다려요.", 4.2)
+    s.person("You", "@Taylor @Casey 좌석 추가 기능 소식을 고객에게 언제 알릴지 의논해 줘")
     s.line("스레드 · 팀장 협의: Taylor(Product), Casey(Marketing)")
     s.staff("Taylor", "제품 쪽에서는 좌석 추가 기능의 출시일이 기록에서 확인되지 않아요. 그래서 고객 알림은 기능이 실제로 "
             "배포되고 안내 문구와 문의 대응 준비가 끝난 날 이후로 잡고, 날짜는 (확인 필요)로 두는 게 안전하다고 봐요.", 3.6)
     s.staff("Casey", "Taylor 말씀대로 고객 알림은 배포일과 안내 문구, 문의 대응 준비가 모두 끝난 뒤로 잡는 게 맞다고 봐요.", 2.8)
     s.staff("Taylor", "**협의 결론: 사람 결정 필요**\n마케팅은 배포일이 정해지면 발송 문구와 채널을 바로 준비할 수 있어요. "
-            "실제 알림 날짜는 @minji가 정해야 해요.", 5)
+            "실제 알림 날짜는 @you가 정해야 해요.", 5)
     return s
 
 
 def approval() -> Scene:
-    doc = {"id": "APR-0004", "type": "approval", "title": "모니터 2대", "owner": "@jun", "approver": "@minji",
+    doc = {"id": "APR-0004", "type": "approval", "title": "모니터 2대", "owner": "@jun", "approver": "@you",
            "amount": 640000, "payment_method": "corp_card", "needed_by": "2026-12-14", "status": "requested"}
     body = "## 목적\n\n새 팀원 자리에 놓을 모니터를 삽니다.\n"
     ask, done = cards.approval_card(doc, body), cards.approval_card(doc, body, buttons=False)
     s = Scene(330)
-    s.room("준의 DM", "aljal과 둘만 봅니다")
+    s.room("준의 DM", "Clara와 둘만 봅니다")
     s.shot(0.5)
     s.person("준", "모니터 2대 품의 올려줘. 64만 원이고 다음 주 월요일까지 필요해. 새 팀원 자리에 놓을 거야")
-    s.staff("aljal", "`APR-0004` 모니터 2대 640,000원 품의를 올렸어요. 승인자 민지 님께 보냈어요.", 2.4)
+    s.staff("Clara", "`APR-0004` 모니터 2대 640,000원 품의를 올렸어요. 승인자 You 님께 보냈어요.", 2.4)
     jun = (s.head, list(s.items))
-    s.room("민지의 DM", "승인자에게만 카드가 갑니다")
+    s.room("내 DM", "승인자에게만 카드가 갑니다")
     s.card(ask, 3)
-    s.press(ask, "승인", done.closed("승인됨 — @minji, 2026-12-09 14:20 (승인 금액 640,000원)"))
+    s.press(ask, "승인", done.closed("승인됨 — @you, 2026-12-09 14:20 (승인 금액 640,000원)"))
     s.shot(2.6)
     s.head, s.items = jun
-    s.say("aljal", "`APR-0004` 품의가 승인됐어요 (@minji, 640,000원). 구매하고 영수증 사진을 올려 주세요.", 4)
+    s.say("Clara", "`APR-0004` 품의가 승인됐어요 (@you, 640,000원). 구매하고 영수증 사진을 올려 주세요.", 4)
     return s
 
 
 def dev() -> Scene:
-    doc = {"id": "TASK-0012", "type": "task", "title": "점검표 PDF에 회사 로고 넣기", "owner": "@minji",
-           "requested_by": "@minji", "due": "2026-12-11", "status": "open"}
+    doc = {"id": "TASK-0012", "type": "task", "title": "점검표 PDF에 회사 로고 넣기", "owner": "@you",
+           "requested_by": "@you", "due": "2026-12-11", "status": "open"}
     todo, bar = "점검표 PDF 첫 장 오른쪽 위에 회사 로고를 넣는다.", "- 로고가 없는 회사는 지금과 똑같이 나온다"
     repo = "inspect-app"
     task = cards.task_card(doc, f"## 할 일\n\n{todo}\n", header="업무")
@@ -186,8 +186,8 @@ def dev() -> Scene:
     s.press(ask, "이대로 시작", ask.closed("시작을 요청함 — 2026-12-09 14:20"))
     s.shot(0.8)
     s.line("스레드 · TASK-0012 개발")
-    s.say("aljal", dev_start.SAY["started"].format(text="TASK-0012"), 2.6)
-    s.say("aljal", "@minji " + dev_start.SAY["done"].format(
+    s.say("Clara", dev_start.SAY["started"].format(text="TASK-0012"), 2.6)
+    s.say("Clara", "@you " + dev_start.SAY["done"].format(
         url=f"https://github.com/example/{repo}/pull/12", task="TASK-0012",
         text="점검표 PDF 첫 장에 로고를 넣었고, 로고가 없으면 전과 같은 것을 시험으로 확인했습니다."), 5)
     return s
