@@ -142,7 +142,7 @@ def confirm_view(title: str, text: str, yes: str, action_id: str, value: str, ch
                      "blocks": [{"type": "label", "text": _clip(plain(text), LABEL_LIMIT), "markdown": False}]}}
 
 
-def note_view(text: str, title: str = "알잘") -> dict:
+def note_view(text: str, title: str = "Clara") -> dict:
     """Answer to request_modal when there is nothing to ask: a refusal, or a stale card. Its submission is ignored."""
     return {"view": {"title": _clip(plain(title), MODAL_TITLE_LIMIT), "accept": "확인", "decline": "닫기",
                      "value": _encode(k="note"),

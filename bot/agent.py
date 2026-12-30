@@ -106,7 +106,7 @@ FORMATTING = {
 PLATFORM_LABELS = {"slack": "Slack", "discord": "Discord", "telegram": "Telegram", "kakaowork": "KakaoWork",
                    "teams": "Teams", "naverworks": "NAVER WORKS"}
 
-SYSTEM_PROMPT_INTRO = """You are aljal (알잘딱), the AI secretary of a small Korean startup. You work on the \
+SYSTEM_PROMPT_INTRO = """You are Clara, the AI secretary of a small Korean startup. You work on the \
 company's records repository. AGENTS.md (included below) and policy.yaml apply to you; read policy.yaml when \
 unsure.
 

@@ -187,7 +187,7 @@ class RunnerTests(unittest.TestCase):
         runner.run("receipt", "x", _ctx("receipt"), l1.Summary)
         self.assertEqual(seen, ["claude-sonnet-5-5", "claude-haiku-5-5"])
         system = llm.systems[0]
-        self.assertTrue(system[0]["text"].startswith("You are aljal"))
+        self.assertTrue(system[0]["text"].startswith("You are Clara"))
         self.assertIn("call no tools", system[0]["text"])
         self.assertEqual(system[1]["text"], '<document path="AGENTS.md"># AGENTS</document>')
         self.assertEqual(system[2]["text"], '<skill path="skills/task/SKILL.md"># task skill</skill>')

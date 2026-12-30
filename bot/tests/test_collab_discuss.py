@@ -1,7 +1,7 @@
 """`discuss`, `bring` and `conclude` (bot/discussion.py, bot/collab_tools.py): leads, and members they bring, talk in
 turns in one thread of the leads channel, the chair concludes, and the conclusion comes back to the person's thread.
 
-The same company and fakes as test_collab_assign. Secretary (aljal), Marketing (Casey, Mika, Quinn) and Product
+The same company and fakes as test_collab_assign. Secretary (Clara), Marketing (Casey, Mika, Quinn) and Product
 (Taylor, Nora, ...) run; AllTeams turns Dev (Jordan, Alex, ...) and Infra on too.
 """
 import dataclasses
@@ -181,10 +181,10 @@ class DirectTests(DiscussBase):
         self.assertIn("@Casey @Taylor @Nora 같이 상의해 주세요", "\n".join(said_in(self.llm.of(NORA)[0])))
 
     def test_a_named_member_whose_lead_takes_no_part_is_said_to_be_left_out(self):
-        self.ask("@Casey @Taylor @aljal @Mika 토론해 주세요")
+        self.ask("@Casey @Taylor @Clara @Mika 토론해 주세요")
         self.settle()
         self.assertEqual(self.order()[:4], [CASEY, MIKA, TAYLOR, SEC])
-        self.ask("@Taylor @aljal @Mika 토론해 주세요")
+        self.ask("@Taylor @Clara @Mika 토론해 주세요")
         self.settle()
         (notice,) = [n for n in self.notices() if "부르지 않았어요" in n]
         self.assertIn("Mika", notice)
@@ -691,7 +691,7 @@ class AllTeams(DiscussBase):
         self.llm.add(CASEY, brings(MIKA), brings("@mkt-review", "b2"), says("c1"))
         self.llm.add(TAYLOR, brings(NORA), says("t1"))
         self.llm.add(JORDAN, brings("@dev1"), says("j1"))
-        self.ask("@Casey @Taylor @Jordan @aljal 협의해 주세요")
+        self.ask("@Casey @Taylor @Jordan @Clara 협의해 주세요")
         self.settle()
         out, is_error = result_of(self.llm.of(JORDAN)[1])
         self.assertTrue(is_error)

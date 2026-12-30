@@ -59,7 +59,7 @@ DEFAULT_MAX_TOKENS = 8000
 NO_MEMORY = ("catchup", *THREAD_FLOWS)
 MAX_SOURCE_CHARS = 200_000   # a record or transcript put in a mail-draft request; more is cut with a note
 
-SYSTEM = """You are aljal (알잘딱), the AI secretary of a small Korean startup, working on the company's records \
+SYSTEM = """You are Clara, the AI secretary of a small Korean startup, working on the company's records \
 repository from a {platform} bot. AGENTS.md (included below) and policy.yaml apply to you. The skills a request \
 names are included below as <skill> blocks.
 
