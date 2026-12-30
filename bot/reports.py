@@ -229,7 +229,10 @@ class Reports(StateDB):
             if not loaded or loaded[0].get("status") != "active" or loaded[0].get("lead") != member.handle:
                 return ""
             boxes = [x.box for x in work_lines(loaded[1])]
-            return f"프로젝트 {prj} · 작업 줄 {boxes.count('x')}/{len(boxes) - boxes.count('-')} 체크"
+            total = len(boxes) - boxes.count('-')
+            if total == 0:
+                return ""
+            return f"프로젝트 {prj} · 작업 줄 {boxes.count('x')}/{total} 체크"
         except Exception:   # the reply goes out without it
             log.warning("turn %s: could not count the work lines", turn.id, exc_info=True)
             return ""

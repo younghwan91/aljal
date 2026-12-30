@@ -433,6 +433,19 @@ class PostTests(ReportBase):
         (reply,) = [c for who, _, c in self.posts() if who == CASEY_AS and "보고 올릴게요." in c]
         self.assertNotIn("작업 줄", reply)
 
+    def test_a_project_with_no_open_or_checked_lines_gets_no_progress_line(self):
+        self.llm.add(CASEY, assigns(MIKA), says("맡겼어요."), says("닫혔어요."))
+        self.ask(ASK)
+        self.settle()
+        meta, body = self.doc()
+        body = re.sub(r"- \[ \] (.*?) <!--", r"- [-] \1 — 입력 필요 <!--", body)
+        res = self.bot.secretary.store.update(meta["id"], {}, body=body, message="test: close lines")
+        self.assertTrue(res.ok, res.errors)
+        job = self.collab.projects.job_of(meta["id"])
+        from types import SimpleNamespace
+        turn = SimpleNamespace(id="t-check", kind="ask", job_id=job)
+        self.assertEqual(self.collab.reports.progress(self.org.staff[CASEY], turn), "")
+
     def test_new_work_takes_a_report_out_of_review(self):
         msg = self.finished()
         self.llm.add(CASEY, assigns(MIKA, "하나 더", "a2"), says("맡겼어요."), says("끝"))
