@@ -332,7 +332,7 @@ class TeamTests(TeamBase):
     def test_an_owner_who_left_gives_no_work(self):
         self.build()
         fakes.set_status(self.root, "@minji", "퇴사 2020-01-01")
-        self.send(self.leads("@aljal 노트북 두 대 품의 올려줘"))
+        self.send(self.leads("@Clara 노트북 두 대 품의 올려줘"))
         self.settle()
         self.assertEqual(self.turns(), [])
         denied = []
