@@ -51,7 +51,7 @@ QUEUE_WAIT = 5.0           # seconds a webhook request waits for room in a full 
 TEXT_CHUNK = 12000         # characters per text message (a Teams message is capped at about 28 KB)
 CUT_LINES = 10             # lines kept when a card is too large for one message
 ID_COMMANDS = ("/id", "id", "/start")
-GREETING = ("알잘이에요. 이 1:1 채팅에서 영수증 사진·파일, 품의, 업무 지시, 질문을 받아요.\n"
+GREETING = ("비서 Clara예요. 이 1:1 채팅에서 영수증 사진·파일, 품의, 업무 지시, 질문을 받아요.\n"
             "Teams ID: `{user}` — 회사 INV-PEOPLE의 `Teams ID` 칸에 이 값이 있어야 카드를 받고 버튼을 누를 수 있어요.")
 BUSY = "지금 바빠서 처리하지 못했어요. 잠시 뒤 다시 눌러 주세요."
 WORKING = "처리하고 있어요. 끝나면 메시지로 알려 드릴게요."

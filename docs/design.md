@@ -191,7 +191,7 @@ frontmatter에 `tasks: [TASK-…]` 추가. 회의록 `## 액션아이템` 줄은
 
 ### 스레드 → 업무 여러 개 (`bot/thread_tasks.py`)
 
-스레드(Slack 스레드, Discord 스레드나 답장 사슬)에서 봇을 불러 `정리`라고 하면(예: `@aljal 정리`), 봇이 그 대화를 읽어 온다(`Messenger.read_conversation`: Slack `conversations.replies`, Discord 스레드 기록·시작 메시지 또는 답장 사슬).
+스레드(Slack 스레드, Discord 스레드나 답장 사슬)에서 봇을 불러 `정리`라고 하면(예: `@Clara 정리`), 봇이 그 대화를 읽어 온다(`Messenger.read_conversation`: Slack `conversations.replies`, Discord 스레드 기록·시작 메시지 또는 답장 사슬).
 L1 호출 한 번이 skills/task의 사람 찾기와 기한 표로 할 일 목록을 JSON으로 돌려주고(최대 10개: 제목, 담당 핸들, 기한, 원문 기한, 근거 메시지), 코드가 `Toolbox.propose_tasks`로 검사해 미리보기에 넘긴다. 기록은 만들지 않는다. INV-PEOPLE에 없는 이름은 추측하지 않고 `owner_name`(쓴 그대로)만 남기고 담당은 비운다(빈 칸은 [고치기]로 채운다). 이 흐름에서 `create_record`·`update_record`는 거절된다.
 봇은 스레드에 미리보기 카드 한 장을 올린다: 항목마다 제목·담당·기한·내용(길면 잘라 몇 자 중 몇 자인지 적는다)·근거, 버튼 [모두 만들기] [고치기] [버림]. 누를 수 있는 사람은 정리를 부른 사람뿐이다(코드로 확인). 스레드에 남기는 한 줄(찾은 개수, 빈 담당·기한, 확인할 것)은 모델이 아니라 코드가 쓴다.
 모델이 읽은 글에 INV-PEOPLE에 없는 사람의 말이 있으면 카드가 그렇게 알리고, 근거가 그런 사람의 말이거나 누구의 말인지 확인하지 못한 항목에 표시한다. 그 목록으로 만드는 TASK에는 모두 `바깥 자료를 읽고 만든 초안` 줄이 붙는다. [고치기]로 다시 만든 목록도 그 표시를 잇는다.

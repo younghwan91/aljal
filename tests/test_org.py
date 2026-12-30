@@ -133,7 +133,7 @@ class OrgTests(unittest.TestCase):
             ("Secretary", True), ("Product", False), ("Dev", False), ("Infra", False), ("Marketing", False),
             ("Sales", False), ("Support", False)])
         self.assertEqual([(m["name"], m["role"], m["team"]) for m in o["staff"]], [
-            ("aljal", "lead", "Secretary"),
+            ("Clara", "lead", "Secretary"),
             ("Taylor", "lead", "Product"), ("Nora", "product-manager", "Product"), ("Iris", "designer", "Product"),
             ("Vera", "researcher", "Product"),
             ("Jordan", "lead", "Dev"), ("Alex", "engineer", "Dev"), ("Ben", "engineer", "Dev"),
@@ -322,7 +322,7 @@ class OrgTests(unittest.TestCase):
     def test_table(self):
         o = org.load(config.load(EXAMPLES / "aljal.toml"), EXAMPLES)
         row = org.table(o)[0]
-        self.assertEqual(row["이름"], "aljal (Secretary · Lead)")
+        self.assertEqual(row["이름"], "Clara (Secretary · Lead)")
         self.assertEqual(row["팀"], "Secretary")
         self.assertEqual(row["직원"], "@sec-lead")
         self.assertEqual(row["직무"], "Lead")

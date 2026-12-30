@@ -22,11 +22,11 @@ SHIRT = ("#ffffff", "#24292f", "#ffd66b", "#bfe3ff", "#ffc7b8", "#c9efd4")
 
 # name: team, lead, skin, hair colour, hair style, shirt, extra, mouth
 STAFF = {
-    "aljal":  ("secretary", True, 0, 1, "swoop", 1, "star", "smile"),
-    "taylor": ("product", True, 1, 0, "bob", 0, "glasses", "smile"),
+    "clara":  ("secretary", True, 0, 1, "long", 4, "earrings", "smile"),
+    "taylor": ("product", True, 1, 0, "long", 0, "glasses", "smile"),
     "nora":   ("product", False, 0, 3, "long", 3, "", "open"),
     "iris":   ("product", False, 2, 5, "bun", 2, "beret", "smile"),
-    "vera":   ("product", False, 3, 0, "curly", 5, "round", "flat"),
+    "vera":   ("product", False, 3, 0, "bun", 5, "round", "smile"),
     "jordan": ("dev", True, 2, 1, "short", 1, "headphones", "flat"),
     "alex":   ("dev", False, 0, 2, "spiky", 3, "", "grin"),
     "ben":    ("dev", False, 4, 0, "buzz", 2, "glasses", "smile"),

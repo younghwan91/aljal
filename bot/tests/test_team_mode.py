@@ -360,7 +360,7 @@ class TeamModeTests(TeamBase):
         self.send(msg)
         self.settle()
         self.assertIn(msg.id, [t.id for t in self.client.threads])
-        mine = [p for p in self.client.webhook_sends if p.username.startswith("aljal") and p.thread and p.thread.id == msg.id]
+        mine = [p for p in self.client.webhook_sends if p.username.startswith("Clara") and p.thread and p.thread.id == msg.id]
         self.assertTrue(any("맡겼어요" in p.content for p in mine), mine)
         self.assertTrue(any("받아 왔어요" in p.content for p in mine), mine)
 
