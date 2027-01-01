@@ -310,6 +310,10 @@ class Messenger:
         """Start a thread on `message` and return its id; None where the platform has no such thread."""
         return None
 
+    def archive_thread(self, thread: str) -> bool:
+        """Archive a finished thread so it leaves the active sidebar; False where unsupported or refused."""
+        return False
+
     def update(self, channel: str, message: str, card: Card) -> None:
         raise NotImplementedError
 

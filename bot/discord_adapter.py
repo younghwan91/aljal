@@ -424,6 +424,13 @@ class DiscordMessenger(Messenger):
         msg = where.get_partial_message(int(message))
         return str((await msg.create_thread(name=" ".join(name.split())[:100] or "요청")).id)
 
+    async def _archive_thread(self, thread: str) -> bool:
+        found = self.client.get_channel(int(thread)) or await self.client.fetch_channel(int(thread))
+        if getattr(found, "archived", False):
+            return True
+        await found.edit(archived=True)
+        return True
+
     async def _reaches(self, channel: str) -> bool | None:
         try:
             found = self.client.get_channel(int(channel)) or await self.client.fetch_channel(int(channel))
@@ -531,6 +538,14 @@ class DiscordMessenger(Messenger):
     def open_thread(self, channel: str, message: str, name: str) -> str | None:
         """A public thread on `message` (Create Public Threads); its id."""
         return self._call(self._open_thread, channel, message, name)
+
+    def archive_thread(self, thread: str) -> bool:
+        """Archive a finished thread; best-effort so missing permissions or deleted threads never break a flow."""
+        try:
+            return bool(self._call(self._archive_thread, thread))
+        except Exception:
+            log.debug("could not archive thread %s", thread, exc_info=True)
+            return False
 
     def update(self, channel: str, message: str, card: Card) -> None:
         self._patiently(self._update, channel, message, card)

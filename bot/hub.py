@@ -174,6 +174,10 @@ class Routed(Messenger):
         target, native = self._target(channel)
         return (target or self.own).open_thread(native, message, name)
 
+    def archive_thread(self, thread: str) -> bool:
+        target, native = self._target(thread)
+        return (target or self.own).archive_thread(native)
+
     def reaches(self, channel: str) -> bool | None:
         target, native = self._target(channel)
         return (target or self.own).reaches(native)

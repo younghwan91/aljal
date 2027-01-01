@@ -178,6 +178,13 @@ class Channel:
                 return m
         raise LookupError(f"no message {message_id} in {self.id}")   # discord.NotFound
 
+    async def edit(self, *, archived=None):
+        if archived is not None:
+            for th in self.client.threads:
+                if th.id == self.id:
+                    th.archived = archived
+                    break
+
     def history(self, *, limit=100, oldest_first=None, after=None):
         msgs = [m for m in self.client.history.get(self.id, []) if after is None or m.created_at > after]
         if not (after is not None if oldest_first is None else oldest_first):   # discord.py's default: newest first
@@ -205,7 +212,8 @@ class PartialMessage:
         if getattr(self, "partial", False):
             raise ValueError("This message does not have guild info attached.")
         limit(1 <= len(name.strip()) <= 100, "thread name must be 1-100")
-        thread = SimpleNamespace(id=self.id, name=name, parent=self.channel, message=self.id)   # as Discord: the same id
+        thread = SimpleNamespace(id=self.id, name=name, parent=self.channel, message=self.id,
+                                 archived=False)   # as Discord: the same id
         self.client.threads.append(thread)
         return thread
 
