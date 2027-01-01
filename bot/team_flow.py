@@ -93,6 +93,17 @@ THREAD_NAME = 40   # characters of the message that name its thread
 TOLD = 2000        # (person, conversation) pairs remembered as already told they cannot give work
 
 
+def _thread_name(text: str, limit: int = THREAD_NAME) -> str:
+    """Collapse whitespace and trim `text` at a word boundary when longer than `limit`."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    cut = flat[:limit]
+    if (space := cut.rfind(" ")) >= limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,.·")
+
+
 def parent_of(conversation: str | None) -> str | None:
     """The parent channel of a thread (Discord's conversation `thread:<parent id>`), else None."""
     kind, _, parent = (conversation or "").partition(":")
@@ -411,7 +422,7 @@ class TeamDesk:
                 or self.collab.discussions.chair_for_back(conversation))
 
     def _open_thread(self, route: Route) -> str | None:
-        return self._thread_on(route.channel, route.id, route.text.strip()[:THREAD_NAME])
+        return self._thread_on(route.channel, route.id, _thread_name(route.text))
 
     def _is_work(self, named: list, leads: list) -> bool:
         """Whether a message is work for more than the lead who takes it, before anybody has read it."""
@@ -423,7 +434,7 @@ class TeamDesk:
         if turn.thread is not None or not turn.conversation.isdigit():   # not a message's id
             return
         first = next((s.text for s in turn.inputs if s.kind == "person"), "")
-        if thread := self._thread_on(turn.channel, turn.conversation, first.strip()[:THREAD_NAME]):
+        if thread := self._thread_on(turn.channel, turn.conversation, _thread_name(first)):
             self.queue.set_thread(turn.conversation, thread)
             turn.thread = thread
 
@@ -435,6 +446,15 @@ class TeamDesk:
                         exc_info=True)
             return None
 
+    def archive_thread(self, thread: str | None) -> None:
+        """Best-effort archive of a finished side-thread."""
+        if not thread:
+            return
+        try:
+            self.sec.messenger.archive_thread(thread)
+        except Exception:
+            log.debug("could not archive thread %s", thread, exc_info=True)
+
     def work_thread(self, job: str, team: Team, *, title: str = "") -> tuple[str, str | None]:
         """(channel, thread) where `team` works on `job`: the job's own thread when it is in the team's channel and
         this team's, else a line in the team channel with a thread on it (the channel itself without Create Public
@@ -445,7 +465,7 @@ class TeamDesk:
         if root and root.thread and root.channel == team.channel and root.team == team.name:
             thread = root.thread
         else:
-            name = " ".join(title.split())[:THREAD_NAME] or team.name
+            name = _thread_name(title) or team.name
             sent = self.post_to(self.org.staff[team.lead], team.channel, None, f"팀 작업: {name}")
             thread = self._thread_on(team.channel, sent.message, name)
         self.collab.set_thread(job, team.name, team.channel, thread)
@@ -454,8 +474,7 @@ class TeamDesk:
     def leads_line(self, member: Staff, text: str, *, thread: str = "") -> str | None:
         """`text` as a line of `member` in the leads channel; with `thread` (its name), a thread on it."""
         sent = self.post_to(member, self.org.leads_channel, None, text)
-        return self._thread_on(self.org.leads_channel, sent.message, " ".join(thread.split())[:THREAD_NAME]) \
-            if thread else None
+        return self._thread_on(self.org.leads_channel, sent.message, _thread_name(thread)) if thread else None
 
     def mention(self, handle: str) -> str:
         """A person as the messenger pings them, else the handle."""

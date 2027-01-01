@@ -238,7 +238,7 @@ class LandingPageTests(LandingPageBase):
         # the team's work thread and the request's thread
         (work,) = [t for t in self.client.threads if t.parent == int(MKT_CHANNEL)]
         working = self.said_to(work.id)
-        self.one(working, "PRJ-0002 (active)")                                    # the kickoff
+        self.one(mine, "PRJ-0002 (active) 시작해요.")                               # the kickoff stays in the user's #leads thread
         self.one(working, "Mika 님, 부탁해요. (웹 조사)")
         self.one(working, "Quinn 님, 부탁해요.")
         searched = self.one(working, f"조사해서 {DRAFT_PATH}에 적었어요.")[2]

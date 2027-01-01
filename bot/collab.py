@@ -825,6 +825,20 @@ class Collab(StateDB):
             self.desk.post_to(member, self.org().leads_channel, h.thread or None, head + answer)
         except Exception:   # the asking lead gets it all the same
             log.exception("request %s: could not post the answer in its thread", h.id)
+        # Archive finished request side-threads so they do not pile up in Discord's active sidebar.
+        root = self.queue.first_in(h.job)
+        root_thread = root.thread if root else None
+        to_team = self.queue.get(turns[0][0]).team
+        if (got := self.thread_of(h.job, to_team)) and got[1] and got[1] != root_thread:
+            if not self._has_open_for_team(h.job, to_team, exclude=h.id):
+                self.desk.archive_thread(got[1])
+        if h.kind == "request" and h.thread and h.thread != root_thread:
+            self.desk.archive_thread(h.thread)
+
+    def _has_open_for_team(self, job: str, team: str, *, exclude: int) -> bool:
+        staff = self.org().staff
+        return any(x.id != exclude and x.to_staff in staff and staff[x.to_staff].team.name == team
+                   for x in self._where("job = ? AND state IN ('new', 'running')", (job,)))
 
     def _not_in(self, reply: str, made: list[Handoff]) -> list[str]:
         """What to add under `reply`: each member's latest finished answer, under their name, when the reply is under

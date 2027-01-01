@@ -376,7 +376,7 @@ class PostTests(ReportBase):
         self.assertEqual(self.dms(), [])
         self.assertEqual(self.status(), ("review", ""))
         line = self.section("보고")
-        self.assertTrue(line.startswith("- 2026-12-"), line)
+        self.assertRegex(line, r"^- \d{4}-\d{2}-\d{2} ")
         self.assertIn("완료 · 순조", line)
         self.assertEqual(len(line.splitlines()), 1)
         (work,) = [t for t in self.client.threads if t.parent != int(LEADS)]

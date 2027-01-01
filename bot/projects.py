@@ -404,7 +404,15 @@ class Projects(StateDB):
         if team is None or lead is None:
             return
         goal, done = (" ".join(_content(body, name)) for name in ("목표", "완료 기준"))
-        channel, thread = desk.work_thread(job, team, title=goal)
+        got = self.collab.thread_of(job, team.name)
+        root = self.collab.queue.first_in(job)
+        if got:
+            channel, thread = got
+        elif root and root.thread and root.channel == org.leads_channel and root.team == team.name:
+            # Keep the kickoff in the user's #leads thread instead of spawning an extra thread in the team channel.
+            channel, thread = root.channel, root.thread
+        else:
+            channel, thread = desk.work_thread(job, team, title=goal)
         desk.post_to(lead, channel, thread, "\n".join([
             f"{prj} 시작해요.", f"목표: {goal}", f"완료 기준: {done}",
             f"appetite: ${data.get('appetite_usd')} (이 일에 쓸 비용)",

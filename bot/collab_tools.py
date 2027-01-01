@@ -436,7 +436,7 @@ class CollabTools:
             sponsor = self.collab.desk.reader(self.member.team.sponsor)
             self._open_work()
             lines.insert(1, f"{self.collab.desk.mention(sponsor)} 결정이 필요해요.")
-            thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
+            thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=f"{team.name} · {outcome}")
             hid = self.collab.hand_off(self.turn, lead, kind="decision", task=request, deliver=outcome,
                                        materials=due, web=self.ctx.outside_read)
             self.collab.asked(hid, thread or "")
@@ -447,7 +447,7 @@ class CollabTools:
         if refused := self._asked_before(team, [h for h in earlier if h.kind == "request"]):
             return refused
         self._open_work()
-        thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=outcome)
+        thread = self.collab.desk.leads_line(self.member, "\n".join(lines), thread=f"{team.name} · {outcome}")
         hid = self.collab.hand_off(self.turn, lead, kind="request", task=request, deliver=outcome, materials=due,
                                    web=self.ctx.outside_read)
         self.collab.asked(hid, thread or "")
